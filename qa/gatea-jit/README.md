@@ -39,3 +39,42 @@ crash/reboot relock recovery, protected existing session credential,
 Supavisor session drain, and authenticated Owner readback are prerequisites.
 No signed stage permit, QA fixture, or local root-owned evidence grants
 automatic runtime authority. Gate A remains **NO_GO**; PROD untouched.
+
+## Bounded runtime composition candidate (#1768)
+
+`cst_onejob_stage_runtime_adapter.py` provides import-only `StageRuntime.run()`
+and containment-only `recover()`. It reuses the existing signed JIT controller
+and relock reader unchanged. Fixed dependencies are supplied at construction;
+there is no per-request SQL/command/action entrypoint, connection factory,
+credential reader, signer, dispatch, service installation or automatic retry.
+
+A shared exclusive lock covers coverage admission, stage and relock. The
+composition root must use the existing persistent `make_stage_lock` and
+`make_stage_nonce_reserver` adapters; test doubles are not durable custody.
+The mandatory `recovery_guard` capability must independently supervise the
+signed deadline and worker death/reboot before yielding exactly `True`. It
+must retain recovery responsibility on failed cleanup. This source does not
+implement or provision that supervisor and cannot prove a supplied capability
+is genuine. `finally` is normal-exception cleanup, not hard-crash recovery;
+PostgreSQL `VALID UNTIL` alone does not terminate existing sessions.
+
+A separately authorized supervisor can call `recover()` after an interrupted
+worker. It takes the same lock and always rechecks/contains actual DB state,
+without a permit, stage replay, new nonce or trusted clean-marker shortcut.
+It never reports success on uncertain readback or cleanup failure. Recovery
+requires independent administrative custody; it is not an unauthenticated API.
+
+Isolated portable adapter + controller regressions (no DB/network):
+
+~~~sh
+cd qa/gatea-jit
+python -B -m unittest -v test_cst_onejob_stage_runtime_adapter test_cst_onejob_stage_jit_open_controller
+~~~
+
+Adapter fixtures exercise the real signature/pin/scope/time verifier using
+ephemeral synthetic signing material and mock only trust-file reads. Mock DB,
+lock, nonce and supervisor tests cover competing launch/recovery, orphan
+containment, repeated recovery, uncertain acknowledgments and cleanup errors.
+These tests do not establish Linux flock/fsync, trust-file custody, actual
+SIGKILL/reboot, real supervisor timing or live session-drain correctness.
+Those remain independent authorized Linux/integration gates; no runtime GO.
