@@ -70,7 +70,47 @@ export type AiCoreChatActivityItem = {
   repository: string | null;
   branch: string | null;
   createdAt: string | null;
+  finalAckStatus?: "ACKNOWLEDGED" | "PENDING" | null;
+  e2eStatus?: string | null;
 };
+
+type BridgeActivityRow = {
+  id: string;
+  conversation_id: string | null;
+  role: "user" | "assistant";
+  direction: "chatgpt_to_ai_core" | "ai_core_to_chatgpt";
+  content: string | null;
+  route: string | null;
+  kind: string | null;
+  status: string | null;
+  task_id: string | null;
+  project_name: string | null;
+  repository: string | null;
+  branch: string | null;
+  created_at: Date | string | null;
+  final_ack_status: "ACKNOWLEDGED" | "PENDING" | null;
+  e2e_status: string | null;
+};
+
+export function mapBridgeActivityRows(rows: BridgeActivityRow[]): AiCoreChatActivityItem[] {
+  return rows.map((row) => ({
+    id: row.id,
+    conversationId: row.conversation_id,
+    role: row.role,
+    direction: row.direction,
+    content: redactLearningText(String(row.content ?? "")).slice(0, 8_000),
+    route: row.route,
+    kind: row.kind,
+    status: row.status,
+    taskId: row.task_id,
+    projectName: row.project_name,
+    repository: row.repository,
+    branch: row.branch,
+    createdAt: row.created_at ? new Date(row.created_at).toISOString() : null,
+    finalAckStatus: row.final_ack_status,
+    e2eStatus: row.e2e_status,
+  }));
+}
 
 export async function listAiCoreChatActivity(input?: {
   conversationId?: string | null;
@@ -134,6 +174,84 @@ export async function listAiCoreChatActivity(input?: {
       createdAt: row.createdAt ? new Date(row.createdAt).toISOString() : null,
     } satisfies AiCoreChatActivityItem];
   });
+
+  // Canonical coding bridge commands and responses are the durable
+  // ChatGPT ↔ AI Core exchange. Read them without mutating delivery or ACK state.
+  let bridgeItems: AiCoreChatActivityItem[] = [];
+  try {
+    const bridgeResult = await db.execute(sql`
+      WITH bridge_activity AS (
+        SELECT
+          'bridge-command:' || c.id::text AS id,
+          COALESCE(c.metadata_json->>'targetConversationId', c.metadata_json->>'conversationId') AS conversation_id,
+          'user'::text AS role,
+          'chatgpt_to_ai_core'::text AS direction,
+          c.instruction AS content,
+          c.source AS route,
+          c.command_type AS kind,
+          c.status AS status,
+          c.task_id::text AS task_id,
+          COALESCE(c.metadata_json->>'projectName', c.metadata_json->>'jobAlias') AS project_name,
+          c.metadata_json->>'repository' AS repository,
+          c.metadata_json->>'branch' AS branch,
+          c.created_at AS created_at,
+          NULL::text AS final_ack_status,
+          c.metadata_json->>'e2eCode' AS e2e_status
+        FROM ai_platform.ai_coding_bridge_commands c
+        WHERE (
+          ${conversationId}::text IS NULL
+          OR c.metadata_json->>'targetConversationId' = ${conversationId}
+          OR c.metadata_json->>'conversationId' = ${conversationId}
+        )
+        ORDER BY c.created_at DESC
+        LIMIT ${limit}
+      ),
+      bridge_responses AS (
+        SELECT
+          'bridge-response:' || r.id::text AS id,
+          COALESCE(r.metadata_json->>'conversationId', c.metadata_json->>'targetConversationId', c.metadata_json->>'conversationId') AS conversation_id,
+          'assistant'::text AS role,
+          'ai_core_to_chatgpt'::text AS direction,
+          COALESCE(r.metadata_json->>'assistantResponseText', r.message) AS content,
+          'AI_CORE_RESPONSE'::text AS route,
+          r.kind AS kind,
+          c.status AS status,
+          r.task_id::text AS task_id,
+          COALESCE(c.metadata_json->>'projectName', c.metadata_json->>'jobAlias') AS project_name,
+          c.metadata_json->>'repository' AS repository,
+          c.metadata_json->>'branch' AS branch,
+          r.created_at AS created_at,
+          CASE
+            WHEN r.kind = 'ACK' THEN NULL
+            WHEN r.acknowledged_at IS NULL THEN 'PENDING'
+            ELSE 'ACKNOWLEDGED'
+          END AS final_ack_status,
+          COALESCE(r.checkpoint_json->>'e2eCode', r.metadata_json->>'e2eCode') AS e2e_status
+        FROM ai_platform.ai_coding_bridge_responses r
+        JOIN ai_platform.ai_coding_bridge_commands c ON c.id = r.command_id
+        WHERE (
+          ${conversationId}::text IS NULL
+          OR r.metadata_json->>'conversationId' = ${conversationId}
+          OR c.metadata_json->>'targetConversationId' = ${conversationId}
+          OR c.metadata_json->>'conversationId' = ${conversationId}
+        )
+        ORDER BY r.created_at DESC
+        LIMIT ${limit}
+      )
+      SELECT * FROM bridge_activity
+      UNION ALL
+      SELECT * FROM bridge_responses
+      ORDER BY created_at DESC
+      LIMIT ${limit}
+    `);
+    bridgeItems = mapBridgeActivityRows(
+      ((bridgeResult as unknown as { rows?: BridgeActivityRow[] }).rows ?? []),
+    );
+  } catch {
+    // Keep legacy chat activity usable in installations that have not
+    // provisioned the durable coding bridge tables.
+    bridgeItems = [];
+  }
 
   // Native MCP lifecycle callbacks are part of the AI Core → ChatGPT exchange,
   // but they do not pass through /ai/core-chat/messages. Fold their safe,
@@ -204,7 +322,7 @@ export async function listAiCoreChatActivity(input?: {
     }
   }
 
-  return [...chatItems, ...nativeItems]
+  return [...chatItems, ...bridgeItems, ...nativeItems]
     .sort((left, right) => {
       const a = left.createdAt ? Date.parse(left.createdAt) : 0;
       const b = right.createdAt ? Date.parse(right.createdAt) : 0;
