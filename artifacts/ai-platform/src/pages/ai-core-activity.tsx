@@ -23,6 +23,8 @@ type ActivityItem = {
   repository: string | null;
   branch: string | null;
   createdAt: string | null;
+  finalAckStatus?: "ACKNOWLEDGED" | "PENDING" | null;
+  e2eStatus?: string | null;
 };
 
 type ActivityResponse = {
@@ -92,6 +94,10 @@ export default function AiCoreActivityPage() {
         session: "Sesi",
         route: "Route",
         task: "Task",
+        finalAck: "Final ACK",
+        ackPending: "MENUNGGU ACK",
+        ackDone: "ACK DITERIMA",
+        e2e: "E2E",
       }
     : {
         eyebrow: "Internal communication monitor",
@@ -110,6 +116,10 @@ export default function AiCoreActivityPage() {
         session: "Session",
         route: "Route",
         task: "Task",
+        finalAck: "Final ACK",
+        ackPending: "ACK PENDING",
+        ackDone: "ACK RECEIVED",
+        e2e: "E2E",
       };
 
   return (
@@ -188,6 +198,16 @@ export default function AiCoreActivityPage() {
                       {item.status && (
                         <Badge variant="outline" className="font-mono text-[10px] uppercase">
                           {item.status}
+                        </Badge>
+                      )}
+                      {item.e2eStatus && (
+                        <Badge variant="secondary" className="font-mono text-[10px] uppercase">
+                          {copy.e2e}: {item.e2eStatus}
+                        </Badge>
+                      )}
+                      {item.finalAckStatus && (
+                        <Badge variant="outline" className="font-mono text-[10px] uppercase">
+                          {copy.finalAck}: {item.finalAckStatus === "ACKNOWLEDGED" ? copy.ackDone : copy.ackPending}
                         </Badge>
                       )}
                     </CardTitle>
