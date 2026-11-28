@@ -110,35 +110,38 @@ export async function getMcpOauthPairing(id: string): Promise<McpOauthPairing | 
   return mapRow(row);
 }
 
-export async function approveMcpOauthPairing(code: string, userId: number): Promise<boolean> {
+/** Display only an exact, active pending challenge to a signed-in approver. */
+export async function getMcpOauthPairingByCode(code: string): Promise<McpOauthPairing | null> {
+  if (!/^\d{8}$/.test(code)) return null;
   const result = await withTransientDatabaseRetry(
-    () => code
-      ? pool.query(
-          `UPDATE ai_platform.mcp_oauth_pairings
-              SET status = 'approved', approved_user_id = $2, approved_at = now()
-            WHERE code = $1
-              AND status = 'pending'
-              AND expires_at > now()`,
-          [code, userId],
-        )
-      : pool.query(
-          `UPDATE ai_platform.mcp_oauth_pairings
-              SET status = 'approved', approved_user_id = $1, approved_at = now()
-            WHERE id = (
-              SELECT id
-                FROM ai_platform.mcp_oauth_pairings
-               WHERE status = 'pending'
-                 AND expires_at > now()
-               ORDER BY created_at DESC
-               LIMIT 1
-            )`,
-          [userId],
-        ),
+    () => pool.query<PairingRow>(
+      `SELECT id, code, status, client_id, redirect_uri, code_challenge, scope, resource, state, approved_user_id, expires_at
+         FROM ai_platform.mcp_oauth_pairings
+        WHERE code = $1 AND status = 'pending' AND expires_at > now()
+        LIMIT 1`,
+      [code],
+    ),
+    { attempts: 3, baseDelayMs: 150 },
+  );
+  const row = result.rows[0];
+  return row ? mapRow(row) : null;
+}
+
+export async function approveMcpOauthPairing(code: string, userId: number): Promise<boolean> {
+  // Never auto-approve the latest pending challenge when a code is omitted.
+  // Client identity and granted scopes belong to the explicit 8-digit challenge.
+  if (!/^\d{8}$/.test(code) || !Number.isSafeInteger(userId) || userId <= 0) return false;
+  const result = await withTransientDatabaseRetry(
+    () => pool.query(
+      `UPDATE ai_platform.mcp_oauth_pairings
+          SET status = 'approved', approved_user_id = $2, approved_at = now()
+        WHERE code = $1 AND status = 'pending' AND expires_at > now()`,
+      [code, userId],
+    ),
     { attempts: 3, baseDelayMs: 150 },
   );
   return (result.rowCount ?? 0) > 0;
 }
-
 
 export async function getLatestPendingMcpOauthPairing(): Promise<McpOauthPairing | null> {
   const result = await withTransientDatabaseRetry(
