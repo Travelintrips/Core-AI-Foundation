@@ -472,6 +472,63 @@ describe("MCP command two-way routing", () => {
     expect(mocks.ack).not.toHaveBeenCalledWith({ conversationId: channel, responseId });
   });
 
+  it("keeps a legacy Final ACK bound to its original OAuth user and client", async () => {
+    const { createHash } = await import("node:crypto");
+    const { verifyMcpAccessToken } = await import("../services/aiCoreMcpOAuthService.js");
+    const responseId = "11111111-1111-4111-8111-111111111111";
+    const standardClient = "https://chatgpt.com/oauth/client.json";
+    const codexClient = "https://chatgpt.com/oauth/codex/client.json";
+    const channelFor = (userId: number, clientId: string) =>
+      "ai-engine-oauth:" + createHash("sha256")
+        .update(JSON.stringify(["https://example.test", userId, clientId]))
+        .digest("hex");
+    const legacyChannel = channelFor(5, standardClient);
+    const primaryChannel = channelFor(2, standardClient);
+    const primaryCodexChannel = channelFor(2, codexClient);
+    expect(legacyChannel).not.toBe(primaryChannel);
+    expect(legacyChannel).not.toBe(primaryCodexChannel);
+
+    // Stub storage with the same exact-channel boundary enforced by the bridge.
+    // This is synthetic: no live user, token, response or database is used.
+    mocks.ack.mockImplementation(async (input: { conversationId: string; responseId: string }) =>
+      input.conversationId === legacyChannel && input.responseId === responseId);
+    const invoke = (name: string, args: Record<string, unknown>) => {
+      const app = express(); app.use(express.json()); app.use("/api", router);
+      return request(app).post("/api/ai/core-chat/mcp")
+        .set("Authorization", "Bearer oauth-unit-token")
+        .send({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } });
+    };
+    const authenticate = (userId: number, clientId: string, scopes = ["ai_core.events"]) =>
+      vi.mocked(verifyMcpAccessToken).mockResolvedValue({
+        user: { id: userId }, clientId, scopes: new Set(scopes),
+      } as never);
+
+    authenticate(2, standardClient);
+    const primary = await invoke("ack_ai_core_event", { conversationId: legacyChannel, responseId });
+    expect(primary.body.result.structuredContent.acknowledged).toBe(false);
+    expect(mocks.ack).toHaveBeenLastCalledWith({ conversationId: primaryChannel, responseId });
+    await invoke("read_ai_core_events", { conversationId: legacyChannel, limit: 100 });
+    expect(mocks.list).toHaveBeenLastCalledWith(expect.objectContaining({ conversationId: primaryChannel }));
+
+    authenticate(2, codexClient);
+    const codex = await invoke("ack_ai_core_event", { conversationId: legacyChannel, responseId });
+    expect(codex.body.result.structuredContent.acknowledged).toBe(false);
+    expect(mocks.ack).toHaveBeenLastCalledWith({ conversationId: primaryCodexChannel, responseId });
+
+    authenticate(5, standardClient, ["ai_core.progress"]);
+    const before = mocks.ack.mock.calls.length;
+    const noScope = await invoke("ack_ai_core_event", { conversationId: legacyChannel, responseId });
+    expect(noScope.status).toBe(401);
+    expect(mocks.ack).toHaveBeenCalledTimes(before);
+
+    authenticate(5, standardClient);
+    const legacy = await invoke("ack_ai_core_event", { conversationId: primaryChannel, responseId });
+    expect(legacy.body.result.structuredContent.acknowledged).toBe(true);
+    expect(mocks.ack).toHaveBeenLastCalledWith({ conversationId: legacyChannel, responseId });
+    // Do not retain the synthetic storage callback for unrelated regression cases.
+    mocks.ack.mockReset();
+  });
+
   it("limits the DEV relay service token to explicitly named bounded read-only worker jobs", async () => {
     vi.stubEnv("APP_ENV", "development");
     vi.stubEnv("AI_CORE_DEV_RELAY_KEY", "scoped-dev-relay-".padEnd(64, "x"));
