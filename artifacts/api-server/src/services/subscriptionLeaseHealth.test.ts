@@ -1,5 +1,5 @@
 import { test, expect } from "vitest";
-import { classifySubscriptionLease } from "./subscriptionLeaseHealth.js";
+import { classifySubscriptionLease, classifySubscriptionReceiverHeartbeat } from "./subscriptionLeaseHealth.js";
 
 const now = Date.parse("2026-10-25T21:30:00.000Z");
 
@@ -21,4 +21,17 @@ test("unsubscribed lease cannot be silently renewed on reads", () => {
 test("missing or invalid lease fails closed", () => {
   expect(classifySubscriptionLease({ leaseExpiresAt: null }, now).state).toBe("NOT_SUBSCRIBED");
   expect(classifySubscriptionLease({ leaseExpiresAt: "not-a-date" }, now).state).toBe("EXPIRED");
+});
+
+
+test("receiver heartbeat is reported separately from a still-valid persistent lease", () => {
+  const now = Date.parse("2026-11-29T00:00:00.000Z");
+  expect(classifySubscriptionReceiverHeartbeat("2026-11-28T00:00:00.000Z", now)).toBe("FRESH");
+  expect(classifySubscriptionReceiverHeartbeat("2026-11-22T00:00:00.000Z", now)).toBe("FRESH");
+  expect(classifySubscriptionReceiverHeartbeat("2026-11-21T23:59:59.000Z", now)).toBe("STALE");
+  expect(classifySubscriptionReceiverHeartbeat("2026-10-21T21:00:38.446Z", now)).toBe("STALE");
+  expect(classifySubscriptionReceiverHeartbeat(null, now)).toBe("UNKNOWN");
+  expect(classifySubscriptionReceiverHeartbeat("invalid", now)).toBe("UNKNOWN");
+  expect(classifySubscriptionReceiverHeartbeat("2026-11-30T00:00:00.000Z", now)).toBe("UNKNOWN");
+  expect(classifySubscriptionLease({ leaseExpiresAt: "2026-11-30T00:00:00.000Z" }, now).state).toBe("ACTIVE");
 });
