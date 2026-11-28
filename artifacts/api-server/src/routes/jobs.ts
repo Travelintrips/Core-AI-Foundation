@@ -116,6 +116,59 @@ router.get("/dev-center/jobs", async (req, res): Promise<void> => {
       items.push(bridgeItem);
       if(external)bridgeItemsByExternal.set(external,bridgeItem);
     }
+    // Enrich only bounded, exact AI_CORE bridge-command references. Source
+    // messages can contain credentials or arbitrary output: project only fixed
+    // categories, never the raw message or metadata. A failed optional read
+    // must not remove the already available bridge rows.
+    const failedCommandIds = [...new Set(bridgeRows
+      .filter(row => row["source"] === "AI_CORE" && row["status"] === "FAILED")
+      .map(row => String(row["external_id"] ?? ""))
+      .filter(ref => /^bridge-command:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(ref))
+      .map(ref => ref.slice("bridge-command:".length)))];
+    if (failedCommandIds.length > 0) {
+      try {
+        const categories = await db.execute(sql`
+          SELECT DISTINCT ON (r.command_id) r.command_id::text AS command_id,
+            CASE
+              WHEN r.metadata_json->>'reason'='NATIVE_CAPTURE_RATE_LIMITED_RECONCILIATION_REQUIRED' OR r.message='NATIVE_CAPTURE_RATE_LIMITED_RECONCILIATION_REQUIRED' THEN 'RATE_LIMIT'
+              WHEN r.metadata_json->>'reason'='CDP_STAGE_NAVIGATION_UNKNOWN_NO_RETRY' OR r.message='CDP_STAGE_NAVIGATION_UNKNOWN_NO_RETRY' THEN 'NAVIGATION_UNCONFIRMED'
+              WHEN r.message='Native profile identity is unavailable' THEN 'BROWSER_PROFILE_UNAVAILABLE'
+              WHEN r.message='Native assistant reply is not visibly ready' THEN 'ASSISTANT_REPLY_NOT_READY'
+              WHEN r.message='Browser verification failed' THEN 'BROWSER_VERIFICATION_FAILED'
+              WHEN r.message LIKE 'Native reader_preopen/open%Native subprocess timed out%' THEN 'NATIVE_READER_TIMEOUT'
+              WHEN r.message LIKE 'Native observed_requests/requests%Native subprocess failed%' THEN 'NATIVE_SUBPROCESS_FAILED'
+              WHEN r.message ~* 'auth profile.*not configured' THEN 'AUTH_PROFILE_UNCONFIGURED'
+              WHEN r.message ~* 'timed out|timeout' THEN 'TIMEOUT_INDICATION'
+              ELSE 'UNKNOWN'
+            END AS failure_category
+          FROM ai_platform.ai_coding_bridge_responses r
+          JOIN ai_platform.ai_coding_bridge_commands c ON c.id=r.command_id
+          WHERE c.status='FAILED' AND r.kind='FAILED'
+            AND r.command_id IN (${sql.join(failedCommandIds.map(id => sql`${id}::uuid`), sql`, `)})
+          ORDER BY r.command_id,r.created_at DESC,r.id DESC`);
+        const labels = new Map<string, string>([
+          ["RATE_LIMIT", "Rate limit; perlu rekonsiliasi sebelum mencoba kembali"],
+          ["NAVIGATION_UNCONFIRMED", "Navigasi browser tidak terkonfirmasi"],
+          ["BROWSER_PROFILE_UNAVAILABLE", "Identitas profil browser tidak tersedia"],
+          ["ASSISTANT_REPLY_NOT_READY", "Balasan ChatGPT belum siap"],
+          ["BROWSER_VERIFICATION_FAILED", "Verifikasi browser gagal"],
+          ["NATIVE_READER_TIMEOUT", "Native reader timeout"],
+          ["NATIVE_SUBPROCESS_FAILED", "Native subprocess gagal"],
+          ["AUTH_PROFILE_UNCONFIGURED", "Profil autentikasi OpenClaw belum dikonfigurasi"],
+          ["TIMEOUT_INDICATION", "Indikasi timeout; penyebab spesifik belum dipastikan"],
+          ["UNKNOWN", "Respons FAILED tercatat; penyebab spesifik belum diketahui"],
+        ]);
+        for (const category of categories.rows) {
+          const item = bridgeItemsByExternal.get("bridge-command:" + String(category["command_id"]));
+          const label = labels.get(String(category["failure_category"]));
+          if (item && item["status"] === "FAILED" && label) {
+            item["blocker"] = "Respons AI Core: " + label;
+          }
+        }
+      } catch {
+        warnings.push("AI_CORE_FAILURE_DETAILS_UNAVAILABLE");
+      }
+    }
     for(const row of executionRows){
       const external=str(row["external_id"]),command=str(row["command_id"]);
       const linkedExternal=external && bridgeRefs.has(external)?external:command && bridgeRefs.has("bridge-command:"+command)?"bridge-command:"+command:null;
