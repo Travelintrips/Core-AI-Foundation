@@ -43,6 +43,9 @@ export default function AiCoreActivityPage() {
   const [query, setQuery] = useState("");
   const [conversationFilter, setConversationFilter] = useState("");
   const [hasLoaded, setHasLoaded] = useState(false);
+  const [ownerReviewResult, setOwnerReviewResult] = useState<string | null>(null);
+  const [ownerReviewError, setOwnerReviewError] = useState<string | null>(null);
+  const [ownerReviewPending, setOwnerReviewPending] = useState(false);
 
   const activity = useQuery({
     queryKey: ["ai-core-activity", conversationFilter],
@@ -122,6 +125,35 @@ export default function AiCoreActivityPage() {
         e2e: "E2E",
       };
 
+  async function recordOwnerReview() {
+    const confirmed = window.confirm(
+      "Catat review Owner bahwa tiga respons GPT02 telah E2E_VERIFIED? Ini hanya audit OWNER_REVIEWED_E2E_NOT_MCP_ACK, bukan Final ACK MCP dan tidak mengubah acknowledged_at."
+    );
+    if (!confirmed) return;
+    setOwnerReviewPending(true);
+    setOwnerReviewError(null);
+    setOwnerReviewResult(null);
+    try {
+      const result = await apiFetch<{
+        status: string;
+        auditId: number;
+        alreadyRecorded: boolean;
+        mcpAckVerified: false;
+        acknowledgedAtWritten: false;
+      }>("/api/ai/core-chat/gpt02-owner-e2e-review", {
+        method: "POST",
+        body: JSON.stringify({ confirmation: "OWNER_REVIEWED_E2E_NOT_MCP_ACK" }),
+      });
+      setOwnerReviewResult(
+        `${result.status} · Audit #${result.auditId}${result.alreadyRecorded ? " · sudah tercatat" : " · berhasil dicatat"}`
+      );
+    } catch (error) {
+      setOwnerReviewError(error instanceof Error ? error.message : "Owner review tidak dapat dicatat.");
+    } finally {
+      setOwnerReviewPending(false);
+    }
+  }
+
   return (
     <div className="p-6 md:p-8 max-w-[1500px] mx-auto w-full space-y-6 animate-in fade-in duration-300">
       <div className="flex flex-col gap-4 xl:flex-row xl:items-end xl:justify-between">
@@ -141,6 +173,22 @@ export default function AiCoreActivityPage() {
           </Button>
         </div>
       </div>
+
+      <Card className="border-amber-500/25">
+        <CardContent className="py-4 flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+          <div className="space-y-1">
+            <div className="font-semibold text-sm">Review Owner · GPT02 E2E 3/3</div>
+            <p className="text-xs text-muted-foreground max-w-3xl">
+              Mencatat bukti E2E ke audit log secara terpisah. Tidak mengirim MCP Final ACK, tidak mengubah acknowledged_at, dan tidak mengubah respons atau command historis.
+            </p>
+            {ownerReviewResult && <p className="text-xs text-emerald-500">{ownerReviewResult}</p>}
+            {ownerReviewError && <p className="text-xs text-destructive">{ownerReviewError}</p>}
+          </div>
+          <Button onClick={() => void recordOwnerReview()} disabled={ownerReviewPending}>
+            {ownerReviewPending ? "Mencatat…" : "Catat Review Owner"}
+          </Button>
+        </CardContent>
+      </Card>
 
       <div className="grid gap-3 lg:grid-cols-[1fr_360px]">
         <div className="relative">
