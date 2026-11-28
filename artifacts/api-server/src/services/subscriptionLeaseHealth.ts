@@ -21,3 +21,23 @@ export function classifySubscriptionLease(input: {
     ? { state: "ACTIVE", renewalRequired: false, expiresAt }
     : { state: "EXPIRED", renewalRequired: true, expiresAt };
 }
+
+
+export type SubscriptionReceiverHeartbeat = "FRESH" | "STALE" | "UNKNOWN";
+
+/**
+ * Keep transport lease validity separate from evidence that the receiver has
+ * recently checked in. A persistent lease can outlive the receiver process.
+ * Seven days is the maximum supported subscription lease; older observations
+ * are shown as stale, never used to renew or revoke the lease.
+ */
+export function classifySubscriptionReceiverHeartbeat(
+  lastSeenAt: Date | string | null | undefined,
+  now = Date.now(),
+): SubscriptionReceiverHeartbeat {
+  if (lastSeenAt == null) return "UNKNOWN";
+  const observed = lastSeenAt instanceof Date ? lastSeenAt : new Date(lastSeenAt);
+  if (!Number.isFinite(observed.getTime()) || observed.getTime() > now) return "UNKNOWN";
+  const maximumFreshAgeMs = 7 * 24 * 60 * 60 * 1000;
+  return now - observed.getTime() <= maximumFreshAgeMs ? "FRESH" : "STALE";
+}
