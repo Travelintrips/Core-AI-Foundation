@@ -195,3 +195,18 @@ test('DEV bridge failure event is displayed without inventing root cause or ACK'
   assert.ok(api.includes('Event WORKER_FAILED tercatat; penyebab spesifik belum tersedia'));
   assert.ok(api.includes('evidence:null,updatedAt:row["updated_at"]'));
 });
+
+test('bridge failure enrichment is bounded and returns allowlisted categories, never raw responses', () => {
+  const api = route('/dev-center/jobs');
+  const enrichment = api.slice(api.indexOf('const failedCommandIds'), api.indexOf('for(const row of executionRows)'));
+  assert.ok(enrichment.includes('row["source"] === "AI_CORE" && row["status"] === "FAILED"'));
+  assert.ok(enrichment.includes('r.command_id IN ('));
+  assert.ok(enrichment.includes("c.status='FAILED' AND r.kind='FAILED'"));
+  assert.ok(enrichment.includes('SELECT DISTINCT ON (r.command_id) r.command_id::text AS command_id,'));
+  assert.ok(enrichment.includes("ELSE 'UNKNOWN'"));
+  assert.ok(enrichment.includes('Indikasi timeout; penyebab spesifik belum dipastikan'));
+  assert.ok(enrichment.includes('labels.get(String(category["failure_category"]))'));
+  assert.ok(enrichment.includes('item["blocker"] = "Respons AI Core: " + label'));
+  assert.ok(enrichment.includes('warnings.push("AI_CORE_FAILURE_DETAILS_UNAVAILABLE")'));
+  assert.doesNotMatch(enrichment, /item\["(?:evidence|executionVerified|status|verifiedProgress)"\]\s*=(?!=)|SELECT\s+r\.\*|SELECT\s+r\.message|UPDATE\s|INSERT\s|DELETE\s/);
+});
