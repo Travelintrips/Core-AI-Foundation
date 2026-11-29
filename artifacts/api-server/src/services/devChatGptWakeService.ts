@@ -403,7 +403,11 @@ export async function queueDevBrowserWake(input: DevBrowserWakeInput): Promise<{
   const executionJobId = input.executionJobId ?? standaloneExecutionJobId;
   const effectiveInput: DevBrowserWakeInput = {
     ...input,
-    ...(executionJobId ? { executionJobId } : {}),
+    ...(input.executionJobId
+      ? { executionJobId: input.executionJobId }
+      : standaloneExecutionJobId
+        ? { executionJobId: standaloneExecutionJobId }
+        : {}),
   };
   const metadata: Record<string, unknown> = {
     conversationId: input.ownerChannel, targetConversationId, eventId, assistantAttestationChallenge: challenge,
