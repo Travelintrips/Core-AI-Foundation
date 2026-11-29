@@ -133,7 +133,7 @@ describe("MCP command two-way routing", () => {
     expect(response.body.result.structuredContent).toMatchObject({
       kind: "answer",
       route: "MCP_DISCOVERY",
-      toolCount: 10,
+      toolCount: 11,
       source: "LIVE_MCP_TOOL_REGISTRY",
       tools: [
         "query_ai_core",
@@ -142,6 +142,7 @@ describe("MCP command two-way routing", () => {
         "get_external_agent_command_progress",
         "subscribe_ai_core_events",
         "read_ai_core_events",
+        "authorize_historical_ack_delegation",
         "ack_ai_core_event",
         "unsubscribe_ai_core_events",
         "handshake_ai_core",

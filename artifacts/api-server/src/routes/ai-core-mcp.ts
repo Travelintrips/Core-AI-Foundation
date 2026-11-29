@@ -42,6 +42,10 @@ import {
   unsubscribeCodingBridgeConversation,
   getVerifiedMcpHandshakeEvidenceForConversation,
 } from "../services/localCodingControlBridgeService.js";
+import {
+  acknowledgeDelegatedHistoricalMcpEvent,
+  authorizeHistoricalMcpAckDelegation,
+} from "../services/mcpEventAckDelegationService.js";
 
 const router = Router();
 // MCP Events require protocol 2026-07-28. Keep older ChatGPT MCP versions
@@ -139,6 +143,10 @@ const ReadEventsArgs = z.object({
 const AckEventArgs = z.object({
   responseId: z.string().uuid(),
   conversationId: z.string().trim().min(1).max(200),
+}).strict();
+const AuthorizeHistoricalAckDelegationArgs = z.object({
+  responseIds: z.array(z.string().uuid()).min(1).max(3),
+  reason: z.string().trim().max(200).optional(),
 }).strict();
 const UnsubscribeEventsArgs = z.object({
   conversationId: z.string().trim().min(1).max(200),
@@ -562,6 +570,28 @@ const tools = [
       readOnlyHint: true,
       destructiveHint: false,
       idempotentHint: true,
+      openWorldHint: false,
+    },
+  },
+  {
+    name: "authorize_historical_ack_delegation",
+    description:
+      "Owner-only DEV action. Create a one-time, 15-minute grant for at most three exact historical GPT02 response IDs that already have verified OpenClaw attestation and delivery evidence. The grant is scoped to this authenticated OAuth client and does not change the original conversation owner channel.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["responseIds"],
+      properties: {
+        responseIds: { type: "array", items: { type: "string", format: "uuid" }, minItems: 1, maxItems: 3 },
+        reason: { type: "string", maxLength: 200 },
+      },
+    },
+    securitySchemes: [{ type: "oauth2", scopes: ["ai_core.events"] }],
+    annotations: {
+      title: "Authorize One-time Historical ACK Delegation",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
       openWorldHint: false,
     },
   },
@@ -1145,7 +1175,7 @@ router.post(["/ai/core-chat/mcp", "/ai/core-chat/mcp-v2"], async (req, res): Pro
         ? "ai_core.command"
         : params.name === "get_ai_core_task_progress" || params.name === "get_external_agent_command_progress"
           ? "ai_core.progress"
-        : ["subscribe_ai_core_events", "read_ai_core_events", "ack_ai_core_event", "unsubscribe_ai_core_events"].includes(params.name)
+        : ["subscribe_ai_core_events", "read_ai_core_events", "ack_ai_core_event", "unsubscribe_ai_core_events", "authorize_historical_ack_delegation"].includes(params.name)
           ? "ai_core.events"
           : params.name === "get_profile"
             ? "profile"
@@ -1774,8 +1804,35 @@ router.post(["/ai/core-chat/mcp", "/ai/core-chat/mcp-v2"], async (req, res): Pro
           }))
           .filter((row) => row.eventType !== null), ...devEvents].slice(0, parsed.limit),
       };
+    } else if (params.name === "authorize_historical_ack_delegation") {
+      const parsed = AuthorizeHistoricalAckDelegationArgs.parse(params.arguments ?? {});
+      const user = identity.kind === "oauth" ? identity.user : null;
+      const delegateChannel = identity.kind === "oauth" ? oauthEventChannel(identity) : null;
+      if (!user || user.status !== "active" || user.accountType !== "internal" || user.role !== "owner" || !delegateChannel) {
+        res.status(200).json(rpcResult(body.id ?? null, {
+          content: [{ type: "text", text: "OWNER_OAUTH_REQUIRED_FOR_HISTORICAL_ACK_DELEGATION" }],
+          structuredContent: { authorized: false, reason: "OWNER_OAUTH_REQUIRED", executionEnvironment: "DEV" },
+          isError: true,
+        }));
+        return;
+      }
+      const result = await authorizeHistoricalMcpAckDelegation({
+        responseIds: parsed.responseIds,
+        delegateChannel,
+        approvedByUserId: user.id,
+        requestHost: req.hostname,
+        ...(parsed.reason ? { reason: parsed.reason } : {}),
+      });
+      await logAudit("ai_core_mcp", "historical_ack_delegation_authorized", "ai_core_mcp_ack_delegations", "response_batch", "success", {
+        approvedByUserId: user.id,
+        responseCount: result.responseIds.length,
+        delegateChannel,
+        expiresAt: result.expiresAt,
+      });
+      payload = { ...result, executionEnvironment: "DEV", ownerApprovalRequired: false };
     } else if (params.name === "ack_ai_core_event") {
-      const parsed = eventChannelArgs(identity, AckEventArgs.parse(params.arguments ?? {}));
+      const requested = AckEventArgs.parse(params.arguments ?? {});
+      const parsed = eventChannelArgs(identity, requested);
       let acknowledged = false;
       if (identity.kind === "oauth" && devRelayEnabled()) {
         try {
@@ -1786,6 +1843,18 @@ router.post(["/ai/core-chat/mcp", "/ai/core-chat/mcp-v2"], async (req, res): Pro
         }
       }
       if (!acknowledged) acknowledged = Boolean(await acknowledgeCodingBridgeResponseForConversation(parsed));
+      if (!acknowledged && identity.kind === "oauth" && identity.user?.role === "owner") {
+        const delegateChannel = oauthEventChannel(identity);
+        if (delegateChannel) {
+          acknowledged = await acknowledgeDelegatedHistoricalMcpEvent({
+            responseId: requested.responseId,
+            sourceChannel: requested.conversationId,
+            delegateChannel,
+            ownerUserId: identity.user.id,
+            requestHost: req.hostname,
+          });
+        }
+      }
       payload = { acknowledged, responseId: parsed.responseId };
     } else if (params.name === "unsubscribe_ai_core_events") {
       const parsed = eventChannelArgs(identity, UnsubscribeEventsArgs.parse(params.arguments ?? {}));
