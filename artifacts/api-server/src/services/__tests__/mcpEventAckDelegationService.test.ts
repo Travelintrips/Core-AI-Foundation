@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { validateMcpAckDelegationRequest } from "../mcpEventAckDelegationService.js";
+import {
+  isValidMcpAckDelegationChannelPair,
+  validateMcpAckDelegationRequest,
+} from "../mcpEventAckDelegationService.js";
 
 const base = {
   responseIds: [
@@ -28,7 +31,10 @@ describe("historical MCP ACK delegation request guard", () => {
     expect(validateMcpAckDelegationRequest({ ...base, responseIds: [...base.responseIds, "057d9f3c-f74c-4c4c-ab51-fa43a65dea69"] })).toBe(false);
   });
 
-  it("rejects same source and delegate channel shapes only by the persistence guard", () => {
-    expect(validateMcpAckDelegationRequest({ ...base, delegateChannel: "wrong-channel" })).toBe(false);
+  it("requires distinct, correctly shaped source and delegate channels", () => {
+    const source = "ai-engine-oauth:" + "b".repeat(64);
+    expect(isValidMcpAckDelegationChannelPair(source, base.delegateChannel)).toBe(true);
+    expect(isValidMcpAckDelegationChannelPair(source, source)).toBe(false);
+    expect(isValidMcpAckDelegationChannelPair("wrong-channel", base.delegateChannel)).toBe(false);
   });
 });
