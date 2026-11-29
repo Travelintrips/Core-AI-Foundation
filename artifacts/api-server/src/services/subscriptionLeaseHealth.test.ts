@@ -1,5 +1,5 @@
 import { test, expect } from "vitest";
-import { classifySubscriptionLease, classifySubscriptionReceiverHeartbeat } from "./subscriptionLeaseHealth.js";
+import { classifySubscriptionLease, classifySubscriptionReceiverHeartbeat, classifyPersistentMcpDeliveryState } from "./subscriptionLeaseHealth.js";
 
 const now = Date.parse("2026-10-25T21:30:00.000Z");
 
@@ -34,4 +34,13 @@ test("receiver heartbeat is reported separately from a still-valid persistent le
   expect(classifySubscriptionReceiverHeartbeat("invalid", now)).toBe("UNKNOWN");
   expect(classifySubscriptionReceiverHeartbeat("2026-11-30T00:00:00.000Z", now)).toBe("UNKNOWN");
   expect(classifySubscriptionLease({ leaseExpiresAt: "2026-11-30T00:00:00.000Z" }, now).state).toBe("ACTIVE");
+});
+
+
+test("persistent MCP delivery state is exposed only from recognized runtime values", () => {
+  expect(classifyPersistentMcpDeliveryState("CLIENT_RECENTLY_SEEN")).toBe("CLIENT_RECENTLY_SEEN");
+  expect(classifyPersistentMcpDeliveryState("WAITING_CLIENT")).toBe("WAITING_CLIENT");
+  expect(classifyPersistentMcpDeliveryState(undefined)).toBe("UNKNOWN");
+  expect(classifyPersistentMcpDeliveryState(null)).toBe("UNKNOWN");
+  expect(classifyPersistentMcpDeliveryState("ACTIVE")).toBe("UNKNOWN");
 });
