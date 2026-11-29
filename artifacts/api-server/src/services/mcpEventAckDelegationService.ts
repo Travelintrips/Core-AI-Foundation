@@ -9,6 +9,10 @@ function hostOnly(host: string): string {
   return host.trim().toLowerCase().replace(/:\d+$/, "");
 }
 
+export function isValidMcpAckDelegationChannelPair(sourceChannel: string, delegateChannel: string): boolean {
+  return CHANNEL.test(sourceChannel) && CHANNEL.test(delegateChannel) && sourceChannel !== delegateChannel;
+}
+
 export function validateMcpAckDelegationRequest(input: {
   responseIds: string[];
   delegateChannel: string;
@@ -97,10 +101,14 @@ export async function authorizeHistoricalMcpAckDelegation(input: {
   if (result.rows.length !== input.responseIds.length) throw new Error("MCP_ACK_DELEGATION_EVIDENCE_MISMATCH");
   const sources = new Set(result.rows.map((row) => row.source_channel));
   if (sources.size !== 1) throw new Error("MCP_ACK_DELEGATION_SOURCE_CHANNEL_MISMATCH");
+  const sourceChannel = result.rows[0]!.source_channel;
+  if (!isValidMcpAckDelegationChannelPair(sourceChannel, input.delegateChannel)) {
+    throw new Error("MCP_ACK_DELEGATION_CHANNEL_PAIR_INVALID");
+  }
   return {
     authorized: true as const,
     responseIds: result.rows.map((row) => row.response_id),
-    sourceChannel: result.rows[0]!.source_channel,
+    sourceChannel,
     delegateChannel: input.delegateChannel,
     approvedByUserId: input.approvedByUserId,
     expiresAt: result.rows[0]!.expires_at,
@@ -118,9 +126,7 @@ export async function acknowledgeDelegatedHistoricalMcpEvent(input: {
 }): Promise<boolean> {
   if (!DEV_HOSTS.has(hostOnly(input.requestHost)) ||
       !UUID.test(input.responseId) ||
-      !CHANNEL.test(input.sourceChannel) ||
-      !CHANNEL.test(input.delegateChannel) ||
-      input.sourceChannel === input.delegateChannel ||
+      !isValidMcpAckDelegationChannelPair(input.sourceChannel, input.delegateChannel) ||
       !Number.isSafeInteger(input.ownerUserId) || input.ownerUserId <= 0) return false;
 
   const client = await pool.connect();
