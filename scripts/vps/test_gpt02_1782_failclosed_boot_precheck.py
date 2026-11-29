@@ -243,7 +243,7 @@ class WholeVhostAllowlistedCutoverTests(TestCase):
         # The exact two reviewed AI-Task-Hub PR254 route blocks may be present
         # together. Their removal in memory must reproduce the reviewed bytes.
         deployed = (
-            guard.PR254_PASSIVE_SYNC_BLOCK + b"\n"
+            guard.PR254_PASSIVE_SYNC_BLOCK + b"\n\n"
             + guard.PR254_SOURCE_EVENT_BLOCK + b"\n" + CLOSED
         )
         self.assertTrue(guard.canonical_closed(deployed))
