@@ -424,14 +424,15 @@ export async function queueDevBrowserWake(input: DevBrowserWakeInput): Promise<{
       },
     } : {}),
   };
-  let queued: Awaited<ReturnType<typeof dispatchExternalAgentWork>>;
+  let queued: { commandId: string; clientId: string; created: boolean };
   try {
-    queued = await dispatchExternalAgentWork({ clientId: worker, instruction,
+    const dispatched = await dispatchExternalAgentWork({ clientId: worker, instruction,
       source: "ai-core", externalCommandId, metadata });
-    if (queued.clientId !== worker) throw new Error("DEV_CHATGPT_WAKE_WORKER_MISMATCH");
-    if (!queued.created && !matchesExistingWake(effectiveInput, instruction, worker, queued.command, wakeBinding)) {
+    if (dispatched.clientId !== worker) throw new Error("DEV_CHATGPT_WAKE_WORKER_MISMATCH");
+    if (!dispatched.created && !matchesExistingWake(effectiveInput, instruction, worker, dispatched.command, wakeBinding)) {
       throw new Error("DEV_CHATGPT_WAKE_RECONCILIATION_UNVERIFIED");
     }
+    queued = { commandId: dispatched.command.id, clientId: dispatched.clientId, created: dispatched.created };
   } catch (error) {
     if (!isDuplicateCommandKey(error)) throw error;
     queued = await reconcileDuplicateWake(effectiveInput, externalCommandId, instruction, worker, wakeBinding);
@@ -447,5 +448,5 @@ export async function queueDevBrowserWake(input: DevBrowserWakeInput): Promise<{
       workerId: worker,
     });
   }
-  return { commandId: queued.commandId, clientId: queued.clientId, created: queued.created };
+  return queued;
 }
