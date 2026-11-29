@@ -239,5 +239,43 @@ class WholeVhostAllowlistedCutoverTests(TestCase):
         self.assertEqual(guard.guarded(self.active, self.backup), ("BLOCK_ACTIVE_SIZE", 2))
 
 
+    def test_pr254_exact_passive_route_pair_is_normalized_to_reviewed_closed_baseline(self):
+        # The exact two reviewed AI-Task-Hub PR254 route blocks may be present
+        # together. Their removal in memory must reproduce the reviewed bytes.
+        deployed = (
+            guard.PR254_PASSIVE_SYNC_BLOCK + b"\\n"
+            + guard.PR254_SOURCE_EVENT_BLOCK + b"\\n" + CLOSED
+        )
+        self.assertTrue(guard.canonical_closed(deployed))
+        self.assertFalse(guard.canonical_closed(
+            guard.PR254_PASSIVE_SYNC_BLOCK + b"\\n" + CLOSED
+        ))
+        self.assertFalse(guard.canonical_closed(
+            guard.PR254_SOURCE_EVENT_BLOCK + b"\\n" + CLOSED
+        ))
+
+        altered_passive = deployed.replace(
+            b"prospective authenticated passive DEV ping sync",
+            b"unreviewed authenticated passive DEV ping sync", 1
+        )
+        altered_source_event = deployed.replace(
+            b"/source-event$", b"/unreviewed-event$", 1
+        )
+        duplicate = deployed.replace(
+            guard.PR254_PASSIVE_SYNC_BLOCK,
+            guard.PR254_PASSIVE_SYNC_BLOCK + b"\\n" + guard.PR254_PASSIVE_SYNC_BLOCK,
+            1
+        )
+        unrelated = deployed.replace(b"server_name dev-ai-task.cstlogistic.co.id",
+                                     b"server_name unreviewed.invalid", 1)
+        for name, candidate in (
+            ("altered passive route", altered_passive),
+            ("altered source-event route", altered_source_event),
+            ("duplicate route", duplicate),
+            ("unrelated vhost drift", unrelated),
+        ):
+            with self.subTest(name=name):
+                self.assertFalse(guard.canonical_closed(candidate))
+
 if __name__ == "__main__":
     main()
