@@ -168,6 +168,98 @@ function isDuplicateCommandKey(error: unknown): boolean {
   return false;
 }
 
+async function ensureStandaloneWakeExecutionJob(input: {
+  externalCommandId: string;
+  eventId: string;
+  ownerChannel: string;
+  targetConversationId: string;
+  workerId: string;
+  instruction: string;
+  correlationId?: string;
+  jobAlias?: string | null;
+}): Promise<string> {
+  const { db } = await import("@workspace/db");
+  const { sql } = await import("drizzle-orm");
+  const idempotencyKey = "ai-core-wake-execution:" + input.externalCommandId;
+  const result = await db.execute(sql`
+    INSERT INTO public.ai_execution_jobs
+      (company_id, task_id, source, external_id, idempotency_key, title, instruction,
+       session_id, assigned_client_id, worker_id, worker_type, status, progress, metadata)
+    VALUES (
+      'default', NULL, 'AI_CORE_WAKE', ${input.externalCommandId}, ${idempotencyKey},
+      ${input.jobAlias?.trim() || "DEV ChatGPT wake " + input.eventId.slice(0, 12)},
+      NULLIF(${input.instruction}, '')::text,
+      ${input.correlationId ?? input.eventId},
+      ${input.workerId}, ${input.workerId}, 'chatgpt_browser', 'received', 0,
+      jsonb_build_object(
+        'environment', 'development',
+        'executionType', 'chatgpt_wake',
+        'productionAllowed', false,
+        'eventId', ${input.eventId}::text,
+        'ownerChannel', ${input.ownerChannel}::text,
+        'targetConversationId', ${input.targetConversationId}::text,
+        'dispatchCorrelationId', ${input.correlationId ?? input.eventId}::text,
+        'jobAlias', ${input.jobAlias ?? null}::text
+      )
+    )
+    ON CONFLICT (idempotency_key) DO UPDATE
+      SET updated_at = ai_execution_jobs.updated_at
+      WHERE ai_execution_jobs.source = 'AI_CORE_WAKE'
+        AND ai_execution_jobs.external_id = EXCLUDED.external_id
+        AND ai_execution_jobs.assigned_client_id = EXCLUDED.assigned_client_id
+        AND ai_execution_jobs.metadata ->> 'eventId' = EXCLUDED.metadata ->> 'eventId'
+        AND ai_execution_jobs.metadata ->> 'ownerChannel' = EXCLUDED.metadata ->> 'ownerChannel'
+        AND ai_execution_jobs.metadata ->> 'targetConversationId' = EXCLUDED.metadata ->> 'targetConversationId'
+    RETURNING id, status
+  `);
+  const row = result.rows?.[0] as { id?: string; status?: string } | undefined;
+  if (typeof row?.id !== "string" || !UUID.test(row.id)) {
+    throw new Error("DEV_CHATGPT_WAKE_EXECUTION_IDENTITY_CONFLICT");
+  }
+  if (["failed", "cancelled", "blocked", "completed", "review_required"].includes(String(row.status))) {
+    throw new Error("DEV_CHATGPT_WAKE_EXECUTION_TERMINAL");
+  }
+  return row.id;
+}
+
+async function bindStandaloneWakeExecutionJob(input: {
+  executionJobId: string;
+  commandId: string;
+  externalCommandId: string;
+  eventId: string;
+  ownerChannel: string;
+  targetConversationId: string;
+  workerId: string;
+}): Promise<void> {
+  const { db } = await import("@workspace/db");
+  const { sql } = await import("drizzle-orm");
+  const result = await db.execute(sql`
+    UPDATE public.ai_execution_jobs
+    SET command_id = COALESCE(command_id, ${input.commandId}::uuid),
+        status = CASE WHEN status IN ('prepared', 'received') THEN 'processing' ELSE status END,
+        progress = CASE WHEN status IN ('prepared', 'received') THEN GREATEST(progress, 10) ELSE progress END,
+        started_at = COALESCE(started_at, NOW()),
+        metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object(
+          'dispatchStarted', true,
+          'commandId', ${input.commandId}::text,
+          'eventId', ${input.eventId}::text,
+          'externalCommandId', ${input.externalCommandId}::text
+        ),
+        updated_at = NOW()
+    WHERE id = ${input.executionJobId}::uuid
+      AND source = 'AI_CORE_WAKE'
+      AND external_id = ${input.externalCommandId}
+      AND assigned_client_id = ${input.workerId}
+      AND metadata ->> 'eventId' = ${input.eventId}
+      AND metadata ->> 'ownerChannel' = ${input.ownerChannel}
+      AND metadata ->> 'targetConversationId' = ${input.targetConversationId}
+      AND (command_id IS NULL OR command_id = ${input.commandId}::uuid)
+      AND status NOT IN ('failed', 'cancelled', 'blocked', 'review_required')
+    RETURNING id
+  `);
+  if (!result.rows?.length) throw new Error("DEV_CHATGPT_WAKE_EXECUTION_COMMAND_BIND_FAILED");
+}
+
 function matchesExistingWake(input: DevBrowserWakeInput, instruction: string, worker: DevWakeWorker, command: {
   source: string;
   commandType: string;
@@ -296,6 +388,27 @@ export async function queueDevBrowserWake(input: DevBrowserWakeInput): Promise<{
     : "DEV_CHATGPT_WAKE_V1 conversation=" + targetConversationId + " event=" + eventId + " challenge=" + challenge;
   const externalCommandId = "dev-chatgpt-wake:" + createHash("sha256")
     .update(input.ownerChannel + "|" + targetConversationId + "|" + eventId).digest("hex");
+  // AI Task callers already own a prepared OneJob. For standalone DEV wakes,
+  // create an idempotent OneJob only when there is no parent watch and no supplied
+  // executionJobId. Watch children remain attached to their existing watch identity.
+  const shouldCreateStandaloneExecutionJob = !input.executionJobId && !input.watchCommandId &&
+    (typeof input.correlationId === "string" || typeof input.jobAlias === "string");
+  const standaloneExecutionJobId = shouldCreateStandaloneExecutionJob
+    ? await ensureStandaloneWakeExecutionJob({
+        externalCommandId, eventId, ownerChannel: input.ownerChannel, targetConversationId,
+        workerId: worker, instruction: userInstruction, correlationId: input.correlationId,
+        jobAlias: input.jobAlias,
+      })
+    : undefined;
+  const executionJobId = input.executionJobId ?? standaloneExecutionJobId;
+  const effectiveInput: DevBrowserWakeInput = {
+    ...input,
+    ...(input.executionJobId
+      ? { executionJobId: input.executionJobId }
+      : standaloneExecutionJobId
+        ? { executionJobId: standaloneExecutionJobId }
+        : {}),
+  };
   const metadata: Record<string, unknown> = {
     conversationId: input.ownerChannel, targetConversationId, eventId, assistantAttestationChallenge: challenge,
     capability: "chatgpt:wake", explicitWorkerTarget: true,
@@ -305,7 +418,7 @@ export async function queueDevBrowserWake(input: DevBrowserWakeInput): Promise<{
     ...(input.watchCommandId !== undefined ? { watchCommandId: input.watchCommandId } : {}),
     ...(input.jobId !== undefined ? { jobId: input.jobId } : {}),
     ...(input.correlationId !== undefined ? { correlationId: input.correlationId } : {}),
-    ...(input.executionJobId !== undefined ? { executionJobId: input.executionJobId } : {}),
+    ...(executionJobId ? { executionJobId } : {}),
     ...(input.checkpointRevision !== undefined ? { checkpointRevision: input.checkpointRevision } : {}),
     ...(userInstruction ? { requestedInstructionHash: createHash("sha256").update(userInstruction).digest("hex") } : {}),
     ...(input.jobAlias ? { jobAlias: input.jobAlias } : {}),
@@ -317,16 +430,29 @@ export async function queueDevBrowserWake(input: DevBrowserWakeInput): Promise<{
       },
     } : {}),
   };
+  let queued: { commandId: string; clientId: string; created: boolean };
   try {
-    const queued = await dispatchExternalAgentWork({ clientId: worker, instruction,
+    const dispatched = await dispatchExternalAgentWork({ clientId: worker, instruction,
       source: "ai-core", externalCommandId, metadata });
-    if (queued.clientId !== worker) throw new Error("DEV_CHATGPT_WAKE_WORKER_MISMATCH");
-    if (!queued.created && !matchesExistingWake(input, instruction, worker, queued.command, wakeBinding)) {
+    if (dispatched.clientId !== worker) throw new Error("DEV_CHATGPT_WAKE_WORKER_MISMATCH");
+    if (!dispatched.created && !matchesExistingWake(effectiveInput, instruction, worker, dispatched.command, wakeBinding)) {
       throw new Error("DEV_CHATGPT_WAKE_RECONCILIATION_UNVERIFIED");
     }
-    return { commandId: queued.command.id, clientId: queued.clientId, created: queued.created };
+    queued = { commandId: dispatched.command.id, clientId: dispatched.clientId, created: dispatched.created };
   } catch (error) {
     if (!isDuplicateCommandKey(error)) throw error;
-    return reconcileDuplicateWake(input, externalCommandId, instruction, worker, wakeBinding);
+    queued = await reconcileDuplicateWake(effectiveInput, externalCommandId, instruction, worker, wakeBinding);
   }
+  if (standaloneExecutionJobId) {
+    await bindStandaloneWakeExecutionJob({
+      executionJobId: standaloneExecutionJobId,
+      commandId: queued.commandId,
+      externalCommandId,
+      eventId,
+      ownerChannel: input.ownerChannel,
+      targetConversationId,
+      workerId: worker,
+    });
+  }
+  return queued;
 }
