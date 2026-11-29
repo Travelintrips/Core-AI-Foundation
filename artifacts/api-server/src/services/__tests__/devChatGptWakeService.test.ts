@@ -84,7 +84,7 @@ describe("shared DEV browser wake queue", () => {
     expect(await queueDevBrowserWake(standalone)).toEqual({
       commandId: childId, clientId: worker, created: true,
     });
-    expect(mocks.execute).toHaveBeenCalledTimes(2);
+    expect(mocks.execute).toHaveBeenCalledTimes(3);
     expect(mocks.dispatch.mock.calls[0]![0].metadata).toMatchObject({
       executionJobId,
       correlationId: standalone.correlationId,
