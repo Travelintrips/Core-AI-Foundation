@@ -41,3 +41,11 @@ export function classifySubscriptionReceiverHeartbeat(
   const maximumFreshAgeMs = 7 * 24 * 60 * 60 * 1000;
   return now - observed.getTime() <= maximumFreshAgeMs ? "FRESH" : "STALE";
 }
+
+
+export type PersistentMcpDeliveryState = "CLIENT_RECENTLY_SEEN" | "WAITING_CLIENT" | "UNKNOWN";
+
+/** Only expose server-recorded delivery state; never infer delivery from a lease. */
+export function classifyPersistentMcpDeliveryState(value: unknown): PersistentMcpDeliveryState {
+  return value === "CLIENT_RECENTLY_SEEN" || value === "WAITING_CLIENT" ? value : "UNKNOWN";
+}

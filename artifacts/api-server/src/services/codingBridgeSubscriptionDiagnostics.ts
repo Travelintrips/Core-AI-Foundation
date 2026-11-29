@@ -1,7 +1,7 @@
 import { sql } from "drizzle-orm";
 import { db } from "@workspace/db";
 import { ensureCodingControlBridgeTables } from "./codingControlBridgeSchemaService.js";
-import { classifySubscriptionLease, classifySubscriptionReceiverHeartbeat } from "./subscriptionLeaseHealth.js";
+import { classifySubscriptionLease, classifySubscriptionReceiverHeartbeat, classifyPersistentMcpDeliveryState } from "./subscriptionLeaseHealth.js";
 import { mayReadSignedCheckpointFromMcpSubscription } from "./mcpCheckpointSubscriptionPolicy.js";
 import { codingBridgeTerminalEventPredicate } from "./codingBridgeTerminalEventPredicate.js";
 
@@ -20,6 +20,8 @@ export async function readCodingBridgeSubscriptionHealth(conversationId: string)
     const [lease, backlog] = await Promise.all([
     tx.execute(sql`
       SELECT lease_expires_at, last_seen_at, metadata_json ->> 'unsubscribedAt' AS unsubscribed_at,
+        metadata_json ->> 'deliveryState' AS delivery_state,
+        metadata_json ->> 'lastServerRenewedAt' AS last_server_renewed_at,
         metadata_json -> 'eventTypes' AS event_types
       FROM ai_platform.ai_coding_bridge_presence
       WHERE client_id = ${"chatgpt:" + conversationId}::text
@@ -48,7 +50,10 @@ export async function readCodingBridgeSubscriptionHealth(conversationId: string)
     ? (row["last_seen_at"] as Date).toISOString()
     : typeof row?.["last_seen_at"] === "string" ? row["last_seen_at"] : null;
   const receiverHeartbeat = classifySubscriptionReceiverHeartbeat(lastSeenAt);
-  return { ...state, receiverHeartbeat, lastSeenAt,
+  const deliveryState = classifyPersistentMcpDeliveryState(row?.["delivery_state"]);
+  const lastServerRenewedAt = typeof row?.["last_server_renewed_at"] === "string"
+    ? row["last_server_renewed_at"] : null;
+  return { ...state, receiverHeartbeat, deliveryState, lastSeenAt, lastServerRenewedAt,
     wantsSignedCheckpoints: mayReadSignedCheckpointFromMcpSubscription({
       state: state.state, eventTypes: requestedTypes,
     }),
