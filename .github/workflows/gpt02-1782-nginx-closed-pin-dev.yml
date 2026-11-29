@@ -47,7 +47,10 @@ jobs:
           assert 'PR252_CLOSED_SNAPSHOTS' in source
           assert 'PR254_PASSIVE_SYNC_BLOCK' in source
           assert 'PR254_SOURCE_EVENT_BLOCK' in source
-          assert 'source_event_count) not in ((0, 0), (1, 1))' in source
+          assert 'PR254_CLOSED_SNAPSHOTS' in source
+          assert 'c374469b7acfc95ed63179a184d10bd0503bd48e8da4e43dae0d08d3f2d51d06' in source
+          assert 'if digest in PR254_CLOSED_SNAPSHOTS:' in source
+          assert 'normalized.replace(PR254_' not in source
           assert 'canonical_closed(data)' in source
           assert 'EXPECTED_OWNER_BLOCK_SHA256' not in source
           for forbidden in ("import subprocess", "subprocess.run(", "os.system(", "requests.", "psycopg", "password", "ssh ", "nginx -s reload"):
