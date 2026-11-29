@@ -243,15 +243,15 @@ class WholeVhostAllowlistedCutoverTests(TestCase):
         # The exact two reviewed AI-Task-Hub PR254 route blocks may be present
         # together. Their removal in memory must reproduce the reviewed bytes.
         deployed = (
-            guard.PR254_PASSIVE_SYNC_BLOCK + b"\\n"
-            + guard.PR254_SOURCE_EVENT_BLOCK + b"\\n" + CLOSED
+            guard.PR254_PASSIVE_SYNC_BLOCK + b"\n"
+            + guard.PR254_SOURCE_EVENT_BLOCK + b"\n" + CLOSED
         )
         self.assertTrue(guard.canonical_closed(deployed))
         self.assertFalse(guard.canonical_closed(
-            guard.PR254_PASSIVE_SYNC_BLOCK + b"\\n" + CLOSED
+            guard.PR254_PASSIVE_SYNC_BLOCK + b"\n" + CLOSED
         ))
         self.assertFalse(guard.canonical_closed(
-            guard.PR254_SOURCE_EVENT_BLOCK + b"\\n" + CLOSED
+            guard.PR254_SOURCE_EVENT_BLOCK + b"\n" + CLOSED
         ))
 
         altered_passive = deployed.replace(
@@ -263,7 +263,7 @@ class WholeVhostAllowlistedCutoverTests(TestCase):
         )
         duplicate = deployed.replace(
             guard.PR254_PASSIVE_SYNC_BLOCK,
-            guard.PR254_PASSIVE_SYNC_BLOCK + b"\\n" + guard.PR254_PASSIVE_SYNC_BLOCK,
+            guard.PR254_PASSIVE_SYNC_BLOCK + b"\n" + guard.PR254_PASSIVE_SYNC_BLOCK,
             1
         )
         unrelated = deployed.replace(b"server_name dev-ai-task.cstlogistic.co.id",
