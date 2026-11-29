@@ -23,7 +23,7 @@ import tempfile
 # exact existing root-owned file in production; do NOT deploy a second copy.
 LIVE_RESTORE = Path("/usr/local/sbin/gpt02_owner_ledger_nginx_restore_guard.py")
 LIVE_BOOT = Path("/usr/local/sbin/gpt02-1782-failclosed-boot-precheck.py")
-BOOT_SOURCE_SHA256 = "0b7513fb3513be06c3e69d53436e7dd98b6b18fc399ebc76c314831c0cb491d4"
+BOOT_SOURCE_SHA256 = "b6ed317c77234a12ab2d598ce795e162ea73750d321353dac12ab8f5125718d3"
 MAX_BOOT_SOURCE = 8192
 
 

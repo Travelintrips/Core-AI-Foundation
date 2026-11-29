@@ -242,11 +242,19 @@ class WholeVhostAllowlistedCutoverTests(TestCase):
     def test_pr254_exact_passive_route_pair_is_normalized_to_reviewed_closed_baseline(self):
         # The exact two reviewed AI-Task-Hub PR254 route blocks may be present
         # together. Their removal in memory must reproduce the reviewed bytes.
-        deployed = (
-            guard.PR254_PASSIVE_SYNC_BLOCK + b"\n\n"
-            + guard.PR254_SOURCE_EVENT_BLOCK + b"\n" + CLOSED
-        )
-        self.assertTrue(guard.canonical_closed(deployed))
+        producer = (b"    location ^~ /api/bridge/ {\n"
+                    b"        proxy_buffering off;\n"
+                    + guard.PR254_SOURCE_EVENT_BLOCK + b"\n    }\n")
+        deployed = CLOSED.replace(b"    location / {",
+            guard.PR254_PASSIVE_SYNC_BLOCK + b"\n\n" + producer + b"    location / {", 1)
+        with patch.object(guard, "PR254_CLOSED_SNAPSHOTS",
+                          frozenset((hashlib.sha256(deployed).hexdigest(),))):
+            self.assertTrue(guard.canonical_closed(deployed))
+            for block in (guard.PR254_PASSIVE_SYNC_BLOCK, guard.PR254_SOURCE_EVENT_BLOCK):
+                moved = block + b"\n" + deployed.replace(block + b"\n", b"", 1)
+                self.assertFalse(guard.canonical_closed(moved))
+            self.assertFalse(guard.canonical_closed(deployed + b"# drift\n"))
+        self.assertFalse(guard.canonical_closed(deployed))
         self.assertFalse(guard.canonical_closed(
             guard.PR254_PASSIVE_SYNC_BLOCK + b"\n" + CLOSED
         ))

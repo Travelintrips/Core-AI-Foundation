@@ -28,10 +28,12 @@ PR252_CLOSED_SNAPSHOTS = frozenset((
     "1d8b8fd3492845c6fd0586d0fc43ff9fb366f5f62772eb4d968c84e0c3b31846",
 ))
 
-# AI-Task-Hub PR #254 adds exactly these two DEV passive-sync routes. The
-# active vhost may retain them only as a byte-exact pair. We remove only these
-# exact blocks in memory, then require the full remaining file to match an
-# already reviewed PR252 closed snapshot. This is not a general route allowlist.
+# Exact reviewed DEV PR254 whole-file snapshot. Removing the two route
+# additions from this snapshot reproduces the pinned PR252 cutover digest.
+# Never normalize movable route blocks: their placement is security-relevant.
+PR254_CLOSED_SNAPSHOTS = frozenset((
+    "c374469b7acfc95ed63179a184d10bd0503bd48e8da4e43dae0d08d3f2d51d06",
+))
 PR254_PASSIVE_SYNC_BLOCK = b"""    # Issue 249: prospective authenticated passive DEV ping sync (PR 254).
     location = /api/bridge/jobs {
         limit_except POST {
@@ -82,21 +84,15 @@ def canonical_closed(data: bytes) -> bool:
         data.count(COMMENT) != 0):
         return False
 
-    # PR254 is an approved cross-repository DEV integration. Accept only both
-    # exact route blocks, once each. A partial, duplicated, modified or
-    # relocated route cannot normalize to a reviewed full-file snapshot.
-    passive_count = data.count(PR254_PASSIVE_SYNC_BLOCK)
-    source_event_count = data.count(PR254_SOURCE_EVENT_BLOCK)
-    if (passive_count, source_event_count) not in ((0, 0), (1, 1)):
+    digest = hashlib.sha256(data).hexdigest()
+    if digest in PR254_CLOSED_SNAPSHOTS:
+        return (data.count(PR254_PASSIVE_SYNC_BLOCK) == 1 and
+                data.count(PR254_SOURCE_EVENT_BLOCK) == 1)
+    if PR254_PASSIVE_SYNC_BLOCK in data or PR254_SOURCE_EVENT_BLOCK in data:
         return False
-    normalized = data
-    if passive_count:
-        normalized = normalized.replace(PR254_PASSIVE_SYNC_BLOCK + b"\n\n", b"", 1)
-        normalized = normalized.replace(PR254_SOURCE_EVENT_BLOCK + b"\n", b"", 1)
-
-    if hashlib.sha256(normalized).hexdigest() in PR252_CLOSED_SNAPSHOTS:
+    if digest in PR252_CLOSED_SNAPSHOTS:
         return True
-    original = normalized
+    original = data
     for marker, prior_proxy in ALLOWED_UPSTREAM_TRANSITIONS:
         if original.count(marker) != 1:
             return False
