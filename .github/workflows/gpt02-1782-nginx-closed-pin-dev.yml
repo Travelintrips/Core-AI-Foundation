@@ -54,7 +54,7 @@ jobs:
               assert forbidden not in source, forbidden
           source2 = Path("scripts/vps/gpt02_owner_ledger_nginx_restore_guard.py").read_text()
           assert 'LIVE_BOOT = Path("/usr/local/sbin/gpt02-1782-failclosed-boot-precheck.py")' in source2
-          assert 'BOOT_SOURCE_SHA256 = "f5cc23209141c3a4355f795b8b183399079af329aed3d5e4ef9313049f7e63d6"' in source2
+          assert 'BOOT_SOURCE_SHA256 = "159295a9915c631fb44b4abc17087aebb43dac93f87cb1f5d648cab0d5ee6218"' in source2
           assert "os.O_NOFOLLOW" in source2
           assert "load_pinned_boot_canonical" in source2
           assert "from gpt02_1782_failclosed_boot_precheck import" not in source2
