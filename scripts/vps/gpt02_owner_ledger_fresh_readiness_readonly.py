@@ -26,7 +26,7 @@ PRINCIPAL = "openclaw-vps-main"
 ROLE = "gpt02_owner_ledger_reader_1782_dev"
 SCOPE = "GPT02_READER_CREDENTIAL_CUSTODY_CST_DEV"
 READER_PATH = "/run/credentials/gpt02-owner-ledger-reader/reader.json"
-BOOT_SHA = "f5cc23209141c3a4355f795b8b183399079af329aed3d5e4ef9313049f7e63d6"
+BOOT_SHA = "159295a9915c631fb44b4abc17087aebb43dac93f87cb1f5d648cab0d5ee6218"
 # PR #1851 owns the full-file canonical Nginx integrity rule. This read-only
 # diagnostic invokes only that PINNED boot source's pure canonical_closed check.
 # No duplicated or separately relaxed upstream allowlist is maintained here.
