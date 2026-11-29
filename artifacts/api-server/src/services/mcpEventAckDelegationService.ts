@@ -14,7 +14,7 @@ export type McpAckDelegationInput = {
 };
 
 export function validateMcpAckDelegationRequest(input: McpAckDelegationInput): boolean {
-  const host = input.requestHost.trim().toLowerCase().replace(/:\\d+$/, "");
+  const host = input.requestHost.trim().toLowerCase().replace(/:\d+$/, "");
   return DEV_HOSTS.has(host) &&
     Number.isSafeInteger(input.approvedByUserId) && input.approvedByUserId > 0 &&
     CHANNEL.test(input.delegateChannel) &&
