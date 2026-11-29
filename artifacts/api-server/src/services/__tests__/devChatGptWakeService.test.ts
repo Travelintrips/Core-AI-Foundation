@@ -72,6 +72,7 @@ describe("shared DEV browser wake queue", () => {
   it("creates and binds one idempotent OneJob for a standalone DEV wake", async () => {
     const executionJobId = "44444444-4444-4444-8444-444444444444";
     mocks.execute
+      .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({ rows: [{ id: executionJobId, status: "received" }] })
       .mockResolvedValueOnce({ rows: [{ id: executionJobId }] });
     const standalone = {
@@ -94,8 +95,8 @@ describe("shared DEV browser wake queue", () => {
 
   it("does not create a second OneJob for a child watch with an existing parent identity", async () => {
     await queueDevBrowserWake(input);
-    expect(mocks.execute).not.toHaveBeenCalled();
     expect(mocks.dispatch.mock.calls[0]![0].metadata.executionJobId).toBeUndefined();
+    expect(mocks.execute.mock.calls.every(call => !JSON.stringify(call[0]).includes("INSERT INTO public.ai_execution_jobs"))).toBe(true);
   });
 
   it("selects the dedicated DELL worker only when explicitly configured", async () => {
