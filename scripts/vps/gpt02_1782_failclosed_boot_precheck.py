@@ -91,8 +91,8 @@ def canonical_closed(data: bytes) -> bool:
         return False
     normalized = data
     if passive_count:
-        normalized = normalized.replace(PR254_PASSIVE_SYNC_BLOCK + b"\\n", b"", 1)
-        normalized = normalized.replace(PR254_SOURCE_EVENT_BLOCK + b"\\n", b"", 1)
+        normalized = normalized.replace(PR254_PASSIVE_SYNC_BLOCK + b"\n", b"", 1)
+        normalized = normalized.replace(PR254_SOURCE_EVENT_BLOCK + b"\n", b"", 1)
 
     if hashlib.sha256(normalized).hexdigest() in PR252_CLOSED_SNAPSHOTS:
         return True
