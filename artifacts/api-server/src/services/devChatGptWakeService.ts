@@ -391,7 +391,9 @@ export async function queueDevBrowserWake(input: DevBrowserWakeInput): Promise<{
   // AI Task callers already own a prepared OneJob. For standalone DEV wakes,
   // create an idempotent OneJob only when there is no parent watch and no supplied
   // executionJobId. Watch children remain attached to their existing watch identity.
-  const standaloneExecutionJobId = !input.executionJobId && !input.watchCommandId
+  const shouldCreateStandaloneExecutionJob = !input.executionJobId && !input.watchCommandId &&
+    (typeof input.correlationId === "string" || typeof input.jobAlias === "string");
+  const standaloneExecutionJobId = shouldCreateStandaloneExecutionJob
     ? await ensureStandaloneWakeExecutionJob({
         externalCommandId, eventId, ownerChannel: input.ownerChannel, targetConversationId,
         workerId: worker, instruction: userInstruction, correlationId: input.correlationId,
