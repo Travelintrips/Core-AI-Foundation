@@ -27,6 +27,37 @@ PR252_CLOSED_SNAPSHOTS = frozenset((
     "df256e23dae4cf20dbd23c33f3c259e341d86719363ccd1e0b0b80a3dff6777c",
     "1d8b8fd3492845c6fd0586d0fc43ff9fb366f5f62772eb4d968c84e0c3b31846",
 ))
+
+# Exact reviewed DEV PR254 whole-file snapshot. Removing the two route
+# additions from this snapshot reproduces the pinned PR252 cutover digest.
+# Never normalize movable route blocks: their placement is security-relevant.
+PR254_CLOSED_SNAPSHOTS = frozenset((
+    "c374469b7acfc95ed63179a184d10bd0503bd48e8da4e43dae0d08d3f2d51d06",
+))
+PR254_PASSIVE_SYNC_BLOCK = b"""    # Issue 249: prospective authenticated passive DEV ping sync (PR 254).
+    location = /api/bridge/jobs {
+        limit_except POST {
+            deny all;
+        }
+        proxy_pass http://127.0.0.1:18181/api/bridge/dev-passive-sync/jobs;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header Authorization $http_authorization;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 12s;
+        proxy_send_timeout 12s;
+        proxy_buffering off;
+    }"""
+
+PR254_SOURCE_EVENT_BLOCK = b"""        # Only the canonical UUID-shaped result observation path. The
+        # existing producer auth and server-side DEV cutoff/evidence apply.
+        location ~ "^/api/bridge/jobs/([0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})/source-event$" {
+            limit_except POST { deny all; }
+            rewrite "^/api/bridge/jobs/([0-9a-f-]+)/source-event$" /api/bridge/dev-passive-sync/jobs/$1/source-event break;
+            proxy_pass http://127.0.0.1:18181;
+        }"""
 ACTIVE = Path("/etc/nginx/sites-enabled/dev-ai-task.cstlogistic.co.id")
 BACKUP = Path("/etc/nginx/dev-ai-task.gpt02-1782-guard-backup.conf")
 
@@ -47,12 +78,19 @@ ALLOWED_UPSTREAM_TRANSITIONS = (
 
 
 def canonical_closed(data: bytes) -> bool:
-    """True only for reviewed full-file closed baselines, never a route-only check."""
+    """True only for reviewed full-file closed baselines plus exact PR254 additions."""
     if (len(data) > 200000 or data.count(GATE) != 1 or
         data.count(LOCATION) != 1 or data.count(PROXY) < 1 or
         data.count(COMMENT) != 0):
         return False
-    if hashlib.sha256(data).hexdigest() in PR252_CLOSED_SNAPSHOTS:
+
+    digest = hashlib.sha256(data).hexdigest()
+    if digest in PR254_CLOSED_SNAPSHOTS:
+        return (data.count(PR254_PASSIVE_SYNC_BLOCK) == 1 and
+                data.count(PR254_SOURCE_EVENT_BLOCK) == 1)
+    if PR254_PASSIVE_SYNC_BLOCK in data or PR254_SOURCE_EVENT_BLOCK in data:
+        return False
+    if digest in PR252_CLOSED_SNAPSHOTS:
         return True
     original = data
     for marker, prior_proxy in ALLOWED_UPSTREAM_TRANSITIONS:
