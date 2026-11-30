@@ -41,6 +41,16 @@ The static systemd unit:
 - The real existing worker token, read only from the consumer process environment and never displayed, successfully authenticated to the existing DEV broker: HTTP 200, `AWAITING_AUTHORIZED_WORKER_ATTESTOR`, project and credential ID/binding formats matched, while authorization, signing and dispatch all remained false.
 - No real signed Owner envelope was submitted. No proof or DBA receipt was published.
 
+## Live DEV host service evidence (2026-12-01)
+
+- Installed the DEV-only systemd unit and started it manually; it is static (no enable/install target) and is not configured to start at boot.
+- Service is bound only to `172.20.0.1:18892` and serves HTTPS with the `dev.cstlogistic.co.id` certificate/key supplied through systemd credentials.
+- Container OpenClaw → live Publisher TLS health request with the normal system CA and hostname verification: HTTP 200, `ready=true`.
+- Container OpenClaw → live Publisher POST using the real worker token and an intentionally invalid `{}` envelope: HTTP 400 `PUBLISHER_ENVELOPE_INVALID`; request was rejected before broker handoff and the worker-attestation file SHA-256 remained unchanged. This proves TLS transport and endpoint fail-closed behavior, not a valid signed publication.
+- The existing worker token separately authenticated to the DEV broker: HTTP 200 and the expected non-authorizing attestation-request packet. No token value was printed or copied into logs.
+- In the service mount namespace, the DBA receipt, historical worker-attestation backups, DBA private-key file, owner reader credential, and host TLS private-key archive file are masked with `/dev/null`. The DBA receipt cannot be read or replaced by the service. The publisher's only application write target is the fixed worker-attestation filename; the parent directory is writable only because atomic rename requires directory access.
+- Publisher remains manually started and is not enabled at boot. OpenClaw mounts, image and container remain unchanged.
+
 ## Tests
 
 Run:
@@ -62,4 +72,4 @@ The isolated tests cover valid HTTPS publication/readback with normal certificat
 - Review race handling, rollback and log redaction.
 - Only after these gates pass may a separate exact-scope approval install/start the service in DEV. No automatic enable/start is part of this PR.
 
-No service install/start, compose edit, OpenClaw change, credential publication, DBA operation, Nginx change, PROD change, or dispatch occurred.
+The DEV Publisher service is installed and manually running for transport validation. No valid Owner-signed envelope has been submitted; no worker proof or DBA receipt has been published, no reader credential/role changed, no compose/OpenClaw change or rebuild occurred, Nginx and PROD were not changed, and no dispatch occurred.
