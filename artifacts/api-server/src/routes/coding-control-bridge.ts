@@ -1,6 +1,8 @@
 import { Router } from "express";
 import { z } from "zod";
 import { codingBridgeCommandSchema } from "./coding-bridge-command-schema.js";
+import { aiTaskDispatchExternalCommandIdSchema } from "./ai-task-dispatch-schema.js";
+import { dispatchExternalAgentWork, ExternalAgentDispatchError, OPENCLAW_AGENT_CLIENT_ID } from "../services/externalAgentDispatchService.js";
 import { acknowledgeCodingBridgeResponse, appendCodingBridgeResponse, getCodingBridgeAvailability, listPendingCodingBridgeResponses, listPendingCodingBridgeResponsesForConversation, renewCodingBridgePresence, subscribeCodingBridgeConversation, submitCodingBridgeCommand, unsubscribeCodingBridgeConversation } from "../services/localCodingControlBridgeService.js";
 import {
   getCodingWhatsappConfigStatus,
@@ -26,6 +28,31 @@ router.get("/ai/coding/bridge/ai-task-timeline",async(req,res):Promise<void>=>{
  const timeline=await getAiTaskBridgeTimeline(externalCommandId);
  if(!timeline){res.status(404).json({error:"COMMAND_NOT_FOUND"});return;}
  res.json(timeline);
+});
+router.post("/ai/coding/bridge/ai-task-dispatch", async (req, res): Promise<void> => {
+ const parsed = z.object({
+  externalCommandId: aiTaskDispatchExternalCommandIdSchema,
+  instruction: z.string().trim().min(1).max(50000),
+  preferredClientId: z.string().trim().min(1).max(200).optional(),
+  metadata: z.record(z.string(), z.unknown()).optional(),
+ }).strict().safeParse(req.body);
+ if (!parsed.success) { res.status(400).json({ error: "INVALID_DISPATCH_REQUEST" }); return; }
+ try {
+  const result = await dispatchExternalAgentWork({
+   clientId: parsed.data.preferredClientId ?? OPENCLAW_AGENT_CLIENT_ID,
+   instruction: parsed.data.instruction,
+   source: "ai-task-hub",
+   externalCommandId: parsed.data.externalCommandId,
+   metadata: { ...(parsed.data.metadata ?? {}), origin: "ai-task-hub", environment: "development", productionAllowed: false },
+  });
+  res.status(result.created ? 201 : 200).json({ created: result.created, clientId: result.clientId, command: result.command });
+ } catch (error) {
+  if (error instanceof ExternalAgentDispatchError) {
+   res.status(error.code === "AGENT_UNAVAILABLE" ? 503 : 403).json({ error: error.code, message: error.message, executed: false });
+   return;
+  }
+  throw error;
+ }
 });
 router.post("/ai/coding/bridge/commands",async(req,res):Promise<void>=>{const p=codingBridgeCommandSchema.safeParse(req.body);if(!p.success){res.status(400).json({error:p.error.message});return;}const x=await submitCodingBridgeCommand(p.data);res.status(x.created?201:200).json(x);});
 router.get("/ai/coding/bridge/responses",async(req,res):Promise<void>=>{const p=z.coerce.number().int().min(1).max(100).optional().safeParse(req.query["limit"]);if(!p.success){res.status(400).json({error:p.error.message});return;}const responses=await listPendingCodingBridgeResponses(p.data??50);res.json({responses,total:responses.length});});

@@ -15,6 +15,7 @@ import { adminAuthWithExceptions } from "../adminAuth.js";
 
 const ADMIN_KEY = "test-admin-key-123";
 const CONNECTOR_KEY = "test-ai-core-connector-key-456";
+const AI_TASK_KEY = "test-ai-task-service-key-789";
 
 function makeReq(method: string, path: string, headers: Record<string, string> = {}): Request {
   return { method, path, headers } as unknown as Request;
@@ -47,6 +48,29 @@ describe("adminAuthWithExceptions", () => {
     delete process.env["NODE_ENV"];
   });
 
+  it("authorizes only exact POST AI Task dispatch with the scoped service key", () => {
+    const original = process.env["AI_TASK_ENGINE_SERVICE_KEY"];
+    process.env["AI_TASK_ENGINE_SERVICE_KEY"] = AI_TASK_KEY;
+    try {
+      for (const [method, path, key, allowed] of [
+        ["POST", "/ai/coding/bridge/ai-task-dispatch", AI_TASK_KEY, true],
+        ["POST", "/ai/coding/bridge/ai-task-dispatch", "wrong-key", false],
+        ["GET", "/ai/coding/bridge/ai-task-dispatch", AI_TASK_KEY, false],
+        ["POST", "/ai/coding/bridge/ai-task-dispatch/extra", AI_TASK_KEY, false],
+        ["POST", "/ai/coding/bridge/other", AI_TASK_KEY, false],
+      ] as const) {
+        const req = makeReq(method, path, { "x-ai-task-engine-key": key });
+        const res = makeRes();
+        const next = vi.fn();
+        adminAuthWithExceptions(req, res as unknown as Response, next as unknown as NextFunction);
+        expect(next).toHaveBeenCalledTimes(allowed ? 1 : 0);
+        if (!allowed) expect(res.statusCode).toBe(401);
+      }
+    } finally {
+      if (original === undefined) delete process.env["AI_TASK_ENGINE_SERVICE_KEY"];
+      else process.env["AI_TASK_ENGINE_SERVICE_KEY"] = original;
+    }
+  });
   const publicRoutes: { method: string; path: string }[] = [
     { method: "GET", path: "/ai/catalog/services/42" },
     { method: "POST", path: "/ai/catalog/services/42/quote" },
