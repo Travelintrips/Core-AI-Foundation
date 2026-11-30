@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { Router } from "express";
 import { z } from "zod";
+import { aiTaskDispatchExternalCommandIdSchema } from "./ai-task-dispatch-schema.js";
 import { codingBridgeCommandSchema } from "./coding-bridge-command-schema.js";
 import { acknowledgeCodingBridgeResponse, appendCodingBridgeResponse, getCodingBridgeAvailability, listPendingCodingBridgeResponses, listPendingCodingBridgeResponsesForConversation, renewCodingBridgePresence, subscribeCodingBridgeConversation, submitCodingBridgeCommand, unsubscribeCodingBridgeConversation } from "../services/localCodingControlBridgeService.js";
 import {
@@ -211,7 +212,7 @@ router.get("/ai/coding/bridge/ai-task-chatgpt-timeline",async(req,res):Promise<v
 });
 router.post("/ai/coding/bridge/ai-task-dispatch",async(req,res):Promise<void>=>{
  const p=z.object({
-  externalCommandId:z.string().regex(/^ai-task:[a-zA-Z0-9_-]{1,100}:[1-9][0-9]*$/),
+  externalCommandId:aiTaskDispatchExternalCommandIdSchema,
   instruction:z.string().trim().min(1).max(50000),
   preferredClientId:z.string().trim().min(1).max(200).optional(),
   metadata:z.record(z.string(),z.unknown()).optional()
