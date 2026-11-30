@@ -233,3 +233,10 @@ Consequently, do not add a second generic issuer or duplicate the existing worke
 6. Preserve all current fail-closed runtime checks. The current worker proof and issuer receipt remain stale until the full chain is legitimately renewed.
 
 This correction narrows the source work and prevents duplicate issuer implementations. It does not change the evidence snapshot or authorize a live publication.
+
+
+### Host-side publication service inventory (read-only VPS audit)
+
+The authorized VPS inventory contained the existing Owner worker-attestation issuer/key-loader, runtime verifier inputs and separate DBA Custodian, but no dedicated GPT02 worker-proof publisher systemd unit or publisher executable was identified by the bounded name/path inventory. This supports the source-level finding that issuance and DBA receipt publication exist while the worker-envelope handoff to the fixed runtime proof path is not represented as a dedicated installed publisher service.
+
+This inventory is a bounded name/path check, not proof that no publisher implementation exists anywhere on the host. Before implementation, reconcile the full deployment manifest and mount ownership. Do not infer permission to install/start a publisher from this finding.
