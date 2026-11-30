@@ -173,10 +173,11 @@ export function verifyGpt02DbaCustodyReceipt(input: Gpt02DbaCustodyReceiptInput)
   const denied = Object.freeze({ verified: false, receiptId: null });
   try {
     const worker = exactRecord(input.verifiedWorker, [
-      "credentialId", "credentialBinding", "digest", "notBefore", "expiresAt",
+      "credentialId", "credentialBinding", "nonce", "digest", "notBefore", "expiresAt",
     ]);
     if (!worker || typeof worker.credentialId !== "string" || !UUID.test(worker.credentialId) ||
         typeof worker.credentialBinding !== "string" || !SHA256.test(worker.credentialBinding) ||
+        typeof worker.nonce !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(worker.nonce) ||
         typeof worker.digest !== "string" || !SHA256.test(worker.digest) ||
         !validWindow(worker.notBefore, worker.expiresAt, input.now)) return denied;
     const envelope = exactRecord(input.document, ["receipt", "signature"]);

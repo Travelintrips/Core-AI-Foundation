@@ -13,6 +13,8 @@ Environment=NODE_ENV=development
 Environment=GPT02_PUBLISHER_ENABLED=false
 Environment=GPT02_PUBLISHER_BIND_ADDRESS=172.20.0.1
 Environment=GPT02_PUBLISHER_PORT=18892
+LoadCredential=publisher-tls-key.pem:/etc/letsencrypt/live/dev.cstlogistic.co.id/privkey.pem
+LoadCredential=publisher-tls-cert.pem:/etc/letsencrypt/live/dev.cstlogistic.co.id/fullchain.pem
 ExecStart=/usr/bin/node /usr/local/libexec/cst-dev/gpt02-worker-proof-publisher.mjs
 Restart=no
 StateDirectory=gpt02-worker-proof-publisher
@@ -40,6 +42,11 @@ SystemCallArchitectures=native
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 ReadOnlyPaths=/usr/local/libexec/cst-dev
 ReadOnlyPaths=/etc/gpt02-dev
+InaccessiblePaths=/etc/letsencrypt
+InaccessiblePaths=/run/credentials/gpt02-reader-custody/issuer-receipt.json
+InaccessiblePaths=/run/credentials/gpt02-owner-ledger-reader
+InaccessiblePaths=/run/credentials/gpt02-reader-custody-worker-attestor
+InaccessiblePaths=/var/lib/gpt02-reader-custodian-audit
 ReadWritePaths=/run/credentials/gpt02-reader-custody
 ReadWritePaths=/var/lib/gpt02-worker-proof-publisher
 LimitNOFILE=64

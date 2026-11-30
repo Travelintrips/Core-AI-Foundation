@@ -13,7 +13,7 @@ Status: source implementation and isolated tests only. The systemd unit is delib
 
 ## Publication sequence
 
-1. OpenClaw submits the exact Owner-signed envelope to `POST /v1/worker-attestation` with its current bearer token.
+1. OpenClaw submits the exact Owner-signed envelope to `POST /v1/worker-attestation` over HTTPS with its current bearer token. To connect to the host bridge while retaining the certificate hostname and normal CA validation, the caller uses `curl --connect-to dev.cstlogistic.co.id:18892:172.20.0.1:18892 https://dev.cstlogistic.co.id:18892/v1/worker-attestation`.
 2. Host Publisher checks exact envelope shape, Ed25519 public-key pin, signature, fixed audience/project/scope/principal/service/issuer, credential UUID, binding, signed nonce, not-before and expiry.
 3. Host Publisher forwards the bearer token to the fixed DEV broker attestation-request endpoint. Redirects are rejected and the request has a five-second timeout.
 4. Publisher compares broker-authenticated credential ID and binding with the signed receipt.
@@ -28,6 +28,7 @@ The static systemd unit:
 - runs as root only because the fixed root-owned custody directory requires it;
 - has an empty capability bounding set and NoNewPrivileges;
 - uses ProtectSystem=strict, ProtectHome, PrivateTmp/Devices, kernel protections and process restrictions;
+- receives the TLS private key as a systemd credential and can read the public certificate chain;
 - has write access only to the existing worker custody directory and its own StateDirectory;
 - listens only on the Docker control bridge gateway address;
 - has no installation target and remains disabled until separately approved.
@@ -41,7 +42,7 @@ node --check deploy/ai-coding-standalone-dev/gpt02-worker-proof-publisher.mjs
 node --test deploy/ai-coding-standalone-dev/test-gpt02-worker-proof-publisher.mjs
 ```
 
-The isolated tests cover valid publication/readback, duplicate nonce, broker binding mismatch, invalid signature, expired evidence and malformed nonce. They use synthetic Ed25519 keys and temporary directories; no live keys, tokens, credentials, database or runtime service are used.
+The isolated tests cover valid HTTPS publication/readback with normal certificate validation, refusal to create a plaintext server, TLS hostname mismatch, duplicate nonce, broker binding mismatch, invalid signature, expired evidence and malformed nonce. They use synthetic Ed25519 keys and temporary directories; no live keys, tokens, credentials, database or runtime service are used.
 
 ## Remaining gates
 

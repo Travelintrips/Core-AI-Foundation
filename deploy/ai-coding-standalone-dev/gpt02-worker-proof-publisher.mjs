@@ -1,5 +1,6 @@
 import { createHash, createPublicKey, timingSafeEqual, verify } from "node:crypto";
-import { createServer } from "node:http";
+import { createServer } from "node:https";
+import { readFileSync } from "node:fs";
 import { constants } from "node:fs";
 import { lstat, open, rename, unlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -102,8 +103,9 @@ async function brokerBinding(token,fetchImpl) {
 }
 let queue=Promise.resolve();
 function serialize(fn){const p=queue.then(fn,fn);queue=p.catch(()=>{});return p;}
-export function createPublisherServer({env=process.env,fetchImpl=fetch,workerPath=WORKER_FILE,replayDir=REPLAY_DIR,now=Date.now}={}) {
-  const server=createServer(async(req,res)=>{
+export function createPublisherServer({env=process.env,fetchImpl=fetch,workerPath=WORKER_FILE,replayDir=REPLAY_DIR,now=Date.now,tls}={}) {
+  if(!tls || !Buffer.isBuffer(tls.key) || !Buffer.isBuffer(tls.cert)) throw new Error("PUBLISHER_TLS_REQUIRED");
+  const server=createServer({key:tls.key,cert:tls.cert,minVersion:"TLSv1.2"},async(req,res)=>{
     res.setHeader("Cache-Control","no-store");res.setHeader("X-Content-Type-Options","nosniff");
     if(req.method==="GET"&&req.url==="/healthz"){res.writeHead(200,{"Content-Type":"application/json"}).end('{"service":"gpt02-worker-proof-publisher","ready":true}');return;}
     if(req.method!=="POST"||req.url!=="/v1/worker-attestation"){res.writeHead(404,{"Content-Type":"application/json"}).end('{"error":"NOT_FOUND"}');return;}
@@ -128,10 +130,16 @@ export function createPublisherServer({env=process.env,fetchImpl=fetch,workerPat
     }catch(e){const status=Number.isInteger(e?.status)?e.status:503,code=/^[A-Z0-9_]{3,80}$/.test(e?.code??"")?e.code:"PUBLISHER_UNAVAILABLE";
       if(!res.headersSent)res.writeHead(status,{"Content-Type":"application/json"}).end(JSON.stringify({error:code}));}
   });
+  server.headersTimeout=10_000;
+  server.requestTimeout=15_000;
+  server.keepAliveTimeout=2_000;
   return server;
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   const e=process.env,host=e.GPT02_PUBLISHER_BIND_ADDRESS,port=Number(e.GPT02_PUBLISHER_PORT??"18892");
   if(host!=="172.20.0.1"||port!==18892||e.APP_ENV!=="development"||e.NODE_ENV!=="development"||e.GPT02_PUBLISHER_ENABLED!=="true")process.exit(78);
-  createPublisherServer({env:e}).listen(port,host,()=>process.stdout.write("GPT02_HOST_PUBLISHER_LISTENING\n"));
+  const credentials=e.CREDENTIALS_DIRECTORY;
+  if(!credentials)process.exit(78);
+  const tls={key:readFileSync(join(credentials,"publisher-tls-key.pem")),cert:readFileSync(join(credentials,"publisher-tls-cert.pem"))};
+  createPublisherServer({env:e,tls}).listen(port,host,()=>process.stdout.write("GPT02_HOST_PUBLISHER_LISTENING_TLS\n"));
 }
