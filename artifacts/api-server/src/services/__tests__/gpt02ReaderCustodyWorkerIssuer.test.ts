@@ -134,6 +134,7 @@ describe("GPT02 Owner-authorized worker custody issuance", () => {
       credentialId: ID, credentialBinding: BINDING, issuer: "CST_DEV_AGENT_CREDENTIAL_ADMIN",
       notBefore: NOW, expiresAt: NOW + 3_600_000,
     });
+    expect(envelope.receipt.nonce).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(GPT02_WORKER_CUSTODY_TTL_MS).toBe(3_600_000);
     expect(f.state.events).toEqual(["begin", "audit", "commit"]);
     expect(f.state.committed).toEqual([{

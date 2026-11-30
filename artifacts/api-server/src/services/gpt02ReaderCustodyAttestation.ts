@@ -30,6 +30,7 @@ type IssuerTrust = Readonly<{
 export type VerifiedGpt02CustodyWorker = Readonly<{
   credentialId: string;
   credentialBinding: string;
+  nonce: string;
   /** SHA-256 of the canonical signed receipt bytes, excluding the envelope. */
   digest: string;
   notBefore: number;
@@ -135,10 +136,11 @@ export function verifyGpt02CustodyWorkerAttestation(
     if (!envelope || !key) return null;
     const raw = exactRecord(envelope.receipt, [
       ...Object.keys(GPT02_WORKER_ATTESTATION_TARGET),
-      "credentialId", "credentialBinding", "issuer", "notBefore", "expiresAt",
+      "credentialId", "credentialBinding", "issuer", "nonce", "notBefore", "expiresAt",
     ]);
     if (!raw || !hasTarget(raw, GPT02_WORKER_ATTESTATION_TARGET) ||
         raw.issuer !== "CST_DEV_AGENT_CREDENTIAL_ADMIN" ||
+        typeof raw.nonce !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(raw.nonce) ||
         typeof raw.credentialId !== "string" || !UUID.test(raw.credentialId) ||
         typeof input.authenticatedCredentialId !== "string" || !UUID.test(input.authenticatedCredentialId) ||
         raw.credentialId !== input.authenticatedCredentialId ||
@@ -150,6 +152,7 @@ export function verifyGpt02CustodyWorkerAttestation(
       credentialId: raw.credentialId,
       credentialBinding: raw.credentialBinding as string,
       issuer: "CST_DEV_AGENT_CREDENTIAL_ADMIN",
+      nonce: raw.nonce as string,
       notBefore: raw.notBefore as number,
       expiresAt: raw.expiresAt as number,
     };
@@ -157,6 +160,7 @@ export function verifyGpt02CustodyWorkerAttestation(
     return Object.freeze({
       credentialId: canonical.credentialId,
       credentialBinding: canonical.credentialBinding,
+      nonce: canonical.nonce,
       digest: createHash("sha256").update(JSON.stringify(canonical), "utf8").digest("hex"),
       notBefore: canonical.notBefore,
       expiresAt: canonical.expiresAt,
@@ -169,10 +173,11 @@ export function verifyGpt02DbaCustodyReceipt(input: Gpt02DbaCustodyReceiptInput)
   const denied = Object.freeze({ verified: false, receiptId: null });
   try {
     const worker = exactRecord(input.verifiedWorker, [
-      "credentialId", "credentialBinding", "digest", "notBefore", "expiresAt",
+      "credentialId", "credentialBinding", "nonce", "digest", "notBefore", "expiresAt",
     ]);
     if (!worker || typeof worker.credentialId !== "string" || !UUID.test(worker.credentialId) ||
         typeof worker.credentialBinding !== "string" || !SHA256.test(worker.credentialBinding) ||
+        typeof worker.nonce !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(worker.nonce) ||
         typeof worker.digest !== "string" || !SHA256.test(worker.digest) ||
         !validWindow(worker.notBefore, worker.expiresAt, input.now)) return denied;
     const envelope = exactRecord(input.document, ["receipt", "signature"]);

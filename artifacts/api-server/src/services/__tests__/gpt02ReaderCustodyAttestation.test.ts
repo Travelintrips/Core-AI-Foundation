@@ -45,6 +45,7 @@ const workerReceipt = {
   credentialId,
   credentialBinding: binding,
   issuer: "CST_DEV_AGENT_CREDENTIAL_ADMIN",
+  nonce: "n".repeat(43),
   notBefore: now - 1000,
   expiresAt: now + 60_000,
 };
@@ -100,6 +101,7 @@ describe("signed GPT02 worker attestation", () => {
     expect(verifyGpt02CustodyWorkerAttestation(workerInput)).toEqual({
       credentialId,
       credentialBinding: binding,
+      nonce: workerReceipt.nonce,
       digest: workerDigest,
       notBefore: now - 1000,
       expiresAt: now + 60_000,
@@ -144,6 +146,8 @@ describe("signed GPT02 worker attestation", () => {
     ["other credential", { credentialId: otherId }],
     ["old malformed UUID shape", { credentialId: "b994bcd3-8190-4ad8-b6950215fd131" }],
     ["changed binding", { credentialBinding: "f".repeat(64) }],
+    ["missing nonce", { nonce: undefined }],
+    ["malformed nonce", { nonce: "not-a-nonce" }],
     ["excess TTL", { expiresAt: workerReceipt.notBefore + 86_400_001 }],
     ["empty validity", { expiresAt: workerReceipt.notBefore }],
     ["fractional time", { notBefore: now - 0.5 }],
