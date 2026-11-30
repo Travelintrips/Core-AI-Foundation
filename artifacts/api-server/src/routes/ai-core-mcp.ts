@@ -386,9 +386,12 @@ function rpcError(id: unknown, code: number, message: string, data?: unknown) {
   };
 }
 
-function authChallenge(scope: string) {
+function authChallenge(_scope: string) {
   const metadata = `${oauthIssuer()}/.well-known/oauth-protected-resource`;
-  return `Bearer resource_metadata="${metadata}", scope="${scope}", error="insufficient_scope", error_description="Authenticate to AI Core to continue"`;
+  // Request the complete configured AI Core MCP permission set during reauthorization.
+  // Per-tool enforcement still uses requiredScope in the tools/call handler.
+  const requestedScopes = ["profile", "ai_core.progress", "ai_core.events", "ai_core.command", "offline_access"].join(" ");
+  return `Bearer resource_metadata="${metadata}", scope="${requestedScopes}", error="insufficient_scope", error_description="Authenticate to AI Core to continue"`;
 }
 
 function authRequiredResult(id: unknown, scope: string) {

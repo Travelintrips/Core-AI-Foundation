@@ -11,6 +11,20 @@ function app() {
   return instance;
 }
 
+describe("AI Core MCP OAuth reauthorization scope regression", () => {
+  it.each(["get_profile", "query_ai_core"])("requests the complete scope set for %s", async (name) => {
+    const response = await request(app())
+      .post("/api/ai/core-chat/mcp")
+      .send({ jsonrpc: "2.0", id: 907, method: "tools/call", params: { name, arguments: {} } });
+    expect(response.status).toBe(401);
+    const challenge = response.headers["www-authenticate"] as string;
+    for (const scope of ["profile", "ai_core.progress", "ai_core.events", "ai_core.command", "offline_access"]) {
+      expect(challenge).toContain(scope);
+    }
+    expect(challenge).toContain('error="insufficient_scope"');
+  });
+});
+
 describe("AI Core MCP discovery compatibility", () => {
   it("advertises tools, resources, and prompts discovery capabilities", async () => {
     const response = await request(app())
