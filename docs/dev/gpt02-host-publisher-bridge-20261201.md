@@ -17,7 +17,7 @@ Status: source implementation and isolated tests only. The systemd unit is delib
 2. Host Publisher checks exact envelope shape, Ed25519 public-key pin, signature, fixed audience/project/scope/principal/service/issuer, credential UUID, binding, signed nonce, not-before and expiry.
 3. Host Publisher forwards the bearer token to the fixed DEV broker attestation-request endpoint. Redirects are rejected and the request has a five-second timeout.
 4. Publisher compares broker-authenticated credential ID and binding with the signed receipt.
-5. A root-owned mode-0700 replay directory consumes the signed nonce with exclusive create and fsync. Duplicate nonce is rejected.
+5. The root-owned mode-0700 systemd StateDirectory consumes the signed nonce with exclusive create and fsync. Duplicate nonce is rejected.
 6. Publisher creates a mode-0600 temporary file with O_EXCL/O_NOFOLLOW, writes and fsyncs it, then atomically renames it over the worker proof and fsyncs the directory.
 7. Publisher opens the installed file with O_NOFOLLOW, verifies root ownership/mode/inode stability and exact bytes, and returns only a non-secret digest and bounded status.
 8. Existing runtime verifier and separate DBA Custodian remain responsible for subsequent verification and DBA receipt issuance.

@@ -19,7 +19,7 @@ const NONCE = /^[A-Za-z0-9_-]{43}$/;
 const MAX_BYTES = 8192, MAX_TTL = 60 * 60 * 1000;
 const BROKER_URL = "https://dev.cstlogistic.co.id/api/gpt02-reader-custody/attestation-request";
 const WORKER_FILE = "/run/credentials/gpt02-reader-custody/worker-attestation.json";
-const REPLAY_DIR = "/var/lib/gpt02-worker-proof-publisher/used";
+const REPLAY_DIR = "/var/lib/gpt02-worker-proof-publisher";
 
 function deny(code, status = 403) { const e = new Error(code); e.code = code; e.status = status; throw e; }
 function exactKeys(v, keys) { return !!v && typeof v === "object" && !Array.isArray(v) &&
