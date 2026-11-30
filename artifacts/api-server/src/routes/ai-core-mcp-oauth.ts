@@ -1,4 +1,4 @@
-import { createAiCoreMcpOAuthLoginRouter } from "./ai-core-mcp-oauth-login.js";
+import { createAiCoreMcpOAuthLoginRouter, OAUTH_LOGIN_SCRIPT_PATH } from "./ai-core-mcp-oauth-login.js";
 import { Router, type Request, type Response } from "express";
 import {
   SESSION_COOKIE_NAME,
@@ -21,6 +21,7 @@ import {
   approveMcpOauthPairing,
   createMcpOauthPairing,
   getMcpOauthPairing,
+  getMcpOauthPairingByCode,
 } from "../services/aiCoreMcpPairingService.js";
 
 const router = Router();
@@ -78,6 +79,12 @@ async function resolveSessionUser(req: Request) {
   return user && user.status === "active" && user.accountType === "internal" ? user : null;
 }
 
+function oauthClientKind(clientId: string): string {
+  if (clientId === "https://chatgpt.com/oauth/client.json") return "ChatGPT standar";
+  if (clientId === "https://chatgpt.com/oauth/codex/client.json") return "ChatGPT Codex";
+  return "Client OAuth dinamis";
+}
+
 function hidden(name: string, value: string): string {
   return `<input type="hidden" name="${escapeHtml(name)}" value="${escapeHtml(value)}">`;
 }
@@ -87,6 +94,7 @@ function renderAuthorizePage(
   options: { sessionDetected: boolean; email?: string },
 ): string {
   const scopes = normalizeScopes(params.scope);
+  const clientKind = oauthClientKind(params.clientId);
   const hiddenFields = [
     hidden("response_type", params.responseType),
     hidden("client_id", params.clientId),
@@ -107,6 +115,7 @@ function renderAuthorizePage(
   return `<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Hubungkan AI Core</title><style>body{font-family:system-ui;max-width:560px;margin:48px auto;padding:0 20px}form{display:grid;gap:14px}label{display:grid;gap:6px}input{padding:10px}button{padding:11px 16px;font-weight:600}li{margin:6px 0}.muted{color:#666}</style></head><body>
   <h1>Hubungkan ChatGPT ke AI Core</h1>
   <p>ChatGPT meminta akses ke AI Core internal.</p>
+  <p>Jenis OAuth client: <strong>${escapeHtml(clientKind)}</strong>. Untuk mengakses Final ACK historis, gunakan akun dan client OAuth yang sama dengan koneksi asal.</p>
   <form method="post" action="/api/ai/core-chat/oauth/authorize">${hiddenFields}
     ${identity}
     <p>Izin yang diminta:</p><ul>${scopes.map((scope) => `<li>${escapeHtml(scope)}</li>`).join("")}</ul>
@@ -135,10 +144,16 @@ function renderPairingWaitPage(pairing: { id: string; code: string; expiresAt: D
   </body></html>`;
 }
 
-function renderPairingApprovalPage(code: string, email: string): string {
+function renderPairingApprovalPage(code: string, email: string, clientId: string, scope: string): string {
+  // Never echo dynamic client IDs: they can contain signed JWT claims.
+  const clientKind = oauthClientKind(clientId);
+  const hasEventsScope = scope.split(/\s+/).includes("ai_core.events");
   return `<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Approve Pairing AI Core</title><style>body{font-family:system-ui;max-width:560px;margin:48px auto;padding:0 20px}form{display:grid;gap:14px}button{padding:12px 16px;font-weight:700}.code{font-size:30px;font-weight:800;letter-spacing:5px}.muted{color:#666}</style></head><body>
   <h1>Approve koneksi ChatGPT</h1>
   <p>Login sebagai <strong>${escapeHtml(email)}</strong>.</p>
+  <p>Jenis OAuth client: <strong>${escapeHtml(clientKind)}</strong>; izin: <strong>${escapeHtml(scope || "(tidak ada)")}</strong>.</p>
+  <p>Untuk Final ACK historis, akun dan jenis client harus sama dengan koneksi asal. Client dinamis atau Codex tidak dapat memakai kanal ChatGPT standar yang lama.</p>
+  ${hasEventsScope ? "" : "<p><strong>Perhatian:</strong> Scope ai_core.events tidak diminta; koneksi ini tidak dapat membaca atau meng-ACK event.</p>"}
   <p>Kode pairing:</p><div class="code">${escapeHtml(code)}</div>
   <form method="post" action="/api/ai/core-chat/oauth/pair/approve">
     <input type="hidden" name="code" value="${escapeHtml(code)}">
@@ -370,7 +385,7 @@ router.get("/api/ai/core-chat/oauth/pair/enter", async (req, res): Promise<void>
     res.redirect(302, "/api/ai/core-chat/oauth/login");
     return;
   }
-  res.type("html").send(`<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Pairing AI Engine</title></head><body style="font:16px system-ui;max-width:540px;margin:64px auto;padding:20px"><h1>Hubungkan ChatGPT ke AI Engine</h1><p>Masukkan kode 8 digit dari halaman pairing ChatGPT.</p><form method="get" action="/api/ai/core-chat/oauth/pair/approve"><label>Kode pairing <input name="code" required minlength="8" maxlength="8" pattern="[0-9]{8}" inputmode="numeric" autocomplete="one-time-code"></label><button type="submit">Lanjut ke Persetujuan</button></form><p>Kode tersedia di halaman pairing ChatGPT; jangan gunakan kode yang sudah kedaluwarsa.</p></body></html>`);
+  res.type("html").send(`<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Pairing AI Engine</title></head><body style="font:16px system-ui;max-width:540px;margin:64px auto;padding:20px"><h1>Hubungkan ChatGPT ke AI Engine</h1><p>Sesi AI Core aktif sebagai <strong>${escapeHtml(user.email)}</strong>.</p><p><strong>Periksa akun sebelum menyetujui koneksi.</strong> Event dan Final ACK hanya dapat diterima oleh identitas akun OAuth dan client ID ChatGPT yang sesuai. Login yang berhasil saja tidak menyambungkan penerimaan event.</p><p>Halaman ini <strong>tidak menghasilkan kode pairing</strong>. Kode 8 digit hanya muncul dari permintaan OAuth ChatGPT yang aktif. Jika tidak ada kode, jangan isi form; kembali ke autentikasi koneksi ChatGPT yang sudah ada.</p><form method="get" action="/api/ai/core-chat/oauth/pair/approve"><label>Kode pairing <input name="code" required minlength="8" maxlength="8" pattern="[0-9]{8}" inputmode="numeric" autocomplete="one-time-code"></label><button type="submit">Lanjut ke Persetujuan</button></form><p>Kode tersedia di halaman pairing ChatGPT; jangan gunakan kode yang sudah kedaluwarsa.</p><p id="mcp-main-status" role="status" aria-live="polite">Memeriksa koneksi ChatGPT utama untuk akun ini...</p><p><button type="button" id="mcp-switch-account">Ganti Akun</button></p><p>Ganti Akun mengakhiri sesi AI Core DEV pada browser ini agar bisa masuk menggunakan akun internal yang berbeda. Subscription dan job tidak akan dihapus.</p><p id="mcp-switch-status" role="status" aria-live="polite"></p><script src="${OAUTH_LOGIN_SCRIPT_PATH}" defer></script></body></html>`);
 });
 
 router.get("/api/ai/core-chat/oauth/pair/approve", async (req, res): Promise<void> => {
@@ -380,11 +395,16 @@ router.get("/api/ai/core-chat/oauth/pair/approve", async (req, res): Promise<voi
     res.status(401).type("html").send(`<p>Session AI Core belum terdeteksi di browser ini.</p><p><a href="/api/ai/core-chat/oauth/login" target="_blank" rel="noopener noreferrer">Login ke AI Core</a>, lalu buka kembali URL approval ini.</p><p>Kode pairing: <strong>${escapeHtml(code)}</strong></p>`);
     return;
   }
-  if (!code) {
+  if (!/^\d{8}$/.test(code)) {
     res.status(400).type("html").send("<p>Kode pairing tidak valid.</p>");
     return;
   }
-  res.type("html").send(renderPairingApprovalPage(code, user.email));
+  const pairing = await getMcpOauthPairingByCode(code);
+  if (!pairing) {
+    res.status(410).type("html").send("<p>Pairing tidak ditemukan, sudah disetujui, atau kedaluwarsa. Mulai Authenticate lagi dari ChatGPT.</p>");
+    return;
+  }
+  res.type("html").send(renderPairingApprovalPage(code, user.email, pairing.clientId, pairing.scope));
 });
 
 router.post("/api/ai/core-chat/oauth/pair/approve", async (req, res): Promise<void> => {
@@ -394,7 +414,7 @@ router.post("/api/ai/core-chat/oauth/pair/approve", async (req, res): Promise<vo
     return;
   }
   const code = readString(req.body?.code);
-  if (code && !/^\d{8}$/.test(code)) {
+  if (!/^\d{8}$/.test(code)) {
     res.status(400).type("html").send("<p>Kode pairing tidak valid.</p>");
     return;
   }

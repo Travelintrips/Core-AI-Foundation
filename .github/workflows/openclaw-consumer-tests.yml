@@ -22,6 +22,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
+      - run: python -m pip install --no-cache-dir cryptography==50.0.2
       - run: python -m unittest discover -s deploy/ai-workers -p 'test_*.py' -v
       - run: python -m py_compile deploy/ai-workers/external-agent-supervisor.py
 
@@ -29,5 +30,6 @@ jobs:
         with:
           node-version: '22'
       - run: node --test scripts/windows/ai-core/work-event-stream.test.mjs
+      - run: node --test scripts/windows/ai-core/test-gpt02-job135-native-history-census.mjs
       - run: node --check scripts/windows/ai-core/openclaw-dell-role-consumer.mjs
       - run: python -m unittest discover -s scripts/windows -p 'test_openclaw_pc_model_free.py' -v

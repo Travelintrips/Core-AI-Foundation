@@ -43,10 +43,13 @@ const AI_TASK_BRIDGE_ROUTES = [
   { method: "GET", pattern: /^\/ai\/coding\/bridge\/ai-task-chatgpt-timeline$/ },
   { method: "GET", pattern: /^\/ai\/coding\/bridge\/runtime-status$/ },
   { method: "GET", pattern: /^\/ai\/coding\/bridge\/ai-task-timeline$/ },
+  { method: "GET", pattern: /^\/ai\/coding\/bridge\/cst-team-readiness$/ },
 ] as const;
 
 function hasValidAiTaskBridgeKey(req: Request): boolean {
   if (!AI_TASK_BRIDGE_ROUTES.some((rule) => rule.method === req.method && rule.pattern.test(req.path))) return false;
+  if (req.path === "/ai/coding/bridge/cst-team-readiness" &&
+      (process.env.APP_ENV !== "development" || process.env.NODE_ENV !== "development")) return false;
   const configured = process.env["AI_TASK_ENGINE_SERVICE_KEY"]?.trim() || process.env["AI_TASK_BRIDGE_TOKEN"]?.trim();
   const supplied = req.headers["x-ai-task-engine-key"];
   if (!configured || typeof supplied !== "string" || !supplied.trim()) return false;
@@ -60,6 +63,14 @@ function hasValidAiCoreConnectorKey(req: Request): boolean {
   if (!supplied) return false;
   if (configured && safeEqualSecret(supplied, configured)) return true;
   return isAllowedLocalMcpServiceToken(supplied);
+}
+
+function normalizedApiPath(req: Request): string {
+  const originalUrl = typeof req.originalUrl === "string" && req.originalUrl.length
+    ? req.originalUrl
+    : req.path;
+  const originalPath = originalUrl.split("?", 1)[0] ?? originalUrl;
+  return originalPath.startsWith("/api/") ? originalPath.slice(4) : originalPath;
 }
 
 export async function adminAuth(req: Request, res: Response, next: NextFunction): Promise<void> {
@@ -274,15 +285,21 @@ const PUBLIC_ROUTE_RULES: { method: string; pattern: RegExp }[] = [
 ];
 
 export function adminAuthWithExceptions(req: Request, res: Response, next: NextFunction): void {
-  // This exact DEV-only route authenticates OAuth and enforces owner/allowlist
-  // inside its handler. Never let the global admin API-key gate consume its
-  // Bearer OAuth token; do not relax any other admin-protected endpoint.
-  if (process.env["APP_ENV"] === "development" && req.method === "POST" && (
-      req.path === "/ai/dev/chatgpt-wake/jobs" ||
-      req.path === "/ai/core-chat/dev/accounts/stage" ||
-      req.path === "/ai/core-chat/dev/accounts/session/challenge" ||
-      req.path === "/ai/core-chat/dev/accounts/session/activate"
-    )) {
+  // DEV-only worker routes own their authentication at route level.
+  // The ChatGPT session registration routes require a DB-backed scoped agent
+  // token with agent:work and bind that credential to the exact workerId.
+  // Skip only the global admin-key guard so it does not consume the worker
+  // Bearer token before requireAgentServiceScope() can validate it.
+  const mountedPath = req.path;
+  const normalizedPath = normalizedApiPath(req);
+  const devScopedWorkerRoutes = new Set([
+    "/ai/dev/chatgpt-wake/jobs",
+    "/ai/core-chat/dev/accounts/stage",
+    "/ai/core-chat/dev/accounts/session/challenge",
+    "/ai/core-chat/dev/accounts/session/activate",
+  ]);
+  if (process.env["APP_ENV"] === "development" && req.method === "POST" &&
+      (devScopedWorkerRoutes.has(mountedPath) || devScopedWorkerRoutes.has(normalizedPath))) {
     next();
     return;
   }
@@ -308,7 +325,7 @@ export function adminAuthWithExceptions(req: Request, res: Response, next: NextF
       process.env["APP_ENV"] === "development" &&
       !(req as Request & { internalUser?: unknown }).internalUser &&
       !req.headers["authorization"] && !req.headers["x-admin-key"] && !req.headers["x-admin-api-key"]) {
-    res.redirect(302, "/api/dev-center/login");
+    res.redirect(302, "/login");
     return;
   }
   adminAuth(req, res, next);

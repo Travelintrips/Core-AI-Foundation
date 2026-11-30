@@ -28,6 +28,7 @@ import jobsRouter from "./jobs";
 import dispatcherRouter from "./dispatcher";
 import clusterRouter from "./cluster";
 import workspaceHealthRouter from "./workspace-health";
+import gpt02Issue159IssuerReaderRouter from "./gpt02-issue159-issuer-reader.js";
 import eventsRouter from "./events";
 import schedulesRouter from "./schedules";
 import marketplaceRouter from "./marketplace";
@@ -59,6 +60,7 @@ import commercialAnalyticsRouter from "./commercialAnalytics";
 import storageRouter from "./storage";
 import observabilityRouter from "./observability";
 import internalAuthRouter from "./internal-auth";
+import cstTeamOneJobOwnerConsentRouter from "./cst-team-onejob-owner-consent";
 import internalCatalogRouter from "./internal-catalog";
 import brandKitEnterpriseRouter from "./brand-kit-enterprise";
 import assetLibraryRouter from "./asset-library";
@@ -178,6 +180,7 @@ import codingControlBridgeRouter from "./coding-control-bridge.js";
 import codingLocalModelRouter from "./coding-local-model.js";
 import codingPowerShellRouter from "./coding-powershell.js";
 import aiCoreChatRouter from "./ai-core-chat.js";
+import gpt02OwnerE2eReviewRouter from "./gpt02-owner-e2e-review.js";
 import devChatGptAccountProvisioningRouter from "./dev-chatgpt-account-provisioning.js";
 import aiCoreMcpRouter from "./ai-core-mcp.js";
 import incidentsRouter from "./incidents.js";
@@ -185,7 +188,11 @@ import aicodingDashboardRouter from "./aicoding-dashboard.js";
 import localMediaRouter from "./local-media.js";
 import local3dRouter from "./local-3d.js";
 
+
 const router: IRouter = Router();
+
+
+
 
 router.use(healthRouter);
 router.use(storageRouter);
@@ -200,12 +207,14 @@ router.use(codingLocalModelRouter);
 router.use(codingPowerShellRouter);
 router.use(aiCoreMcpRouter);
 router.use(aiCoreChatRouter);
+router.use(gpt02OwnerE2eReviewRouter);
 router.use(devChatGptAccountProvisioningRouter);
 router.use(incidentsRouter);
 router.use(aicodingDashboardRouter);
 router.use(localMediaRouter);
 router.use(local3dRouter);
 router.use(internalAuthRouter);
+router.use(cstTeamOneJobOwnerConsentRouter);
 router.use(internalCatalogRouter);
 router.use(agentsRouter);
 router.use(registryRouter);
@@ -232,6 +241,7 @@ router.use(jobsRouter);
 router.use(dispatcherRouter);
 router.use(clusterRouter);
 router.use(workspaceHealthRouter);
+router.use(gpt02Issue159IssuerReaderRouter);
 router.use(eventsRouter);
 router.use(schedulesRouter);
 router.use(marketplaceRouter);

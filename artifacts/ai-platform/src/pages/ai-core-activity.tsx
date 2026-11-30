@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowDownLeft, ArrowUpRight, Bot, RefreshCw, Search, Wifi } from "lucide-react";
+import { ArrowDownLeft, ArrowUpRight, Bot, RefreshCw, Search } from "lucide-react";
 import { format } from "date-fns";
 import { apiFetch } from "@/lib/apiFetch";
 import { useLang } from "@/lib/i18n";
@@ -23,6 +23,8 @@ type ActivityItem = {
   repository: string | null;
   branch: string | null;
   createdAt: string | null;
+  finalAckStatus?: "ACKNOWLEDGED" | "PENDING" | null;
+  e2eStatus?: string | null;
 };
 
 type ActivityResponse = {
@@ -40,6 +42,10 @@ export default function AiCoreActivityPage() {
   const { lang } = useLang();
   const [query, setQuery] = useState("");
   const [conversationFilter, setConversationFilter] = useState("");
+  const [hasLoaded, setHasLoaded] = useState(false);
+  const [ownerReviewResult, setOwnerReviewResult] = useState<string | null>(null);
+  const [ownerReviewError, setOwnerReviewError] = useState<string | null>(null);
+  const [ownerReviewPending, setOwnerReviewPending] = useState(false);
 
   const activity = useQuery({
     queryKey: ["ai-core-activity", conversationFilter],
@@ -48,9 +54,10 @@ export default function AiCoreActivityPage() {
       if (conversationFilter.trim()) params.set("conversationId", conversationFilter.trim());
       return apiFetch<ActivityResponse>(`/api/ai/core-chat/activity?${params.toString()}`);
     },
-    refetchInterval: 2_000,
-    refetchIntervalInBackground: true,
-    staleTime: 1_000,
+    enabled: false,
+    refetchInterval: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
   });
 
   const filtered = useMemo(() => {
@@ -76,11 +83,12 @@ export default function AiCoreActivityPage() {
     ? {
         eyebrow: "Monitor komunikasi internal",
         title: "ChatGPT ↔ AI Core Activity",
-        subtitle: "Lihat perintah dari ChatGPT ke AI Core dan balasan AI Core secara live dalam satu timeline.",
+        subtitle: "Lihat perintah ChatGPT dan balasan AI Core saat Anda menekan Perbarui.",
         search: "Cari isi pesan, task, route, repository…",
         conversation: "Filter conversationId (opsional)",
-        live: "Live · refresh 2 detik",
-        refresh: "Refresh",
+        live: "Manual · tanpa refresh otomatis",
+        refresh: "Perbarui",
+        notLoaded: "Klik Perbarui untuk memuat aktivitas.",
         empty: "Belum ada aktivitas yang cocok.",
         error: "Timeline aktivitas AI Core tidak dapat dimuat.",
         outbound: "ChatGPT → AI Core",
@@ -89,15 +97,20 @@ export default function AiCoreActivityPage() {
         session: "Sesi",
         route: "Route",
         task: "Task",
+        finalAck: "Final ACK",
+        ackPending: "MENUNGGU ACK",
+        ackDone: "ACK DITERIMA",
+        e2e: "E2E",
       }
     : {
         eyebrow: "Internal communication monitor",
         title: "ChatGPT ↔ AI Core Activity",
-        subtitle: "See ChatGPT requests to AI Core and AI Core replies live in one timeline.",
+        subtitle: "View ChatGPT requests and AI Core replies when you choose to refresh.",
         search: "Search message, task, route, repository…",
         conversation: "Filter conversationId (optional)",
-        live: "Live · refresh every 2 seconds",
+        live: "Manual · no automatic refresh",
         refresh: "Refresh",
+        notLoaded: "Click Refresh to load activity.",
         empty: "No matching activity yet.",
         error: "AI Core activity timeline could not be loaded.",
         outbound: "ChatGPT → AI Core",
@@ -106,7 +119,40 @@ export default function AiCoreActivityPage() {
         session: "Session",
         route: "Route",
         task: "Task",
+        finalAck: "Final ACK",
+        ackPending: "ACK PENDING",
+        ackDone: "ACK RECEIVED",
+        e2e: "E2E",
       };
+
+  async function recordOwnerReview() {
+    const confirmed = window.confirm(
+      "Catat review Owner bahwa tiga respons GPT02 telah E2E_VERIFIED? Ini hanya audit OWNER_REVIEWED_E2E_NOT_MCP_ACK, bukan Final ACK MCP dan tidak mengubah acknowledged_at."
+    );
+    if (!confirmed) return;
+    setOwnerReviewPending(true);
+    setOwnerReviewError(null);
+    setOwnerReviewResult(null);
+    try {
+      const result = await apiFetch<{
+        status: string;
+        auditId: number;
+        alreadyRecorded: boolean;
+        mcpAckVerified: false;
+        acknowledgedAtWritten: false;
+      }>("/api/ai/core-chat/gpt02-owner-e2e-review", {
+        method: "POST",
+        body: JSON.stringify({ confirmation: "OWNER_REVIEWED_E2E_NOT_MCP_ACK" }),
+      });
+      setOwnerReviewResult(
+        `${result.status} · Audit #${result.auditId}${result.alreadyRecorded ? " · sudah tercatat" : " · berhasil dicatat"}`
+      );
+    } catch (error) {
+      setOwnerReviewError(error instanceof Error ? error.message : "Owner review tidak dapat dicatat.");
+    } finally {
+      setOwnerReviewPending(false);
+    }
+  }
 
   return (
     <div className="p-6 md:p-8 max-w-[1500px] mx-auto w-full space-y-6 animate-in fade-in duration-300">
@@ -120,16 +166,29 @@ export default function AiCoreActivityPage() {
         </div>
 
         <div className="flex items-center gap-2">
-          <Badge variant="outline" className="h-8 gap-2 border-emerald-500/30 bg-emerald-500/10 text-emerald-300">
-            <Wifi className="size-3.5" />
-            {copy.live}
-          </Badge>
-          <Button variant="outline" size="sm" onClick={() => activity.refetch()} disabled={activity.isFetching}>
+          <span className="text-xs text-muted-foreground">{copy.live}</span>
+          <Button variant="outline" size="sm" onClick={() => { setHasLoaded(true); void activity.refetch(); }} disabled={activity.isFetching}>
             <RefreshCw className={`size-4 mr-2 ${activity.isFetching ? "animate-spin" : ""}`} />
             {copy.refresh}
           </Button>
         </div>
       </div>
+
+      <Card className="border-amber-500/25">
+        <CardContent className="py-4 flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+          <div className="space-y-1">
+            <div className="font-semibold text-sm">Review Owner · GPT02 E2E 3/3</div>
+            <p className="text-xs text-muted-foreground max-w-3xl">
+              Mencatat bukti E2E ke audit log secara terpisah. Tidak mengirim MCP Final ACK, tidak mengubah acknowledged_at, dan tidak mengubah respons atau command historis.
+            </p>
+            {ownerReviewResult && <p className="text-xs text-emerald-500">{ownerReviewResult}</p>}
+            {ownerReviewError && <p className="text-xs text-destructive">{ownerReviewError}</p>}
+          </div>
+          <Button onClick={() => void recordOwnerReview()} disabled={ownerReviewPending}>
+            {ownerReviewPending ? "Mencatat…" : "Catat Review Owner"}
+          </Button>
+        </CardContent>
+      </Card>
 
       <div className="grid gap-3 lg:grid-cols-[1fr_360px]">
         <div className="relative">
@@ -149,7 +208,9 @@ export default function AiCoreActivityPage() {
         />
       </div>
 
-      {activity.isError ? (
+      {!hasLoaded ? (
+        <Card><CardContent className="py-12 text-center text-muted-foreground">{copy.notLoaded}</CardContent></Card>
+      ) : activity.isError ? (
         <Card className="border-destructive/30">
           <CardContent className="py-10 text-center text-destructive">{copy.error}</CardContent>
         </Card>
@@ -185,6 +246,16 @@ export default function AiCoreActivityPage() {
                       {item.status && (
                         <Badge variant="outline" className="font-mono text-[10px] uppercase">
                           {item.status}
+                        </Badge>
+                      )}
+                      {item.e2eStatus && (
+                        <Badge variant="secondary" className="font-mono text-[10px] uppercase">
+                          {copy.e2e}: {item.e2eStatus}
+                        </Badge>
+                      )}
+                      {item.finalAckStatus && (
+                        <Badge variant="outline" className="font-mono text-[10px] uppercase">
+                          {copy.finalAck}: {item.finalAckStatus === "ACKNOWLEDGED" ? copy.ackDone : copy.ackPending}
                         </Badge>
                       )}
                     </CardTitle>

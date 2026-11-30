@@ -1,6 +1,8 @@
+import { renderAiCoreBlockerSop } from "../services/aiCoreOperationalSop.js";
+import { readHandshakeSopSettings } from "../services/handshakeSopSettingsService.js";
 import {
 } from "../services/aiCoreCodingPolicyGuardService.js";
-import { createHmac, randomBytes, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { Router, type Response } from "express";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -128,6 +130,7 @@ import {
   listAiCoreChatInboxMessages,
   markAiCoreChatInboxRead,
 } from "../services/aiCoreChatInboxService.js";
+import { InboxReadRequest } from "../services/aiCoreInboxReadSelection.js";
 import {
   appendLearningsToMessage,
   promoteExplicitChatLearning,
@@ -205,11 +208,8 @@ function normalizeVoiceAgentCommand(message: string): { command: string; wakeWor
   return { command, wakeWordMatched: true };
 }
 
-const InboxReadRequest = z.object({
-  ids: z.array(z.string().uuid()).max(100).optional(),
-}).strict();
-
 const ChatRequest = z.object({
+  submissionId: z.string().uuid().optional(),
   message: z.string().trim().min(1).max(50_000),
   mode: z.enum(["auto", "ask", "agent"]).default(DEFAULT_AI_CORE_CHAT_MODE),
   modelPolicy: z.enum(["economy", "smart", "auto", "cloud"]).default("smart"),
@@ -1304,19 +1304,12 @@ async function openAiFirstReadOnlyIntent(
   // An explicitly requested blocker-recovery SOP is deterministic operational guidance,
   // not an LLM classification. Never use this shortcut for arbitrary prompts.
   if (/^\/sop[ \t]+blocker(?:[ \t]+(?:resource-first|human-last))?[.!?]?[ \t]*$/i.test(trimmed)) {
+    const configured = await readHandshakeSopSettings();
     return {
       kind: "answer", route: "DETERMINISTIC_BLOCKER_SOP", provider: null, model: null,
       workload: "REVIEW", costClass: "ZERO",
       usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 }, estimatedCostUsd: 0,
-      reply: [
-        "Resource-First, Human-Last — SOP pemulihan blocker:",
-        "1. Catat blocker, correlation ID, resource yang gagal, dan dampaknya.",
-        "2. Gunakan jalur resmi yang tersedia: GitHub, AI Core, OpenClaw atau Desktop Commander pada perangkat terotorisasi.",
-        "3. Pulihkan koneksi dengan retry terbatas dan backoff; jangan melewati autentikasi atau pembatasan keamanan.",
-        "4. Verifikasi hasil tindakan melalui sumber status resmi, callback, dan ACK terautentikasi; jangan klaim PASS sebelum bukti lengkap.",
-        "5. Eskalasi hanya bila perlu persetujuan keamanan, operasi destruktif, perubahan PROD berisiko, atau semua jalur sah gagal.",
-        "SOP ini hanya respons baca-saja; tidak membuat job, tidak membuktikan delivery ke sesi ChatGPT, dan tidak memberikan persetujuan baru.",
-      ].join("\n"),
+      reply: renderAiCoreBlockerSop(configured.operationalSop),
     };
   }
   if (!trimmed || /^\/(?:status|model|routing|help)\b/i.test(trimmed)) return null;
@@ -2555,12 +2548,38 @@ async function startAgentTask(input: z.infer<typeof ChatRequest>): Promise<Recor
   };
 }
 
+// DEV-only deterministic /job lane; never uses cloud intent classification.
+function parseInternalDevJob(message: string): ChatGptWakeCommand | null {
+  if (!/^\/job(?:\s|$)/i.test(message.trim())) return null;
+  if (!isDevInternalOnly()) return null;
+  const lines = message.trim().split(/\r?\n/);
+  if (lines[0]?.trim().toLowerCase() !== "/job") return null;
+  const fields = new Map<string, string>();
+  const allowed = new Set(["environment", "target", "mode"]);
+  let index = 1;
+  for (; index < lines.length; index++) {
+    const line = lines[index]!.trim();
+    if (!line) continue;
+    const match = /^(Environment|Target|Mode):\s*(.+)$/i.exec(line);
+    if (!match) break;
+    const key = match[1]!.toLowerCase();
+    if (!allowed.has(key) || fields.has(key)) return null;
+    fields.set(key, match[2]!.trim().toUpperCase());
+  }
+  if (fields.size !== 3 || fields.get("environment") !== "DEV" ||
+      fields.get("mode") !== "TEST_ONLY" || !/^GPT[0-9]{2,4}$/.test(fields.get("target") ?? "")) return null;
+  const instruction = lines.slice(index).join("\n").trim();
+  if (!instruction || instruction.length > 2000 || /[\u0000-\u0008\u000b-\u001f\u007f]/.test(instruction)) return null;
+  return { accountAlias: fields.get("target")!, jobAlias: null, instruction };
+}
+
 async function startSimpleChatGptWake(
   command: ChatGptWakeCommand,
   requestHost?: string,
   expectedOwnerChannel?: string,
+  expectedWorkerId?: string,
 ): Promise<Record<string, unknown>> {
-  const target = await resolveVerifiedDevWakeTarget(command.accountAlias, requestHost, expectedOwnerChannel);
+  const target = await resolveVerifiedDevWakeTarget(command.accountAlias, requestHost, expectedOwnerChannel, expectedWorkerId);
   const eventId = randomBytes(32).toString("hex");
   const jobLabel = command.jobAlias ?? "JOB";
   const correlationId =
@@ -2602,6 +2621,7 @@ async function startSimpleChatGptWake(
 async function startExternalAgentWork(
   input: z.infer<typeof ChatRequest>,
   clientId: string,
+  authenticatedUserId?: string,
 ): Promise<Record<string, unknown>> {
   const directOpenClawPcCommand =
     clientId === OPENCLAW_AGENT_CLIENT_ID
@@ -2616,8 +2636,17 @@ async function startExternalAgentWork(
           ? "chat-no-tools"
           : "agent-tools";
 
+  // The same authenticated chat submission keeps its command identity across
+  // transport retries. Other callers retain their existing dispatch behavior.
+  const submissionKey =
+    clientId === OPENCLAW_AGENT_CLIENT_ID && authenticatedUserId && input.conversationId && input.submissionId
+      ? createHash("sha256")
+          .update(JSON.stringify([authenticatedUserId, input.conversationId, input.submissionId]))
+          .digest("hex")
+      : undefined;
   const dispatched = await dispatchExternalAgentWork({
     clientId,
+    ...(submissionKey ? { externalCommandId: `ai-core-chat-${submissionKey}` } : {}),
     instruction:
       clientId !== OPENCLAW_AGENT_CLIENT_ID
         ? input.message
@@ -2627,11 +2656,15 @@ async function startExternalAgentWork(
     source: "ai-core-chat",
     metadata: {
       ...(input.conversationId ? { conversationId: input.conversationId } : {}),
+      ...(submissionKey ? { chatSubmissionOwnerId: authenticatedUserId } : {}),
       ...(input.projectName ? { projectName: input.projectName } : {}),
       ...(input.repository ? { repository: input.repository } : {}),
       ...(input.branch ? { branch: input.branch } : {}),
       ...(openClawExecutionProfile ? { openClawExecutionProfile } : {}),
       source: input.source,
+      ...(clientId === "openclaw-dell-chatgpt-wake-dev"
+        ? { explicitWorkerTarget: true, preferredClientId: clientId }
+        : {}),
       ...(clientId === OPENCLAW_AGENT_CLIENT_ID && /\bmonitor-direct\s+(ai-core-health|github-repository|hostinger-deployment)\b/i.test(input.message)
         ? { openClawExecutionProfile: "monitor-direct", directOperation: /\bmonitor-direct\s+(ai-core-health|github-repository|hostinger-deployment)\b/i.exec(input.message)![1]!.toLowerCase() }
         : {}),
@@ -3828,6 +3861,10 @@ router.post("/ai/core-chat/messages/stream", async (req, res): Promise<void> => 
     return;
   }
 
+  if (/^\/job(?:\s|$)/i.test(parsed.data.message.trim()) && !parseInternalDevJob(parsed.data.message)) {
+    res.status(400).json({ error: "INVALID_DEV_JOB_COMMAND" });
+    return;
+  }
   if (parsed.data.mode === "agent") {
     res.status(400).json({
       error: "Streaming endpoint supports Ask/Auto only; Agent Mode uses the control-plane endpoint.",
@@ -3848,11 +3885,13 @@ router.post("/ai/core-chat/messages/stream", async (req, res): Promise<void> => 
 
   try {
     const simpleWakeCommand = !parsed.data.image
-      ? parseChatGptWakeCommand(parsed.data.message)
+      ? (parseInternalDevJob(parsed.data.message) ?? parseChatGptWakeCommand(parsed.data.message))
       : null;
     if (simpleWakeCommand) {
       writeBufferedChatStream(res, await startSimpleChatGptWake(simpleWakeCommand, req.hostname,
-          parsed.data.conversationId?.startsWith("ai-engine-oauth:") ? parsed.data.conversationId : undefined));
+          parsed.data.conversationId?.startsWith("ai-engine-oauth:") ? parsed.data.conversationId : undefined,
+          parsed.data.message.trim().startsWith("/job") && simpleWakeCommand.accountAlias === "GPT02"
+            ? "openclaw-dell-chatgpt-wake-dev" : undefined));
       return;
     }
 
@@ -3922,6 +3961,7 @@ router.post("/ai/core-chat/messages/stream", async (req, res): Promise<void> => 
       const result = await startExternalAgentWork(
         { ...parsed.data, message: safeMessage, context: safeContext },
         OPENCLAW_AGENT_CLIENT_ID,
+        req.internalUser ? String(req.internalUser.id) : undefined,
       );
       writeBufferedChatStream(res, result);
       return;
@@ -3987,9 +4027,13 @@ router.post("/ai/core-chat/messages", async (req, res): Promise<void> => {
   }
 
   const simpleWakeCommand = !parsed.data.image
-    ? parseChatGptWakeCommand(parsed.data.message)
+    ? (parseInternalDevJob(parsed.data.message) ?? parseChatGptWakeCommand(parsed.data.message))
     : null;
 
+  if (/^\/job(?:\s|$)/i.test(parsed.data.message.trim()) && !simpleWakeCommand) {
+    res.status(400).json({ error: "INVALID_DEV_JOB_COMMAND" });
+    return;
+  }
   // Refuse source-changing coding at the chat boundary in every mode,
   // rather than returning the ambiguous internal NO_WORKER routing lane.
 
@@ -4091,10 +4135,19 @@ router.post("/ai/core-chat/messages", async (req, res): Promise<void> => {
       !parsed.data.image
         ? (parseOpenClawPcCodingRequest(rawInput.message) ?? parseDirectOpenClawPcCommand(rawInput.message))
         : null;
+    // Explicit DELL commands take precedence over ChatGPT account aliases.
+    // A pinned worker is fail-closed: never substitute a legacy account or PC.
+    const explicitDellWorker = parsed.data.mode === "agent" &&
+      rawInput.message.trim().startsWith("@") &&
+      /\bopenclaw-dell-chatgpt-wake-dev\b/i.test(rawInput.message);
     const result =
-      simpleWakeCommand
+      explicitDellWorker
+        ? await startExternalAgentWork(effectiveInput, "openclaw-dell-chatgpt-wake-dev")
+        : simpleWakeCommand
         ? await startSimpleChatGptWake(simpleWakeCommand, req.hostname,
-          parsed.data.conversationId?.startsWith("ai-engine-oauth:") ? parsed.data.conversationId : undefined)
+          parsed.data.conversationId?.startsWith("ai-engine-oauth:") ? parsed.data.conversationId : undefined,
+          parsed.data.message.trim().startsWith("/job") && simpleWakeCommand.accountAlias === "GPT02"
+            ? "openclaw-dell-chatgpt-wake-dev" : undefined)
         : directAccountReset
         ? {
             kind: "external_agent_binding",
@@ -4129,7 +4182,11 @@ router.post("/ai/core-chat/messages", async (req, res): Promise<void> => {
             inheritedDirectAccountRequest,
           )
         : directOpenClawPcCommand
-        ? await startExternalAgentWork(effectiveInput, OPENCLAW_AGENT_CLIENT_ID)
+        ? await startExternalAgentWork(
+            effectiveInput,
+            OPENCLAW_AGENT_CLIENT_ID,
+            req.internalUser ? String(req.internalUser.id) : undefined,
+          )
         : directConversationEvent
         ? await executeDirectConversationEvent(directConversationEvent)
         : effectiveInput.mode !== "agent" &&
@@ -4227,6 +4284,49 @@ router.get("/ai/core-chat/external-work/:id", async (req, res): Promise<void> =>
   }
 
   res.json(state);
+});
+
+router.post("/ai/core-chat/external-work/:commandId/ack", async (req, res): Promise<void> => {
+  if (!req.internalUser) {
+    res.status(401).json({ error: "Authenticated chat session required" });
+    return;
+  }
+  const parsed = z.object({
+    commandId: z.string().uuid(),
+    responseId: z.string().uuid(),
+    conversationId: z.string().trim().min(1).max(200),
+  }).strict().safeParse({
+    commandId: req.params["commandId"],
+    responseId: req.body?.responseId,
+    conversationId: req.body?.conversationId,
+  });
+  if (!parsed.success) {
+    res.status(400).json({ error: "Invalid callback acknowledgment" });
+    return;
+  }
+
+  const { commandId, responseId, conversationId } = parsed.data;
+  const ownerId = String(req.internalUser.id);
+  const result = await db.execute(sql`
+    UPDATE ai_platform.ai_coding_bridge_responses AS response
+    SET acknowledged_at = COALESCE(response.acknowledged_at, NOW())
+    FROM ai_platform.ai_coding_bridge_commands AS command
+    WHERE response.id = ${responseId}::uuid
+      AND response.command_id = ${commandId}::uuid
+      AND command.id = response.command_id
+      AND command.source = 'ai-core-chat'
+      AND command.command_type = 'EXTERNAL_AGENT_WORK'
+      AND command.metadata_json ->> 'chatSubmissionOwnerId' = ${ownerId}
+      AND command.metadata_json ->> 'conversationId' = ${conversationId}
+      AND response.kind IN ('COMPLETED', 'FAILED')
+      AND response.kind = command.status
+    RETURNING response.id
+  `);
+  if (!result.rows?.length) {
+    res.status(404).json({ error: "Terminal chat callback not found" });
+    return;
+  }
+  res.json({ acknowledged: true });
 });
 
 router.get("/ai/core-chat/inbox", async (req, res): Promise<void> => {

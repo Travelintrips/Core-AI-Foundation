@@ -11,6 +11,14 @@ const mocks = vi.hoisted(() => ({
   handshakeEvidence: vi.fn(),
   learning: vi.fn(),
 }));
+vi.mock("../services/devContinuityWatchService.js", () => ({ registerDevContinuityWatch: vi.fn(), updateDevContinuityWatch: vi.fn(), getDevContinuityWatchStatus: vi.fn() }));
+vi.mock("../services/aiCoreMcpEventWebhookService.js", () => ({ AI_CORE_TERMINAL_EVENT_NAME: "ai_core.task.terminal", McpCallbackEndpointError: class extends Error {}, subscribeAiCoreMcpEvent: vi.fn(), unsubscribeAiCoreMcpEvent: vi.fn() }));
+vi.mock("../services/externalAgentRegistryService.js", () => ({}));
+vi.mock("../services/openClawPcLeaderService.js", () => ({}));
+vi.mock("../services/aiAuditService.js", () => ({ logAudit: vi.fn().mockResolvedValue(undefined) }));
+vi.mock("../services/aiModelService.js", () => ({ getModelConfig: vi.fn(), getModelById: vi.fn(), listModels: vi.fn() }));
+vi.mock("../services/codingBridgeSubscriptionDiagnostics.js", () => ({ readCodingBridgeSubscriptionHealth: vi.fn().mockResolvedValue({ renewalRequired: false }) }));
+vi.mock("../services/handshakeSopSettingsService.js", () => ({ readHandshakeSopSettings: vi.fn().mockResolvedValue({ operationalSop: {} }) }));
 vi.mock("../services/aiCoreMcpResultEventService.js", () => ({ recordAiCoreMcpTerminalResult: mocks.record }));
 vi.mock("../services/aiCoreChatLearningService.js", () => ({ recordChatLearningEvent: mocks.learning }));
 vi.mock("../services/aiCoreMcpOAuthService.js", () => ({
@@ -112,7 +120,7 @@ describe("MCP command two-way routing", () => {
       conversationBindingStatus: "VERIFIED_DURABLE_E2E_ATTESTATION",
       verifiedWorkerId: "openclaw-dell-chatgpt-wake-dev",
     });
-    expect(mocks.handshakeEvidence).toHaveBeenCalledWith(expect.stringMatching(/^ai-engine-oauth:[a-f0-9]{64}$/));
+    expect(mocks.handshakeEvidence).toHaveBeenCalledWith(expect.stringMatching(/^ai-engine-oauth:[a-f0-9]{64}$/), { requestHost: "127.0.0.1" });
   });
 
   it("answers MCP discovery from the live tool registry without falling through to chat or database routing", async () => {
@@ -125,7 +133,7 @@ describe("MCP command two-way routing", () => {
     expect(response.body.result.structuredContent).toMatchObject({
       kind: "answer",
       route: "MCP_DISCOVERY",
-      toolCount: 10,
+      toolCount: 11,
       source: "LIVE_MCP_TOOL_REGISTRY",
       tools: [
         "query_ai_core",
@@ -134,6 +142,7 @@ describe("MCP command two-way routing", () => {
         "get_external_agent_command_progress",
         "subscribe_ai_core_events",
         "read_ai_core_events",
+        "authorize_historical_ack_delegation",
         "ack_ai_core_event",
         "unsubscribe_ai_core_events",
         "handshake_ai_core",
@@ -142,6 +151,24 @@ describe("MCP command two-way routing", () => {
       events: ["ai_core.task.terminal"],
     });
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("advertises checkpoint opt-in through MCP tool schema without changing terminal defaults", async () => {
+    const app = express(); app.use(express.json()); app.use("/api", router);
+    const discovery = await request(app).post("/api/ai/core-chat/mcp")
+      .set("Authorization", "Bearer test-connector-key")
+      .send({ jsonrpc: "2.0", id: 1, method: "tools/list" });
+    const sub = discovery.body.result.tools.find((tool: { name: string }) =>
+      tool.name === "subscribe_ai_core_events");
+    expect(sub.inputSchema.properties.eventTypes.items.enum).toContain("CHECKPOINT");
+    expect(sub.inputSchema.properties.eventTypes.maxItems).toBe(6);
+    expect(sub.inputSchema.properties.eventTypes.default).not.toContain("CHECKPOINT");
+    const types = ["COMPLETED", "FAILED", "BLOCKED", "MERGED", "DEPLOYED", "CHECKPOINT"];
+    const accepted = await callTool("subscribe_ai_core_events", {
+      conversationId: "conversation-a", eventTypes: types,
+    });
+    expect(accepted.body.result.isError).toBeFalsy();
+    expect(mocks.subscribe).toHaveBeenCalledWith(expect.objectContaining({ eventTypes: types }));
   });
 
   it("does not report a verified conversation from an unverified subscription", async () => {
@@ -339,7 +366,23 @@ describe("MCP command two-way routing", () => {
     expect(mocks.list).toHaveBeenCalledWith({
       conversationId: "conversation-a",
       limit: 25,
+      lifecycleOnly: true,
     });
+  });
+
+  it("includes checkpoints only when the exact-owner subscription opted in", async () => {
+    const { readCodingBridgeSubscriptionHealth } = await import("../services/codingBridgeSubscriptionDiagnostics.js");
+    vi.mocked(readCodingBridgeSubscriptionHealth).mockResolvedValueOnce({
+      state: "ACTIVE", renewalRequired: false, expiresAt: "2026-11-08T00:00:00.000Z",
+      pendingCount: 0, wantsSignedCheckpoints: true,
+    } as never);
+    const response = await callTool("read_ai_core_events", { conversationId: "conversation-a", limit: 25 });
+    expect(response.body.result.isError).toBeFalsy();
+    expect(mocks.list).toHaveBeenCalledWith({
+      conversationId: "conversation-a", limit: 25,
+      lifecycleOnly: true, includeSignedCheckpoints: true,
+    });
+    expect(mocks.subscribe).not.toHaveBeenCalled();
   });
 
   it("returns autonomous blocker responses as BLOCKED lifecycle events", async () => {
@@ -428,6 +471,63 @@ describe("MCP command two-way routing", () => {
       conversationId: other.body.result.structuredContent.conversationId, responseId,
     });
     expect(mocks.ack).not.toHaveBeenCalledWith({ conversationId: channel, responseId });
+  });
+
+  it("keeps a legacy Final ACK bound to its original OAuth user and client", async () => {
+    const { createHash } = await import("node:crypto");
+    const { verifyMcpAccessToken } = await import("../services/aiCoreMcpOAuthService.js");
+    const responseId = "11111111-1111-4111-8111-111111111111";
+    const standardClient = "https://chatgpt.com/oauth/client.json";
+    const codexClient = "https://chatgpt.com/oauth/codex/client.json";
+    const channelFor = (userId: number, clientId: string) =>
+      "ai-engine-oauth:" + createHash("sha256")
+        .update(JSON.stringify(["https://example.test", userId, clientId]))
+        .digest("hex");
+    const legacyChannel = channelFor(5, standardClient);
+    const primaryChannel = channelFor(2, standardClient);
+    const primaryCodexChannel = channelFor(2, codexClient);
+    expect(legacyChannel).not.toBe(primaryChannel);
+    expect(legacyChannel).not.toBe(primaryCodexChannel);
+
+    // Stub storage with the same exact-channel boundary enforced by the bridge.
+    // This is synthetic: no live user, token, response or database is used.
+    mocks.ack.mockImplementation(async (input: { conversationId: string; responseId: string }) =>
+      input.conversationId === legacyChannel && input.responseId === responseId);
+    const invoke = (name: string, args: Record<string, unknown>) => {
+      const app = express(); app.use(express.json()); app.use("/api", router);
+      return request(app).post("/api/ai/core-chat/mcp")
+        .set("Authorization", "Bearer oauth-unit-token")
+        .send({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } });
+    };
+    const authenticate = (userId: number, clientId: string, scopes = ["ai_core.events"]) =>
+      vi.mocked(verifyMcpAccessToken).mockResolvedValue({
+        user: { id: userId }, clientId, scopes: new Set(scopes),
+      } as never);
+
+    authenticate(2, standardClient);
+    const primary = await invoke("ack_ai_core_event", { conversationId: legacyChannel, responseId });
+    expect(primary.body.result.structuredContent.acknowledged).toBe(false);
+    expect(mocks.ack).toHaveBeenLastCalledWith({ conversationId: primaryChannel, responseId });
+    await invoke("read_ai_core_events", { conversationId: legacyChannel, limit: 100 });
+    expect(mocks.list).toHaveBeenLastCalledWith(expect.objectContaining({ conversationId: primaryChannel }));
+
+    authenticate(2, codexClient);
+    const codex = await invoke("ack_ai_core_event", { conversationId: legacyChannel, responseId });
+    expect(codex.body.result.structuredContent.acknowledged).toBe(false);
+    expect(mocks.ack).toHaveBeenLastCalledWith({ conversationId: primaryCodexChannel, responseId });
+
+    authenticate(5, standardClient, ["ai_core.progress"]);
+    const before = mocks.ack.mock.calls.length;
+    const noScope = await invoke("ack_ai_core_event", { conversationId: legacyChannel, responseId });
+    expect(noScope.status).toBe(401);
+    expect(mocks.ack).toHaveBeenCalledTimes(before);
+
+    authenticate(5, standardClient);
+    const legacy = await invoke("ack_ai_core_event", { conversationId: primaryChannel, responseId });
+    expect(legacy.body.result.structuredContent.acknowledged).toBe(true);
+    expect(mocks.ack).toHaveBeenLastCalledWith({ conversationId: legacyChannel, responseId });
+    // Do not retain the synthetic storage callback for unrelated regression cases.
+    mocks.ack.mockReset();
   });
 
   it("limits the DEV relay service token to explicitly named bounded read-only worker jobs", async () => {
