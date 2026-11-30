@@ -197,3 +197,39 @@ GPT02-1782 is complete only when:
 - All evidence is correlated to the same job/attempt/command; delivery completion alone is insufficient.
 
 **Current disposition: PARTIAL / NO-GO until the full definition of done is met.**
+
+
+## 9. Source-level reconciliation (follow-up audit, 2026-12-02)
+
+The source tree already contains a deliberately separated worker-attestation issuer and a custody verifier. Therefore, "Publisher missing" must be stated precisely:
+
+- Existing Owner-only issuer route: `POST /api/ai/agent-runtime/credentials/:id/custody-attestation`.
+- It validates a signed Owner session, Owner role, exact DEV host/origin, credential ID and expected purpose-derived binding.
+- The issuer signs with the protected worker-attestor key and records a durable issuance audit.
+- The route explicitly returns the signed envelope as public evidence only. Its source comment says later authorized custody installation is separate; the audit intentionally records `delivery=response_only` and `activeProofPublished=false`.
+- The existing runtime verifier reads only fixed protected paths for worker and DBA public envelopes, checks current authenticated service-token ID/binding, both signatures, freshness and the reader mount metadata.
+- The existing DBA Custodian independently verifies the worker proof, authenticates the dedicated reader, checks TLS/native role/read-only/least privilege, and then signs/publishes the DBA receipt atomically.
+- The coordination broker grants only four bounded coordination actions; it is not a publisher, DBA provisioner, role mutator or signer.
+
+Consequently, do not add a second generic issuer or duplicate the existing worker issuer. The missing/unfinished integration is the **authorized proof handoff/publication lifecycle** between the existing Owner issuance response and the fixed protected runtime proof file, plus its independent readback and evidence correlation. Any implementation must preserve the separate issuer domains and the existing DBA Custodian as the only publisher of the DBA receipt.
+
+### Source paths inspected
+
+- `artifacts/api-server/src/routes/gpt02-reader-custody-worker-issuer.ts`
+- `artifacts/api-server/src/services/gpt02ReaderCustodyWorkerIssuer.ts`
+- `artifacts/api-server/src/services/gpt02ReaderCustodyAttestation.ts`
+- `artifacts/api-server/src/services/gpt02ReaderCustodyVerifiedAdapter.ts`
+- `artifacts/api-server/src/routes/gpt02-reader-custody-broker.ts`
+- `artifacts/api-server/src/services/gpt02ReaderCustodyDbaIssuer.ts`
+- `artifacts/api-server/src/services/gpt02OpenClawReaderCustodyPolicy.ts`
+
+### Corrected implementation boundary
+
+1. Keep the Owner worker issuer response-only. Do not silently turn its HTTP response into a runtime file write or imply that issuance equals publication.
+2. Implement/complete a separate, explicitly authorized, narrowly scoped handoff mechanism for the already-signed worker envelope. It must verify exact principal, credential ID/binding, source digest, target path, expiry, nonce/replay and revocation before atomic publication.
+3. The publisher must not access either private signing key and must not be able to create a DBA receipt, provision credentials, change database roles, or dispatch work.
+4. After publication, independently read the fixed runtime file and compare its canonical digest/signature with the exact Owner-issued envelope. Record a non-secret publication receipt/audit with the same correlation identifiers.
+5. Only then may the existing DBA Custodian run its own separately authorized probe and issue its own DBA receipt. Do not merge the two issuer identities or bypass the native TLS/backend SSL requirement.
+6. Preserve all current fail-closed runtime checks. The current worker proof and issuer receipt remain stale until the full chain is legitimately renewed.
+
+This correction narrows the source work and prevents duplicate issuer implementations. It does not change the evidence snapshot or authorize a live publication.
