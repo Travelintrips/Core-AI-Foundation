@@ -33,6 +33,14 @@ The static systemd unit:
 - listens only on the Docker control bridge gateway address;
 - has no installation target and remains disabled until separately approved.
 
+## Transport and broker evidence (2026-12-01)
+
+- Read-only Docker inspection confirmed the OpenClaw DEV consumer is a Python 3.13 container with only the existing read-only supervisor-script mount and consumer-state volume. No Node runtime is installed in the consumer.
+- Container-to-host TCP reachability to `172.20.0.1:18892` was verified using a temporary, non-authenticating probe listener; the listener was stopped and temporary files removed.
+- Container-to-host TLS with explicit CA trust and hostname verification for `dev.cstlogistic.co.id` was verified using a temporary self-signed test certificate; the listener was stopped and temporary files removed. This proves bridge routing and TLS client compatibility, not the production certificate deployment.
+- The real existing worker token, read only from the consumer process environment and never displayed, successfully authenticated to the existing DEV broker: HTTP 200, `AWAITING_AUTHORIZED_WORKER_ATTESTOR`, project and credential ID/binding formats matched, while authorization, signing and dispatch all remained false.
+- No real signed Owner envelope was submitted. No proof or DBA receipt was published.
+
 ## Tests
 
 Run:
