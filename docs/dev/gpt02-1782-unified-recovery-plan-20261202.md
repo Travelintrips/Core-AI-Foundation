@@ -240,3 +240,23 @@ This correction narrows the source work and prevents duplicate issuer implementa
 The authorized VPS inventory contained the existing Owner worker-attestation issuer/key-loader, runtime verifier inputs and separate DBA Custodian, but no dedicated GPT02 worker-proof publisher systemd unit or publisher executable was identified by the bounded name/path inventory. This supports the source-level finding that issuance and DBA receipt publication exist while the worker-envelope handoff to the fixed runtime proof path is not represented as a dedicated installed publisher service.
 
 This inventory is a bounded name/path check, not proof that no publisher implementation exists anywhere on the host. Before implementation, reconcile the full deployment manifest and mount ownership. Do not infer permission to install/start a publisher from this finding.
+
+
+### Host-to-worker handoff transport finding (read-only runtime verification)
+
+The actual container `ai-workers-dev-openclaw-work-consumer-1` has only these mounts:
+- `/app/external-agent-supervisor.py` (read-only bind)
+- `/var/lib/consumer-state` (named volume)
+
+It has **no mount** for `/run/credentials/gpt02-reader-custody`. The host custody directory is root-owned mode 0700. No dedicated GPT02 worker-proof publisher systemd service was found in the bounded systemd unit inventory. The public Owner Ledger gate remains HTTP 503.
+
+This means a publisher cannot be implemented as a simple write from the OpenClaw container, and the API container must not be granted broad host filesystem access. The worker container must not receive root access or a bind mount to the whole custody directory.
+
+Before coding the handoff, select and test one narrow transport contract:
+1. Prefer a host-owned, root-run, one-shot publisher endpoint with a narrowly scoped Unix socket or authenticated private transport. The endpoint accepts only the signed public worker envelope, validates the exact fixed target, pinned issuer signature, active credential ID/binding against a fresh authenticated DEV broker request, freshness, nonce/replay and revocation, then atomically writes only `worker-attestation.json`.
+2. If a Unix socket is selected, the socket must be mounted alone into the worker container (not the custody directory), with a dedicated unprivileged group/ACL and peer-credential checks. This requires an explicitly reviewed compose change and container recreation; do not assume the existing OpenClaw container already has this socket.
+3. If a private HTTP transport is selected, bind only to the dedicated Docker control network/host-gateway interface, authenticate the caller using the existing worker token and verify its live token generation through the DEV broker. Do not expose the endpoint publicly or add a reusable root/admin token.
+4. Do not persist the envelope in a generic audit table or use the worker token alone as proof of Owner approval. The Owner-issued signature is the approval evidence; the worker token proves current credential possession. Both must match the same credential ID/binding.
+5. Publication must be idempotent for the same digest and reject stale/replayed or conflicting envelopes. It must not touch `issuer-receipt.json`, the reader credential, PostgreSQL roles, Nginx or dispatch.
+
+This is a design dependency, not an authorization to install a socket, add a mount, create a service, expose a listener, or publish a live proof. The implementation PR must include isolated tests for transport authentication, token rotation/revocation, replay, wrong target, invalid signature, path/symlink/race resistance, atomic write and independent readback.
