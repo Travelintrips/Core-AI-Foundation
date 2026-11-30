@@ -114,6 +114,7 @@ export async function dispatchExternalAgentWork(input: {
   clientId: string;
   instruction: string;
   taskId?: string | null;
+  externalCommandId?: string;
   source?: string;
   metadata?: Record<string, unknown>;
 }) {
@@ -183,7 +184,7 @@ export async function dispatchExternalAgentWork(input: {
   }
   const coldStart = !agent?.eligible;
 
-  const externalCommandId = `ai-core-agent-${randomUUID()}`;
+  const externalCommandId = input.externalCommandId ?? `ai-core-agent-${randomUUID()}`;
   const submitted = await submitCodingBridgeCommand({
     externalCommandId,
     instruction: input.instruction,
