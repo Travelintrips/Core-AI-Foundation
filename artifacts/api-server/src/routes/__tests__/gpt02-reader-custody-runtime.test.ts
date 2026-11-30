@@ -80,6 +80,7 @@ function makeApp() {
     credentialId: serviceId,
     credentialBinding: binding,
     issuer: "CST_DEV_AGENT_CREDENTIAL_ADMIN",
+    nonce: "n".repeat(43),
     notBefore: now - 1000,
     expiresAt: now + 60_000,
   };

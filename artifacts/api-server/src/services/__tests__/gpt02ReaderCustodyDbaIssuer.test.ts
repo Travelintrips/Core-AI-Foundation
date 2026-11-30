@@ -71,7 +71,7 @@ function fixture() {
   };
   const workerReceipt = {
     ...GPT02_WORKER_ATTESTATION_TARGET, credentialId: ID, credentialBinding: BINDING,
-    issuer: "CST_DEV_AGENT_CREDENTIAL_ADMIN", notBefore: NOW - 1_000, expiresAt: NOW + 3_600_000,
+    issuer: "CST_DEV_AGENT_CREDENTIAL_ADMIN", nonce: "n".repeat(43), notBefore: NOW - 1_000, expiresAt: NOW + 3_600_000,
   };
   const files = new Map<string, Buffer>([
     [PATHS.reader, Buffer.from(JSON.stringify(CONFIG))], [PATHS.ca, Buffer.from(CA)],
