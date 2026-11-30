@@ -1,0 +1,54 @@
+[Unit]
+Description=GPT02 CST-DEV host-side worker attestation publisher bridge
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+Group=root
+EnvironmentFile=/etc/gpt02-dev/worker-proof-publisher.env
+Environment=APP_ENV=development
+Environment=NODE_ENV=development
+Environment=GPT02_PUBLISHER_ENABLED=false
+Environment=GPT02_PUBLISHER_BIND_ADDRESS=172.20.0.1
+Environment=GPT02_PUBLISHER_PORT=18892
+ExecStart=/usr/bin/node /usr/local/libexec/cst-dev/gpt02-worker-proof-publisher.mjs
+Restart=no
+StateDirectory=gpt02-worker-proof-publisher
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ReadOnlyPaths=/usr/local/libexec/cst-dev
+ReadOnlyPaths=/etc/gpt02-dev
+ReadWritePaths=/run/credentials/gpt02-reader-custody
+ReadWritePaths=/var/lib/gpt02-worker-proof-publisher
+LimitNOFILE=64
+MemoryMax=64M
+TasksMax=8
+TimeoutStartSec=10s
+TimeoutStopSec=5s
+StandardOutput=journal
+StandardError=journal
+
+# Intentionally no [Install] target. Do not enable/start until DEV transport,
+# authenticated broker verification, adversarial tests and Owner approval pass.

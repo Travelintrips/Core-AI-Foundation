@@ -1,0 +1,56 @@
+# GPT02 CST-DEV Host Publisher Bridge — DEV source candidate
+
+Status: source implementation and isolated tests only. The systemd unit is deliberately not enabled or installed by this change. No runtime proof was published.
+
+## Boundary
+
+- Existing Owner worker-attestation issuer remains the only worker-proof signing authority.
+- The signed worker envelope now includes a cryptographically random 256-bit `nonce` in the signed receipt. The verifier requires it and includes it in the canonical digest.
+- Host Publisher receives only the public signed envelope and the worker's current bearer token for broker authentication. It never reads signing keys or credential file contents.
+- The host Publisher calls the existing `GET /api/gpt02-reader-custody/attestation-request` endpoint with the supplied bearer token. That endpoint authenticates the current worker service-token generation and returns its credential ID/binding. Publisher requires an exact match with the Owner-signed receipt.
+- Publisher binds only to Docker bridge gateway `172.20.0.1:18892`, matching the inspected DEV consumer network gateway. It does not require a custody-directory mount or OpenClaw image rebuild.
+- It writes only `/run/credentials/gpt02-reader-custody/worker-attestation.json`. The DBA receipt, reader credential, PostgreSQL roles, Nginx and dispatch are outside its write surface.
+
+## Publication sequence
+
+1. OpenClaw submits the exact Owner-signed envelope to `POST /v1/worker-attestation` with its current bearer token.
+2. Host Publisher checks exact envelope shape, Ed25519 public-key pin, signature, fixed audience/project/scope/principal/service/issuer, credential UUID, binding, signed nonce, not-before and expiry.
+3. Host Publisher forwards the bearer token to the fixed DEV broker attestation-request endpoint. Redirects are rejected and the request has a five-second timeout.
+4. Publisher compares broker-authenticated credential ID and binding with the signed receipt.
+5. A root-owned mode-0700 replay directory consumes the signed nonce with exclusive create and fsync. Duplicate nonce is rejected.
+6. Publisher creates a mode-0600 temporary file with O_EXCL/O_NOFOLLOW, writes and fsyncs it, then atomically renames it over the worker proof and fsyncs the directory.
+7. Publisher opens the installed file with O_NOFOLLOW, verifies root ownership/mode/inode stability and exact bytes, and returns only a non-secret digest and bounded status.
+8. Existing runtime verifier and separate DBA Custodian remain responsible for subsequent verification and DBA receipt issuance.
+
+## Service sandbox
+
+The static systemd unit:
+- runs as root only because the fixed root-owned custody directory requires it;
+- has an empty capability bounding set and NoNewPrivileges;
+- uses ProtectSystem=strict, ProtectHome, PrivateTmp/Devices, kernel protections and process restrictions;
+- has write access only to the existing worker custody directory and its own StateDirectory;
+- listens only on the Docker control bridge gateway address;
+- has no installation target and remains disabled until separately approved.
+
+## Tests
+
+Run:
+
+```sh
+node --check deploy/ai-coding-standalone-dev/gpt02-worker-proof-publisher.mjs
+node --test deploy/ai-coding-standalone-dev/test-gpt02-worker-proof-publisher.mjs
+```
+
+The isolated tests cover valid publication/readback, duplicate nonce, broker binding mismatch, invalid signature, expired evidence and malformed nonce. They use synthetic Ed25519 keys and temporary directories; no live keys, tokens, credentials, database or runtime service are used.
+
+## Remaining gates
+
+- Run the API TypeScript typecheck and existing GPT02 issuer/verifier/broker/DBA custody Vitest suites in CI.
+- Validate that the DEV deployment's actual broker origin is `https://dev.cstlogistic.co.id` and that the worker token is valid for that route.
+- Confirm the host Docker bridge gateway remains `172.20.0.1` at deployment time.
+- Review the systemd unit and deployment installation/copy path.
+- Run container-to-host transport tests with an ephemeral synthetic token/broker, without mounting custody.
+- Review race handling, rollback and log redaction.
+- Only after these gates pass may a separate exact-scope approval install/start the service in DEV. No automatic enable/start is part of this PR.
+
+No service install/start, compose edit, OpenClaw change, credential publication, DBA operation, Nginx change, PROD change, or dispatch occurred.

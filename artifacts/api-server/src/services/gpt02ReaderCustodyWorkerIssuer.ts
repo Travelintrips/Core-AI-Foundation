@@ -1,4 +1,4 @@
-import { createHash, createPrivateKey, createPublicKey, sign, timingSafeEqual, type KeyObject } from "node:crypto";
+import { createHash, createPrivateKey, createPublicKey, randomBytes, sign, timingSafeEqual, type KeyObject } from "node:crypto";
 import { eq } from "drizzle-orm";
 import {
   aiAgentServiceTokensTable, aiAuditLogsTable, internalUsersTable,
@@ -47,6 +47,7 @@ export type Gpt02WorkerCustodyEnvelope = Readonly<{
     credentialId: string;
     credentialBinding: string;
     issuer: "CST_DEV_AGENT_CREDENTIAL_ADMIN";
+    nonce: string;
     notBefore: number;
     expiresAt: number;
   }>;
@@ -273,6 +274,7 @@ export function createGpt02ReaderCustodyWorkerIssuer(overrides: Partial<Gpt02Wor
             credentialId: credential.id,
             credentialBinding: binding,
             issuer: "CST_DEV_AGENT_CREDENTIAL_ADMIN",
+            nonce: randomBytes(32).toString("base64url"),
             notBefore,
             expiresAt,
           });
