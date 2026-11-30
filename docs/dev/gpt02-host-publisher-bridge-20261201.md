@@ -41,6 +41,15 @@ The static systemd unit:
 - The real existing worker token, read only from the consumer process environment and never displayed, successfully authenticated to the existing DEV broker: HTTP 200, `AWAITING_AUTHORIZED_WORKER_ATTESTOR`, project and credential ID/binding formats matched, while authorization, signing and dispatch all remained false.
 - No real signed Owner envelope was submitted. No proof or DBA receipt was published.
 
+## Owner UI nonce contract
+
+The existing Owner-only Settings panel is the authorized signing entrypoint. Its response-shape validator now requires the 256-bit signed `nonce` field, rejects missing/malformed nonce, and displays/downloads only the updated public envelope. The panel tests cover both nonce rejection cases.
+
+- Owner panel focused tests: 31/31 PASS.
+- AI Platform TypeScript typecheck: PASS.
+- AI Platform production build: PASS.
+- The old envelope previously rendered in an open browser tab did not contain `nonce` and is not valid for the new verifier. Do not reuse it; refresh the DEV Settings page after the frontend is deployed and request a fresh Owner signature.
+
 ## Live DEV host service evidence (2026-12-01)
 
 - Installed the DEV-only systemd unit and started it manually; it is static (no enable/install target) and is not configured to start at boot.

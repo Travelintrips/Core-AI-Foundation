@@ -24,6 +24,7 @@ const success = () => {
     project: "xssrfshdrtdfupgqwfdw", scope: "GPT02_READER_CREDENTIAL_CUSTODY_CST_DEV",
     principal: "openclaw-vps-main", service: "openclaw-vps-dev-consumer",
     issuer: "CST_DEV_AGENT_CREDENTIAL_ADMIN", credentialId: credential.id, credentialBinding: binding,
+    nonce: "n".repeat(43),
     notBefore: now - 1_000, expiresAt: now + 3_599_000,
   },
   signature: Buffer.alloc(64, 7).toString("base64url"),
@@ -168,12 +169,14 @@ describe("GPT02 Owner custody issuance UI", () => {
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
-  it.each(["extra fields", "wrong binding", "wrong target", "standard base64", "noncanonical base64url", "expired", "HTML"]) ("rejects a %s success-shaped response before display or download", async (failure) => {
+  it.each(["extra fields", "wrong binding", "wrong target", "missing nonce", "malformed nonce", "standard base64", "noncanonical base64url", "expired", "HTML"]) ("rejects a %s success-shaped response before display or download", async (failure) => {
     const proof = success();
     let body: unknown = proof;
     if (failure === "extra fields") body = { ...proof, token: secretSentinel };
     if (failure === "wrong binding") proof.receipt.credentialBinding = "b".repeat(64);
     if (failure === "wrong target") proof.receipt.project = "other-project";
+    if (failure === "missing nonce") delete (proof.receipt as Partial<typeof proof.receipt>).nonce;
+    if (failure === "malformed nonce") proof.receipt.nonce = "not-a-nonce";
     if (failure === "standard base64") proof.signature = Buffer.alloc(64, 7).toString("base64");
     if (failure === "noncanonical base64url") proof.signature = proof.signature.slice(0, -1) + "x";
     if (failure === "expired") {
