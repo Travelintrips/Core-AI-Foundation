@@ -64,6 +64,7 @@ class PublisherLaunchTests(unittest.TestCase):
         unit=(Path(__file__).with_name("gpt02-worker-proof-publisher.service")).read_text()
         env=(Path(__file__).with_name("gpt02-worker-proof-publisher.env.example")).read_text()
         self.assertNotIn("Environment=GPT02_PUBLISHER_LAUNCH_ENABLED",unit)
+        self.assertIn("ExecStop=-/usr/bin/docker stop --time 5 gpt02-worker-proof-publisher-dev",unit)
         self.assertIn("GPT02_PUBLISHER_LAUNCH_ENABLED=false",env)
         self.assertNotIn("Environment=GPT02_PUBLISHER_ENABLED=false",unit)
         self.assertIn('"--env", "GPT02_PUBLISHER_ENABLED=true"',(Path(__file__).with_name("gpt02-publisher-launch.py")).read_text())
