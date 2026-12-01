@@ -63,7 +63,7 @@ class PublisherLaunchTests(unittest.TestCase):
     def test_unit_defaults_host_launch_closed_but_container_listener_is_explicit(self):
         unit=(Path(__file__).with_name("gpt02-worker-proof-publisher.service")).read_text()
         env=(Path(__file__).with_name("gpt02-worker-proof-publisher.env.example")).read_text()
-        self.assertIn("Environment=GPT02_PUBLISHER_LAUNCH_ENABLED=false",unit)
+        self.assertNotIn("Environment=GPT02_PUBLISHER_LAUNCH_ENABLED",unit)
         self.assertIn("GPT02_PUBLISHER_LAUNCH_ENABLED=false",env)
         self.assertNotIn("Environment=GPT02_PUBLISHER_ENABLED=false",unit)
         self.assertIn('"--env", "GPT02_PUBLISHER_ENABLED=true"',(Path(__file__).with_name("gpt02-publisher-launch.py")).read_text())
