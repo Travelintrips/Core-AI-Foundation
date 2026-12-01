@@ -2570,6 +2570,8 @@ function parseInternalDevJob(message: string): ChatGptWakeCommand | null {
   if (fields.size !== 3 || fields.get("environment") !== "DEV" ||
       fields.get("mode") !== "TEST_ONLY" || !/^GPT[0-9]{2,4}$/.test(fields.get("target") ?? "")) return null;
   const instruction = lines.slice(index).join("\n").trim();
+  // Prevent an invalid batch-bound request from falling back to legacy /job.
+  if (/^\s*(?:BatchId|JobKey):/im.test(instruction)) return null;
   if (!instruction || instruction.length > 2000 || /[\u0000-\u0008\u000b-\u001f\u007f]/.test(instruction)) return null;
   return { accountAlias: fields.get("target")!, jobAlias: null, instruction };
 }
