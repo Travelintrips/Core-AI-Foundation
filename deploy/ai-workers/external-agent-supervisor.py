@@ -1,4 +1,9 @@
 import json
+import http.client
+import re
+import socket
+import ssl
+import threading
 import os
 import random
 import pathlib
@@ -394,10 +399,149 @@ def execute(work):
     raise RuntimeError("Unsupported external agent runtime: " + RUNTIME)
 
 
+
+# Disabled by default. The dedicated DEV consumer transports only a signed
+# Owner envelope from the fixed broker to the fixed Publisher. It never
+# forwards arbitrary work instructions or signs any evidence.
+CUSTODY_HANDOFF_HOST = "dev.cstlogistic.co.id"
+CUSTODY_HANDOFF_API = "/api/gpt02-reader-custody/publisher-handoff"
+CUSTODY_HANDOFF_TARGET = {
+    "audience": "CST-DEV/GPT02/READER-CUSTODY/WORKER-ATTESTATION/v2",
+    "project": "xssrfshdrtdfupgqwfdw",
+    "scope": "GPT02_READER_CREDENTIAL_CUSTODY_CST_DEV",
+    "principal": "openclaw-vps-main",
+    "service": "openclaw-vps-dev-consumer",
+    "issuer": "CST_DEV_AGENT_CREDENTIAL_ADMIN",
+}
+
+
+def custody_handoff_enabled():
+    return (
+        os.environ.get("GPT02_DEV_CUSTODY_HANDOFF_ENABLED") == "true"
+        and API_BASE == "https://dev.cstlogistic.co.id/api"
+        and CLIENT_ID == "openclaw-vps-main"
+        and RUNTIME == "openclaw"
+        and bool(TOKEN)
+    )
+
+
+class CustodyPublisherConnection(http.client.HTTPSConnection):
+    def connect(self):
+        # Keep normal certificate chain and hostname validation. Connect
+        # directly to the known control bridge, not to an envelope-supplied URL.
+        raw = socket.create_connection(("172.20.0.1", 18892), timeout=5)
+        try:
+            self.sock = self._context.wrap_socket(raw, server_hostname=CUSTODY_HANDOFF_HOST)
+        except Exception:
+            raw.close()
+            raise
+
+
+def custody_handoff_http(publish=False, envelope=None):
+    cls = CustodyPublisherConnection if publish else http.client.HTTPSConnection
+    conn = cls(CUSTODY_HANDOFF_HOST, timeout=8, context=ssl.create_default_context())
+    try:
+        headers = {"Authorization": "Bearer " + TOKEN, "Accept": "application/json", "Cache-Control": "no-store"}
+        if publish:
+            body = json.dumps(envelope, separators=(",", ":"), ensure_ascii=True).encode("ascii")
+            if len(body) > 8192:
+                raise ValueError("CUSTODY_HANDOFF_OVERSIZED")
+            headers["Content-Type"] = "application/json"
+            conn.request("POST", "/v1/worker-attestation", body, headers)
+        else:
+            conn.request("GET", CUSTODY_HANDOFF_API, headers=headers)
+        res = conn.getresponse()
+        raw = res.read(16385)
+        if len(raw) > 16384:
+            raise ValueError("CUSTODY_HANDOFF_OVERSIZED")
+        if res.status == 204:
+            return res.status, {}
+        if res.status not in (200, 201):
+            return res.status, {}
+        if res.headers.get_content_type() != "application/json":
+            raise ValueError("CUSTODY_HANDOFF_RESPONSE_INVALID")
+        parsed = json.loads(raw.decode("utf-8", errors="strict"))
+        return res.status, parsed
+    finally:
+        conn.close()
+
+
+def valid_custody_envelope(envelope, now):
+    if not isinstance(envelope, dict) or set(envelope) != {"receipt", "signature"}:
+        return False
+    r = envelope["receipt"]
+    keys = set(CUSTODY_HANDOFF_TARGET) | {"credentialId", "credentialBinding", "nonce", "notBefore", "expiresAt"}
+    if not isinstance(r, dict) or set(r) != keys or any(r.get(k) != v for k, v in CUSTODY_HANDOFF_TARGET.items()):
+        return False
+    if not all(isinstance(r.get(k), str) for k in ("credentialId", "credentialBinding", "nonce")):
+        return False
+    if not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", r["credentialId"]):
+        return False
+    if not re.fullmatch(r"[0-9a-f]{64}", r["credentialBinding"]) or not re.fullmatch(r"[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]", r["nonce"]):
+        return False
+    sig = envelope["signature"]
+    if not isinstance(sig, str) or not re.fullmatch(r"[A-Za-z0-9_-]{85}[AQgw]", sig):
+        return False
+    start, end = r["notBefore"], r["expiresAt"]
+    return type(start) is int and type(end) is int and 0 <= start <= now < end and end - start <= 3600000
+
+
+def custody_handoff_once(attempted, http=custody_handoff_http, clock=lambda: int(time.time() * 1000)):
+    if not custody_handoff_enabled():
+        return "DISABLED"
+    status, packet = http()
+    if status == 204:
+        return "IDLE"
+    if status != 200 or not isinstance(packet, dict):
+        return "BROKER_UNAVAILABLE"
+    if any(packet.get(k) is not False for k in ("readerE2eVerified", "signingPermitted", "dispatchPermitted")):
+        return "BROKER_CONTRACT_REJECTED"
+    if packet.get("state") == "RUNTIME_READBACK_VERIFIED":
+        return "RUNTIME_READBACK_REPORTED"
+    envelope = packet.get("envelope")
+    now = clock()
+    if packet.get("state") != "PENDING_PUBLICATION" or not valid_custody_envelope(envelope, now):
+        return "ENVELOPE_REJECTED"
+    r = envelope["receipt"]
+    for nonce, expiry in list(attempted.items()):
+        if expiry <= now:
+            del attempted[nonce]
+    if r["nonce"] in attempted:
+        return "AWAITING_RUNTIME_READBACK"
+    if len(attempted) >= 64:
+        return "ATTEMPT_LIMIT"
+    # Record before the POST: a lost/ambiguous response must not trigger
+    # an automatic second write. The host Publisher also consumes nonce
+    # durably. Poll only for independent readback after this attempt.
+    attempted[r["nonce"]] = r["expiresAt"]
+    status, reply = http(publish=True, envelope=envelope)
+    if (status == 201 and isinstance(reply, dict)
+            and reply.get("state") == "WORKER_ATTESTATION_PUBLISHED"
+            and reply.get("dispatchPermitted") is False):
+        return "PUBLISHER_ACCEPTED_AWAITING_RUNTIME_READBACK"
+    return "PUBLISHER_REJECTED_OR_UNCERTAIN"
+
+
+def custody_handoff_loop():
+    attempted = {}
+    last = None
+    while custody_handoff_enabled():
+        try:
+            state = custody_handoff_once(attempted)
+        except Exception:
+            state = "TRANSPORT_UNCERTAIN"
+        if state != last:
+            print("GPT02_CUSTODY_HANDOFF=" + state, flush=True)
+            last = state
+        time.sleep(15)
+
+
 def main():
     if not TOKEN:
         raise RuntimeError("AI_CORE_SCOPED_AGENT_TOKEN is required")
 
+    if custody_handoff_enabled():
+        threading.Thread(target=custody_handoff_loop, name="gpt02-dev-custody-handoff", daemon=True).start()
     idle_streak = 0
     pending = load_pending()
     events = None

@@ -8,11 +8,16 @@ import {
   Gpt02WorkerCustodyIssuerError,
 } from "../services/gpt02ReaderCustodyWorkerIssuer.js";
 
+import { custodyHandoffEnabled, gpt02CustodyHandoffMailbox } from "../services/gpt02CustodyHandoffMailbox.js";
+
 export const GPT02_WORKER_CUSTODY_ISSUER_ROUTE = "/ai/agent-runtime/credentials/:id/custody-attestation";
 const DEV_HOST = "dev.cstlogistic.co.id";
 const DEV_ORIGIN = `https://${DEV_HOST}`;
 const CredentialId = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
-const IssuanceRequest = z.object({ expectedCredentialBinding: z.string().regex(/^[a-f0-9]{64}$/) }).strict();
+const IssuanceRequest = z.object({
+  expectedCredentialBinding: z.string().regex(/^[a-f0-9]{64}$/),
+  delivery: z.literal("publisher_handoff").optional(),
+}).strict();
 
 function deny(res: Response, error: unknown): void {
   const code = error instanceof Gpt02WorkerCustodyIssuerError ? error.code : "WORKER_CUSTODY_ISSUER_UNAVAILABLE";
@@ -55,6 +60,7 @@ const requireSessionPurpose: RequestHandler = (req, res, next) => {
 
 export function createGpt02ReaderCustodyWorkerIssuerRouter(
   issuer = createGpt02ReaderCustodyWorkerIssuer(),
+  mailbox = gpt02CustodyHandoffMailbox,
 ) {
   const router = Router();
   router.post(
@@ -84,16 +90,55 @@ export function createGpt02ReaderCustodyWorkerIssuerRouter(
         res.status(400).json({ error: "WORKER_CUSTODY_INVALID_REQUEST" }); return;
       }
       if (!req.internalUser) { res.status(401).json({ error: "Not authenticated" }); return; }
+      const automatic = body.data.delivery === "publisher_handoff";
+      if (automatic && !custodyHandoffEnabled()) {
+        res.status(404).json({ error: "CUSTODY_HANDOFF_DISABLED" }); return;
+      }
+      const ticket = automatic ? mailbox.reserve(req.internalUser.id, id.data, body.data.expectedCredentialBinding) : null;
+      if (automatic && !ticket) {
+        res.status(409).json({ error: "CUSTODY_HANDOFF_PENDING" }); return;
+      }
       try {
         const envelope = await issuer.issue({
           ownerId: req.internalUser.id,
           credentialId: id.data,
           expectedCredentialBinding: body.data.expectedCredentialBinding,
+          ...(ticket ? { delivery: "publisher_handoff_requested" as const } : {}),
         });
-        // Public evidence only. A later authorized custody installation is
-        // separate; repeated POSTs never replace the active worker proof.
+        if (ticket && !mailbox.commit(ticket, envelope)) {
+          res.status(409).json({ error: "CUSTODY_HANDOFF_NOT_QUEUED" }); return;
+        }
+        // Only explicitly requested handoffs are queued after the signed
+        // issuance transaction commits. This is not a publication ACK.
+        if (ticket) res.setHeader("X-GPT02-Custody-Handoff", "pending_runtime_readback");
         res.status(201).json(envelope);
       } catch (error) { deny(res, error); }
+      finally { if (ticket) mailbox.cancel(ticket); }
+    },
+  );
+  router.get(
+    GPT02_WORKER_CUSTODY_ISSUER_ROUTE + "/handoff",
+    (req, res, next) => {
+      res.setHeader("Cache-Control", "no-store");
+      try { issuer.verifyRuntimeIsolation(); }
+      catch (error) { deny(res, error); return; }
+      if (!custodyHandoffEnabled()) { res.status(404).json({ error: "CUSTODY_HANDOFF_DISABLED" }); return; }
+      if (req.headers.host !== DEV_HOST || (req.headers.origin && req.headers.origin !== DEV_ORIGIN)) {
+        res.status(403).json({ error: "WORKER_CUSTODY_SAME_ORIGIN_REQUIRED" }); return;
+      }
+      next();
+    },
+    requireSessionPurpose,
+    boundedAuth(requireAuth),
+    boundedAuth(requireInternalRole("owner")),
+    boundedAuth(requirePasswordChanged),
+    (req, res) => {
+      const id = CredentialId.safeParse(req.params["id"]);
+      if (!id.success || !req.internalUser) {
+        res.status(400).json({ error: "WORKER_CUSTODY_INVALID_REQUEST" }); return;
+      }
+      const status = mailbox.forOwner(req.internalUser.id, id.data);
+      res.json({ enabled: true, status, readerE2eVerified: false, dispatchPermitted: false });
     },
   );
   return router;

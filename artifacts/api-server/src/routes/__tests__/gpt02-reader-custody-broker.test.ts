@@ -1,6 +1,6 @@
 import express from "express";
 import request from "supertest";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("../../middleware/agentServiceAuth.js", () => ({
   requireAgentServiceScope: (_scope: string, binding: (hash: string) => string) => (req: any, res: any, next: any) => {
     if (req.get("Authorization") !== "Bearer test-valid-agent-presence") {
@@ -103,5 +103,73 @@ describe("GPT02 reader custody broker denies unsafe authority", () => {
     expect(r.status).toBe(200);
     expect(r.body.receiptId).toBe("receipt-safe-1");
     expect(r.body.databaseMutationGranted).toBe(false);
+  });
+});
+
+
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
+import { createGpt02CustodyHandoffMailbox } from "../../services/gpt02CustodyHandoffMailbox.js";
+import { GPT02_WORKER_ATTESTATION_TARGET, gpt02CustodyCredentialBinding, verifyGpt02CustodyWorkerAttestation } from "../../services/gpt02ReaderCustodyAttestation.js";
+
+describe("bounded publisher handoff", () => {
+  const id = "11111111-2222-4333-8444-555555555555";
+  const binding = gpt02CustodyCredentialBinding("a".repeat(64));
+  const path = url + "/publisher-handoff";
+  beforeEach(() => {
+    vi.stubEnv("APP_ENV", "development"); vi.stubEnv("NODE_ENV", "development");
+    vi.stubEnv("GPT02_DEV_CUSTODY_HANDOFF_ENABLED", "true");
+  });
+  afterEach(() => vi.unstubAllEnvs());
+  function setup() {
+    const now = Date.now(), mailbox = createGpt02CustodyHandoffMailbox();
+    const receipt = { ...GPT02_WORKER_ATTESTATION_TARGET, credentialId: id, credentialBinding: binding,
+      issuer: "CST_DEV_AGENT_CREDENTIAL_ADMIN" as const, nonce: Buffer.alloc(32, 3).toString("base64url"),
+      notBefore: now - 1000, expiresAt: now + 60000 };
+    const pair = generateKeyPairSync("ed25519");
+    const der = pair.publicKey.export({type:"spki",format:"der"});
+    const envelope = { receipt, signature: sign(null, Buffer.from(JSON.stringify(receipt)), pair.privateKey).toString("base64url") };
+    const proof = verifyGpt02CustodyWorkerAttestation({ document: envelope, authenticatedCredentialId: id,
+      authenticatedCredentialBinding: binding, now, trustedIssuerPublicDerB64: der.toString("base64"),
+      trustedIssuerSha256: createHash("sha256").update(der).digest("hex") });
+    expect(proof).not.toBeNull();
+    const ticket = mailbox.reserve(1, id, binding)!;
+    expect(mailbox.commit(ticket, envelope)).toBe(true);
+    const readVerifiedWorkerProof = vi.fn().mockResolvedValue(null);
+    const readDbaCustodyReceipt = vi.fn().mockResolvedValue({verified:false,receiptId:null});
+    const app = express();
+    app.use("/api/gpt02-reader-custody", createGpt02ReaderCustodyBroker({
+      verifyRuntimeIsolation: vi.fn(),
+      prepareAttestationRequest: vi.fn().mockResolvedValue({}),
+      readVerifiedWorkerProof, verifyWorkerAttestation: vi.fn().mockResolvedValue(false),
+      readDbaCustodyReceipt, readPresence: vi.fn().mockResolvedValue({active:true,healthy:true}),
+    }, mailbox));
+    const get = (headers = {}) => request(app).get(path).set({...auth,"x-test-service-id":id,...headers});
+    return { app, get, mailbox, envelope, proof, readVerifiedWorkerProof, readDbaCustodyReceipt };
+  }
+  it("is disabled by default and never delivers to another identity", async () => {
+    const f = setup();
+    expect((await request(f.app).get(path)).status).toBe(401);
+    expect((await f.get({"x-test-service-name":"other"})).status).toBe(403);
+    expect((await f.get({"x-test-service-id":"other"})).status).toBe(204);
+    vi.stubEnv("GPT02_DEV_CUSTODY_HANDOFF_ENABLED", "false");
+    expect((await f.get()).status).toBe(404);
+    expect(f.readVerifiedWorkerProof).not.toHaveBeenCalled();
+  });
+  it("only reports ACK after matching independently verified signed proof", async () => {
+    const f = setup();
+    const pending = await f.get();
+    expect(pending.body).toMatchObject({state:"PENDING_PUBLICATION",envelope:f.envelope, readerE2eVerified:false, signingPermitted:false, dispatchPermitted:false});
+    f.readVerifiedWorkerProof.mockResolvedValue({...f.proof, digest:"b".repeat(64)});
+    expect((await f.get()).body.state).toBe("PENDING_PUBLICATION");
+    f.readVerifiedWorkerProof.mockResolvedValue(f.proof);
+    const ack = await f.get();
+    expect(ack.body).toMatchObject({state:"RUNTIME_READBACK_VERIFIED",nonce:f.envelope.receipt.nonce,digest:f.proof!.digest,dispatchPermitted:false});
+    expect(ack.body.envelope).toBeUndefined();
+    expect(f.mailbox.forOwner(2,id)).toBeNull();
+    expect(f.mailbox.forOwner(1,id)?.state).toBe("RUNTIME_READBACK_VERIFIED");
+    f.readVerifiedWorkerProof.mockResolvedValue(null);
+    expect((await f.get()).status).toBe(409);
+    expect(f.mailbox.forOwner(1,id)?.state).toBe("RUNTIME_READBACK_LOST");
+    expect(f.readDbaCustodyReceipt).not.toHaveBeenCalled();
   });
 });

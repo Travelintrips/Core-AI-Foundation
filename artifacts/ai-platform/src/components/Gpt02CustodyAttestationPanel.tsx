@@ -73,7 +73,8 @@ export function Gpt02CustodyAttestationPanel({ credentials, credentialsReady }: 
   const [binding, setBinding] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [result, setResult] = useState<{ ownerId: number; envelope: PublicEnvelope } | null>(null);
+  const [result, setResult] = useState<{ ownerId: number; envelope: PublicEnvelope; automatic: boolean } | null>(null);
+  const [handoffStatus, setHandoffStatus] = useState("");
   const inFlight = useRef(false);
   const owner = !sessionLoading && user?.role === "owner" && user.accountType === "internal" &&
     user.status === "active" && user.mustChangePassword === false;
@@ -88,12 +89,13 @@ export function Gpt02CustodyAttestationPanel({ credentials, credentialsReady }: 
     result.envelope.receipt.credentialId === credential?.id &&
     result.envelope.receipt.credentialBinding === expectedBinding ? result.envelope : null;
 
-  async function issue() {
+  async function issue(automatic = false) {
     if (!canIssue || !credential || !user || inFlight.current) return;
     inFlight.current = true;
     setBusy(true);
     setError("");
     setResult(null);
+    setHandoffStatus("");
     try {
       const response = await fetch(`/api/ai/agent-runtime/credentials/${credential.id}/custody-attestation`, {
         method: "POST",
@@ -101,10 +103,10 @@ export function Gpt02CustodyAttestationPanel({ credentials, credentialsReady }: 
         cache: "no-store",
         redirect: "error",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ expectedCredentialBinding: expectedBinding }),
+        body: JSON.stringify({ expectedCredentialBinding: expectedBinding, ...(automatic ? { delivery: "publisher_handoff" } : {}) }),
       });
       if (response.status !== 201) {
-        setError(issuanceFailure(response.status));
+        setError(automatic && response.status === 404 ? "Pengiriman otomatis DEV belum diaktifkan." : automatic && response.status === 409 ? "Handoff belum siap atau masih menunggu readback. Jangan terbitkan ulang." : issuanceFailure(response.status));
         return;
       }
       if (!/^application\/json(?:\s*;|$)/i.test(response.headers.get("content-type") ?? "") ||
@@ -117,9 +119,44 @@ export function Gpt02CustodyAttestationPanel({ credentials, credentialsReady }: 
         setError("Respons penerbit tidak sesuai kontrak bukti publik. Tidak ada berkas yang ditampilkan.");
         return;
       }
-      setResult({ ownerId: user.id, envelope: proof });
+      if (automatic && response.headers.get("X-GPT02-Custody-Handoff") !== "pending_runtime_readback") {
+        setError("Status handoff tidak terkonfirmasi. Jangan terbitkan ulang sebelum pemeriksaan.");
+        return;
+      }
+      setResult({ ownerId: user.id, envelope: proof, automatic });
+      if (automatic) setHandoffStatus("Handoff tercatat; menunggu readback runtime. Belum PASS.");
     } catch {
       setError("Hasil penerbitan belum dapat dipastikan. Periksa audit penerbit sebelum mengirim ulang.");
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
+    }
+  }
+
+  async function checkHandoff() {
+    if (!owner || !isDev || !credential || !envelope || !result?.automatic || inFlight.current) return;
+    inFlight.current = true;
+    setBusy(true);
+    try {
+      const response = await fetch(`/api/ai/agent-runtime/credentials/${credential.id}/custody-attestation/handoff`, {
+        credentials: "same-origin", cache: "no-store", redirect: "error",
+      });
+      if (!response.ok) throw new Error("HANDOFF_STATUS_UNAVAILABLE");
+      const body = await response.json();
+      if (body?.readerE2eVerified !== false || body?.dispatchPermitted !== false ||
+          body?.status?.nonce !== envelope.receipt.nonce ||
+          body?.status?.expiresAt !== envelope.receipt.expiresAt || envelope.receipt.expiresAt <= Date.now()) {
+        setHandoffStatus("Status handoff tidak tersedia atau kedaluwarsa. Belum PASS.");
+      } else if (body.status.state === "RUNTIME_READBACK_VERIFIED" && Number.isSafeInteger(body.status.verifiedAt) &&
+                 body.status.verifiedAt >= envelope.receipt.notBefore && body.status.verifiedAt < envelope.receipt.expiresAt) {
+        setHandoffStatus("Readback runtime terakhir terverifikasi. DBA, Reader E2E dan dispatch tetap terpisah.");
+      } else if (body.status.state === "RUNTIME_READBACK_LOST") {
+        setHandoffStatus("Readback tidak lagi terverifikasi. Hentikan percobaan ulang; belum PASS.");
+      } else {
+        setHandoffStatus("Menunggu readback runtime. Belum PASS.");
+      }
+    } catch {
+      setHandoffStatus("Status handoff belum dapat dipastikan. Jangan terbitkan ulang.");
     } finally {
       inFlight.current = false;
       setBusy(false);
@@ -169,7 +206,7 @@ export function Gpt02CustodyAttestationPanel({ credentials, credentialsReady }: 
             <Input id="gpt02-custody-binding" value={binding} maxLength={64} autoComplete="off" spellCheck={false}
               disabled={busy || !credentialsReady || !credential}
               aria-describedby="gpt02-custody-binding-help"
-              onChange={(event) => { setBinding(event.target.value); setResult(null); setError(""); }} />
+              onChange={(event) => { setBinding(event.target.value); setResult(null); setError(""); setHandoffStatus(""); }} />
             <p id="gpt02-custody-binding-help" className="text-xs text-muted-foreground">
               Tempel nilai credentialBinding dari paket unsigned worker.
             </p>
@@ -177,12 +214,20 @@ export function Gpt02CustodyAttestationPanel({ credentials, credentialsReady }: 
           <Button type="button" disabled={!canIssue || busy} onClick={() => void issue()}>
             {busy ? "Menerbitkan bukti…" : "Terbitkan bukti custody worker"}
           </Button>
+          <Button type="button" disabled={!canIssue || busy} onClick={() => void issue(true)}>
+            Terbitkan &amp; kirim otomatis (DEV pilot)
+          </Button>
+          <p className="text-xs text-muted-foreground">Pilot hanya berjalan setelah diaktifkan di DEV. Satu klik meminta penerbitan dan pengiriman bukti; tidak mengaktifkan reader, DBA, atau dispatch.</p>
           {envelope && (
             <div className="space-y-3 rounded-md border p-3">
               <div role="status" className="space-y-1 text-sm">
                 <p>Bukti publik diterbitkan. Berlaku sampai {new Date(envelope.receipt.expiresAt).toLocaleString()}.</p>
                 <p>Verifikasi reader E2E masih belum dilakukan. Pemasangan bukti dan verifikasi DBA merupakan langkah terpisah.</p>
               </div>
+              {result?.automatic && <div className="space-y-2">
+                <p role="status">{handoffStatus}</p>
+                <Button type="button" variant="outline" disabled={busy} onClick={() => void checkHandoff()}>Periksa readback handoff</Button>
+              </div>}
               <Button type="button" variant="outline" disabled={busy} onClick={download}>Unduh bukti publik JSON</Button>
               <details>
                 <summary className="cursor-pointer text-sm">Lihat bukti publik JSON</summary>

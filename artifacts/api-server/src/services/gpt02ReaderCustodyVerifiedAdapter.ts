@@ -130,6 +130,9 @@ export function createGpt02ReaderCustodyRuntime(overrides: Partial<Gpt02CustodyR
         credentialIssuedByBroker: false, signingPermitted: false, dispatchPermitted: false,
       };
     },
+    async readVerifiedWorkerProof(serviceId: string, principal: string, binding?: string): Promise<VerifiedGpt02CustodyWorker | null> {
+      return (await worker(serviceId, principal, binding)).proof;
+    },
     async verifyWorkerAttestation(serviceId: string, principal: string, binding?: string): Promise<CustodyVerification> {
       return (await worker(serviceId, principal, binding)).status;
     },

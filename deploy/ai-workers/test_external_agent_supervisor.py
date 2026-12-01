@@ -1,4 +1,5 @@
 import importlib.util
+import base64
 import os
 from pathlib import Path
 import tempfile
@@ -80,6 +81,57 @@ class ConsumerRecoveryTests(unittest.TestCase):
         self.assertEqual(details["commandId"], "command-1")
         self.assertEqual(details["responseId"], "resp-1")
         self.assertEqual(details["evidenceStage"], "JOB_COMPLETED")
+
+
+
+class CustodyHandoffTests(unittest.TestCase):
+    def setUp(self):
+        self.now = 1234567890000
+        self.envelope = {"receipt": {
+            **s.CUSTODY_HANDOFF_TARGET,
+            "credentialId": "11111111-2222-4333-8444-555555555555",
+            "credentialBinding": "a" * 64,
+            "nonce": base64.urlsafe_b64encode(bytes(32)).decode().rstrip("="),
+            "notBefore": self.now - 1000,
+            "expiresAt": self.now + 60000,
+        }, "signature": base64.urlsafe_b64encode(bytes(64)).decode().rstrip("=")}
+        self.packet = {"state": "PENDING_PUBLICATION", "envelope": self.envelope,
+                       "readerE2eVerified": False, "signingPermitted": False, "dispatchPermitted": False}
+
+    def test_disabled_and_wrong_origin_do_not_contact_network(self):
+        with patch.dict(os.environ, {"GPT02_DEV_CUSTODY_HANDOFF_ENABLED": "true"}), patch.object(s, "API_BASE", "https://aicore.cstlogistic.co.id/api"):
+            def fail(**_kwargs):
+                self.fail("Unexpected network call")
+            self.assertEqual(s.custody_handoff_once({}, fail), "DISABLED")
+
+    def test_expired_or_wrong_target_rejected(self):
+        for change in ({"expiresAt": self.now}, {"project": "other"}, {"nonce": "invalid"}):
+            envelope = {**self.envelope, "receipt": {**self.envelope["receipt"], **change}}
+            self.assertFalse(s.valid_custody_envelope(envelope, self.now))
+        self.assertTrue(s.valid_custody_envelope(self.envelope, self.now))
+
+    def test_only_one_post_even_when_publisher_response_is_lost(self):
+        calls, attempted = [], {}
+        def http(**kwargs):
+            calls.append(kwargs)
+            if kwargs.get("publish"):
+                raise TimeoutError("synthetic")
+            return 200, self.packet
+        with patch.object(s, "custody_handoff_enabled", return_value=True):
+            with self.assertRaises(TimeoutError):
+                s.custody_handoff_once(attempted, http, lambda: self.now)
+            self.assertEqual(s.custody_handoff_once(attempted, http, lambda: self.now), "AWAITING_RUNTIME_READBACK")
+            self.assertEqual(sum(bool(c.get("publish")) for c in calls), 1)
+
+    def test_publisher_acceptance_is_not_readback_ack(self):
+        def http(**kwargs):
+            return (201, {"state": "WORKER_ATTESTATION_PUBLISHED", "dispatchPermitted": False}) if kwargs.get("publish") else (200, self.packet)
+        with patch.object(s, "custody_handoff_enabled", return_value=True):
+            self.assertEqual(s.custody_handoff_once({}, http, lambda: self.now), "PUBLISHER_ACCEPTED_AWAITING_RUNTIME_READBACK")
+
+    def test_broker_cannot_grant_dispatch_or_signing(self):
+        with patch.object(s, "custody_handoff_enabled", return_value=True):
+            self.assertEqual(s.custody_handoff_once({}, lambda **_: (200, {**self.packet, "dispatchPermitted": True}), lambda: self.now), "BROKER_CONTRACT_REJECTED")
 
 
 if __name__ == "__main__":
