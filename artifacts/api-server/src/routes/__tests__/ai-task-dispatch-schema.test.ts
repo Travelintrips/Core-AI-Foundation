@@ -15,6 +15,9 @@ describe("AI Task dispatch external command identity", () => {
       expect(schema.safeParse(value).success).toBe(false);
     }
   });
+  it("accepts canonical Batch 001 identities for timeline readback", () => {
+    expect(schema.safeParse("batch:cca69bba-0582-474b-aec8-1c478afbf09e:job:B001-02").success).toBe(true);
+  });
   it("rejects an empty identity", () => {
     expect(schema.safeParse("").success).toBe(false);
   });

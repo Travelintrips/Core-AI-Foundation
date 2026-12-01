@@ -24,7 +24,7 @@ import { getAiTaskBridgeTimeline } from "../services/localCodingControlBridgeSer
 const router=Router(); const Uuid=z.string().uuid();
 router.get("/ai/coding/bridge/ai-task-timeline",async(req,res):Promise<void>=>{
  const externalCommandId=String(req.query["externalCommandId"]??"");
- if(!/^ai-task:[a-zA-Z0-9_-]{1,100}:[1-9][0-9]*$/.test(externalCommandId)){res.status(400).json({error:"INVALID_EXTERNAL_COMMAND_ID"});return;}
+ if(!aiTaskDispatchExternalCommandIdSchema.safeParse(externalCommandId).success){res.status(400).json({error:"INVALID_EXTERNAL_COMMAND_ID"});return;}
  const timeline=await getAiTaskBridgeTimeline(externalCommandId);
  if(!timeline){res.status(404).json({error:"COMMAND_NOT_FOUND"});return;}
  res.json(timeline);
