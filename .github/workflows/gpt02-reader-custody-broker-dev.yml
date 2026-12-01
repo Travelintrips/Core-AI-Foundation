@@ -13,6 +13,8 @@ on:
       - 'deploy/ai-coding-standalone-dev/gpt02-publisher-launch.py'
       - 'deploy/ai-coding-standalone-dev/test_gpt02_publisher_launch.py'
       - 'deploy/ai-workers/docker-compose.openclaw-dev-custody-handoff.yml'
+      - 'deploy/ai-workers/external-agent-supervisor.py'
+      - 'deploy/ai-workers/test_external_agent_supervisor.py'
       - 'artifacts/api-server/src/services/gpt02ProtectedRuntimeFile.ts'
       - 'artifacts/api-server/src/services/gpt02SuperAdminLedgerReader.ts'
       - 'artifacts/api-server/src/services/__tests__/gpt02ProtectedRuntimeFile.test.ts'
@@ -35,6 +37,8 @@ on:
       - 'deploy/ai-coding-standalone-dev/gpt02-publisher-launch.py'
       - 'deploy/ai-coding-standalone-dev/test_gpt02_publisher_launch.py'
       - 'deploy/ai-workers/docker-compose.openclaw-dev-custody-handoff.yml'
+      - 'deploy/ai-workers/external-agent-supervisor.py'
+      - 'deploy/ai-workers/test_external_agent_supervisor.py'
       - 'artifacts/api-server/src/services/gpt02ProtectedRuntimeFile.ts'
       - 'artifacts/api-server/src/services/gpt02SuperAdminLedgerReader.ts'
       - 'artifacts/api-server/src/services/__tests__/gpt02ProtectedRuntimeFile.test.ts'
@@ -85,3 +89,5 @@ jobs:
         run: node --test deploy/ai-coding-standalone-dev/test-gpt02-worker-proof-publisher.mjs
       - name: Verify isolated Publisher launcher
         run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s deploy/ai-coding-standalone-dev -p test_gpt02_publisher_launch.py
+      - name: Verify DEV consumer TLS, durable nonce handoff and transport policy
+        run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s deploy/ai-workers -p test_external_agent_supervisor.py

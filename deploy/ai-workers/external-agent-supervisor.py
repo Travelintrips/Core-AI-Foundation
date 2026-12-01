@@ -407,8 +407,8 @@ def execute(work):
 # Owner envelope from the fixed broker to the fixed Publisher. It never
 # forwards arbitrary work instructions or signs any evidence.
 CUSTODY_HANDOFF_HOST = "dev.cstlogistic.co.id"
-CUSTODY_PUBLISHER_HOST = "gpt02-publisher.dev.cstlogistic.co.id"
-CUSTODY_PUBLISHER_CA = "/etc/gpt02-publisher-trust/ca.pem"
+CUSTODY_PUBLISHER_HOST = "dev.cstlogistic.co.id"
+CUSTODY_PUBLISHER_CA_BUNDLE = "/etc/ssl/certs/ca-certificates.crt"
 CUSTODY_HANDOFF_API = "/api/gpt02-reader-custody/publisher-handoff"
 CUSTODY_HANDOFF_TARGET = {
     "audience": "CST-DEV/GPT02/READER-CUSTODY/WORKER-ATTESTATION/v2",
@@ -443,42 +443,45 @@ class CustodyPublisherConnection(http.client.HTTPSConnection):
             raise
 
 
-def custody_publisher_tls_context(path=CUSTODY_PUBLISHER_CA, owner=(0, 0)):
-    # Trust only the separately provisioned public CA, not a request-supplied
-    # path, the website's private key, or disabled certificate verification.
+def custody_publisher_tls_context(path=CUSTODY_PUBLISHER_CA_BUNDLE, owner=(0, 0)):
+    # The consumer image's bundled root set is incomplete. Mount the host's
+    # standard public CA bundle read-only; never mount a private CA/key or
+    # disable normal chain/hostname validation.
     for parent in pathlib.Path(path).parents:
         meta = parent.lstat()
         if (not stat.S_ISDIR(meta.st_mode) or meta.st_uid not in (0, owner[0])
                 or meta.st_mode & 0o022):
-            raise ValueError("CUSTODY_PUBLISHER_CA_UNSAFE")
+            raise ValueError("CUSTODY_PUBLISHER_CA_BUNDLE_UNSAFE")
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
         before = os.fstat(fd)
         if (not stat.S_ISREG(before.st_mode) or (before.st_uid, before.st_gid) != owner
-                or before.st_mode & 0o022 or before.st_nlink != 1 or not 1 <= before.st_size <= 16384):
-            raise ValueError("CUSTODY_PUBLISHER_CA_UNSAFE")
+                or stat.S_IMODE(before.st_mode) != 0o644 or before.st_nlink != 1
+                or not 1 <= before.st_size <= 1024 * 1024):
+            raise ValueError("CUSTODY_PUBLISHER_CA_BUNDLE_UNSAFE")
         with os.fdopen(fd, "rb", closefd=False) as handle:
-            data = handle.read(16385)
+            data = handle.read(1024 * 1024 + 1)
         after = os.fstat(fd)
-        if (len(data) != before.st_size or len(data) > 16384 or before.st_size != after.st_size
-                or before.st_mtime_ns != after.st_mtime_ns or before.st_ctime_ns != after.st_ctime_ns):
-            raise ValueError("CUSTODY_PUBLISHER_CA_UNSAFE")
-        # Parse exactly one public certificate, never a private key or bundle.
+        if (len(data) != before.st_size or len(data) > 1024 * 1024
+                or before.st_size != after.st_size or before.st_mtime_ns != after.st_mtime_ns
+                or before.st_ctime_ns != after.st_ctime_ns):
+            raise ValueError("CUSTODY_PUBLISHER_CA_BUNDLE_UNSAFE")
         pem = data.decode("ascii")
-        if not re.fullmatch(r"-----BEGIN CERTIFICATE-----\r?\n[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----\r?\n?", pem):
-            raise ValueError("CUSTODY_PUBLISHER_CA_INVALID")
+        if not re.fullmatch(r"(?:-----BEGIN CERTIFICATE-----\r?\n[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----\r?\n?)+", pem):
+            raise ValueError("CUSTODY_PUBLISHER_CA_BUNDLE_INVALID")
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_verify_locations(cadata=pem)
+        if not context.check_hostname or context.verify_mode != ssl.CERT_REQUIRED:
+            raise ValueError("CUSTODY_PUBLISHER_TLS_POLICY_UNAVAILABLE")
         return context
     finally:
         os.close(fd)
 
 
 def custody_handoff_http(publish=False, envelope=None):
-    # The Publisher has an independent private PKI. Only its public CA
-    # is mounted into this consumer; the existing broker still uses system
-    # CA trust at its fixed HTTPS origin, even when normal work uses HTTP.
+    # Publisher and broker use fixed DEV HTTPS names. The consumer mounts only
+    # the host's public CA bundle read-only, never a Publisher private key.
     if publish:
         context = custody_publisher_tls_context()
         conn = CustodyPublisherConnection(CUSTODY_PUBLISHER_HOST, timeout=8, context=context)
