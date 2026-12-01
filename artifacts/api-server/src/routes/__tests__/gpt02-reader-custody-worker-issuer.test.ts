@@ -333,11 +333,12 @@ describe("explicit Owner handoff pilot", () => {
     expect((await f.post().send(automatic)).status).toBe(409);
     expect(f.state.committed).toHaveLength(1);
   });
-  it("does not queue on an audit transaction failure, and releases the reservation", async () => {
+  it("does not queue on an ambiguous transaction failure, and blocks another issuance", async () => {
     const f = fixture(); f.state.failCommit = true;
     expect((await f.post().send(automatic)).status).toBe(503);
     expect(f.mailbox.forWorker({ id: ID, binding: BINDING })).toBeNull();
     f.state.failCommit = false;
-    expect((await f.post().send(automatic)).status).toBe(201);
+    expect((await f.post().send(automatic)).status).toBe(409);
+    expect(f.mailbox.forOwner(OWNER.id,ID)?.state).toBe("ISSUANCE_PENDING_OR_UNCERTAIN");
   });
 });

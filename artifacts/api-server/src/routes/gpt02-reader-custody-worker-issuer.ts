@@ -94,11 +94,12 @@ export function createGpt02ReaderCustodyWorkerIssuerRouter(
       if (automatic && !custodyHandoffEnabled()) {
         res.status(404).json({ error: "CUSTODY_HANDOFF_DISABLED" }); return;
       }
-      const ticket = automatic ? mailbox.reserve(req.internalUser.id, id.data, body.data.expectedCredentialBinding) : null;
-      if (automatic && !ticket) {
-        res.status(409).json({ error: "CUSTODY_HANDOFF_PENDING" }); return;
-      }
+      let ticket: ReturnType<typeof mailbox.reserve> = null;
       try {
+        ticket = automatic ? mailbox.reserve(req.internalUser.id, id.data, body.data.expectedCredentialBinding) : null;
+        if (automatic && !ticket) {
+          res.status(409).json({ error: "CUSTODY_HANDOFF_PENDING" }); return;
+        }
         const envelope = await issuer.issue({
           ownerId: req.internalUser.id,
           credentialId: id.data,
@@ -112,8 +113,17 @@ export function createGpt02ReaderCustodyWorkerIssuerRouter(
         // issuance transaction commits. This is not a publication ACK.
         if (ticket) res.setHeader("X-GPT02-Custody-Handoff", "pending_runtime_readback");
         res.status(201).json(envelope);
-      } catch (error) { deny(res, error); }
-      finally { if (ticket) mailbox.cancel(ticket); }
+      } catch (error) {
+        // Only known pre-sign denials can release the reservation. An unknown
+        // commit/transport/storage outcome must not silently authorize reissuance.
+        const safe = error instanceof Gpt02WorkerCustodyIssuerError && [
+          "WORKER_CUSTODY_INVALID_REQUEST", "WORKER_CUSTODY_OWNER_REQUIRED",
+          "WORKER_CUSTODY_CREDENTIAL_UNAVAILABLE", "WORKER_CUSTODY_CREDENTIAL_CHANGED",
+          "WORKER_CUSTODY_PRIVATE_KEY_UNAVAILABLE",
+        ].includes(error.code);
+        if (ticket && safe) { try { mailbox.cancel(ticket); } catch { /* fail closed */ } }
+        deny(res, error);
+      }
     },
   );
   router.get(
@@ -137,8 +147,10 @@ export function createGpt02ReaderCustodyWorkerIssuerRouter(
       if (!id.success || !req.internalUser) {
         res.status(400).json({ error: "WORKER_CUSTODY_INVALID_REQUEST" }); return;
       }
-      const status = mailbox.forOwner(req.internalUser.id, id.data);
-      res.json({ enabled: true, status, readerE2eVerified: false, dispatchPermitted: false });
+      try {
+        const status = mailbox.forOwner(req.internalUser.id, id.data);
+        res.json({ enabled: true, status, readerE2eVerified: false, dispatchPermitted: false });
+      } catch { res.status(503).json({ error: "CUSTODY_HANDOFF_UNAVAILABLE" }); }
     },
   );
   return router;

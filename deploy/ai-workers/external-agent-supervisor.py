@@ -1,5 +1,8 @@
 import json
 import http.client
+import fcntl
+import stat
+import uuid
 import re
 import socket
 import ssl
@@ -420,6 +423,7 @@ def custody_handoff_enabled():
         os.environ.get("GPT02_DEV_CUSTODY_HANDOFF_ENABLED") == "true"
         and API_BASE == "https://dev.cstlogistic.co.id/api"
         and CLIENT_ID == "openclaw-vps-main"
+        and STATE_DIR == "/var/lib/consumer-state"
         and RUNTIME == "openclaw"
         and bool(TOKEN)
     )
@@ -486,7 +490,90 @@ def valid_custody_envelope(envelope, now):
     return type(start) is int and type(end) is int and 0 <= start <= now < end and end - start <= 3600000
 
 
-def custody_handoff_once(attempted, http=custody_handoff_http, clock=lambda: int(time.time() * 1000)):
+def reserve_custody_attempt(nonce, expires_at, now, *, state_dir=STATE_DIR, owner=(0, 0)):
+    """One durable attempt per nonce, including after consumer restart.
+    No envelope, token or credential is written; only nonce and expiry.
+    The private subdirectory stays in the existing DEV consumer state volume.
+    """
+    nonce_pattern = r"[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]"
+    if (not isinstance(nonce, str) or not re.fullmatch(nonce_pattern, nonce)
+            or type(expires_at) is not int or not now < expires_at <= now + 3600000):
+        raise ValueError("CUSTODY_ATTEMPT_INVALID")
+    def regular(fd):
+        meta = os.fstat(fd)
+        if (not stat.S_ISREG(meta.st_mode) or (meta.st_uid, meta.st_gid) != owner
+                or stat.S_IMODE(meta.st_mode) != 0o600 or meta.st_nlink != 1):
+            raise ValueError("CUSTODY_ATTEMPT_STATE_UNSAFE")
+        return meta
+    rootfd = os.open(state_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    directory = lockfd = None
+    try:
+        root = os.fstat(rootfd)
+        if (root.st_uid, root.st_gid) != owner or root.st_mode & 0o022:
+            raise ValueError("CUSTODY_ATTEMPT_STATE_UNSAFE")
+        try:
+            os.mkdir("gpt02-custody-handoff", 0o700, dir_fd=rootfd)
+            os.fsync(rootfd)
+        except FileExistsError:
+            pass
+        directory = os.open("gpt02-custody-handoff", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=rootfd)
+        info = os.fstat(directory)
+        if (info.st_uid, info.st_gid) != owner or stat.S_IMODE(info.st_mode) != 0o700:
+            raise ValueError("CUSTODY_ATTEMPT_STATE_UNSAFE")
+        lockfd = os.open("attempts.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=directory)
+        regular(lockfd)
+        fcntl.flock(lockfd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        ledger = {}
+        try:
+            fd = os.open("attempts.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        except FileNotFoundError:
+            pass
+        else:
+            with os.fdopen(fd, "rb") as f:
+                before = regular(f.fileno())
+                raw = f.read(16385)
+                after = regular(f.fileno())
+                if (len(raw) > 16384 or len(raw) != before.st_size or before.st_size != after.st_size
+                        or before.st_mtime_ns != after.st_mtime_ns or before.st_ctime_ns != after.st_ctime_ns):
+                    raise ValueError("CUSTODY_ATTEMPT_STATE_UNSAFE")
+                ledger = json.loads(raw.decode("utf-8", "strict"))
+        if (not isinstance(ledger, dict) or len(ledger) > 64
+                or any(not re.fullmatch(nonce_pattern, k) or type(v) is not int or not 0 <= v <= now + 3600000
+                       for k, v in ledger.items())):
+            raise ValueError("CUSTODY_ATTEMPT_STATE_UNSAFE")
+        ledger = {k: v for k, v in ledger.items() if v > now}
+        if nonce in ledger:
+            return False
+        if len(ledger) >= 64:
+            raise ValueError("CUSTODY_ATTEMPT_LIMIT")
+        ledger[nonce] = expires_at
+        temporary = ".attempts-" + uuid.uuid4().hex + ".tmp"
+        owned = False
+        try:
+            fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
+            owned = True
+            with os.fdopen(fd, "wb") as f:
+                os.fchmod(f.fileno(), 0o600)
+                f.write(json.dumps(ledger, separators=(",", ":")).encode("ascii"))
+                f.flush()
+                os.fsync(f.fileno())
+                regular(f.fileno())
+            os.replace(temporary, "attempts.json", src_dir_fd=directory, dst_dir_fd=directory)
+            owned = False
+            os.fsync(directory)
+        finally:
+            if owned:
+                os.unlink(temporary, dir_fd=directory)
+        return True
+    finally:
+        if lockfd is not None:
+            os.close(lockfd)
+        if directory is not None:
+            os.close(directory)
+        os.close(rootfd)
+
+
+def custody_handoff_once(attempted, http=custody_handoff_http, clock=lambda: int(time.time() * 1000), reserve=None):
     if not custody_handoff_enabled():
         return "DISABLED"
     status, packet = http()
@@ -513,6 +600,9 @@ def custody_handoff_once(attempted, http=custody_handoff_http, clock=lambda: int
     # Record before the POST: a lost/ambiguous response must not trigger
     # an automatic second write. The host Publisher also consumes nonce
     # durably. Poll only for independent readback after this attempt.
+    if reserve is not None and not reserve(r["nonce"], r["expiresAt"], now):
+        attempted[r["nonce"]] = r["expiresAt"]
+        return "AWAITING_RUNTIME_READBACK"
     attempted[r["nonce"]] = r["expiresAt"]
     status, reply = http(publish=True, envelope=envelope)
     if (status == 201 and isinstance(reply, dict)
@@ -527,7 +617,7 @@ def custody_handoff_loop():
     last = None
     while custody_handoff_enabled():
         try:
-            state = custody_handoff_once(attempted)
+            state = custody_handoff_once(attempted, reserve=reserve_custody_attempt)
         except Exception:
             state = "TRANSPORT_UNCERTAIN"
         if state != last:

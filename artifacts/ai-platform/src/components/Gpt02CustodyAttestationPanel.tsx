@@ -134,7 +134,7 @@ export function Gpt02CustodyAttestationPanel({ credentials, credentialsReady }: 
   }
 
   async function checkHandoff() {
-    if (!owner || !isDev || !credential || !envelope || !result?.automatic || inFlight.current) return;
+    if (!owner || !isDev || !credential || !credentialsReady || inFlight.current) return;
     inFlight.current = true;
     setBusy(true);
     try {
@@ -143,14 +143,20 @@ export function Gpt02CustodyAttestationPanel({ credentials, credentialsReady }: 
       });
       if (!response.ok) throw new Error("HANDOFF_STATUS_UNAVAILABLE");
       const body = await response.json();
-      if (body?.readerE2eVerified !== false || body?.dispatchPermitted !== false ||
-          body?.status?.nonce !== envelope.receipt.nonce ||
-          body?.status?.expiresAt !== envelope.receipt.expiresAt || envelope.receipt.expiresAt <= Date.now()) {
+      if (body?.readerE2eVerified !== false || body?.dispatchPermitted !== false || body?.enabled !== true ||
+          !body?.status || !Number.isSafeInteger(body.status.expiresAt) || body.status.expiresAt <= Date.now() ||
+          (envelope && result?.automatic && (body.status.nonce !== envelope.receipt.nonce ||
+           body.status.expiresAt !== envelope.receipt.expiresAt))) {
         setHandoffStatus("Status handoff tidak tersedia atau kedaluwarsa. Belum PASS.");
+      } else if (body.status.state === "ISSUANCE_PENDING_OR_UNCERTAIN") {
+        setHandoffStatus("Hasil penerbitan belum pasti. Jangan terbitkan ulang.");
       } else if (body.status.state === "RUNTIME_READBACK_VERIFIED" && Number.isSafeInteger(body.status.verifiedAt) &&
-                 body.status.verifiedAt >= envelope.receipt.notBefore && body.status.verifiedAt < envelope.receipt.expiresAt) {
+                 typeof body.status.nonce === "string" && /^[A-Za-z0-9_-]{43}$/.test(body.status.nonce) &&
+                 body.status.verifiedAt <= Date.now() && Date.now() - body.status.verifiedAt <= 60_000 &&
+                 body.status.verifiedAt < body.status.expiresAt &&
+                 (!envelope || body.status.verifiedAt >= envelope.receipt.notBefore)) {
         setHandoffStatus("Readback runtime terakhir terverifikasi. DBA, Reader E2E dan dispatch tetap terpisah.");
-      } else if (body.status.state === "RUNTIME_READBACK_LOST") {
+      } else if (body.status.state === "RUNTIME_READBACK_LOST" || body.status.state === "RUNTIME_READBACK_STALE") {
         setHandoffStatus("Readback tidak lagi terverifikasi. Hentikan percobaan ulang; belum PASS.");
       } else {
         setHandoffStatus("Menunggu readback runtime. Belum PASS.");
@@ -218,6 +224,10 @@ export function Gpt02CustodyAttestationPanel({ credentials, credentialsReady }: 
             Terbitkan &amp; kirim otomatis (DEV pilot)
           </Button>
           <p className="text-xs text-muted-foreground">Pilot hanya berjalan setelah diaktifkan di DEV. Satu klik meminta penerbitan dan pengiriman bukti; tidak mengaktifkan reader, DBA, atau dispatch.</p>
+          <Button type="button" variant="outline" disabled={busy || !credentialsReady || !credential} onClick={() => void checkHandoff()}>
+            Periksa status handoff terakhir
+          </Button>
+          {handoffStatus && !result?.automatic && <p role="status">{handoffStatus}</p>}
           {envelope && (
             <div className="space-y-3 rounded-md border p-3">
               <div role="status" className="space-y-1 text-sm">

@@ -40,6 +40,8 @@ GPT02_READER_IPV6_SUBNET = "fd76:190:ac:53::/64"
 GPT02_READER_IPV4_SUBNET = "192.168.96.0/20"
 GPT02_OWNER_PAGE_SOURCE = Path("/opt/gpt02-owner-approval-page-20261125.html")
 EXPECTED_DEV_PROJECT = "xssrfshdrtdfupgqwfdw"
+HANDOFF_DIR = Path("/var/lib/gpt02-custody-handoff-dev")
+HANDOFF_FLAG = "GPT02_DEV_CUSTODY_HANDOFF_ENABLED"
 
 
 def command(*args, output=False, cwd=None):
@@ -99,6 +101,7 @@ def env_guard():
             # activation and public trust exact so the loader and API cannot
             # disagree about whether issuance is enabled with valid pins.
             literal_custody_keys = {
+                HANDOFF_FLAG,
                 "GPT02_DEV_CUSTODY_WORKER_ISSUER_ENABLED",
                 "GPT02_DEV_CUSTODY_ATTESTOR_PUBLIC_KEY_SPKI_B64",
                 "GPT02_DEV_CUSTODY_ATTESTOR_PUBLIC_KEY_SPKI_SHA256",
@@ -190,6 +193,30 @@ def preserve_gpt02_worker_approval_ui(staged_static):
         raise RuntimeError("GPT02_OWNER_UI_COPY_FAILED")
 
 
+def prepare_handoff_state(values, name):
+    # The canary and historical containers never share the writable mailbox.
+    # Provisioning the private directory is an explicit separate DEV action.
+    flag = values.get(HANDOFF_FLAG, "false")
+    if flag not in ("true", "false"):
+        raise RuntimeError("GPT02_HANDOFF_FLAG_INVALID")
+    if flag != "true" or name != DEV:
+        return ("-e", HANDOFF_FLAG + "=false")
+    if values.get("SUPABASE_URL_DEV", "").rstrip("/") != "https://" + EXPECTED_DEV_PROJECT + ".supabase.co":
+        raise RuntimeError("GPT02_HANDOFF_PROJECT_INVALID")
+    if values.get("GPT02_DEV_CUSTODY_WORKER_ISSUER_ENABLED") != "true":
+        raise RuntimeError("GPT02_HANDOFF_ISSUER_NOT_READY")
+    try:
+        for path in (HANDOFF_DIR, *HANDOFF_DIR.parents):
+            meta = path.lstat()
+            if not stat.S_ISDIR(meta.st_mode) or meta.st_uid != 0 or meta.st_gid != 0 or meta.st_mode & 0o022:
+                raise ValueError()
+            if path == HANDOFF_DIR and stat.S_IMODE(meta.st_mode) != 0o700:
+                raise ValueError()
+    except (OSError, ValueError):
+        raise RuntimeError("GPT02_HANDOFF_STATE_UNAVAILABLE") from None
+    return ("--mount", f"type=bind,source={HANDOFF_DIR},target={HANDOFF_DIR}", "-e", HANDOFF_FLAG + "=true")
+
+
 def start(name, port, image, sha):
     # Revalidate immediately before both canary and live container creation.
     # Loader units only consume separately authorized, externally sealed inputs.
@@ -197,6 +224,7 @@ def start(name, port, image, sha):
     reader_ipv6 = validate_release_environment(values)
     if reader_ipv6:
         verify_gpt02_reader_ipv6_network()
+    handoff_state = prepare_handoff_state(values, name)
     worker_issuer_mounts = prepare_worker_issuer_mounts(values)
     reader_mounts = prepare_reader_mounts(values)
     command("docker", "run", "-d", "--name", name,
@@ -209,6 +237,7 @@ def start(name, port, image, sha):
             "--cpus", "0.8", "--pids-limit", "256",
             "--security-opt", "no-new-privileges", "--cap-drop", "ALL",
             "--env-file", ENV,
+            *handoff_state,
             "-e", "APP_ENV=development", "-e", "NODE_ENV=development",
             "-e", "PORT=3000", "-e", "SERVE_STATIC_FRONTEND=true",
             "-e", "PUBLIC_APP_URL=https://" + DOMAIN,

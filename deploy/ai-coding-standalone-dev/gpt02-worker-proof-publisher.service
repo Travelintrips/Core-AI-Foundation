@@ -54,6 +54,7 @@ BindReadOnlyPaths=/dev/null:/run/credentials/gpt02-reader-custody-worker-attesto
 BindReadOnlyPaths=/dev/null:/run/credentials/gpt02-owner-ledger-reader/reader.json
 ReadWritePaths=/var/lib/gpt02-worker-proof-publisher
 InaccessiblePaths=/etc/letsencrypt
+LimitCORE=0
 LimitNOFILE=64
 MemoryMax=128M
 TasksMax=32

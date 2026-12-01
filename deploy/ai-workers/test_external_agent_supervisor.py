@@ -123,6 +123,32 @@ class CustodyHandoffTests(unittest.TestCase):
             self.assertEqual(s.custody_handoff_once(attempted, http, lambda: self.now), "AWAITING_RUNTIME_READBACK")
             self.assertEqual(sum(bool(c.get("publish")) for c in calls), 1)
 
+    def test_attempt_reservation_survives_restart_and_rejects_unsafe_state(self):
+        import json
+        with tempfile.TemporaryDirectory() as directory:
+            nonce = self.envelope["receipt"]["nonce"]
+            expiry = self.envelope["receipt"]["expiresAt"]
+            def reserve(n, e, now):
+                return s.reserve_custody_attempt(n, e, now, state_dir=directory, owner=(os.geteuid(), os.getegid()))
+            calls = []
+            def http(**kwargs):
+                calls.append(kwargs)
+                if kwargs.get("publish"):
+                    raise TimeoutError("synthetic")
+                return 200, self.packet
+            with patch.object(s, "custody_handoff_enabled", return_value=True):
+                with self.assertRaises(TimeoutError):
+                    s.custody_handoff_once({}, http, lambda: self.now, reserve)
+                # Separate in-memory state represents a restarted process.
+                self.assertEqual(s.custody_handoff_once({}, http, lambda: self.now, reserve), "AWAITING_RUNTIME_READBACK")
+            self.assertEqual(sum(bool(c.get("publish")) for c in calls), 1)
+            path = Path(directory) / "gpt02-custody-handoff" / "attempts.json"
+            self.assertEqual(json.loads(path.read_text()), {nonce: expiry})
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            path.chmod(0o644)
+            with self.assertRaises(ValueError):
+                reserve(nonce, expiry, self.now)
+
     def test_publisher_acceptance_is_not_readback_ack(self):
         def http(**kwargs):
             return (201, {"state": "WORKER_ATTESTATION_PUBLISHED", "dispatchPermitted": False}) if kwargs.get("publish") else (200, self.packet)
