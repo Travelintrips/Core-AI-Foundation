@@ -114,6 +114,23 @@ class PublicConfigurationTests(unittest.TestCase):
 
 
 class LauncherOrderingTests(unittest.TestCase):
+    def test_handoff_opt_in_keeps_existing_preparation_gate_and_requires_public_inputs(self):
+        values = {**configuration(), launcher.HANDOFF_ACK_FLAG: "true"}
+        launcher._validate_configuration(values)
+        with self.assertRaises(launcher.LauncherDenied):
+            launcher._validate_configuration({**values, launcher.PREPARATION_FLAG: "false"})
+        with self.assertRaises(launcher.LauncherDenied):
+            launcher._validate_configuration({**values, launcher.HANDOFF_ACK_FLAG: "invalid"})
+        with patch.object(launcher.os, "geteuid", return_value=0), \
+             patch.object(launcher.os, "getegid", return_value=0), \
+             patch.object(launcher, "_read_configuration", return_value=values), \
+             patch.object(launcher, "_validate_public_inputs"), \
+             patch.object(launcher, "_validate_handoff_metadata", side_effect=launcher.LauncherDenied("CUSTODIAN_PREPARATION_PROOF_UNAVAILABLE")), \
+             patch.object(launcher.subprocess, "run") as run:
+            with self.assertRaises(launcher.LauncherDenied):
+                launcher.prepare_custodian()
+            run.assert_not_called()
+
     def test_non_root_denied_before_even_public_config_io(self):
         for uid, gid in ((1, 0), (0, 1)):
             with self.subTest(uid=uid, gid=gid), \

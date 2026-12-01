@@ -132,6 +132,26 @@ class FreshPublicCustodyTests(unittest.TestCase):
                 f[target].update(patch)
                 self.assertFalse(evaluate(f)["public_custody_current"])
 
+    def test_opt_in_publisher_lineage_is_additive_and_fails_closed(self):
+        f = fixture()
+        f["env"][m.HANDOFF_ACK_FLAG] = "true"
+        env = ("\n".join(f"{k}={v}" for k,v in f["env"].items()) + "\n").encode()
+        worker = signed(f["worker_key"], f["worker"])
+        dba = signed(f["issuer_key"], f["dba"])
+        state = {"version":1,"reservation":None,"pending":{"ownerId":1,"envelope":json.loads(worker),
+                 "digest":hashlib.sha256(json_bytes(f["worker"])).hexdigest()},
+                 "verifiedAt":NOW-500,"readbackLost":False}
+        def report(publisher=worker, mailbox=state):
+            return m.verify_public_custody(env,worker,dba,NOW,publisher=publisher,mailbox=json_bytes(mailbox))
+        self.assertTrue(report()["public_custody_current"])
+        self.assertTrue(report()["publisher_lineage_verified"])
+        self.assertFalse(report(publisher=None)["public_custody_current"])
+        for patch in ({"verifiedAt":NOW-60_001},{"verifiedAt":NOW+1},{"readbackLost":True},
+                      {"reservation":{}},{"version":True},{"pending":None}):
+            self.assertFalse(report(mailbox={**state,**patch})["public_custody_current"])
+        self.assertFalse(report(publisher=signed(f["worker_key"],{**f["worker"],
+                         "nonce":base64.urlsafe_b64encode(bytes(32)).decode().rstrip("=")}))["public_custody_current"])
+
     def test_worker_nonce_is_mandatory_canonical_and_signed(self):
         for change in ("missing", "empty", "padding", "wrong-length", "noncanonical-tail", "wrong-type"):
             with self.subTest(change=change):

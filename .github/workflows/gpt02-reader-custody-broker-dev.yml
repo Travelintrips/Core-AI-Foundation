@@ -80,6 +80,9 @@ jobs:
           src/routes/__tests__/gpt02-reader-custody-broker.test.ts
           src/routes/__tests__/gpt02-reader-custody-worker-issuer.test.ts
           src/services/__tests__/gpt02CustodyHandoffMailbox.test.ts
+          src/services/__tests__/gpt02CustodyHandoffLineage.test.ts
+          src/services/__tests__/gpt02ReaderCustodyDbaIssuer.test.ts
+          src/services/__tests__/gpt02ReaderCustodianRuntime.test.ts
           src/routes/__tests__/gpt02-reader-custody-runtime.test.ts
           src/services/__tests__/gpt02ReaderCustodyAttestation.test.ts
           src/services/__tests__/gpt02ReaderCustodyRuntime.test.ts

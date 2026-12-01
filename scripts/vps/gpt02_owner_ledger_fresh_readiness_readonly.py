@@ -58,6 +58,7 @@ DBA_TARGET = {
 WORKER_FIELDS = (*WORKER_TARGET, "credentialId", "credentialBinding", "issuer", "nonce", "notBefore", "expiresAt")
 DBA_FIELDS = (*DBA_TARGET, "credentialId", "credentialBinding", "workerAttestationSha256",
               "receiptId", "notBefore", "expiresAt")
+HANDOFF_ACK_FLAG = "GPT02_DEV_CUSTODY_DBA_REQUIRE_HANDOFF_ACK"
 PIN_NAMES = (
     "GPT02_DEV_CUSTODY_ATTESTOR_PUBLIC_KEY_SPKI_B64",
     "GPT02_DEV_CUSTODY_ATTESTOR_PUBLIC_KEY_SPKI_SHA256",
@@ -65,7 +66,7 @@ PIN_NAMES = (
     "GPT02_DEV_CUSTODY_ISSUER_PUBLIC_KEY_SPKI_SHA256",
 )
 ALLOWED_ENV_NAMES = frozenset((*PIN_NAMES, "APP_ENV", "NODE_ENV", "SUPABASE_URL_DEV",
-                                "GPT02_DEV_CUSTODY_DBA_PREPARATION_ENABLED"))
+                                "GPT02_DEV_CUSTODY_DBA_PREPARATION_ENABLED", HANDOFF_ACK_FLAG))
 
 # All paths are fixed. No CLI override can introduce a credential source.
 VHOST = Path("/etc/nginx/sites-enabled/dev-ai-task.cstlogistic.co.id")
@@ -74,6 +75,8 @@ BACKUP = Path("/etc/nginx/dev-ai-task.gpt02-1782-guard-backup.conf")
 CONFIG = Path("/etc/gpt02-dev/reader-custodian.env")
 WORKER = Path("/run/credentials/gpt02-reader-custody/worker-attestation.json")
 DBA = Path("/run/credentials/gpt02-reader-custody/issuer-receipt.json")
+PUBLISHER = Path("/var/lib/gpt02-worker-proof-public-dev/worker-attestation.json")
+MAILBOX = Path("/var/lib/gpt02-custody-handoff-dev/mailbox-v1.json")
 
 
 class PublicProofRejected(Exception):
@@ -116,7 +119,8 @@ def _parse_pins(data: bytes) -> tuple[dict, bool]:
         values.get("NODE_ENV") != "development" or
         values.get("SUPABASE_URL_DEV") != f"https://{PROJECT}.supabase.co" or
         any(k not in values for k in PIN_NAMES) or
-        values.get("GPT02_DEV_CUSTODY_DBA_PREPARATION_ENABLED") not in ("true", "false")):
+        values.get("GPT02_DEV_CUSTODY_DBA_PREPARATION_ENABLED") not in ("true", "false") or
+        values.get(HANDOFF_ACK_FLAG, "false") not in ("true", "false")):
         raise PublicProofRejected()
     return values, values["GPT02_DEV_CUSTODY_DBA_PREPARATION_ENABLED"] == "false"
 
@@ -184,7 +188,38 @@ def _worker_nonce_valid(value: object) -> bool:
         return False
 
 
-def verify_public_custody(config: bytes, worker: bytes, dba: bytes, now_ms: int) -> dict:
+def verify_publisher_lineage(worker: bytes, publisher: bytes | None, mailbox: bytes | None,
+                             attestor: Ed25519PublicKey, now_ms: int) -> bool:
+    """Additive public evidence check; not a worker token, Owner session or grant."""
+    try:
+        if publisher is None or mailbox is None:
+            return False
+        canonical, digest, current = _signed(worker, WORKER_TARGET, WORKER_FIELDS, attestor, now_ms)
+        published, published_digest, fresh = _signed(publisher, WORKER_TARGET, WORKER_FIELDS, attestor, now_ms)
+        state = _json_bytes(mailbox)
+        if (set(state) != {"version", "reservation", "pending", "verifiedAt", "readbackLost"} or
+                type(state["version"]) is not int or state["version"] != 1 or
+                state["reservation"] is not None or state["readbackLost"] is not False):
+            return False
+        item = state["pending"]
+        if (type(item) is not dict or set(item) != {"ownerId", "envelope", "digest"} or
+                type(item["ownerId"]) is not int or not 0 < item["ownerId"] <= MAX_SAFE_INTEGER):
+            return False
+        ack = state["verifiedAt"]
+        return bool(
+            current and fresh and _worker_nonce_valid(canonical["nonce"]) and
+            canonical["expiresAt"] - canonical["notBefore"] <= MAX_WORKER_WINDOW_MS and
+            canonical == published and digest == published_digest == item["digest"] and
+            item["envelope"] == _json_bytes(worker) == _json_bytes(publisher) and
+            type(ack) is int and canonical["notBefore"] <= ack < canonical["expiresAt"] and
+            0 <= now_ms - ack <= 60_000
+        )
+    except Exception:
+        return False
+
+
+def verify_public_custody(config: bytes, worker: bytes, dba: bytes, now_ms: int,
+                          *, publisher: bytes | None = None, mailbox: bytes | None = None) -> dict:
     """Pure public-signature checks; never assert live worker/login/Owner authority."""
     result = {
         "public_pins_valid": False,
@@ -198,6 +233,9 @@ def verify_public_custody(config: bytes, worker: bytes, dba: bytes, now_ms: int)
     }
     try:
         values, result["dba_preparation_off"] = _parse_pins(config)
+        handoff_required = values.get(HANDOFF_ACK_FLAG, "false") == "true"
+        if handoff_required:
+            result["publisher_lineage_verified"] = False
         attestor = _trust(values, "ATTESTOR")
         issuer = _trust(values, "ISSUER")
         if attestor.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo) == issuer.public_bytes(
@@ -219,6 +257,8 @@ def verify_public_custody(config: bytes, worker: bytes, dba: bytes, now_ms: int)
             raise PublicProofRejected()
         result["issuer_signature_valid"] = True
         result["issuer_current_4min"] = dc
+        if handoff_required:
+            result["publisher_lineage_verified"] = verify_publisher_lineage(worker, publisher, mailbox, attestor, now_ms)
         result["issuer_worker_binding_valid"] = (
             d["credentialId"] == w["credentialId"] and
             d["credentialBinding"] == w["credentialBinding"] and
@@ -233,6 +273,7 @@ def verify_public_custody(config: bytes, worker: bytes, dba: bytes, now_ms: int)
         result["public_pins_valid"], result["worker_signature_valid"],
         result["worker_current_4min"], result["issuer_signature_valid"],
         result["issuer_current_4min"], result["issuer_worker_binding_valid"],
+        result.get("publisher_lineage_verified", True),
     ))
     return result
 
@@ -329,9 +370,18 @@ def inspect(now_ms: int | None = None) -> dict:
         closed = verify_closed_files(_root_file(VHOST, 200_000), _root_file(BOOT, 8192, 0o700),
                                      not os.path.lexists(BACKUP))
         result.update(closed)
-        evidence = verify_public_custody(_root_file(CONFIG, 8192, 0o600),
-                                         _root_file(WORKER, 8192, 0o600),
-                                         _root_file(DBA, 8192, 0o600), now_ms)
+        config = _root_file(CONFIG, 8192, 0o600)
+        values, _ = _parse_pins(config)
+        publisher = mailbox = None
+        if values.get(HANDOFF_ACK_FLAG, "false") == "true":
+            try:
+                publisher = _root_file(PUBLISHER, 8192, 0o600)
+                mailbox = _root_file(MAILBOX, 16384, 0o600)
+            except Exception:
+                pass  # A missing or unsafe input cannot establish lineage.
+        evidence = verify_public_custody(config, _root_file(WORKER, 8192, 0o600),
+                                         _root_file(DBA, 8192, 0o600), now_ms,
+                                         publisher=publisher, mailbox=mailbox)
         result.update(evidence)
         result["readiness"] = "PUBLIC_EVIDENCE_CURRENT_ONLY" if (
             all(closed.values()) and evidence["public_custody_current"] and
