@@ -3,6 +3,7 @@ import { readHandshakeSopSettings } from "../services/handshakeSopSettingsServic
 import {
 } from "../services/aiCoreCodingPolicyGuardService.js";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
+import { parseBoundB00103Job, b00103StableEventId } from "../services/b00103BoundDevJob.js";
 import { Router, type Response } from "express";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -2580,11 +2581,15 @@ async function startSimpleChatGptWake(
   expectedWorkerId?: string,
 ): Promise<Record<string, unknown>> {
   const target = await resolveVerifiedDevWakeTarget(command.accountAlias, requestHost, expectedOwnerChannel, expectedWorkerId);
-  const eventId = randomBytes(32).toString("hex");
+  // Exactly one event for DEV Batch 001/B001-03. The existing queue checks
+  // target, worker, instruction, attestation and terminal state on retries.
+  const batchBound = command.jobAlias === "B001-03";
+  const eventId = batchBound ? b00103StableEventId() : randomBytes(32).toString("hex");
   const jobLabel = command.jobAlias ?? "JOB";
-  const correlationId =
-    command.accountAlias.toLowerCase() + ":" +
-    jobLabel.toLowerCase() + ":" + randomUUID();
+  const correlationId = batchBound
+    ? "dev-batch001-b00103:" + eventId.slice(0, 48)
+    : command.accountAlias.toLowerCase() + ":" +
+      jobLabel.toLowerCase() + ":" + randomUUID();
   const queued = await queueDevBrowserWake({
     ownerChannel: target.ownerChannel,
     targetConversationId: target.targetConversationId,
@@ -3861,7 +3866,8 @@ router.post("/ai/core-chat/messages/stream", async (req, res): Promise<void> => 
     return;
   }
 
-  if (/^\/job(?:\s|$)/i.test(parsed.data.message.trim()) && !parseInternalDevJob(parsed.data.message)) {
+  if (/^\/job(?:\s|$)/i.test(parsed.data.message.trim()) &&
+      !parseBoundB00103Job(parsed.data.message) && !parseInternalDevJob(parsed.data.message)) {
     res.status(400).json({ error: "INVALID_DEV_JOB_COMMAND" });
     return;
   }
@@ -3885,7 +3891,7 @@ router.post("/ai/core-chat/messages/stream", async (req, res): Promise<void> => 
 
   try {
     const simpleWakeCommand = !parsed.data.image
-      ? (parseInternalDevJob(parsed.data.message) ?? parseChatGptWakeCommand(parsed.data.message))
+      ? (parseBoundB00103Job(parsed.data.message) ?? parseInternalDevJob(parsed.data.message) ?? parseChatGptWakeCommand(parsed.data.message))
       : null;
     if (simpleWakeCommand) {
       writeBufferedChatStream(res, await startSimpleChatGptWake(simpleWakeCommand, req.hostname,
@@ -4027,7 +4033,7 @@ router.post("/ai/core-chat/messages", async (req, res): Promise<void> => {
   }
 
   const simpleWakeCommand = !parsed.data.image
-    ? (parseInternalDevJob(parsed.data.message) ?? parseChatGptWakeCommand(parsed.data.message))
+    ? (parseBoundB00103Job(parsed.data.message) ?? parseInternalDevJob(parsed.data.message) ?? parseChatGptWakeCommand(parsed.data.message))
     : null;
 
   if (/^\/job(?:\s|$)/i.test(parsed.data.message.trim()) && !simpleWakeCommand) {
