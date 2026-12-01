@@ -3869,7 +3869,7 @@ router.post("/ai/core-chat/messages/stream", async (req, res): Promise<void> => 
   }
 
   if (/^\/job(?:\s|$)/i.test(parsed.data.message.trim()) &&
-      !parseBoundB00103Job(parsed.data.message) && !parseInternalDevJob(parsed.data.message)) {
+      !(isDevInternalOnly() && parseBoundB00103Job(parsed.data.message)) && !parseInternalDevJob(parsed.data.message)) {
     res.status(400).json({ error: "INVALID_DEV_JOB_COMMAND" });
     return;
   }
@@ -3893,7 +3893,7 @@ router.post("/ai/core-chat/messages/stream", async (req, res): Promise<void> => 
 
   try {
     const simpleWakeCommand = !parsed.data.image
-      ? (parseBoundB00103Job(parsed.data.message) ?? parseInternalDevJob(parsed.data.message) ?? parseChatGptWakeCommand(parsed.data.message))
+      ? ((isDevInternalOnly() ? parseBoundB00103Job(parsed.data.message) : null) ?? parseInternalDevJob(parsed.data.message) ?? parseChatGptWakeCommand(parsed.data.message))
       : null;
     if (simpleWakeCommand) {
       writeBufferedChatStream(res, await startSimpleChatGptWake(simpleWakeCommand, req.hostname,
@@ -4035,7 +4035,7 @@ router.post("/ai/core-chat/messages", async (req, res): Promise<void> => {
   }
 
   const simpleWakeCommand = !parsed.data.image
-    ? (parseBoundB00103Job(parsed.data.message) ?? parseInternalDevJob(parsed.data.message) ?? parseChatGptWakeCommand(parsed.data.message))
+    ? ((isDevInternalOnly() ? parseBoundB00103Job(parsed.data.message) : null) ?? parseInternalDevJob(parsed.data.message) ?? parseChatGptWakeCommand(parsed.data.message))
     : null;
 
   if (/^\/job(?:\s|$)/i.test(parsed.data.message.trim()) && !simpleWakeCommand) {

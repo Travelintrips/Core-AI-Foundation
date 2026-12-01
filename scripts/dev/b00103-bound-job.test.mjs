@@ -54,7 +54,8 @@ test("stable event id is bounded and never random on repeat", () => {
 
 test("canonical runtime keeps old /job behavior and isolates the deterministic branch", () => {
   const source = readFileSync(new URL("../../artifacts/api-server/src/routes/ai-core-chat.ts", import.meta.url), "utf8");
-  assert.match(source, /parseBoundB00103Job\(parsed\.data\.message\) \?\? parseInternalDevJob/);
+  assert.match(source, /isDevInternalOnly\(\) \? parseBoundB00103Job\(parsed\.data\.message\) : null/);
+  assert.match(source, /\?\? parseInternalDevJob\(parsed\.data\.message\)/);
   assert.match(source, /batchBound \? b00103StableEventId\(\) : randomBytes/);
   assert.match(source, /batchBound\s*\? "dev-batch001-b00103:" \+ eventId\.slice/);
   assert.match(source, /queueDevBrowserWake\(\{/);
