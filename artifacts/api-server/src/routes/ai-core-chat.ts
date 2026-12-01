@@ -2589,7 +2589,7 @@ async function startSimpleChatGptWake(
   const eventId = batchBound ? b00103StableEventId() : randomBytes(32).toString("hex");
   const jobLabel = command.jobAlias ?? "JOB";
   const correlationId = batchBound
-    ? "dev-batch001-b00103:" + eventId.slice(0, 48)
+    ? "gpt02-partial:" + eventId.slice(0, 48)
     : command.accountAlias.toLowerCase() + ":" +
       jobLabel.toLowerCase() + ":" + randomUUID();
   const queued = await queueDevBrowserWake({

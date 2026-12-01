@@ -57,7 +57,7 @@ test("canonical runtime keeps old /job behavior and isolates the deterministic b
   assert.match(source, /isDevInternalOnly\(\) \? parseBoundB00103Job\(parsed\.data\.message\) : null/);
   assert.match(source, /\?\? parseInternalDevJob\(parsed\.data\.message\)/);
   assert.match(source, /batchBound \? b00103StableEventId\(\) : randomBytes/);
-  assert.match(source, /batchBound\s*\? "dev-batch001-b00103:" \+ eventId\.slice/);
+  assert.match(source, /batchBound\s*\? "gpt02-partial:" \+ eventId\.slice/);
   assert.match(source, /queueDevBrowserWake\(\{/);
   assert.match(source, /expectedBindingFingerprint:/);
   assert.match(source, /AI_CORE_DEV_EXECUTION_MODE/);
