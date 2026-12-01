@@ -1,6 +1,11 @@
 import importlib.util
 import base64
 import os
+import ssl
+import http.server
+import threading
+import socket
+import subprocess
 from pathlib import Path
 import tempfile
 import time
@@ -103,6 +108,72 @@ class CustodyHandoffTests(unittest.TestCase):
             def fail(**_kwargs):
                 self.fail("Unexpected network call")
             self.assertEqual(s.custody_handoff_once({}, fail), "DISABLED")
+
+    def test_dev_internal_work_base_does_not_disable_fixed_https_handoff(self):
+        with patch.dict(os.environ, {"GPT02_DEV_CUSTODY_HANDOFF_ENABLED":"true"}), patch.object(s,"CLIENT_ID","openclaw-vps-main"), patch.object(s,"STATE_DIR","/var/lib/consumer-state"), patch.object(s,"TOKEN","synthetic-token"), patch.object(s,"RUNTIME","openclaw"), patch.object(s,"API_BASE","http://core-ai-dev:3000/api"):
+            self.assertTrue(s.custody_handoff_enabled())
+            with patch.object(s,"custody_publisher_tls_context",return_value=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)), patch.object(s,"CustodyPublisherConnection") as pub, patch.object(s.http.client,"HTTPSConnection") as broker:
+                broker.return_value.getresponse.return_value.status=204
+                broker.return_value.getresponse.return_value.read.return_value=b""
+                self.assertEqual(s.custody_handoff_http(),(204,{}))
+                self.assertEqual(broker.call_args.args[0],"dev.cstlogistic.co.id")
+                self.assertEqual(broker.return_value.request.call_args.args[:2],("GET",s.CUSTODY_HANDOFF_API))
+                pub.return_value.getresponse.return_value.status=403
+                pub.return_value.getresponse.return_value.read.return_value=b""
+                self.assertEqual(s.custody_handoff_http(publish=True,envelope=self.envelope),(403,{}))
+                self.assertEqual(pub.call_args.args[0],"gpt02-publisher.dev.cstlogistic.co.id")
+
+    def test_dedicated_publisher_ca_and_hostname_on_synthetic_loopback(self):
+        # Test certificates are generated locally, never loaded from live TLS paths.
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
+            root=Path(directory)
+            cert=root/"ca.pem"
+            key=root/"server.pem"
+            subprocess.run(["openssl","req","-x509","-newkey","rsa:2048","-nodes","-days","1",
+                            "-keyout",str(key),"-out",str(cert),
+                            "-subj","/CN="+s.CUSTODY_PUBLISHER_HOST,
+                            "-addext","subjectAltName=DNS:"+s.CUSTODY_PUBLISHER_HOST],
+                           check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            cert.chmod(0o644)
+            context=s.custody_publisher_tls_context(str(cert),owner=(os.geteuid(),os.getegid()))
+            self.assertTrue(context.check_hostname)
+            self.assertEqual(context.verify_mode,ssl.CERT_REQUIRED)
+            class Handler(http.server.BaseHTTPRequestHandler):
+                def do_GET(self):
+                    self.send_response(204)
+                    self.end_headers()
+                def log_message(self,*args):
+                    pass
+            server=http.server.ThreadingHTTPServer(("127.0.0.1",0),Handler)
+            server_context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            server_context.load_cert_chain(cert,key)
+            server.socket=server_context.wrap_socket(server.socket,server_side=True)
+            thread=threading.Thread(target=server.serve_forever,daemon=True)
+            thread.start()
+            original=socket.create_connection
+            def loopback(address,*args,**kwargs):
+                self.assertEqual(address,("172.20.0.1",18892))
+                return original(("127.0.0.1",server.server_port),*args,**kwargs)
+            try:
+                with patch.object(s.socket,"create_connection",side_effect=loopback):
+                    conn=s.CustodyPublisherConnection(s.CUSTODY_PUBLISHER_HOST,context=context,timeout=3)
+                    conn.request("GET","/healthz")
+                    self.assertEqual(conn.getresponse().status,204)
+                    conn.close()
+                    with patch.object(s,"CUSTODY_PUBLISHER_HOST","wrong.invalid"):
+                        bad=s.CustodyPublisherConnection("wrong.invalid",context=context,timeout=3)
+                        try:
+                            with self.assertRaises(ssl.SSLCertVerificationError):
+                                bad.request("GET","/healthz")
+                        finally:
+                            bad.close()
+                cert.chmod(0o666)
+                with self.assertRaises(ValueError):
+                    s.custody_publisher_tls_context(str(cert),owner=(os.geteuid(),os.getegid()))
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=3)
 
     def test_expired_or_wrong_target_rejected(self):
         for change in ({"expiresAt": self.now}, {"project": "other"}, {"nonce": "invalid"}):

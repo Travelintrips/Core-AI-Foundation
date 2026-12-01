@@ -10,6 +10,9 @@ on:
       - 'artifacts/api-server/src/services/gpt02CustodyHandoff*.ts'
       - 'artifacts/api-server/src/services/__tests__/gpt02CustodyHandoff*.test.ts'
       - 'deploy/ai-coding-standalone-dev/*gpt02-worker-proof-publisher*'
+      - 'deploy/ai-coding-standalone-dev/gpt02-publisher-launch.py'
+      - 'deploy/ai-coding-standalone-dev/test_gpt02_publisher_launch.py'
+      - 'deploy/ai-workers/docker-compose.openclaw-dev-custody-handoff.yml'
       - 'artifacts/api-server/src/services/gpt02ProtectedRuntimeFile.ts'
       - 'artifacts/api-server/src/services/gpt02SuperAdminLedgerReader.ts'
       - 'artifacts/api-server/src/services/__tests__/gpt02ProtectedRuntimeFile.test.ts'
@@ -29,6 +32,9 @@ on:
       - 'artifacts/api-server/src/services/gpt02CustodyHandoff*.ts'
       - 'artifacts/api-server/src/services/__tests__/gpt02CustodyHandoff*.test.ts'
       - 'deploy/ai-coding-standalone-dev/*gpt02-worker-proof-publisher*'
+      - 'deploy/ai-coding-standalone-dev/gpt02-publisher-launch.py'
+      - 'deploy/ai-coding-standalone-dev/test_gpt02_publisher_launch.py'
+      - 'deploy/ai-workers/docker-compose.openclaw-dev-custody-handoff.yml'
       - 'artifacts/api-server/src/services/gpt02ProtectedRuntimeFile.ts'
       - 'artifacts/api-server/src/services/gpt02SuperAdminLedgerReader.ts'
       - 'artifacts/api-server/src/services/__tests__/gpt02ProtectedRuntimeFile.test.ts'
@@ -77,3 +83,5 @@ jobs:
           src/routes/__tests__/gpt02-owner-ledger-pre-admin-boundary.test.ts
       - name: Verify synthetic Publisher TLS, replay, commit-time authorization and anti-rollback
         run: node --test deploy/ai-coding-standalone-dev/test-gpt02-worker-proof-publisher.mjs
+      - name: Verify isolated Publisher launcher
+        run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s deploy/ai-coding-standalone-dev -p test_gpt02_publisher_launch.py

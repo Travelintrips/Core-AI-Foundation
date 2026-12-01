@@ -15,6 +15,7 @@ const PRINCIPAL = "openclaw-vps-main";
 const PROJECT = "xssrfshdrtdfupgqwfdw";
 export const GPT02_CUSTODY_FILES = Object.freeze({
   worker: "/run/credentials/gpt02-reader-custody/worker-attestation.json",
+  handoffWorker: "/var/lib/gpt02-worker-proof-public-dev/worker-attestation.json",
   dba: "/run/credentials/gpt02-reader-custody/issuer-receipt.json",
   reader: "/run/credentials/gpt02-owner-ledger-reader/reader.json",
 });
@@ -38,7 +39,7 @@ export { ProtectedRuntimeFileError as CustodyFileError } from "./gpt02ProtectedR
 
 /** Only non-secret, signed evidence is read. The reader credential is inspected
  * through descriptor metadata only; this module never reads its contents. */
-export async function readProtectedGpt02CustodyDocument(kind: "worker" | "dba"): Promise<unknown> {
+export async function readProtectedGpt02CustodyDocument(kind: "worker" | "handoffWorker" | "dba"): Promise<unknown> {
   const bytes = await readProtectedRuntimeFile(GPT02_CUSTODY_FILES[kind], {
     maxBytes: MAX_RECEIPT_BYTES, forbiddenPermissionBits: 0o077,
   });
@@ -55,7 +56,7 @@ export async function inspectProtectedGpt02ReaderMount(): Promise<void> {
 export interface Gpt02CustodyRuntimeDeps {
   environment: () => NodeJS.ProcessEnv;
   verifyDatabaseIsolation: () => void;
-  readDocument: (kind: "worker" | "dba") => Promise<unknown>;
+  readDocument: (kind: "worker" | "handoffWorker" | "dba") => Promise<unknown>;
   inspectReaderMount: () => Promise<void>;
   now: () => number;
 }
@@ -87,7 +88,7 @@ export function createGpt02ReaderCustodyRuntime(overrides: Partial<Gpt02CustodyR
     return env;
   }
 
-  async function worker(serviceId: string, principal: string, binding?: string): Promise<{
+  async function worker(serviceId: string, principal: string, binding?: string, handoffOnly = false): Promise<{
     status: CustodyVerification; proof: VerifiedGpt02CustodyWorker | null; env?: NodeJS.ProcessEnv;
   }> {
     let env: NodeJS.ProcessEnv;
@@ -101,8 +102,14 @@ export function createGpt02ReaderCustodyRuntime(overrides: Partial<Gpt02CustodyR
     if (!env.GPT02_DEV_CUSTODY_ATTESTOR_PUBLIC_KEY_SPKI_B64 || !env.GPT02_DEV_CUSTODY_ATTESTOR_PUBLIC_KEY_SPKI_SHA256) {
       return { status: { verified: false, reason: "CUSTODY_ATTESTOR_NOT_CONFIGURED" }, proof: null };
     }
+    // The isolated pilot can acknowledge public evidence, never confer
+    // legacy reader/DBA authority or fall back to another proof location.
+    if (handoffOnly && (env.NODE_ENV !== "development" ||
+        env.GPT02_DEV_CUSTODY_HANDOFF_ENABLED !== "true")) {
+      return { status: { verified: false, reason: "CUSTODY_HANDOFF_DISABLED" }, proof: null };
+    }
     let document: unknown;
-    try { document = await deps.readDocument("worker"); }
+    try { document = await deps.readDocument(handoffOnly ? "handoffWorker" : "worker"); }
     catch (error) {
       return { status: { verified: false, reason: error instanceof CustodyFileError && error.code === "MISSING"
         ? "CUSTODY_ATTESTATION_NOT_INSTALLED" : "CUSTODY_ATTESTATION_FILE_REJECTED" }, proof: null };
@@ -131,7 +138,7 @@ export function createGpt02ReaderCustodyRuntime(overrides: Partial<Gpt02CustodyR
       };
     },
     async readVerifiedWorkerProof(serviceId: string, principal: string, binding?: string): Promise<VerifiedGpt02CustodyWorker | null> {
-      return (await worker(serviceId, principal, binding)).proof;
+      return (await worker(serviceId, principal, binding, true)).proof;
     },
     async verifyWorkerAttestation(serviceId: string, principal: string, binding?: string): Promise<CustodyVerification> {
       return (await worker(serviceId, principal, binding)).status;

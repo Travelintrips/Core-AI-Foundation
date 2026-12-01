@@ -1,4 +1,4 @@
-import { createHash, createPublicKey, randomUUID, timingSafeEqual, verify } from "node:crypto";
+import { createHash, createPublicKey, X509Certificate, randomUUID, timingSafeEqual, verify } from "node:crypto";
 import { createServer } from "node:https";
 import { readFileSync, constants } from "node:fs";
 import { lstat, open, rename, unlink } from "node:fs/promises";
@@ -18,7 +18,7 @@ const SHA=/^[a-f0-9]{64}$/;
 const NONCE=/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
 const MAX_BYTES=8192, MAX_TTL=60*60*1000;
 const HANDOFF_URL="https://dev.cstlogistic.co.id/api/gpt02-reader-custody/publisher-handoff";
-const WORKER_FILE="/run/credentials/gpt02-reader-custody/worker-attestation.json";
+const WORKER_FILE="/var/lib/gpt02-worker-proof-public-dev/worker-attestation.json";
 const REPLAY_DIR="/var/lib/gpt02-worker-proof-publisher";
 const WATERMARK="watermark-v1.json";
 const OWNER=Object.freeze({uid:0,gid:0,allowStickyAncestor:false});
@@ -224,8 +224,19 @@ export function createPublisherServer({env=process.env,fetchImpl=fetch,workerPat
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   const e=process.env,host=e.GPT02_PUBLISHER_BIND_ADDRESS,port=Number(e.GPT02_PUBLISHER_PORT??"18892");
-  if(host!=="172.20.0.1"||port!==18892||e.APP_ENV!=="development"||e.NODE_ENV!=="development"||e.GPT02_PUBLISHER_ENABLED!=="true")process.exit(78);
-  const credentials=e.CREDENTIALS_DIRECTORY;if(!credentials)process.exit(78);
-  const tls={key:readFileSync(join(credentials,"publisher-tls-key.pem")),cert:readFileSync(join(credentials,"publisher-tls-cert.pem"))};
-  createPublisherServer({env:e,tls}).listen(port,host,()=>process.stdout.write("GPT02_HOST_PUBLISHER_LISTENING_TLS\n"));
+  // This source replaces the legacy host-root service. The launch wrapper
+  // publishes only the fixed bridge address from an isolated container.
+  if(host!=="0.0.0.0"||port!==18892||e.APP_ENV!=="development"||e.NODE_ENV!=="development"||
+    e.GPT02_PUBLISHER_ENABLED!=="true"||e.GPT02_PUBLISHER_CONTAINER_MODE!=="true"||
+    e.CREDENTIALS_DIRECTORY!=="/run/publisher-tls")process.exit(78);
+  try{
+    const credentials=e.CREDENTIALS_DIRECTORY;
+    const tls={key:readFileSync(join(credentials,"publisher-tls-key.pem")),cert:readFileSync(join(credentials,"publisher-tls-cert.pem"))};
+    const cert=new X509Certificate(tls.cert);
+    const hostName="gpt02-publisher.dev.cstlogistic.co.id";
+    if(cert.subjectAltName!=="DNS:"+hostName||cert.checkHost(hostName)!==hostName||
+      Date.now()<Date.parse(cert.validFrom)||Date.now()>=Date.parse(cert.validTo))throw new Error();
+    trustFromEnv(e);
+    createPublisherServer({env:e,tls}).listen(port,host,()=>process.stdout.write("GPT02_ISOLATED_PUBLISHER_LISTENING_TLS\n"));
+  }catch{process.stdout.write("GPT02_PUBLISHER_START_DENIED\n");process.exit(78);}
 }

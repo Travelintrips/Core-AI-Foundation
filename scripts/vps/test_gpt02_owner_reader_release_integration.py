@@ -98,7 +98,9 @@ class ReaderReleaseIntegrationTests(unittest.TestCase):
         self.assertEqual(release.prepare_handoff_state(values, "cst-dev-canary-test"), ("-e", release.HANDOFF_FLAG + "=false"))
         with patch.object(Path, "lstat", return_value=self.directory):
             args = release.prepare_handoff_state(values, release.DEV)
-            self.assertEqual(args, ("--mount", f"type=bind,source={release.HANDOFF_DIR},target={release.HANDOFF_DIR}", "-e", release.HANDOFF_FLAG + "=true"))
+            self.assertEqual(args, ("--mount", f"type=bind,source={release.HANDOFF_DIR},target={release.HANDOFF_DIR}",
+                                    "--mount", f"type=bind,source={release.HANDOFF_PROOF_DIR},target={release.HANDOFF_PROOF_DIR},readonly",
+                                    "-e", release.HANDOFF_FLAG + "=true"))
         with patch.object(Path, "lstat", side_effect=FileNotFoundError()):
             with self.assertRaisesRegex(RuntimeError, "GPT02_HANDOFF_STATE_UNAVAILABLE"):
                 release.prepare_handoff_state(values, release.DEV)

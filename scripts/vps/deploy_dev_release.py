@@ -41,6 +41,7 @@ GPT02_READER_IPV4_SUBNET = "192.168.96.0/20"
 GPT02_OWNER_PAGE_SOURCE = Path("/opt/gpt02-owner-approval-page-20261125.html")
 EXPECTED_DEV_PROJECT = "xssrfshdrtdfupgqwfdw"
 HANDOFF_DIR = Path("/var/lib/gpt02-custody-handoff-dev")
+HANDOFF_PROOF_DIR = Path("/var/lib/gpt02-worker-proof-public-dev")
 HANDOFF_FLAG = "GPT02_DEV_CUSTODY_HANDOFF_ENABLED"
 
 
@@ -206,15 +207,18 @@ def prepare_handoff_state(values, name):
     if values.get("GPT02_DEV_CUSTODY_WORKER_ISSUER_ENABLED") != "true":
         raise RuntimeError("GPT02_HANDOFF_ISSUER_NOT_READY")
     try:
-        for path in (HANDOFF_DIR, *HANDOFF_DIR.parents):
-            meta = path.lstat()
-            if not stat.S_ISDIR(meta.st_mode) or meta.st_uid != 0 or meta.st_gid != 0 or meta.st_mode & 0o022:
-                raise ValueError()
-            if path == HANDOFF_DIR and stat.S_IMODE(meta.st_mode) != 0o700:
-                raise ValueError()
+        for root in (HANDOFF_DIR, HANDOFF_PROOF_DIR):
+            for path in (root, *root.parents):
+                meta = path.lstat()
+                if not stat.S_ISDIR(meta.st_mode) or meta.st_uid != 0 or meta.st_gid != 0 or meta.st_mode & 0o022:
+                    raise ValueError()
+                if path == root and stat.S_IMODE(meta.st_mode) != 0o700:
+                    raise ValueError()
     except (OSError, ValueError):
         raise RuntimeError("GPT02_HANDOFF_STATE_UNAVAILABLE") from None
-    return ("--mount", f"type=bind,source={HANDOFF_DIR},target={HANDOFF_DIR}", "-e", HANDOFF_FLAG + "=true")
+    return ("--mount", f"type=bind,source={HANDOFF_DIR},target={HANDOFF_DIR}",
+            "--mount", f"type=bind,source={HANDOFF_PROOF_DIR},target={HANDOFF_PROOF_DIR},readonly",
+            "-e", HANDOFF_FLAG + "=true")
 
 
 def start(name, port, image, sha):

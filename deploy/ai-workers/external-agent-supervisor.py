@@ -407,6 +407,8 @@ def execute(work):
 # Owner envelope from the fixed broker to the fixed Publisher. It never
 # forwards arbitrary work instructions or signs any evidence.
 CUSTODY_HANDOFF_HOST = "dev.cstlogistic.co.id"
+CUSTODY_PUBLISHER_HOST = "gpt02-publisher.dev.cstlogistic.co.id"
+CUSTODY_PUBLISHER_CA = "/etc/gpt02-publisher-trust/ca.pem"
 CUSTODY_HANDOFF_API = "/api/gpt02-reader-custody/publisher-handoff"
 CUSTODY_HANDOFF_TARGET = {
     "audience": "CST-DEV/GPT02/READER-CUSTODY/WORKER-ATTESTATION/v2",
@@ -421,7 +423,7 @@ CUSTODY_HANDOFF_TARGET = {
 def custody_handoff_enabled():
     return (
         os.environ.get("GPT02_DEV_CUSTODY_HANDOFF_ENABLED") == "true"
-        and API_BASE == "https://dev.cstlogistic.co.id/api"
+        and API_BASE in ("http://core-ai-dev:3000/api", "https://dev.cstlogistic.co.id/api")
         and CLIENT_ID == "openclaw-vps-main"
         and STATE_DIR == "/var/lib/consumer-state"
         and RUNTIME == "openclaw"
@@ -435,15 +437,53 @@ class CustodyPublisherConnection(http.client.HTTPSConnection):
         # directly to the known control bridge, not to an envelope-supplied URL.
         raw = socket.create_connection(("172.20.0.1", 18892), timeout=5)
         try:
-            self.sock = self._context.wrap_socket(raw, server_hostname=CUSTODY_HANDOFF_HOST)
+            self.sock = self._context.wrap_socket(raw, server_hostname=CUSTODY_PUBLISHER_HOST)
         except Exception:
             raw.close()
             raise
 
 
+def custody_publisher_tls_context(path=CUSTODY_PUBLISHER_CA, owner=(0, 0)):
+    # Trust only the separately provisioned public CA, not a request-supplied
+    # path, the website's private key, or disabled certificate verification.
+    for parent in pathlib.Path(path).parents:
+        meta = parent.lstat()
+        if (not stat.S_ISDIR(meta.st_mode) or meta.st_uid not in (0, owner[0])
+                or meta.st_mode & 0o022):
+            raise ValueError("CUSTODY_PUBLISHER_CA_UNSAFE")
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        before = os.fstat(fd)
+        if (not stat.S_ISREG(before.st_mode) or (before.st_uid, before.st_gid) != owner
+                or before.st_mode & 0o022 or before.st_nlink != 1 or not 1 <= before.st_size <= 16384):
+            raise ValueError("CUSTODY_PUBLISHER_CA_UNSAFE")
+        with os.fdopen(fd, "rb", closefd=False) as handle:
+            data = handle.read(16385)
+        after = os.fstat(fd)
+        if (len(data) != before.st_size or len(data) > 16384 or before.st_size != after.st_size
+                or before.st_mtime_ns != after.st_mtime_ns or before.st_ctime_ns != after.st_ctime_ns):
+            raise ValueError("CUSTODY_PUBLISHER_CA_UNSAFE")
+        # Parse exactly one public certificate, never a private key or bundle.
+        pem = data.decode("ascii")
+        if not re.fullmatch(r"-----BEGIN CERTIFICATE-----\r?\n[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----\r?\n?", pem):
+            raise ValueError("CUSTODY_PUBLISHER_CA_INVALID")
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        context.load_verify_locations(cadata=pem)
+        return context
+    finally:
+        os.close(fd)
+
+
 def custody_handoff_http(publish=False, envelope=None):
-    cls = CustodyPublisherConnection if publish else http.client.HTTPSConnection
-    conn = cls(CUSTODY_HANDOFF_HOST, timeout=8, context=ssl.create_default_context())
+    # The Publisher has an independent private PKI. Only its public CA
+    # is mounted into this consumer; the existing broker still uses system
+    # CA trust at its fixed HTTPS origin, even when normal work uses HTTP.
+    if publish:
+        context = custody_publisher_tls_context()
+        conn = CustodyPublisherConnection(CUSTODY_PUBLISHER_HOST, timeout=8, context=context)
+    else:
+        conn = http.client.HTTPSConnection(CUSTODY_HANDOFF_HOST, timeout=8, context=ssl.create_default_context())
     try:
         headers = {"Authorization": "Bearer " + TOKEN, "Accept": "application/json", "Cache-Control": "no-store"}
         if publish:
