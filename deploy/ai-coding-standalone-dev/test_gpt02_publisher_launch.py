@@ -15,7 +15,7 @@ class PublisherLaunchTests(unittest.TestCase):
         der=bytes.fromhex("302a300506032b6570032100")+bytes(32)
         self.image="sha256:"+"a"*64
         self.env={"APP_ENV":"development","NODE_ENV":"development",
-            "GPT02_PUBLISHER_ENABLED":"true","GPT02_PUBLISHER_IMAGE_ID":self.image,
+            "GPT02_PUBLISHER_LAUNCH_ENABLED":"true","GPT02_PUBLISHER_ENABLED":"false","GPT02_PUBLISHER_IMAGE_ID":self.image,
             launch.PUBLIC_KEY:base64.b64encode(der).decode(),
             launch.PUBLIC_PIN:hashlib.sha256(der).hexdigest(),
             "UNRELATED_SECRET":"synthetic-never-forward"}
@@ -27,6 +27,7 @@ class PublisherLaunchTests(unittest.TestCase):
         args=launch.build_command(self.env,self.inspect,self.path)
         self.assertIn("--pull=never",args)
         self.assertIn("--read-only",args)
+        self.assertIn("GPT02_PUBLISHER_ENABLED=true",args)
         self.assertEqual(args[args.index("--cap-drop")+1],"ALL")
         self.assertEqual(args[args.index("--publish")+1],"172.20.0.1:18892:18892")
         self.assertNotIn("--privileged",args)
@@ -43,7 +44,7 @@ class PublisherLaunchTests(unittest.TestCase):
             [launch.PUBLIC_KEY,launch.PUBLIC_PIN])
 
     def test_disabled_wrong_environment_and_mutable_image_are_denied_before_inspection(self):
-        for changed in ({"GPT02_PUBLISHER_ENABLED":"false"},{"APP_ENV":"production"},{"GPT02_PUBLISHER_IMAGE_ID":"node:22-alpine"}):
+        for changed in ({"GPT02_PUBLISHER_LAUNCH_ENABLED":"false"},{"APP_ENV":"production"},{"GPT02_PUBLISHER_IMAGE_ID":"node:22-alpine"}):
             with self.subTest(changed=changed),self.assertRaises(RuntimeError):
                 launch.build_command({**self.env,**changed},self.inspect,self.path)
         self.inspect.assert_not_called()
@@ -58,6 +59,15 @@ class PublisherLaunchTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,"PUBLISHER_NETWORK_NOT_PINNED"):
             launch.build_command(self.env,self.inspect,self.path)
         self.path.assert_not_called()
+
+    def test_unit_defaults_host_launch_closed_but_container_listener_is_explicit(self):
+        unit=(Path(__file__).with_name("gpt02-worker-proof-publisher.service")).read_text()
+        env=(Path(__file__).with_name("gpt02-worker-proof-publisher.env.example")).read_text()
+        self.assertNotIn("Environment=GPT02_PUBLISHER_LAUNCH_ENABLED",unit)
+        self.assertIn("ExecStop=-/usr/bin/docker stop --time 5 gpt02-worker-proof-publisher-dev",unit)
+        self.assertIn("GPT02_PUBLISHER_LAUNCH_ENABLED=false",env)
+        self.assertNotIn("Environment=GPT02_PUBLISHER_ENABLED=false",unit)
+        self.assertIn('"--env", "GPT02_PUBLISHER_ENABLED=true"',(Path(__file__).with_name("gpt02-publisher-launch.py")).read_text())
 
     def test_unavailable_tls_or_state_never_returns_launch_command(self):
         self.path.side_effect=RuntimeError("PUBLISHER_PATH_UNSAFE")

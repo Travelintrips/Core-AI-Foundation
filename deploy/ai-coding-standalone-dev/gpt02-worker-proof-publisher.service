@@ -11,12 +11,11 @@ Group=root
 EnvironmentFile=/etc/gpt02-dev/gpt02-publisher-launch.env
 Environment=APP_ENV=development
 Environment=NODE_ENV=development
-Environment=GPT02_PUBLISHER_ENABLED=false
 # The wrapper launches a pinned existing Node runtime with a private PID/mount
 # namespace; only the separate proof/replay dirs are writable. The Docker socket
 # is used by the host launcher, never passed into the application.
 ExecStart=/usr/bin/python3 -B /usr/local/libexec/cst-dev/gpt02-publisher-launch.py
-ExecStop=/usr/bin/docker stop --time 5 gpt02-worker-proof-publisher-dev
+ExecStop=-/usr/bin/docker stop --time 5 gpt02-worker-proof-publisher-dev
 Restart=no
 UMask=0077
 NoNewPrivileges=yes
