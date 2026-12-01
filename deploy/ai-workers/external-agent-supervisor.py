@@ -1,4 +1,12 @@
 import json
+import http.client
+import fcntl
+import stat
+import uuid
+import re
+import socket
+import ssl
+import threading
 import os
 import random
 import pathlib
@@ -394,10 +402,276 @@ def execute(work):
     raise RuntimeError("Unsupported external agent runtime: " + RUNTIME)
 
 
+
+# Disabled by default. The dedicated DEV consumer transports only a signed
+# Owner envelope from the fixed broker to the fixed Publisher. It never
+# forwards arbitrary work instructions or signs any evidence.
+CUSTODY_HANDOFF_HOST = "dev.cstlogistic.co.id"
+CUSTODY_PUBLISHER_HOST = "gpt02-publisher.dev.cstlogistic.co.id"
+CUSTODY_PUBLISHER_CA = "/etc/gpt02-publisher-trust/ca.pem"
+CUSTODY_HANDOFF_API = "/api/gpt02-reader-custody/publisher-handoff"
+CUSTODY_HANDOFF_TARGET = {
+    "audience": "CST-DEV/GPT02/READER-CUSTODY/WORKER-ATTESTATION/v2",
+    "project": "xssrfshdrtdfupgqwfdw",
+    "scope": "GPT02_READER_CREDENTIAL_CUSTODY_CST_DEV",
+    "principal": "openclaw-vps-main",
+    "service": "openclaw-vps-dev-consumer",
+    "issuer": "CST_DEV_AGENT_CREDENTIAL_ADMIN",
+}
+
+
+def custody_handoff_enabled():
+    return (
+        os.environ.get("GPT02_DEV_CUSTODY_HANDOFF_ENABLED") == "true"
+        and API_BASE in ("http://core-ai-dev:3000/api", "https://dev.cstlogistic.co.id/api")
+        and CLIENT_ID == "openclaw-vps-main"
+        and STATE_DIR == "/var/lib/consumer-state"
+        and RUNTIME == "openclaw"
+        and bool(TOKEN)
+    )
+
+
+class CustodyPublisherConnection(http.client.HTTPSConnection):
+    def connect(self):
+        # Keep normal certificate chain and hostname validation. Connect
+        # directly to the known control bridge, not to an envelope-supplied URL.
+        raw = socket.create_connection(("172.20.0.1", 18892), timeout=5)
+        try:
+            self.sock = self._context.wrap_socket(raw, server_hostname=CUSTODY_PUBLISHER_HOST)
+        except Exception:
+            raw.close()
+            raise
+
+
+def custody_publisher_tls_context(path=CUSTODY_PUBLISHER_CA, owner=(0, 0)):
+    # Trust only the separately provisioned public CA, not a request-supplied
+    # path, the website's private key, or disabled certificate verification.
+    for parent in pathlib.Path(path).parents:
+        meta = parent.lstat()
+        if (not stat.S_ISDIR(meta.st_mode) or meta.st_uid not in (0, owner[0])
+                or meta.st_mode & 0o022):
+            raise ValueError("CUSTODY_PUBLISHER_CA_UNSAFE")
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        before = os.fstat(fd)
+        if (not stat.S_ISREG(before.st_mode) or (before.st_uid, before.st_gid) != owner
+                or before.st_mode & 0o022 or before.st_nlink != 1 or not 1 <= before.st_size <= 16384):
+            raise ValueError("CUSTODY_PUBLISHER_CA_UNSAFE")
+        with os.fdopen(fd, "rb", closefd=False) as handle:
+            data = handle.read(16385)
+        after = os.fstat(fd)
+        if (len(data) != before.st_size or len(data) > 16384 or before.st_size != after.st_size
+                or before.st_mtime_ns != after.st_mtime_ns or before.st_ctime_ns != after.st_ctime_ns):
+            raise ValueError("CUSTODY_PUBLISHER_CA_UNSAFE")
+        # Parse exactly one public certificate, never a private key or bundle.
+        pem = data.decode("ascii")
+        if not re.fullmatch(r"-----BEGIN CERTIFICATE-----\r?\n[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----\r?\n?", pem):
+            raise ValueError("CUSTODY_PUBLISHER_CA_INVALID")
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        context.load_verify_locations(cadata=pem)
+        return context
+    finally:
+        os.close(fd)
+
+
+def custody_handoff_http(publish=False, envelope=None):
+    # The Publisher has an independent private PKI. Only its public CA
+    # is mounted into this consumer; the existing broker still uses system
+    # CA trust at its fixed HTTPS origin, even when normal work uses HTTP.
+    if publish:
+        context = custody_publisher_tls_context()
+        conn = CustodyPublisherConnection(CUSTODY_PUBLISHER_HOST, timeout=8, context=context)
+    else:
+        conn = http.client.HTTPSConnection(CUSTODY_HANDOFF_HOST, timeout=8, context=ssl.create_default_context())
+    try:
+        headers = {"Authorization": "Bearer " + TOKEN, "Accept": "application/json", "Cache-Control": "no-store"}
+        if publish:
+            body = json.dumps(envelope, separators=(",", ":"), ensure_ascii=True).encode("ascii")
+            if len(body) > 8192:
+                raise ValueError("CUSTODY_HANDOFF_OVERSIZED")
+            headers["Content-Type"] = "application/json"
+            conn.request("POST", "/v1/worker-attestation", body, headers)
+        else:
+            conn.request("GET", CUSTODY_HANDOFF_API, headers=headers)
+        res = conn.getresponse()
+        raw = res.read(16385)
+        if len(raw) > 16384:
+            raise ValueError("CUSTODY_HANDOFF_OVERSIZED")
+        if res.status == 204:
+            return res.status, {}
+        if res.status not in (200, 201):
+            return res.status, {}
+        if res.headers.get_content_type() != "application/json":
+            raise ValueError("CUSTODY_HANDOFF_RESPONSE_INVALID")
+        parsed = json.loads(raw.decode("utf-8", errors="strict"))
+        return res.status, parsed
+    finally:
+        conn.close()
+
+
+def valid_custody_envelope(envelope, now):
+    if not isinstance(envelope, dict) or set(envelope) != {"receipt", "signature"}:
+        return False
+    r = envelope["receipt"]
+    keys = set(CUSTODY_HANDOFF_TARGET) | {"credentialId", "credentialBinding", "nonce", "notBefore", "expiresAt"}
+    if not isinstance(r, dict) or set(r) != keys or any(r.get(k) != v for k, v in CUSTODY_HANDOFF_TARGET.items()):
+        return False
+    if not all(isinstance(r.get(k), str) for k in ("credentialId", "credentialBinding", "nonce")):
+        return False
+    if not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", r["credentialId"]):
+        return False
+    if not re.fullmatch(r"[0-9a-f]{64}", r["credentialBinding"]) or not re.fullmatch(r"[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]", r["nonce"]):
+        return False
+    sig = envelope["signature"]
+    if not isinstance(sig, str) or not re.fullmatch(r"[A-Za-z0-9_-]{85}[AQgw]", sig):
+        return False
+    start, end = r["notBefore"], r["expiresAt"]
+    return type(start) is int and type(end) is int and 0 <= start <= now < end and end - start <= 3600000
+
+
+def reserve_custody_attempt(nonce, expires_at, now, *, state_dir=STATE_DIR, owner=(0, 0)):
+    """One durable attempt per nonce, including after consumer restart.
+    No envelope, token or credential is written; only nonce and expiry.
+    The private subdirectory stays in the existing DEV consumer state volume.
+    """
+    nonce_pattern = r"[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]"
+    if (not isinstance(nonce, str) or not re.fullmatch(nonce_pattern, nonce)
+            or type(expires_at) is not int or not now < expires_at <= now + 3600000):
+        raise ValueError("CUSTODY_ATTEMPT_INVALID")
+    def regular(fd):
+        meta = os.fstat(fd)
+        if (not stat.S_ISREG(meta.st_mode) or (meta.st_uid, meta.st_gid) != owner
+                or stat.S_IMODE(meta.st_mode) != 0o600 or meta.st_nlink != 1):
+            raise ValueError("CUSTODY_ATTEMPT_STATE_UNSAFE")
+        return meta
+    rootfd = os.open(state_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    directory = lockfd = None
+    try:
+        root = os.fstat(rootfd)
+        if (root.st_uid, root.st_gid) != owner or root.st_mode & 0o022:
+            raise ValueError("CUSTODY_ATTEMPT_STATE_UNSAFE")
+        try:
+            os.mkdir("gpt02-custody-handoff", 0o700, dir_fd=rootfd)
+            os.fsync(rootfd)
+        except FileExistsError:
+            pass
+        directory = os.open("gpt02-custody-handoff", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=rootfd)
+        info = os.fstat(directory)
+        if (info.st_uid, info.st_gid) != owner or stat.S_IMODE(info.st_mode) != 0o700:
+            raise ValueError("CUSTODY_ATTEMPT_STATE_UNSAFE")
+        lockfd = os.open("attempts.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=directory)
+        regular(lockfd)
+        fcntl.flock(lockfd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        ledger = {}
+        try:
+            fd = os.open("attempts.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        except FileNotFoundError:
+            pass
+        else:
+            with os.fdopen(fd, "rb") as f:
+                before = regular(f.fileno())
+                raw = f.read(16385)
+                after = regular(f.fileno())
+                if (len(raw) > 16384 or len(raw) != before.st_size or before.st_size != after.st_size
+                        or before.st_mtime_ns != after.st_mtime_ns or before.st_ctime_ns != after.st_ctime_ns):
+                    raise ValueError("CUSTODY_ATTEMPT_STATE_UNSAFE")
+                ledger = json.loads(raw.decode("utf-8", "strict"))
+        if (not isinstance(ledger, dict) or len(ledger) > 64
+                or any(not re.fullmatch(nonce_pattern, k) or type(v) is not int or not 0 <= v <= now + 3600000
+                       for k, v in ledger.items())):
+            raise ValueError("CUSTODY_ATTEMPT_STATE_UNSAFE")
+        ledger = {k: v for k, v in ledger.items() if v > now}
+        if nonce in ledger:
+            return False
+        if len(ledger) >= 64:
+            raise ValueError("CUSTODY_ATTEMPT_LIMIT")
+        ledger[nonce] = expires_at
+        temporary = ".attempts-" + uuid.uuid4().hex + ".tmp"
+        owned = False
+        try:
+            fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
+            owned = True
+            with os.fdopen(fd, "wb") as f:
+                os.fchmod(f.fileno(), 0o600)
+                f.write(json.dumps(ledger, separators=(",", ":")).encode("ascii"))
+                f.flush()
+                os.fsync(f.fileno())
+                regular(f.fileno())
+            os.replace(temporary, "attempts.json", src_dir_fd=directory, dst_dir_fd=directory)
+            owned = False
+            os.fsync(directory)
+        finally:
+            if owned:
+                os.unlink(temporary, dir_fd=directory)
+        return True
+    finally:
+        if lockfd is not None:
+            os.close(lockfd)
+        if directory is not None:
+            os.close(directory)
+        os.close(rootfd)
+
+
+def custody_handoff_once(attempted, http=custody_handoff_http, clock=lambda: int(time.time() * 1000), reserve=None):
+    if not custody_handoff_enabled():
+        return "DISABLED"
+    status, packet = http()
+    if status == 204:
+        return "IDLE"
+    if status != 200 or not isinstance(packet, dict):
+        return "BROKER_UNAVAILABLE"
+    if any(packet.get(k) is not False for k in ("readerE2eVerified", "signingPermitted", "dispatchPermitted")):
+        return "BROKER_CONTRACT_REJECTED"
+    if packet.get("state") == "RUNTIME_READBACK_VERIFIED":
+        return "RUNTIME_READBACK_REPORTED"
+    envelope = packet.get("envelope")
+    now = clock()
+    if packet.get("state") != "PENDING_PUBLICATION" or not valid_custody_envelope(envelope, now):
+        return "ENVELOPE_REJECTED"
+    r = envelope["receipt"]
+    for nonce, expiry in list(attempted.items()):
+        if expiry <= now:
+            del attempted[nonce]
+    if r["nonce"] in attempted:
+        return "AWAITING_RUNTIME_READBACK"
+    if len(attempted) >= 64:
+        return "ATTEMPT_LIMIT"
+    # Record before the POST: a lost/ambiguous response must not trigger
+    # an automatic second write. The host Publisher also consumes nonce
+    # durably. Poll only for independent readback after this attempt.
+    if reserve is not None and not reserve(r["nonce"], r["expiresAt"], now):
+        attempted[r["nonce"]] = r["expiresAt"]
+        return "AWAITING_RUNTIME_READBACK"
+    attempted[r["nonce"]] = r["expiresAt"]
+    status, reply = http(publish=True, envelope=envelope)
+    if (status == 201 and isinstance(reply, dict)
+            and reply.get("state") == "WORKER_ATTESTATION_PUBLISHED"
+            and reply.get("dispatchPermitted") is False):
+        return "PUBLISHER_ACCEPTED_AWAITING_RUNTIME_READBACK"
+    return "PUBLISHER_REJECTED_OR_UNCERTAIN"
+
+
+def custody_handoff_loop():
+    attempted = {}
+    last = None
+    while custody_handoff_enabled():
+        try:
+            state = custody_handoff_once(attempted, reserve=reserve_custody_attempt)
+        except Exception:
+            state = "TRANSPORT_UNCERTAIN"
+        if state != last:
+            print("GPT02_CUSTODY_HANDOFF=" + state, flush=True)
+            last = state
+        time.sleep(15)
+
+
 def main():
     if not TOKEN:
         raise RuntimeError("AI_CORE_SCOPED_AGENT_TOKEN is required")
 
+    if custody_handoff_enabled():
+        threading.Thread(target=custody_handoff_loop, name="gpt02-dev-custody-handoff", daemon=True).start()
     idle_streak = 0
     pending = load_pending()
     events = None

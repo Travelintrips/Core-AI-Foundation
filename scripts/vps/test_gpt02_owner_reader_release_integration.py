@@ -90,6 +90,23 @@ class ReaderReleaseIntegrationTests(unittest.TestCase):
             self.assertNotIn(self.values["SESSION_SECRET"], " ".join(map(str, argv)))
             self.assertFalse(any(value in argv for value in ("psql", "systemd-creds", "--privileged")))
 
+    def test_handoff_mount_is_live_only_and_disabled_by_default(self):
+        self.assertEqual(release.prepare_handoff_state(self.values, release.DEV), ("-e", release.HANDOFF_FLAG + "=false"))
+        values = {**self.values, release.HANDOFF_FLAG: "true",
+                  "GPT02_DEV_CUSTODY_WORKER_ISSUER_ENABLED": "true",
+                  "SUPABASE_URL_DEV": "https://" + release.EXPECTED_DEV_PROJECT + ".supabase.co"}
+        self.assertEqual(release.prepare_handoff_state(values, "cst-dev-canary-test"), ("-e", release.HANDOFF_FLAG + "=false"))
+        with patch.object(Path, "lstat", return_value=self.directory):
+            args = release.prepare_handoff_state(values, release.DEV)
+            self.assertEqual(args, ("--mount", f"type=bind,source={release.HANDOFF_DIR},target={release.HANDOFF_DIR}",
+                                    "--mount", f"type=bind,source={release.HANDOFF_PROOF_DIR},target={release.HANDOFF_PROOF_DIR},readonly",
+                                    "-e", release.HANDOFF_FLAG + "=true"))
+        with patch.object(Path, "lstat", side_effect=FileNotFoundError()):
+            with self.assertRaisesRegex(RuntimeError, "GPT02_HANDOFF_STATE_UNAVAILABLE"):
+                release.prepare_handoff_state(values, release.DEV)
+        with self.assertRaisesRegex(RuntimeError, "GPT02_HANDOFF_ISSUER_NOT_READY"):
+            release.prepare_handoff_state({**values, "GPT02_DEV_CUSTODY_WORKER_ISSUER_ENABLED":"false"}, release.DEV)
+
     def test_ipv6_network_rejected_before_loading_reader_or_running_docker(self):
         self.v6check.side_effect = RuntimeError("GPT02_READER_IPV6_NETWORK_UNTRUSTED")
         with self.assertRaisesRegex(RuntimeError, "GPT02_READER_IPV6_NETWORK_UNTRUSTED"):

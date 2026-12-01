@@ -234,3 +234,64 @@ describe("GPT02 Owner custody issuance UI", () => {
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("GPT02 explicit automatic handoff pilot", () => {
+  beforeEach(() => {
+    auth.user = { ...owner };
+    auth.loading = false;
+    vi.stubGlobal("fetch", vi.fn());
+    vi.stubGlobal("location", new URL("https://dev.cstlogistic.co.id/settings"));
+  });
+  afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+  it("does not sign or request handoff until the explicit automatic button is clicked", async () => {
+    const proof = success();
+    const queued = response(201, proof);
+    queued.headers.set("X-GPT02-Custody-Handoff", "pending_runtime_readback");
+    vi.mocked(fetch).mockResolvedValueOnce(queued);
+    show(); enterBinding();
+    expect(fetch).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", {name:"Terbitkan & kirim otomatis (DEV pilot)"}));
+    await screen.findByText("Handoff tercatat; menunggu readback runtime. Belum PASS.");
+    expect(fetch).toHaveBeenCalledWith(
+      `/api/ai/agent-runtime/credentials/${credential.id}/custody-attestation`,
+      expect.objectContaining({method:"POST", body:JSON.stringify({expectedCredentialBinding:binding,delivery:"publisher_handoff"})})
+    );
+    expect(fetch).toHaveBeenCalledTimes(1);
+    vi.mocked(fetch).mockResolvedValueOnce(response(200, {
+      enabled:true, readerE2eVerified:false, dispatchPermitted:false,
+      status:{state:"RUNTIME_READBACK_VERIFIED",nonce:proof.receipt.nonce,expiresAt:proof.receipt.expiresAt,verifiedAt:Date.now()}
+    }));
+    fireEvent.click(screen.getByRole("button",{name:"Periksa readback handoff"}));
+    await screen.findByText("Readback runtime terakhir terverifikasi. DBA, Reader E2E dan dispatch tetap terpisah.");
+  });
+  it("fails closed when automatic handoff is disabled", async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(response(404,{}));
+    show(); enterBinding();
+    fireEvent.click(screen.getByRole("button",{name:"Terbitkan & kirim otomatis (DEV pilot)"}));
+    await screen.findByText("Pengiriman otomatis DEV belum diaktifkan.");
+    expect(screen.queryByRole("button",{name:"Periksa readback handoff"})).toBeNull();
+  });
+});
+
+
+describe("durable handoff status after page reload", () => {
+  beforeEach(() => {
+    auth.user={...owner}; auth.loading=false;
+    vi.stubGlobal("fetch",vi.fn());
+    vi.stubGlobal("location",new URL("https://dev.cstlogistic.co.id/settings"));
+  });
+  afterEach(()=>{cleanup();vi.restoreAllMocks();vi.unstubAllGlobals();});
+  it("checks the existing signed handoff without issuing a new envelope", async()=>{
+    const proof=success();
+    vi.mocked(fetch).mockResolvedValueOnce(response(200,{
+      enabled:true,readerE2eVerified:false,dispatchPermitted:false,
+      status:{state:"PENDING_RUNTIME_READBACK",nonce:proof.receipt.nonce,expiresAt:proof.receipt.expiresAt,verifiedAt:null}
+    }));
+    show();
+    expect(fetch).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button",{name:"Periksa status handoff terakhir"}));
+    await screen.findByText("Menunggu readback runtime. Belum PASS.");
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch).toHaveBeenCalledWith(expect.stringMatching(/custody-attestation\/handoff$/),expect.not.objectContaining({method:"POST"}));
+  });
+});

@@ -1,0 +1,13 @@
+# Optional overlay for the dedicated DEV consumer only. Never apply to PROD.
+# Default disabled. Mount only the independently provisioned PUBLIC TLS CA.
+services:
+  dev-openclaw-work-consumer:
+    environment:
+      GPT02_DEV_CUSTODY_HANDOFF_ENABLED: "${GPT02_DEV_CUSTODY_HANDOFF_ENABLED:-false}"
+    volumes:
+      - type: bind
+        source: /etc/gpt02-dev/publisher-tls/ca.pem
+        target: /etc/gpt02-publisher-trust/ca.pem
+        read_only: true
+        bind:
+          create_host_path: false
