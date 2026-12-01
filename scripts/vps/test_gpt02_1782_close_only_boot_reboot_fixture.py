@@ -53,10 +53,10 @@ class BootRestartFixtureTests(unittest.TestCase):
         with patch.object(Path,"stat",synthetic_stat):
             return boot.guarded(self.active,self.backup)
 
-    def test_repo_boot_guard_is_exact_installed_root_source(self):
+    def test_repo_boot_guard_is_exact_reviewed_source(self):
         self.assertEqual(
             hashlib.sha256(SRC.read_bytes()).hexdigest(),
-            "bff267b4cc76cca990f0cc03af30b3fa76604ce4e97e3340726ffce20e1c0bf4",
+            "b6ed317c77234a12ab2d598ce795e162ea73750d321353dac12ab8f5125718d3",
         )
 
     def test_boot_with_closed_gate_and_no_backup_passes_without_write(self):

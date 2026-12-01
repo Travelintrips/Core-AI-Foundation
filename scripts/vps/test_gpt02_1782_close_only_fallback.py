@@ -31,6 +31,11 @@ def fake_guard():
 
 
 class RecoveryTests(unittest.TestCase):
+    def test_restore_pin_matches_exact_reviewed_repo_source(self):
+        import hashlib
+        reviewed = SRC.with_name("gpt02_owner_ledger_nginx_restore_guard.py").read_bytes()
+        self.assertEqual(hashlib.sha256(reviewed).hexdigest(), m.GUARD_SHA)
+
     def test_closed_no_backup_needs_only_effective_http503(self):
         self.assertEqual(m.recovery_plan(fake_guard(), CLOSED, None),
                          "CLOSED_NO_BACKUP_VERIFY_EFFECTIVE_503")
