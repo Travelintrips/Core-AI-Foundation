@@ -54,6 +54,7 @@ def fixture():
         "credentialId": CREDENTIAL_ID,
         "credentialBinding": BINDING,
         "issuer": "CST_DEV_AGENT_CREDENTIAL_ADMIN",
+        "nonce": base64.urlsafe_b64encode(bytes(range(32))).decode().rstrip("="),
         "notBefore": NOW - 60_000,
         "expiresAt": NOW + 600_000,
     }
@@ -130,6 +131,43 @@ class FreshPublicCustodyTests(unittest.TestCase):
                 f=fixture()
                 f[target].update(patch)
                 self.assertFalse(evaluate(f)["public_custody_current"])
+
+    def test_worker_nonce_is_mandatory_canonical_and_signed(self):
+        for change in ("missing", "empty", "padding", "wrong-length", "noncanonical-tail", "wrong-type"):
+            with self.subTest(change=change):
+                f = fixture()
+                nonce = f["worker"]["nonce"]
+                if change == "missing":
+                    del f["worker"]["nonce"]
+                elif change == "empty":
+                    f["worker"]["nonce"] = ""
+                elif change == "padding":
+                    f["worker"]["nonce"] = nonce + "="
+                elif change == "wrong-length":
+                    f["worker"]["nonce"] = nonce[:-1]
+                elif change == "noncanonical-tail":
+                    f["worker"]["nonce"] = nonce[:-1] + "9"
+                else:
+                    f["worker"]["nonce"] = 123
+                f["dba"]["workerAttestationSha256"] = hashlib.sha256(json_bytes(f["worker"])).hexdigest()
+                report = evaluate(f)
+                self.assertFalse(report["worker_signature_valid"])
+                self.assertFalse(report["public_custody_current"])
+
+    def test_worker_nonce_changes_lineage_even_if_new_worker_signature_is_valid(self):
+        f = fixture()
+        f["worker"]["nonce"] = base64.urlsafe_b64encode(bytes(reversed(range(32)))).decode().rstrip("=")
+        r = evaluate(f)
+        self.assertTrue(r["worker_signature_valid"])
+        self.assertTrue(r["issuer_signature_valid"])
+        self.assertFalse(r["issuer_worker_binding_valid"])
+        self.assertFalse(r["public_custody_current"])
+
+    def test_worker_proof_cannot_exceed_issuer_one_hour_window(self):
+        f = fixture()
+        f["worker"]["expiresAt"] = f["worker"]["notBefore"] + 60 * 60_000 + 1
+        f["dba"]["workerAttestationSha256"] = hashlib.sha256(json_bytes(f["worker"])).hexdigest()
+        self.assertFalse(evaluate(f)["public_custody_current"])
 
     def test_wrong_or_reused_public_keys_deny(self):
         f=fixture()

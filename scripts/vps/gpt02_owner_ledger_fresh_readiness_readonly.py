@@ -36,10 +36,12 @@ PROXY = b"proxy_pass http://127.0.0.1:18082;"
 COMMENT = b"# GPT02-1782 bounded Owner GET test: automatic rollback armed"
 MIN_REMAINING_MS = 4 * 60_000
 MAX_WINDOW_MS = 24 * 60 * 60_000
+MAX_WORKER_WINDOW_MS = 60 * 60_000
 MAX_SAFE_INTEGER = (1 << 53) - 1
 UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
 SHA = re.compile(r"^[0-9a-f]{64}$")
 SIG = re.compile(r"^[A-Za-z0-9_-]{86}$")
+NONCE = re.compile(r"^[A-Za-z0-9_-]{43}$")
 BASE64 = re.compile(r"^[A-Za-z0-9+/]+={0,2}$")
 
 WORKER_TARGET = {
@@ -53,7 +55,7 @@ DBA_TARGET = {
     "readerRole": ROLE, "runtimeCredentialPath": READER_PATH,
     "issuer": "CST_DEV_READER_CREDENTIAL_CUSTODIAN",
 }
-WORKER_FIELDS = (*WORKER_TARGET, "credentialId", "credentialBinding", "issuer", "notBefore", "expiresAt")
+WORKER_FIELDS = (*WORKER_TARGET, "credentialId", "credentialBinding", "issuer", "nonce", "notBefore", "expiresAt")
 DBA_FIELDS = (*DBA_TARGET, "credentialId", "credentialBinding", "workerAttestationSha256",
               "receiptId", "notBefore", "expiresAt")
 PIN_NAMES = (
@@ -172,6 +174,16 @@ def _signed(envelope_bytes: bytes, target: dict, fields: tuple[str, ...],
     return receipt, hashlib.sha256(canonical).hexdigest(), _window(receipt, now_ms)
 
 
+def _worker_nonce_valid(value: object) -> bool:
+    if type(value) is not str or not NONCE.fullmatch(value):
+        return False
+    try:
+        decoded = base64.urlsafe_b64decode(value + "=")
+        return len(decoded) == 32 and base64.urlsafe_b64encode(decoded).decode().rstrip("=") == value
+    except (ValueError, TypeError):
+        return False
+
+
 def verify_public_custody(config: bytes, worker: bytes, dba: bytes, now_ms: int) -> dict:
     """Pure public-signature checks; never assert live worker/login/Owner authority."""
     result = {
@@ -194,6 +206,11 @@ def verify_public_custody(config: bytes, worker: bytes, dba: bytes, now_ms: int)
         result["public_pins_valid"] = True
         w, digest, wc = _signed(worker, WORKER_TARGET, WORKER_FIELDS, attestor, now_ms)
         if not UUID.fullmatch(w["credentialId"]) or not SHA.fullmatch(w["credentialBinding"]) or w["issuer"] != "CST_DEV_AGENT_CREDENTIAL_ADMIN":
+            raise PublicProofRejected()
+        if not _worker_nonce_valid(w["nonce"]):
+            raise PublicProofRejected()
+        if (type(w["notBefore"]) is not int or type(w["expiresAt"]) is not int
+                or not 0 < w["expiresAt"] - w["notBefore"] <= MAX_WORKER_WINDOW_MS):
             raise PublicProofRejected()
         result["worker_signature_valid"] = True
         result["worker_current_4min"] = wc
