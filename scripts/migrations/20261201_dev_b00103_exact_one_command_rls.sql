@@ -62,9 +62,11 @@ WITH CHECK ((
   AND authority_json #>> '{permissions,productionDeploy}' = 'false'
   AND instruction ~ '^DEV_CHATGPT_WAKE_V2 conversation=6b0ebc30-4bec-83ec-a8e5-8ffebd97f2fe event=ac157495d33cc498fe033832c9ce9a146afbdd6d29e196b7ec2c941109a87ce9 challenge=[a-f0-9]{64} task=[A-Za-z0-9_-]+$'
   AND split_part(split_part(instruction, ' challenge=', 2), ' task=', 1) = metadata_json->>'assistantAttestationChallenge'
-  AND encode(extensions.digest(
-        decode(translate(split_part(instruction, ' task=', 2), '-_', '+/'), 'base64'),
-        'sha256'), 'hex') = '768395181748cce28f597ddf705ad5dd00f7704d6ead86cad8a5f765980743ef'
+  AND encode(pg_catalog.sha256(
+        decode(
+          translate(split_part(instruction, ' task=', 2), '-_', '+/')
+            || repeat('=', (4 - length(split_part(instruction, ' task=', 2)) % 4) % 4),
+          'base64')), 'hex') = '768395181748cce28f597ddf705ad5dd00f7704d6ead86cad8a5f765980743ef'
   AND EXISTS (
      SELECT 1 FROM ai_platform.ai_settings s
      CROSS JOIN LATERAL jsonb_array_elements((s.value::jsonb)->'bindings') b(binding)
@@ -129,9 +131,11 @@ USING (
   AND authority_json #>> '{permissions,productionDeploy}' = 'false'
   AND instruction ~ '^DEV_CHATGPT_WAKE_V2 conversation=6b0ebc30-4bec-83ec-a8e5-8ffebd97f2fe event=ac157495d33cc498fe033832c9ce9a146afbdd6d29e196b7ec2c941109a87ce9 challenge=[a-f0-9]{64} task=[A-Za-z0-9_-]+$'
   AND split_part(split_part(instruction, ' challenge=', 2), ' task=', 1) = metadata_json->>'assistantAttestationChallenge'
-  AND encode(extensions.digest(
-        decode(translate(split_part(instruction, ' task=', 2), '-_', '+/'), 'base64'),
-        'sha256'), 'hex') = '768395181748cce28f597ddf705ad5dd00f7704d6ead86cad8a5f765980743ef'
+  AND encode(pg_catalog.sha256(
+        decode(
+          translate(split_part(instruction, ' task=', 2), '-_', '+/')
+            || repeat('=', (4 - length(split_part(instruction, ' task=', 2)) % 4) % 4),
+          'base64')), 'hex') = '768395181748cce28f597ddf705ad5dd00f7704d6ead86cad8a5f765980743ef'
   AND EXISTS (
      SELECT 1 FROM ai_platform.ai_settings s
      CROSS JOIN LATERAL jsonb_array_elements((s.value::jsonb)->'bindings') b(binding)
@@ -196,9 +200,11 @@ USING (
   AND authority_json #>> '{permissions,productionDeploy}' = 'false'
   AND instruction ~ '^DEV_CHATGPT_WAKE_V2 conversation=6b0ebc30-4bec-83ec-a8e5-8ffebd97f2fe event=ac157495d33cc498fe033832c9ce9a146afbdd6d29e196b7ec2c941109a87ce9 challenge=[a-f0-9]{64} task=[A-Za-z0-9_-]+$'
   AND split_part(split_part(instruction, ' challenge=', 2), ' task=', 1) = metadata_json->>'assistantAttestationChallenge'
-  AND encode(extensions.digest(
-        decode(translate(split_part(instruction, ' task=', 2), '-_', '+/'), 'base64'),
-        'sha256'), 'hex') = '768395181748cce28f597ddf705ad5dd00f7704d6ead86cad8a5f765980743ef'
+  AND encode(pg_catalog.sha256(
+        decode(
+          translate(split_part(instruction, ' task=', 2), '-_', '+/')
+            || repeat('=', (4 - length(split_part(instruction, ' task=', 2)) % 4) % 4),
+          'base64')), 'hex') = '768395181748cce28f597ddf705ad5dd00f7704d6ead86cad8a5f765980743ef'
   AND EXISTS (
      SELECT 1 FROM ai_platform.ai_settings s
      CROSS JOIN LATERAL jsonb_array_elements((s.value::jsonb)->'bindings') b(binding)
@@ -259,9 +265,11 @@ WITH CHECK (
   AND authority_json #>> '{permissions,productionDeploy}' = 'false'
   AND instruction ~ '^DEV_CHATGPT_WAKE_V2 conversation=6b0ebc30-4bec-83ec-a8e5-8ffebd97f2fe event=ac157495d33cc498fe033832c9ce9a146afbdd6d29e196b7ec2c941109a87ce9 challenge=[a-f0-9]{64} task=[A-Za-z0-9_-]+$'
   AND split_part(split_part(instruction, ' challenge=', 2), ' task=', 1) = metadata_json->>'assistantAttestationChallenge'
-  AND encode(extensions.digest(
-        decode(translate(split_part(instruction, ' task=', 2), '-_', '+/'), 'base64'),
-        'sha256'), 'hex') = '768395181748cce28f597ddf705ad5dd00f7704d6ead86cad8a5f765980743ef'
+  AND encode(pg_catalog.sha256(
+        decode(
+          translate(split_part(instruction, ' task=', 2), '-_', '+/')
+            || repeat('=', (4 - length(split_part(instruction, ' task=', 2)) % 4) % 4),
+          'base64')), 'hex') = '768395181748cce28f597ddf705ad5dd00f7704d6ead86cad8a5f765980743ef'
   AND EXISTS (
      SELECT 1 FROM ai_platform.ai_settings s
      CROSS JOIN LATERAL jsonb_array_elements((s.value::jsonb)->'bindings') b(binding)

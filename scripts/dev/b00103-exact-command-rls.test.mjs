@@ -36,7 +36,10 @@ test("exact test-only instruction hash is enforced, not an arbitrary worker resp
  assert.equal(parsed?.jobAlias,"B001-03");
  assert.equal(hash(parsed.instruction),"768395181748cce28f597ddf705ad5dd00f7704d6ead86cad8a5f765980743ef");
  assert.ok(sql.includes(hash(parsed.instruction)));
- assert.ok(sql.includes("extensions.digest"));
+ assert.ok(sql.includes("pg_catalog.sha256"));
+ assert.equal((sql.match(/\x27base64\x27\)\), \x27hex\x27\)/g)||[]).length,4);
+ assert.doesNotMatch(sql, /extensions\.digest/);
+ assert.equal((sql.match(/repeat\(\x27=\x27, \(4 - length\(split_part\(instruction/g)||[]).length,4);
  assert.ok(sql.includes("requestedInstructionHash"));
 });
 
