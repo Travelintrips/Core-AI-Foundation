@@ -67,6 +67,7 @@ jobs:
           set -euo pipefail
           for f in scripts/windows/ai-core/*.js scripts/windows/ai-core/*.cjs scripts/windows/ai-core/*.mjs; do node --check "$f"; done
           node scripts/windows/ai-core/test_gpt02_passive_submit_rate_gate.cjs
+          node scripts/windows/ai-core/test_gpt02_proof_mode_gate.mjs
           node scripts/windows/ai-core/work-event-stream.test.mjs
           node scripts/windows/ai-core/test-gpt02-readiness-metadata-census.mjs
           node scripts/windows/ai-core/test-gpt02-job135-native-history-census.mjs
@@ -124,3 +125,5 @@ jobs:
           }
           node "$root/test_gpt02_passive_submit_rate_gate.cjs"
           if ($LASTEXITCODE -ne 0) { throw 'Windows rate contract failed' }
+          node "$root/test_gpt02_proof_mode_gate.mjs"
+          if ($LASTEXITCODE -ne 0) { throw 'GPT02 proof mode gate failed' }
