@@ -30,6 +30,11 @@ BASE = {m.WATCHER_TIMER: "inactive", m.WATCHER_SERVICE: "inactive",
 
 
 class InertWindowTests(TestCase):
+    def test_restore_pin_matches_exact_reviewed_repo_source(self):
+        import hashlib
+        reviewed = SRC.with_name("gpt02_owner_ledger_nginx_restore_guard.py").read_bytes()
+        self.assertEqual(hashlib.sha256(reviewed).hexdigest(), m.RESTORE_SHA256)
+
     def test_all_public_green_and_watcher_paused_never_claims_live_go(self):
         report = m.evaluate(PUBLIC, True, BASE)
         self.assertTrue(report["public_custody_current"])
