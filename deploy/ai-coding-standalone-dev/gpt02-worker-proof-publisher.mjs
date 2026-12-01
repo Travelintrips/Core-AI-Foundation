@@ -233,7 +233,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
     const credentials=e.CREDENTIALS_DIRECTORY;
     const tls={key:readFileSync(join(credentials,"publisher-tls-key.pem")),cert:readFileSync(join(credentials,"publisher-tls-cert.pem"))};
     const cert=new X509Certificate(tls.cert);
-    const hostName="gpt02-publisher.dev.cstlogistic.co.id";
+    const hostName="dev.cstlogistic.co.id";
     if(cert.subjectAltName!=="DNS:"+hostName||cert.checkHost(hostName)!==hostName||
       Date.now()<Date.parse(cert.validFrom)||Date.now()>=Date.parse(cert.validTo))throw new Error();
     trustFromEnv(e);

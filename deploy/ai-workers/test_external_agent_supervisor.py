@@ -121,9 +121,9 @@ class CustodyHandoffTests(unittest.TestCase):
                 pub.return_value.getresponse.return_value.status=403
                 pub.return_value.getresponse.return_value.read.return_value=b""
                 self.assertEqual(s.custody_handoff_http(publish=True,envelope=self.envelope),(403,{}))
-                self.assertEqual(pub.call_args.args[0],"gpt02-publisher.dev.cstlogistic.co.id")
+                self.assertEqual(pub.call_args.args[0],"dev.cstlogistic.co.id")
 
-    def test_dedicated_publisher_ca_and_hostname_on_synthetic_loopback(self):
+    def test_public_ca_bundle_and_hostname_on_synthetic_loopback(self):
         # Test certificates are generated locally, never loaded from live TLS paths.
         with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
             root=Path(directory)
