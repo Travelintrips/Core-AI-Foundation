@@ -6,6 +6,8 @@ import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { createRequire } from "node:module";
+import { gpt02DevProofMode, gpt02PassiveProofGate } from "./gpt02-dev-proof-mode.mjs";
+export { gpt02DevProofMode } from "./gpt02-dev-proof-mode.mjs";
 const requireStage = createRequire(import.meta.url);
 const { auditMetadata } = requireStage("./gpt02-rate-metadata-audit-stage.cjs");
 const { evaluateFiles: evaluateLegacy429Quarantine } = requireStage("./gpt02-legacy429-quarantine-validator.cjs");
@@ -105,10 +107,18 @@ function passiveCaptureArchitectureVerified(root) {
     });
   } catch { return false; }
 }
-// DEV DELL only: old GET-capture incidents stay on the old circuit. The passive
-// mode has a separate circuit because it emits no conversation GET request.
+// A passive stream must never inherit the local-cache rate-limit exception.
+// Default remains local cache. Passive needs an explicit DEV-only opt-in and
+// its *own* pinned architecture plus rate check before any worker claim.
+// DEV DELL only: old GET-capture incidents stay on the old circuit.
 export function nativeCapturePreclaimGate(root, id = workerId) {
   if (id !== DELL_WORKER_ID) return { allowed: true, reason: "OTHER_WORKER" };
+  const mode = gpt02DevProofMode();
+  if (mode === null) return { allowed: false, reason: "DEV_PROOF_MODE_INVALID" };
+  if (mode === "passive") {
+    return gpt02PassiveProofGate(passiveCaptureArchitectureVerified(root),
+      () => evaluatePassiveSubmitRate(root));
+  }
   if (gpt02LocalCacheReadbackVerified(root))
     return { allowed: true, reason: "LOCAL_CACHE_READBACK_VERIFIED" };
   try {
@@ -380,6 +390,9 @@ async function request(runtime, route, payload, options = {}) {
 }
 function helperEnvironment(root, browserProfile) {
   const isolatedGpt02 = browserProfile === "gpt02-dell-dev";
+  const proofMode = gpt02DevProofMode();
+  if (isolatedGpt02 && proofMode === null) throw Error("DEV_PROOF_MODE_INVALID");
+  const passiveProof = isolatedGpt02 && proofMode === "passive";
   const isolatedState = path.join(process.env.LOCALAPPDATA || path.dirname(root), "AI-Core", "gpt02-oauth-isolated");
   return {
     ...process.env,
@@ -393,8 +406,8 @@ function helperEnvironment(root, browserProfile) {
       AI_CORE_CDP_NODE: path.join(process.env.ProgramFiles || "C:\Program Files", "nodejs", "node.exe"),
       AI_CORE_OPENCLAW_ENTRY: path.join(root, "openclaw-schema20-staging", "node_modules", "openclaw", "openclaw.mjs"),
       AI_CORE_GPT02_CDP_READY_CAPTURE_DEV: "1", // Opt-in for isolated GPT02 DELL DEV only.
-      AI_CORE_GPT02_PASSIVE_SUBMIT_CAPTURE_DEV: "0", // Disabled: provider stream capture can trigger 429.
-      AI_CORE_GPT02_LOCAL_CACHE_READBACK_DEV: "1", // Exact local IndexedDB proof; no provider readback fetch.
+      AI_CORE_GPT02_PASSIVE_SUBMIT_CAPTURE_DEV: passiveProof ? "1" : "0", // Explicit DEV opt-in, guarded before claim.
+      AI_CORE_GPT02_LOCAL_CACHE_READBACK_DEV: passiveProof ? "0" : "1", // Cache remains default; never enable both.
       AI_CORE_OPENCLAW_EXPECTED_USER_DATA_DIR: path.join(process.env.LOCALAPPDATA || path.dirname(root), "AI-Core", "gateway-stable3-main", "browser", browserProfile, "user-data"),
     } : {}),
     AI_CORE_DEV_WAKE_WORKER_ID: workerId,
@@ -911,6 +924,14 @@ export async function executeBoundClaim(work, runtime) {
 
 export function operationalResumeGate(root, id = workerId, now = Date.now()) {
   if (id !== DELL_WORKER_ID) return { allowed: true, reason: "OTHER_WORKER" };
+  const mode = gpt02DevProofMode();
+  if (mode === null) return { allowed: false, reason: "DEV_PROOF_MODE_INVALID" };
+  if (mode === "passive") {
+    const gate = nativeCapturePreclaimGate(root, id);
+    return gate.allowed === true && gate.reason === "PASSIVE_SUBMIT_CAPTURE_GATE_CLEAR"
+      ? { allowed: true, reason: "DEV_PASSIVE_SUBMIT_ARCHITECTURE_CLEAR" }
+      : { allowed: false, reason: "DEV_PASSIVE_SUBMIT_" + String(gate.reason || "GATE_BLOCKED") };
+  }
   try {
         if (localCacheReadbackArchitectureVerified(root)) {
       const capture = nativeCapturePreclaimGate(root, id);
