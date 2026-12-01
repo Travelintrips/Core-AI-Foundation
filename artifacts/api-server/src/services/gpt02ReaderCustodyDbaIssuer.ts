@@ -9,12 +9,17 @@ import {
   verifyGpt02DbaCustodyReceipt, type VerifiedGpt02CustodyWorker,
 } from "./gpt02ReaderCustodyAttestation.js";
 
+import { verifyGpt02AcknowledgedPublisherLineage, matchesCanonicalGpt02WorkerLineage } from "./gpt02CustodyHandoffLineage.js";
+
+export const GPT02_DBA_REQUIRE_HANDOFF_ACK_FLAG = "GPT02_DEV_CUSTODY_DBA_REQUIRE_HANDOFF_ACK";
 export const GPT02_DBA_PREPARATION_FLAG = "GPT02_DEV_CUSTODY_DBA_PREPARATION_ENABLED";
 export const GPT02_DBA_CUSTODIAN_PATHS = Object.freeze({
   credentialsDirectory: "/run/credentials/gpt02-reader-custodian.service",
   privateKey: "/run/credentials/gpt02-reader-custodian.service/private-key.pkcs8",
   worker: "/run/credentials/gpt02-reader-custody/worker-attestation.json",
   receipt: "/run/credentials/gpt02-reader-custody/issuer-receipt.json",
+  publisherWorker: "/var/lib/gpt02-worker-proof-public-dev/worker-attestation.json",
+  handoffMailbox: "/var/lib/gpt02-custody-handoff-dev/mailbox-v1.json",
   reader: "/run/credentials/gpt02-owner-ledger-reader/reader.json",
   ca: "/etc/gpt02-dev/supabase-root-ca-2021.crt",
   auditDirectory: "/var/lib/gpt02-reader-custodian-audit",
@@ -32,7 +37,7 @@ const CODES = [
   "CUSTODY_DBA_PRIVATE_KEY_UNAVAILABLE", "CUSTODY_DBA_READER_UNAVAILABLE", "CUSTODY_DBA_READER_CHANGED",
   "CUSTODY_DBA_CA_UNAVAILABLE", "CUSTODY_DBA_PROBE_FAILED", "CUSTODY_DBA_READER_BUSY",
   "CUSTODY_DBA_EXPIRED", "CUSTODY_DBA_AUDIT_UNAVAILABLE", "CUSTODY_DBA_PUBLICATION_FAILED",
-  "CUSTODY_DBA_ARGUMENTS_INVALID", "CUSTODY_DBA_UNAVAILABLE",
+  "CUSTODY_DBA_ARGUMENTS_INVALID", "CUSTODY_DBA_UNAVAILABLE", "CUSTODY_DBA_HANDOFF_LINEAGE_UNVERIFIED",
 ] as const;
 export type Gpt02DbaCustodianErrorCode = typeof CODES[number];
 export class Gpt02DbaCustodianError extends Error {
@@ -294,7 +299,9 @@ export function createGpt02ReaderCustodyDbaIssuer(overrides: Partial<Gpt02DbaCus
     const attestor = publicTrust(env.GPT02_DEV_CUSTODY_ATTESTOR_PUBLIC_KEY_SPKI_B64, env.GPT02_DEV_CUSTODY_ATTESTOR_PUBLIC_KEY_SPKI_SHA256);
     const issuer = publicTrust(env.GPT02_DEV_CUSTODY_ISSUER_PUBLIC_KEY_SPKI_B64, env.GPT02_DEV_CUSTODY_ISSUER_PUBLIC_KEY_SPKI_SHA256);
     if (attestor.fingerprint === issuer.fingerprint) deny("CUSTODY_DBA_KEYS_NOT_SEPARATE");
-    return { attestor, issuer };
+    const requireHandoffAck = env[GPT02_DBA_REQUIRE_HANDOFF_ACK_FLAG] ?? "false";
+    if (requireHandoffAck !== "true" && requireHandoffAck !== "false") deny("CUSTODY_DBA_HANDOFF_LINEAGE_UNVERIFIED");
+    return { attestor, issuer, requireHandoffAck };
   }
   const read = (path: string, maxBytes: number, permissionBits = 0o077) => deps.readProtectedFile(path, {
     maxBytes, forbiddenPermissionBits: permissionBits, requireRootGroup: true,
@@ -317,7 +324,7 @@ export function createGpt02ReaderCustodyDbaIssuer(overrides: Partial<Gpt02DbaCus
             const document = json(await read(GPT02_DBA_CUSTODIAN_PATHS.worker, 8192));
             const raw = document as { receipt?: { credentialId?: unknown; credentialBinding?: unknown } };
             const currentTrust = context();
-            if (currentTrust.attestor.fingerprint !== trust.attestor.fingerprint || currentTrust.issuer.fingerprint !== trust.issuer.fingerprint) {
+            if (currentTrust.attestor.fingerprint !== trust.attestor.fingerprint || currentTrust.issuer.fingerprint !== trust.issuer.fingerprint || currentTrust.requireHandoffAck !== trust.requireHandoffAck) {
               deny("CUSTODY_DBA_TRUST_UNAVAILABLE");
             }
             // Verify the signed identity/generation claim. This host process
@@ -331,6 +338,22 @@ export function createGpt02ReaderCustodyDbaIssuer(overrides: Partial<Gpt02DbaCus
               now: clock(),
             });
             if (!result) return deny("CUSTODY_DBA_WORKER_PROOF_INVALID");
+            if (trust.requireHandoffAck === "true") {
+              // Additional prerequisite only. The canonical proof is still
+              // required; this host cannot promote a pilot proof or attest
+              // that the current worker token is authenticated.
+              try {
+                const publisherDocument = json(await read(GPT02_DBA_CUSTODIAN_PATHS.publisherWorker, 8192));
+                const mailbox = json(await read(GPT02_DBA_CUSTODIAN_PATHS.handoffMailbox, 16384));
+                const acknowledged = verifyGpt02AcknowledgedPublisherLineage({
+                  publisherDocument, mailbox,
+                  authenticatedCredentialId: result.credentialId, authenticatedCredentialBinding: result.credentialBinding,
+                  trustedIssuerPublicDerB64: trust.attestor.encoded, trustedIssuerSha256: trust.attestor.fingerprint,
+                  now: clock(),
+                });
+                if (!matchesCanonicalGpt02WorkerLineage(result, acknowledged)) return deny("CUSTODY_DBA_HANDOFF_LINEAGE_UNVERIFIED");
+              } catch { return deny("CUSTODY_DBA_HANDOFF_LINEAGE_UNVERIFIED"); }
+            }
             return result;
           } catch (error) {
             if (error instanceof Gpt02DbaCustodianError) throw error;
