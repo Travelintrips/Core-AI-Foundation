@@ -39,4 +39,10 @@ assert.match(source, /nativeCapturePreclaimGate\([\s\S]+?gpt02PassiveProofGate\(
 assert.match(source, /operationalResumeGate\([\s\S]+?mode === "passive"\) \{[\s\S]+?nativeCapturePreclaimGate\(root, id\)/);
 assert.match(source, /AI_CORE_GPT02_PASSIVE_SUBMIT_CAPTURE_DEV: passiveProof \? "1" : "0"/);
 assert.match(source, /AI_CORE_GPT02_LOCAL_CACHE_READBACK_DEV: passiveProof \? "0" : "1"/);
+// Preserve the five-line DELL runtime hotfix: same verified owner may bind
+// distinct conversations, but a conversation cannot be rebound to another alias.
+assert.match(source, /previous !== entry\.ownerChannel/);
+assert.match(source, /byAlias\.set\(entry\.accountAlias, entry\.ownerChannel\)/);
+assert.match(source, /targetAlias !== undefined\) \{/);
+assert.doesNotMatch(source, /previous !== identity/);
 console.log("GPT02_DEV_PROOF_MODE_NEGATIVE_AND_POSITIVE_CASES_PASS_NO_DISPATCH");

@@ -254,15 +254,16 @@ export function localBindings(config) {
     if (entry.browserProfile.toLowerCase() === "openclaw") {
       throw new Error("Additional binding cannot use legacy profile");
     }
-    const identity = entry.ownerChannel + "|" + entry.targetConversationId;
+    // An account may own multiple independently paired conversations. Keep ownership stable.
     const previous = byAlias.get(entry.accountAlias);
-    if (previous !== undefined && previous !== identity) throw new Error("Account identity conflict");
-    byAlias.set(entry.accountAlias, identity);
+    if (previous !== undefined && previous !== entry.ownerChannel) throw new Error("Account identity conflict");
+    byAlias.set(entry.accountAlias, entry.ownerChannel);
 
     const ownerAlias = ownerToAlias.get(entry.ownerChannel);
     const targetAlias = targetToAlias.get(entry.targetConversationId);
+    // One exact conversation may belong to only one session binding.
     if ((ownerAlias !== undefined && ownerAlias !== entry.accountAlias) ||
-        (targetAlias !== undefined && targetAlias !== entry.accountAlias)) {
+        targetAlias !== undefined) {
       throw new Error("Conflicting DEV wake bindings");
     }
     ownerToAlias.set(entry.ownerChannel, entry.accountAlias);

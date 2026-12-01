@@ -5,8 +5,8 @@
   "files": [
     {
       "name": "dell-wake-executor-once.mjs",
-      "sha256_lf": "44212a7b3c5cca14b948e5af0b866c9ea7b42bb5ab278ebcd709e7acff29be25",
-      "bytes": 56291
+      "sha256_lf": "6106e7a9194d8871fbcc52883b32dc0a501ac9558104b72bafaa27005c42e1e9",
+      "bytes": 56359
     },
     {
       "name": "dev-chatgpt-cdp-reader-navigate.js",
@@ -155,13 +155,13 @@
     },
     {
       "name": "test_gpt02_proof_mode_gate.mjs",
-      "sha256_lf": "af8aef82d50677d1d88f922c60f1fa1728fed07393459fbc7326bef654f6239d",
-      "bytes": 2650
+      "sha256_lf": "8eb19e25d5f4371bca660df7037c4c5cf54318527c3053e238fbad633b928084",
+      "bytes": 3058
     }
   ],
   "expected_windows_runtime_sha256": {
     "dev_chatgpt_native_transport.py": "17d0a6e00c966d6ad391779205826a91f989ec426fc073519ac60bf9bfb72b95",
-    "dell-wake-executor-once.mjs": "8cdccea54dde9091b8548f8e32c096f063300a302cfbb81bf390b5857220b2cc",
+    "dell-wake-executor-once.mjs": "f8d893a359f75af99e86dc0cb51ab30d180968ec329973b5b7c24e75f56173bf",
     "gpt02-local-cache-readback.js": "d7258da2acc5c7650056da1049463667cabd91f86b5a2d907ec1d112de57aeec"
   }
 }
