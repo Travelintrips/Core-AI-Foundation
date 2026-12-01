@@ -45,7 +45,7 @@ def trusted(path, *, directory=False, modes=(0o600,), max_bytes=16384):
 
 def image_from_env(env):
     if (env.get("APP_ENV") != "development" or env.get("NODE_ENV") != "development"
-            or env.get("GPT02_PUBLISHER_ENABLED") != "true"):
+            or env.get("GPT02_PUBLISHER_LAUNCH_ENABLED") != "true"):
         deny("PUBLISHER_DISABLED")
     image = env.get("GPT02_PUBLISHER_IMAGE_ID", "")
     if not re.fullmatch(r"sha256:[a-f0-9]{64}", image):
