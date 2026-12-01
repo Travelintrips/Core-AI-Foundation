@@ -28,6 +28,7 @@ type PublicEnvelope = {
   receipt: typeof TARGET & {
     credentialId: string;
     credentialBinding: string;
+    nonce: string;
     notBefore: number;
     expiresAt: number;
   };
@@ -45,9 +46,10 @@ function publicEnvelope(value: unknown, id: string, binding: string): PublicEnve
   if (!exactObject(value, ["receipt", "signature"]) ||
       typeof value.signature !== "string" || !/^[A-Za-z0-9_-]{85}[AQgw]$/.test(value.signature)) return null;
   const receipt = value.receipt;
-  if (!exactObject(receipt, [...Object.keys(TARGET), "credentialId", "credentialBinding", "notBefore", "expiresAt"]) ||
+  if (!exactObject(receipt, [...Object.keys(TARGET), "credentialId", "credentialBinding", "nonce", "notBefore", "expiresAt"]) ||
       Object.entries(TARGET).some(([key, expected]) => receipt[key] !== expected) ||
       receipt.credentialId !== id || receipt.credentialBinding !== binding ||
+      typeof receipt.nonce !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(receipt.nonce) ||
       typeof receipt.notBefore !== "number" || !Number.isSafeInteger(receipt.notBefore) || receipt.notBefore < 0 ||
       typeof receipt.expiresAt !== "number" || !Number.isSafeInteger(receipt.expiresAt) ||
       receipt.expiresAt <= receipt.notBefore || receipt.expiresAt - receipt.notBefore > 60 * 60 * 1000 ||
