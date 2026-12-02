@@ -82,5 +82,67 @@ class WatcherSourceOnlyTests(unittest.TestCase):
         self.run.assert_called_once()
 
 
+class WatcherCiGreenTests(unittest.TestCase):
+    class FakeResponse:
+        def __init__(self, payload):
+            self.payload = payload
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            return False
+        def read(self):
+            return json.dumps(self.payload).encode()
+
+    def test_ci_green_uses_authenticated_workflow_endpoints_and_exact_sha(self):
+        import json
+        from unittest.mock import Mock
+        runs = {
+            "ci.yml": [{
+                "name": "CI Verify", "head_sha": HEAD, "head_branch": "develop",
+                "event": "push", "status": "completed", "conclusion": "success",
+            }],
+            "dev-fast-verify.yml": [{
+                "name": "DEV Fast Verify", "head_sha": HEAD, "head_branch": "develop",
+                "event": "push", "status": "completed", "conclusion": "success",
+            }],
+        }
+        def open_url(req, timeout):
+            self.assertIn("Authorization", req.headers)
+            self.assertEqual(req.headers["Authorization"], "Bearer test-read-token")
+            workflow = "ci.yml" if "/ci.yml/" in req.full_url else "dev-fast-verify.yml"
+            return self.FakeResponse({"workflow_runs": runs[workflow]})
+        with patch("dev_ci_watcher.subprocess.check_output", return_value="test-read-token\n") as auth, \
+             patch("dev_ci_watcher.urlopen", side_effect=open_url):
+            ready, verified = watcher.ci_green(HEAD)
+        self.assertTrue(ready)
+        self.assertEqual(set(verified), {"CI Verify", "DEV Fast Verify"})
+        auth.assert_called_once_with(["gh", "auth", "token"], text=True, timeout=10)
+
+    def test_ci_green_rejects_wrong_sha_and_non_push_runs(self):
+        runs = {
+            "ci.yml": [{
+                "name": "CI Verify", "head_sha": BASE, "head_branch": "develop",
+                "event": "push", "status": "completed", "conclusion": "success",
+            }],
+            "dev-fast-verify.yml": [{
+                "name": "DEV Fast Verify", "head_sha": HEAD, "head_branch": "develop",
+                "event": "workflow_dispatch", "status": "completed", "conclusion": "success",
+            }],
+        }
+        def open_url(req, timeout):
+            workflow = "ci.yml" if "/ci.yml/" in req.full_url else "dev-fast-verify.yml"
+            return self.FakeResponse({"workflow_runs": runs[workflow]})
+        with patch("dev_ci_watcher.subprocess.check_output", return_value="test-read-token\n"), \
+             patch("dev_ci_watcher.urlopen", side_effect=open_url):
+            ready, verified = watcher.ci_green(HEAD)
+        self.assertFalse(ready)
+        self.assertEqual(verified, [])
+
+    def test_ci_green_fails_closed_without_read_credential(self):
+        with patch("dev_ci_watcher.subprocess.check_output", return_value="\n"):
+            with self.assertRaisesRegex(RuntimeError, "credential unavailable"):
+                watcher.ci_green(HEAD)
+
+
 if __name__ == "__main__":
     unittest.main()
