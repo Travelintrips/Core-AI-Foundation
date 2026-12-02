@@ -3,14 +3,16 @@ import express from "express";
 import request from "supertest";
 import cookieParser from "cookie-parser";
 
-const SESSION_COOKIE = "internal_session";
-const users = {
-  owner: { id: 1, email: "owner@test.invalid", role: "owner", accountType: "internal", status: "active", mustChangePassword: false },
-  admin: { id: 2, email: "admin@test.invalid", role: "admin", accountType: "internal", status: "active", mustChangePassword: false },
-  manager: { id: 3, email: "manager@test.invalid", role: "manager", accountType: "internal", status: "active", mustChangePassword: false },
-  internal_staff: { id: 4, email: "staff@test.invalid", role: "internal_staff", accountType: "internal", status: "active", mustChangePassword: false },
-  pending_password: { id: 5, email: "pending@test.invalid", role: "owner", accountType: "internal", status: "active", mustChangePassword: true },
-};
+const { SESSION_COOKIE, users } = vi.hoisted(() => ({
+  SESSION_COOKIE: "internal_session",
+  users: {
+    owner: { id: 1, email: "owner@test.invalid", role: "owner", accountType: "internal", status: "active", mustChangePassword: false },
+    admin: { id: 2, email: "admin@test.invalid", role: "admin", accountType: "internal", status: "active", mustChangePassword: false },
+    manager: { id: 3, email: "manager@test.invalid", role: "manager", accountType: "internal", status: "active", mustChangePassword: false },
+    internal_staff: { id: 4, email: "staff@test.invalid", role: "internal", accountType: "internal", status: "active", mustChangePassword: false },
+    pending_password: { id: 5, email: "pending@test.invalid", role: "owner", accountType: "internal", status: "active", mustChangePassword: true },
+  },
+}));
 
 vi.mock("@workspace/db", () => ({
   db: {
