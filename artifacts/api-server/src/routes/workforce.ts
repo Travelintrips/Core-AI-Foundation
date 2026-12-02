@@ -31,7 +31,7 @@ const router = Router();
 
 // Workforce contains employee compensation and permission details. Restrict every
 // endpoint (including status mutations) to authenticated Owner/Super Admin sessions.
-router.use(requireAuth, requirePasswordChanged, requireInternalRole("owner", "admin"));
+router.use("/ai/workforce", requireAuth, requirePasswordChanged, requireInternalRole("owner", "admin"));
 
 // ── Departments ───────────────────────────────────────────────────────────────
 
