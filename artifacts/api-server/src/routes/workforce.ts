@@ -12,6 +12,7 @@
  */
 
 import { Router } from "express";
+import { requireAuth, requirePasswordChanged, requireInternalRole } from "../middleware/internalAuth.js";
 import { eq, and, sql, inArray } from "drizzle-orm";
 import {
   db,
@@ -27,6 +28,10 @@ import {
 } from "@workspace/db";
 
 const router = Router();
+
+// Workforce contains employee compensation and permission details. Restrict every
+// endpoint (including status mutations) to authenticated Owner/Super Admin sessions.
+router.use(requireAuth, requirePasswordChanged, requireInternalRole("owner", "admin"));
 
 // ── Departments ───────────────────────────────────────────────────────────────
 
