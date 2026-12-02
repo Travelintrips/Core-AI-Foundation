@@ -229,7 +229,7 @@ export async function submitCodingBridgeCommand(input: {
     typeof input.metadata?.["chatSubmissionOwnerId"] === "string"
       ? process.env.CST_BUNDLED_DEV_SOP
       : undefined;
-  const metadataJson = {
+  const metadataJson: Record<string, unknown> = {
     ...(input.metadata ?? {}),
     operationalSop,
     operationalSopSource,
