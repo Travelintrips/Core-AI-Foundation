@@ -268,3 +268,22 @@ describe("verified MCP handshake evidence", () => {
     vi.unstubAllEnvs();
   });
 });
+
+describe("coding bridge transaction owner context", () => {
+  it("sets the owner MCP channel transaction-locally before the RLS-guarded command insert", async () => {
+    const { readFileSync } = await import("node:fs");
+    const source = readFileSync(
+      new URL("../localCodingControlBridgeService.ts", import.meta.url),
+      "utf8",
+    );
+    const submitStart = source.indexOf("export async function submitCodingBridgeCommand");
+    const transactionStart = source.indexOf("const command = await db.transaction(async (tx) => {", submitStart);
+    const channelBind = source.indexOf("set_config('app.ai_core_mcp_channel'", transactionStart);
+    const commandInsert = source.indexOf(".insert(aiCodingBridgeCommandsTable)", transactionStart);
+    expect(submitStart).toBeGreaterThanOrEqual(0);
+    expect(transactionStart).toBeGreaterThan(submitStart);
+    expect(channelBind).toBeGreaterThan(transactionStart);
+    expect(commandInsert).toBeGreaterThan(channelBind);
+    expect(source.slice(channelBind, commandInsert)).toContain("${mcpChannel}::text, true");
+  });
+});
