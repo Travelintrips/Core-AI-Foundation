@@ -22,24 +22,59 @@ def latest_sha():
     return out.split()[0]
 
 
+WORKFLOWS = {
+    "CI Verify": "ci.yml",
+    "DEV Fast Verify": "dev-fast-verify.yml",
+}
+
+
 def ci_green(sha):
-    url = API + "?branch=develop&head_sha=" + sha + "&per_page=100"
-    req = Request(url, headers={
-        "User-Agent": "CST-VPS-DEV-CI-Release/1.0",
-        "Accept": "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28",
-    })
-    with urlopen(req, timeout=18) as response:
-        runs = json.load(response)["workflow_runs"]
-    green = {
-        run["name"] for run in runs
-        if run.get("name") in REQUIRED
-        and run.get("head_sha") == sha
-        and run.get("head_branch") == "develop"
-        and run.get("event") == "push"
-        and run.get("status") == "completed"
-        and run.get("conclusion") == "success"
-    }
+    """Require successful push runs for this exact develop SHA.
+
+    GitHub's list-workflow-runs endpoint does not support head_sha as a
+    query filter. Use the VPS's existing read-only gh auth and paginate each
+    required workflow, matching the immutable SHA locally.
+    """
+    token = subprocess.check_output(
+        ["gh", "auth", "token"], text=True, timeout=10,
+    ).strip()
+    if not token:
+        raise RuntimeError("GitHub Actions read credential unavailable")
+
+    green = set()
+    for required_name, workflow_file in WORKFLOWS.items():
+        found = False
+        for page in range(1, 21):
+            url = (
+                f"https://api.github.com/repos/{REPO}/actions/workflows/"
+                f"{workflow_file}/runs?branch=develop&per_page=100&page={page}"
+            )
+            req = Request(url, headers={
+                "Authorization": "Bearer " + token,
+                "User-Agent": "CST-VPS-DEV-CI-Release/1.0",
+                "Accept": "application/vnd.github+json",
+                "X-GitHub-Api-Version": "2022-11-28",
+            })
+            with urlopen(req, timeout=18) as response:
+                runs = json.load(response).get("workflow_runs")
+            if not isinstance(runs, list):
+                raise RuntimeError("GitHub Actions response malformed")
+            for run in runs:
+                if (
+                    run.get("name") == required_name
+                    and run.get("head_sha") == sha
+                    and run.get("head_branch") == "develop"
+                    and run.get("event") == "push"
+                    and run.get("status") == "completed"
+                    and run.get("conclusion") == "success"
+                ):
+                    green.add(required_name)
+                    found = True
+                    break
+            if found or len(runs) < 100:
+                break
+        if not found:
+            break
     return REQUIRED.issubset(green), sorted(green)
 
 
