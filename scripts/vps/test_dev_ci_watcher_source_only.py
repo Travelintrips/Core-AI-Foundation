@@ -1,5 +1,6 @@
 """Synthetic watcher behavior: no network, releases or host changes."""
 import io
+import json
 import unittest
 from contextlib import redirect_stdout
 from unittest.mock import patch
