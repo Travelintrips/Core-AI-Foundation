@@ -25,6 +25,14 @@ vi.mock("@workspace/db", () => ({
     insert: vi.fn(),
   },
   aiDepartmentsTable: { departmentCode: "department_code" },
+  aiEmployeesTable: {},
+  aiSkillsTable: {},
+  aiToolsTable: {},
+  aiEmployeeSkillsTable: {},
+  aiWorkloadTable: {},
+  employeeToolPermissionsTable: {},
+  aiProvidersTable: {},
+  aiModelsTable: {},
 }));
 
 vi.mock("../../services/internalAuthService.js", () => ({
