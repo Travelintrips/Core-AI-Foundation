@@ -14,7 +14,8 @@
     "Auditor source permitted unsafe top-level error reflection; the historical live exit-3 cause remains unverified because its journal is unavailable.",
     "Dedicated Owner Ledger and auditor native login windows remain unavailable; source fixes cannot renew them.",
     "The installed worker transport knew only the pilot listener and could not deliver an explicit canonical intent through its existing identity.",
-    "The release path coupled canonical public readback mounts to sealed reader activation, creating an incorrect bootstrap dependency."
+    "The release path coupled canonical public readback mounts to sealed reader activation, creating an incorrect bootstrap dependency.",
+    "Current catalog auditor has only the approved Task183 function grant, while the generic supervisor also invoked unauthorized legacy cleanup lanes; this does not establish the historical exit-3 cause."
   ],
   "corrections": [
     "Disabled-by-default one-use Owner intent with preserved native identity and signature, independent readback and immutable audit.",
@@ -22,7 +23,8 @@
     "Additive NOT_EVALUATED diagnostics preserve existing closed gates.",
     "Exact auditor diagnostic allowlist preserves exit 3 and security checks.",
     "Read-only current-credential pending-intent discovery plus fixed TLS transport with durable one-attempt reservations; no new work command or token export.",
-    "Default-off read-only canonical directory mounting independent of sealed reader loading, with explicit canary disablement."
+    "Default-off read-only canonical directory mounting independent of sealed reader loading, with explicit canary disablement.",
+    "Explicit opt-in task183_only mode reuses the existing pinned procedure and native identity without legacy calls or expanded grants; no live relock or reader closeout is implied."
   ],
   "fixPr": "https://github.com/Travelintrips/Core-AI-Foundation/pull/1919",
   "ci": "Must be verified against the exact PR SHA and linked Actions run.",

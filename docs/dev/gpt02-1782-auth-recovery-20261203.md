@@ -197,14 +197,14 @@ Local isolated verification before PR:
 | Canonical writer and HTTP boundary | 25 tests PASS |
 | Canonical fixed launcher | 6 tests PASS |
 | Read-only readiness diagnostics | 22 tests PASS |
-| Task183 safe diagnostics | 9 tests PASS |
+| Task183 diagnostics and explicit scoped execution mode | 17 tests PASS |
 | Installed canonical intent transport, mocked network/TLS | 27 tests PASS |
 | Existing consumer event transport | 2 tests PASS |
 | Independent canonical public-directory deployment gate | 14 tests PASS |
 | Existing reader mount/release integration | 28 tests PASS |
 | Full API and frontend TypeScript checks | PASS after building existing workspace declarations |
 
-The selected suites above total 294 source/unit/mock checks. An additional 14
+The selected suites above total 302 source/unit/mock checks. An additional 14
 legacy consumer regression cases passed locally; its existing test that
 creates a synthetic TLS certificate was not run, and is not counted as PASS.
 The new transport tests use mocked TLS failure/success and create no certificate.
@@ -225,6 +225,46 @@ audits. The fixture refuses hosted DSNs, existing sockets and root execution;
 missing PostgreSQL binaries fail the job. No repository secret is used. Record
 the actual CI run/result separately; this document does not assert that CI or
 live E2E passed merely because the harness exists.
+
+## Task183 native grant mismatch and scoped mode
+
+The read-only catalog census on 3 December 2026 found no open/eligible legacy
+writer window and no reader window. These counts were observed as the existing
+management identity with bypass-RLS, rather than an empty RLS-filtered result.
+The native `dev_gpt02_relock_catalog_auditor` has no EXECUTE on the four legacy
+cleanup functions and no membership in `dev_gpt02_relock_executor`. It does have
+the previously reviewed EXECUTE permission on
+`gpt02_guard.relock_task183_preparer()`, whose approved definition hash remains
+`29b12f360e075433fb7590282b1a7605388f41b9b424c50ab2f7e7e85364b045`.
+
+Therefore, merely restoring this auditor's login and starting the existing
+combined supervisor would leave a legacy-lane permission failure. This is a
+prospective activation defect established from current source/catalog; the
+historical November exit-3 cause remains unverified without its journal.
+
+The source now supports explicit `GPT02_RELOCK_EXECUTION_MODE=task183_only`
+with the existing `GPT02_TASK183_RELOCK_REUSE_ENABLED=true` and DEV environment.
+Invalid or missing opt-in is rejected before credential access or connection.
+This mode invokes only the existing pinned Task183 preflight/function; it never
+calls legacy cleanup or expands grants. Default `combined` behavior is preserved.
+The new output stays `NO_GO`, with authorization/signing/dispatch false,
+`legacyRelockAttempted:false`, no invented legacy counts and
+`connectedSessionTerminationProven:false`.
+
+The approved Task183 function targets its fixed preparer lane. It is not an
+Owner reader #1782 closeout mechanism. It contains password-clearing/role-locking
+and backend-termination behavior, so it cannot be run under the user's current
+no-password/no-relock restriction. Neither restoring login nor source tests
+prove a genuine connected-session termination. The installed auditor and its
+masked timer have not been changed.
+
+Latest separate live observations are preserved in
+[gpt02-1782-readonly-observations-20261203.json](gpt02-1782-readonly-observations-20261203.json).
+The structured checkpoint scans used their recorded individual timestamps;
+none of those observations is a new checkpoint or issuer receipt. Installed
+Hub/Core health returned HTTP 200 with `twoSessionsVerified:true` at
+07:08:12 UTC. This is separate from the still-unverified authenticated Owner
+Ledger GET.
 
 ## Remaining live acceptance and permission boundary
 

@@ -1,0 +1,94 @@
+{
+  "recordType": "OPERATOR_READ_ONLY_OBSERVATION",
+  "scope": {
+    "logicalJobReference": "GPT02-1782",
+    "repository": "Travelintrips/Core-AI-Foundation",
+    "issueNumber": 1782,
+    "environment": "CST-DEV",
+    "supabaseProject": "xssrfshdrtdfupgqwfdw"
+  },
+  "isJobCheckpoint": false,
+  "isIssuerReceipt": false,
+  "liveOwnerLedgerE2eVerified": false,
+  "checkpointAudit": {
+    "countAndRecursiveScanObservedAt": "2026-12-03T07:03:31.774185Z",
+    "additionalStoresObservedAt": "2026-12-03T07:05:04.735680Z",
+    "deliveryIdempotencyObservedAt": "2026-12-03T07:05:54.279308Z",
+    "singleTransactionSnapshot": false,
+    "commandCount": 6,
+    "responseCount": 12,
+    "executionJobCount": 0,
+    "nonterminalCommandCount": 0,
+    "structuredCheckpointCandidates": 0,
+    "checkpointResponseCount": 0,
+    "partialKindCount": 0,
+    "partialStatusCount": 0,
+    "durableContinuityWatchCount": 0,
+    "linkedCiCheckpointCount": 0,
+    "linkedOperatorIntentCount": 0,
+    "createdAtCutoffApplied": false,
+    "authoritativeStores": [
+      "ai_platform.ai_coding_bridge_responses.checkpoint_json",
+      "ai_platform.ai_coding_bridge_commands.metadata_json.devContinuity",
+      "ai_platform.ai_coding_ci_bindings.last_checkpoint_json"
+    ],
+    "runtimeGetCalled": false,
+    "sourceLabelCommit": "ede9483f523e4011ec33c48b450bde07bdbc415e",
+    "sourceVerificationLimit": "Matching deployed commit label and four Git source objects, not a new image/binary attestation."
+  },
+  "existingDelivery": {
+    "deliveryRevision": 3,
+    "commandId": "135c45d9-6329-4748-a86a-f9acc4d154b2",
+    "responseId": "85ababa3-9ece-4d6d-8644-229d8b4eb95c",
+    "commandStatus": "COMPLETED",
+    "deliveryCode": "DELIVERY_CONFIRMED",
+    "matchesExactRevision3Event": true,
+    "browserConfirmed": true,
+    "chatgptSubmitted": true,
+    "verifiedAssistantReply": true,
+    "responseCheckpointKeys": [
+      "status",
+      "e2eCode",
+      "clientId",
+      "statusCode",
+      "deliveryCode"
+    ],
+    "meaning": "Delivery only; not a new PARTIAL checkpoint or Owner Ledger E2E PASS."
+  },
+  "installedHubCoreReader": {
+    "observedAt": "2026-12-03T07:08:12.306787Z",
+    "probe": "GET /health over /run/gpt02-reader/reader.sock",
+    "curlExit": 0,
+    "httpStatus": 200,
+    "ok": true,
+    "environment": "DEV",
+    "readerReady": true,
+    "hubRole": "gpt02_hub_evidence_reader",
+    "coreRole": "gpt02_core_evidence_reader",
+    "twoSessionsVerified": true,
+    "signingPermitted": false,
+    "dispatchPermitted": false,
+    "meaning": "Installed Hub/Core reader health; not the authenticated Owner Ledger GET."
+  },
+  "systemdMetadata": {
+    "observedAt": "2026-12-03T07:08:39.252578Z",
+    "gpt02-issue159-reader.service": {
+      "loadState": "loaded",
+      "activeState": "active",
+      "subState": "running",
+      "execMainStatus": 0
+    },
+    "gpt02-issue159-relock-catalog-auditor.service": {
+      "loadState": "loaded",
+      "activeState": "failed",
+      "subState": "failed",
+      "execMainStatus": 3
+    },
+    "gpt02-issue159-relock-catalog-auditor.timer": {
+      "loadState": "masked",
+      "activeState": "inactive",
+      "subState": "dead"
+    }
+  },
+  "actionsInThisObservation": "SELECT queries, Git source comparison, Unix-socket health GET and systemd metadata reads only; no continuation, deployment, role/password, relock or service-state changes."
+}
