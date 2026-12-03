@@ -189,7 +189,8 @@ class _SyntheticCompareResponse:
 class GitHubCompareAuthenticationTests(unittest.TestCase):
     def test_gha_readonly_bearer_used_only_in_compare_request(self):
         secret = "ghs_SYNTHETIC_EPHEMERAL_READ_ONLY_TOKEN"
-        with patch.dict(os.environ, {"GITHUB_COMPARE_TOKEN": secret}):
+        with patch.dict(os.environ, {"GITHUB_COMPARE_TOKEN": secret,
+                                          "GITHUB_ACTIONS": "true"}):
             with patch("dev_source_only_release_gate.urlopen",
                        return_value=_SyntheticCompareResponse(
                            make_compare(["scripts/vps/deploy_dev_release.py"]))) as remote:
@@ -203,13 +204,23 @@ class GitHubCompareAuthenticationTests(unittest.TestCase):
         self.assertFalse(result["prod_permitted"])
 
     def test_vps_unauthenticated_readonly_probe_still_supported(self):
-        with patch.dict(os.environ, {"GITHUB_COMPARE_TOKEN": ""}):
+        with patch.dict(os.environ, {"GITHUB_COMPARE_TOKEN": "",
+                                          "GITHUB_ACTIONS": "false"}):
             with patch("dev_source_only_release_gate.urlopen",
                        return_value=_SyntheticCompareResponse(
                            make_compare(["scripts/windows/ai-core/safe.js"]))) as remote:
                 result = compare_remote(BASE, HEAD)
         self.assertEqual(result["decision"], DECISION_SKIP)
         self.assertIsNone(remote.call_args.args[0].get_header("Authorization"))
+
+    def test_actions_missing_token_fails_closed_before_network(self):
+        with patch.dict(os.environ, {"GITHUB_ACTIONS": "true",
+                                          "GITHUB_COMPARE_TOKEN": ""}):
+            with patch("dev_source_only_release_gate.urlopen") as remote:
+                with self.assertRaisesRegex(
+                        ComparisonError, "credential unavailable"):
+                    compare_remote(BASE, HEAD)
+                remote.assert_not_called()
 
     def test_invalid_auth_never_attempts_network(self):
         with patch.dict(os.environ, {"GITHUB_COMPARE_TOKEN": "bad\\nheader"}):
