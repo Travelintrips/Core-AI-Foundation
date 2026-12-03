@@ -669,12 +669,250 @@ def custody_handoff_loop():
         time.sleep(15)
 
 
+
+# Independent of work claims and the pilot handoff. This transports only an
+# already authorized, public canonical intent; it never issues or signs proof.
+CANONICAL_PENDING_API = "/api/gpt02-reader-custody/canonical-publication/pending"
+CANONICAL_PUBLISHER_API = "/v1/canonical-worker-attestation"
+CANONICAL_UUID_PATTERN = r"[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
+CANONICAL_NONCE_PATTERN = r"[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]"
+
+
+def canonical_publication_enabled():
+    return (
+        os.environ.get("GPT02_DEV_CANONICAL_PUBLICATION_ENABLED") == "true"
+        and API_BASE in ("http://core-ai-dev:3000/api", "https://dev.cstlogistic.co.id/api")
+        and CLIENT_ID == "openclaw-vps-main"
+        and STATE_DIR == "/var/lib/consumer-state"
+        and RUNTIME == "openclaw"
+        and bool(TOKEN)
+    )
+
+
+class CanonicalPublisherConnection(http.client.HTTPSConnection):
+    def connect(self):
+        # The destination cannot be supplied by the intent or work queue.
+        # Reuse genuine public CA validation and the fixed DEV TLS hostname.
+        raw = socket.create_connection(("172.20.0.1", 18893), timeout=5)
+        try:
+            self.sock = self._context.wrap_socket(raw, server_hostname=CUSTODY_PUBLISHER_HOST)
+        except Exception:
+            raw.close()
+            raise
+
+
+def _canonical_json_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("CANONICAL_RESPONSE_INVALID")
+        result[key] = value
+    return result
+
+
+def valid_canonical_publication_intent(intent):
+    return (
+        isinstance(intent, dict) and set(intent) == {"intentId", "nonce", "digest"}
+        and isinstance(intent["intentId"], str)
+        and re.fullmatch(CANONICAL_UUID_PATTERN, intent["intentId"]) is not None
+        and isinstance(intent["nonce"], str)
+        and re.fullmatch(CANONICAL_NONCE_PATTERN, intent["nonce"]) is not None
+        and isinstance(intent["digest"], str)
+        and re.fullmatch(r"[0-9a-f]{64}", intent["digest"]) is not None
+    )
+
+
+def canonical_publication_http(publish=False, intent=None):
+    # No redirects, URL/query supplied by a response, or raw error bodies.
+    # TOKEN is the already installed in-process identity, never persisted here.
+    if publish and not valid_canonical_publication_intent(intent):
+        raise ValueError("CANONICAL_INTENT_INVALID")
+    if not publish and intent is not None:
+        raise ValueError("CANONICAL_INTENT_INVALID")
+    if publish:
+        conn = CanonicalPublisherConnection(
+            CUSTODY_PUBLISHER_HOST, timeout=8, context=custody_publisher_tls_context())
+    else:
+        conn = http.client.HTTPSConnection(
+            CUSTODY_HANDOFF_HOST, timeout=8, context=ssl.create_default_context())
+    try:
+        headers = {"Authorization": "Bearer " + TOKEN, "Accept": "application/json", "Cache-Control": "no-store"}
+        if publish:
+            body = json.dumps(intent, separators=(",", ":"), ensure_ascii=True).encode("ascii")
+            headers["Content-Type"] = "application/json"
+            conn.request("POST", CANONICAL_PUBLISHER_API, body, headers)
+        else:
+            conn.request("GET", CANONICAL_PENDING_API, headers=headers)
+        res = conn.getresponse()
+        if res.status == 204:
+            if res.read(1):
+                raise ValueError("CANONICAL_RESPONSE_INVALID")
+            return 204, {}
+        if res.status not in (200, 201):
+            return res.status, {}
+        if (res.headers.get_content_type() != "application/json"
+                or "no-store" not in {part.strip().lower() for part in res.headers.get("Cache-Control", "").split(",")}):
+            raise ValueError("CANONICAL_RESPONSE_INVALID")
+        raw = res.read(4097)
+        if len(raw) > 4096:
+            raise ValueError("CANONICAL_RESPONSE_OVERSIZED")
+        return res.status, json.loads(raw.decode("utf-8", errors="strict"), object_pairs_hook=_canonical_json_object)
+    finally:
+        conn.close()
+
+
+def reserve_canonical_attempt(intent_id, nonce, *, state_dir=STATE_DIR, owner=(0, 0)):
+    """Reserve exactly one send durably before touching the Publisher.
+
+    Permanent bounded tombstones contain only public intent IDs/nonces and the
+    reserved state. No token, digest, signed proof, or credential is persisted.
+    An expired/rejected/uncertain attempt is never cleared automatically.
+    """
+    if (not isinstance(intent_id, str) or not re.fullmatch(CANONICAL_UUID_PATTERN, intent_id)
+            or not isinstance(nonce, str) or not re.fullmatch(CANONICAL_NONCE_PATTERN, nonce)):
+        raise ValueError("CANONICAL_ATTEMPT_INVALID")
+
+    def regular(fd):
+        meta = os.fstat(fd)
+        if (not stat.S_ISREG(meta.st_mode) or (meta.st_uid, meta.st_gid) != owner
+                or stat.S_IMODE(meta.st_mode) != 0o600 or meta.st_nlink != 1):
+            raise ValueError("CANONICAL_ATTEMPT_STATE_UNSAFE")
+        return meta
+
+    rootfd = os.open(state_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    directory = lockfd = None
+    try:
+        root = os.fstat(rootfd)
+        if (root.st_uid, root.st_gid) != owner or root.st_mode & 0o022:
+            raise ValueError("CANONICAL_ATTEMPT_STATE_UNSAFE")
+        try:
+            os.mkdir("gpt02-canonical-publication", 0o700, dir_fd=rootfd)
+            os.fsync(rootfd)
+        except FileExistsError:
+            pass
+        directory = os.open("gpt02-canonical-publication", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=rootfd)
+        meta = os.fstat(directory)
+        if (meta.st_uid, meta.st_gid) != owner or stat.S_IMODE(meta.st_mode) != 0o700:
+            raise ValueError("CANONICAL_ATTEMPT_STATE_UNSAFE")
+        lockfd = os.open("attempts.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=directory)
+        regular(lockfd)
+        fcntl.flock(lockfd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        ledger = {}
+        try:
+            fd = os.open("attempts.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        except FileNotFoundError:
+            pass
+        else:
+            with os.fdopen(fd, "rb") as handle:
+                before = regular(handle.fileno())
+                raw = handle.read(16385)
+                after = regular(handle.fileno())
+                if (len(raw) > 16384 or len(raw) != before.st_size or before.st_size != after.st_size
+                        or before.st_mtime_ns != after.st_mtime_ns or before.st_ctime_ns != after.st_ctime_ns):
+                    raise ValueError("CANONICAL_ATTEMPT_STATE_UNSAFE")
+                ledger = json.loads(raw.decode("utf-8", errors="strict"), object_pairs_hook=_canonical_json_object)
+        if not isinstance(ledger, dict) or len(ledger) > 64:
+            raise ValueError("CANONICAL_ATTEMPT_STATE_UNSAFE")
+        nonces = set()
+        for key, value in ledger.items():
+            if (not re.fullmatch(CANONICAL_UUID_PATTERN, key)
+                    or not isinstance(value, dict) or set(value) != {"nonce", "state"}
+                    or not isinstance(value["nonce"], str) or not re.fullmatch(CANONICAL_NONCE_PATTERN, value["nonce"])
+                    or value["state"] != "ATTEMPT_RESERVED" or value["nonce"] in nonces):
+                raise ValueError("CANONICAL_ATTEMPT_STATE_UNSAFE")
+            nonces.add(value["nonce"])
+        if intent_id in ledger or nonce in nonces:
+            return False
+        if len(ledger) >= 64:
+            raise ValueError("CANONICAL_ATTEMPT_LIMIT")
+        ledger[intent_id] = {"nonce": nonce, "state": "ATTEMPT_RESERVED"}
+        temporary = ".attempts-" + uuid.uuid4().hex + ".tmp"
+        owned = False
+        try:
+            fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
+            owned = True
+            with os.fdopen(fd, "wb") as handle:
+                os.fchmod(handle.fileno(), 0o600)
+                handle.write(json.dumps(ledger, separators=(",", ":")).encode("ascii"))
+                handle.flush()
+                os.fsync(handle.fileno())
+                regular(handle.fileno())
+            os.replace(temporary, "attempts.json", src_dir_fd=directory, dst_dir_fd=directory)
+            owned = False
+            os.fsync(directory)
+        finally:
+            if owned:
+                os.unlink(temporary, dir_fd=directory)
+        return True
+    finally:
+        if lockfd is not None:
+            os.close(lockfd)
+        if directory is not None:
+            os.close(directory)
+        os.close(rootfd)
+
+
+def valid_canonical_publication_reply(reply, intent):
+    keys = {"state", "intentId", "claimId", "digest", "canonicalReadbackVerified",
+            "readerE2eVerified", "dbaReceiptPublished", "signingPermitted", "dispatchPermitted"}
+    return (
+        isinstance(reply, dict) and set(reply) == keys
+        and reply["state"] == "CANONICAL_PUBLICATION_VERIFIED"
+        and reply["intentId"] == intent["intentId"] and reply["digest"] == intent["digest"]
+        and isinstance(reply["claimId"], str) and re.fullmatch(CANONICAL_UUID_PATTERN, reply["claimId"]) is not None
+        and reply["canonicalReadbackVerified"] is True
+        and all(reply[key] is False for key in ("readerE2eVerified", "dbaReceiptPublished", "signingPermitted", "dispatchPermitted"))
+    )
+
+
+def canonical_publication_once(http=None):
+    if not canonical_publication_enabled():
+        return "DISABLED"
+    http = http or canonical_publication_http
+    try:
+        status, intent = http()
+    except Exception:
+        return "BROKER_UNAVAILABLE"
+    if status == 204:
+        return "IDLE"
+    if status != 200:
+        return "BROKER_UNAVAILABLE"
+    if not valid_canonical_publication_intent(intent):
+        return "BROKER_CONTRACT_REJECTED"
+    try:
+        # This cannot be skipped by production callers. Persist first; even a
+        # crash or lost POST response must not cause an automatic second send.
+        if not reserve_canonical_attempt(intent["intentId"], intent["nonce"]):
+            return "AWAITING_CANONICAL_VERIFICATION"
+    except Exception:
+        return "ATTEMPT_STATE_UNAVAILABLE"
+    try:
+        status, reply = http(publish=True, intent=intent)
+    except Exception:
+        return "PUBLISHER_REJECTED_OR_UNCERTAIN"
+    if status == 201 and valid_canonical_publication_reply(reply, intent):
+        return "CANONICAL_READBACK_REPORTED"
+    return "PUBLISHER_REJECTED_OR_UNCERTAIN"
+
+
+def canonical_publication_loop():
+    last = None
+    while canonical_publication_enabled():
+        state = canonical_publication_once()
+        if state != last:
+            print("GPT02_CANONICAL_PUBLICATION=" + state, flush=True)
+            last = state
+        time.sleep(15)
+
+
 def main():
     if not TOKEN:
         raise RuntimeError("AI_CORE_SCOPED_AGENT_TOKEN is required")
 
     if custody_handoff_enabled():
         threading.Thread(target=custody_handoff_loop, name="gpt02-dev-custody-handoff", daemon=True).start()
+    if canonical_publication_enabled():
+        threading.Thread(target=canonical_publication_loop, name="gpt02-dev-canonical-publication", daemon=True).start()
     idle_streak = 0
     pending = load_pending()
     events = None

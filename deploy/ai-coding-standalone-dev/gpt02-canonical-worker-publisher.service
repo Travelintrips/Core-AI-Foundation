@@ -1,0 +1,36 @@
+[Unit]
+Description=GPT02 CST-DEV separate canonical worker proof publisher
+After=network-online.target docker.service
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=simple
+User=root
+Group=root
+EnvironmentFile=/etc/gpt02-dev/gpt02-canonical-publisher-launch.env
+Environment=APP_ENV=development
+Environment=NODE_ENV=development
+ExecStart=/usr/bin/python3 -B /usr/local/libexec/cst-dev/gpt02-canonical-publisher-launch.py
+ExecStop=-/usr/bin/docker stop --time 5 gpt02-canonical-worker-publisher-dev
+Restart=no
+UMask=0077
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+LimitCORE=0
+TimeoutStartSec=15s
+TimeoutStopSec=10s
+StandardOutput=journal
+StandardError=journal
+
+# Static; no Install target, automatic start, restart, role or issuer action.
+# Source review, exact DEV deployment and explicit native activation precede use.
+# The pilot Publisher service, mounts, credentials and listener remain unchanged.

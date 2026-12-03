@@ -295,3 +295,232 @@ describe("durable handoff status after page reload", () => {
     expect(fetch).toHaveBeenCalledWith(expect.stringMatching(/custody-attestation\/handoff$/),expect.not.objectContaining({method:"POST"}));
   });
 });
+
+
+describe("GPT02 separate canonical publication intent", () => {
+  const readyProof = () => ({
+    state: "READY", nonce: "n".repeat(43), digest: "b".repeat(64),
+    ackVerifiedAt: Date.now() - 1_000, expiresAt: Date.now() + 50_000,
+    readerE2eVerified: false, signingPermitted: false, dispatchPermitted: false,
+  });
+  const authorized = (ready: ReturnType<typeof readyProof>) => ({
+    state: "AUTHORIZED", intentId: "8acdf2f1-dbd8-4cdd-ae80-01aba35694c5", expiresAt: ready.expiresAt,
+    readerE2eVerified: false, signingPermitted: false, dispatchPermitted: false,
+  });
+  const check = () => fireEvent.click(screen.getByRole("button", { name: "Periksa kesiapan pemasangan" }));
+  const allow = () => fireEvent.click(screen.getByRole("button", { name: "Izinkan pemasangan bukti canonical" }));
+  async function prepare(ready = readyProof()) {
+    vi.mocked(fetch).mockResolvedValueOnce(response(200, ready));
+    check();
+    await screen.findByRole("button", { name: "Izinkan pemasangan bukti canonical" });
+    return ready;
+  }
+  beforeEach(() => {
+    auth.user = { ...owner }; auth.loading = false;
+    vi.stubGlobal("fetch", vi.fn());
+    vi.stubGlobal("location", new URL("https://dev.cstlogistic.co.id/settings"));
+  });
+  afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+  it("offers only an explicit readiness check before a separate authorization action", async () => {
+    const view = show(); enterBinding();
+    view.rerender(<Gpt02CustodyAttestationPanel credentials={[credential]} credentialsReady />);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Izinkan pemasangan bukti canonical" })).toBeNull();
+    const ready = await prepare();
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(
+      `/api/ai/agent-runtime/credentials/${credential.id}/canonical-publication/ready?expectedCredentialBinding=${binding}`,
+      { method: "GET", credentials: "same-origin", cache: "no-store", redirect: "error" },
+    );
+    vi.mocked(fetch).mockResolvedValueOnce(response(201, authorized(ready)));
+    allow();
+    await screen.findByText("Izin pemasangan tercatat. Pemasangan dan verifikasi DBA serta Reader E2E masih menunggu.");
+    expect(fetch).toHaveBeenLastCalledWith(
+      `/api/ai/agent-runtime/credentials/${credential.id}/canonical-publication/intent`,
+      {
+        method: "POST", credentials: "same-origin", cache: "no-store", redirect: "error",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ expectedCredentialBinding: binding, nonce: ready.nonce,
+          digest: ready.digest, action: "PUBLISH_CANONICAL_WORKER_ATTESTATION" }),
+      },
+    );
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole("button", { name: "Periksa kesiapan pemasangan" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Izinkan pemasangan bukti canonical" })).toBeNull();
+    expect(screen.queryByLabelText("Bukti custody publik JSON")).toBeNull();
+  });
+
+  it("accepts a bounded later intent expiry when the same proof receives a fresh ACK", async () => {
+    show(); enterBinding();
+    const ready = await prepare({ ...readyProof(), expiresAt: Date.now() + 15_000 });
+    const receipt = { ...authorized(ready), expiresAt: Date.now() + 55_000 };
+    expect(receipt.expiresAt).toBeGreaterThan(ready.expiresAt);
+    vi.mocked(fetch).mockResolvedValueOnce(response(201, receipt));
+    allow();
+    await screen.findByText("Izin pemasangan tercatat. Pemasangan dan verifikasi DBA serta Reader E2E masih menunggu.");
+    expect(fetch).toHaveBeenLastCalledWith(
+      `/api/ai/agent-runtime/credentials/${credential.id}/canonical-publication/intent`,
+      expect.objectContaining({
+        method: "POST", body: JSON.stringify({ expectedCredentialBinding: binding,
+          nonce: ready.nonce, digest: ready.digest, action: "PUBLISH_CANONICAL_WORKER_ATTESTATION" }),
+      }),
+    );
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByRole("button", { name: "Periksa kesiapan pemasangan" })).toBeDisabled();
+  });
+
+  it("deduplicates readiness and authorization while sharing the existing in-flight guard", async () => {
+    let finishReady!: (value: Response) => void;
+    vi.mocked(fetch).mockReturnValueOnce(new Promise((resolve) => { finishReady = resolve; }));
+    show(); enterBinding();
+    check(); check();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const ready = readyProof();
+    finishReady(response(200, ready));
+    const button = await screen.findByRole("button", { name: "Izinkan pemasangan bukti canonical" });
+    let finishIntent!: (value: Response) => void;
+    vi.mocked(fetch).mockReturnValueOnce(new Promise((resolve) => { finishIntent = resolve; }));
+    fireEvent.click(button); fireEvent.click(button);
+    submit();
+    expect(fetch).toHaveBeenCalledTimes(2);
+    finishIntent(response(201, authorized(ready)));
+    await screen.findByText(/Izin pemasangan tercatat/);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([401, 403, 404, 409, 503])("bounds readiness HTTP %s errors without reading or retrying their bodies", async (status) => {
+    const rejected = response(status, { error: secretSentinel, token: secretSentinel });
+    vi.mocked(fetch).mockResolvedValueOnce(rejected);
+    show(); enterBinding(); check();
+    await screen.findByRole("alert");
+    expect(rejected.json).not.toHaveBeenCalled();
+    expect(document.body.textContent).not.toContain(secretSentinel);
+    expect(screen.queryByRole("button", { name: "Izinkan pemasangan bukti canonical" })).toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    if (status === 404) expect(screen.getByRole("alert").textContent).toContain("belum diaktifkan");
+  });
+
+  it.each(["missing nonce", "extra field", "bad digest", "expired", "stale ACK", "future ACK", "extended TTL", "E2E true", "signing true", "dispatch true", "HTML", "cacheable"])(
+    "rejects %s readiness before offering authorization", async (failure) => {
+      const ready: Record<string, unknown> = readyProof();
+      if (failure === "missing nonce") delete ready.nonce;
+      if (failure === "extra field") ready.token = secretSentinel;
+      if (failure === "bad digest") ready.digest = "not-a-digest";
+      if (failure === "expired") ready.expiresAt = Date.now() - 1;
+      if (failure === "stale ACK") ready.ackVerifiedAt = Date.now() - 60_001;
+      if (failure === "future ACK") ready.ackVerifiedAt = Date.now() + 30_000;
+      if (failure === "extended TTL") ready.expiresAt = Date.now() + 3_600_000;
+      if (failure === "E2E true") ready.readerE2eVerified = true;
+      if (failure === "signing true") ready.signingPermitted = true;
+      if (failure === "dispatch true") ready.dispatchPermitted = true;
+      const reply = response(200, ready, failure === "HTML" ? "text/html" : "application/json");
+      if (failure === "cacheable") reply.headers.set("Cache-Control", "public");
+      vi.mocked(fetch).mockResolvedValueOnce(reply);
+      show(); enterBinding(); check();
+      await screen.findByRole("alert");
+      expect(screen.queryByRole("button", { name: "Izinkan pemasangan bukti canonical" })).toBeNull();
+      expect(document.body.textContent).not.toContain(secretSentinel);
+      expect(fetch).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("rejects readiness that expires before the explicit action without POST", async () => {
+    show(); enterBinding();
+    const ready = await prepare();
+    vi.spyOn(Date, "now").mockReturnValue(ready.expiresAt + 1);
+    allow();
+    await screen.findByText("Kesiapan pemasangan kedaluwarsa. Periksa kembali sebelum memberi izin.");
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("button", { name: "Izinkan pemasangan bukti canonical" })).toBeNull();
+  });
+
+  it("clears readiness when the public binding changes", async () => {
+    show(); enterBinding(); await prepare();
+    enterBinding("c".repeat(64));
+    expect(screen.queryByRole("button", { name: "Izinkan pemasangan bukti canonical" })).toBeNull();
+    expect(screen.queryByText(/Bukti dan readback siap/)).toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["Owner", "credential"])("clears readiness when the current %s changes", async (change) => {
+    const view = show(); enterBinding(); await prepare();
+    if (change === "Owner") auth.user = { ...owner, id: 2 };
+    const current = change === "credential" ? { ...credential, id: "5e892a90-f3fb-4f33-9941-23ee4a9f1083" } : credential;
+    view.rerender(<Gpt02CustodyAttestationPanel credentials={[current]} credentialsReady />);
+    expect(screen.queryByRole("button", { name: "Izinkan pemasangan bukti canonical" })).toBeNull();
+    expect(screen.queryByText(/Bukti dan readback siap/)).toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("discards a late readiness response after Owner changes, even if the original Owner returns", async () => {
+    let finish!: (value: Response) => void;
+    vi.mocked(fetch).mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    const view = show(); enterBinding(); check();
+    auth.user = { ...owner, id: 2 };
+    view.rerender(<Gpt02CustodyAttestationPanel credentials={[credential]} credentialsReady />);
+    auth.user = { ...owner };
+    view.rerender(<Gpt02CustodyAttestationPanel credentials={[credential]} credentialsReady />);
+    finish(response(200, readyProof()));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Periksa kesiapan pemasangan" })).toBeEnabled());
+    expect(screen.queryByRole("button", { name: "Izinkan pemasangan bukti canonical" })).toBeNull();
+    expect(screen.queryByText(/Bukti dan readback siap/)).toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not retry an uncertain intent or expose the network error", async () => {
+    show(); enterBinding(); await prepare();
+    vi.mocked(fetch).mockRejectedValueOnce(new Error(secretSentinel));
+    allow();
+    await screen.findByText("Hasil izin pemasangan belum dapat dipastikan. Periksa audit sebelum mencoba lagi.");
+    check();
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole("button", { name: "Periksa kesiapan pemasangan" })).toBeDisabled();
+    expect(document.body.textContent).not.toContain(secretSentinel);
+  });
+
+  it("does not inspect or retry a rejected intent response body", async () => {
+    show(); enterBinding(); await prepare();
+    const rejected = response(409, { error: secretSentinel });
+    vi.mocked(fetch).mockResolvedValueOnce(rejected);
+    allow();
+    await screen.findByRole("alert");
+    expect(rejected.json).not.toHaveBeenCalled();
+    expect(document.body.textContent).not.toContain(secretSentinel);
+    check();
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["extra field", "expired", "extended TTL", "invalid ID", "E2E true", "signing true", "dispatch true"])(
+    "rejects %s intent receipts without claiming successful installation", async (failure) => {
+      show(); enterBinding(); const ready = await prepare();
+      const receipt: Record<string, unknown> = authorized(ready);
+      if (failure === "extra field") receipt.token = secretSentinel;
+      if (failure === "expired") receipt.expiresAt = Date.now() - 1;
+      if (failure === "extended TTL") receipt.expiresAt = Date.now() + 90_000;
+      if (failure === "invalid ID") receipt.intentId = "untrusted-id";
+      if (failure === "E2E true") receipt.readerE2eVerified = true;
+      if (failure === "signing true") receipt.signingPermitted = true;
+      if (failure === "dispatch true") receipt.dispatchPermitted = true;
+      vi.mocked(fetch).mockResolvedValueOnce(response(201, receipt));
+      allow();
+      await screen.findByRole("alert");
+      expect(screen.queryByText(/Izin pemasangan tercatat/)).toBeNull();
+      expect(document.body.textContent).not.toContain(secretSentinel);
+      expect(fetch).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("invalidates checked readiness when issuing a new worker proof", async () => {
+    show(); enterBinding(); await prepare();
+    vi.mocked(fetch).mockResolvedValueOnce(response(201, success()));
+    submit();
+    await screen.findByText(/Bukti publik diterbitkan/);
+    expect(screen.queryByRole("button", { name: "Izinkan pemasangan bukti canonical" })).toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fetch).toHaveBeenLastCalledWith(
+      `/api/ai/agent-runtime/credentials/${credential.id}/custody-attestation`,
+      expect.objectContaining({ method: "POST", body: JSON.stringify({ expectedCredentialBinding: binding }) }),
+    );
+  });
+});
