@@ -18,6 +18,14 @@ transaction gates retain their existing behavior.
 Source baseline: `develop@ede9483f523e4011ec33c48b450bde07bdbc415e`.
 Target: CST-DEV `xssrfshdrtdfupgqwfdw`, PostgreSQL 17.6, VPS `srv1792369`.
 
+The canonical supervisor and its tests are now the exact upstream versions at
+`develop@a439e1e56462ca773ef6722481d561071b13a284`. That upstream change adds
+explicit auditor lane selection and stricter failure redaction. The maintenance
+entrypoint directly uses the unchanged `runCleanupPhases`, `cleanupEvidence`
+and timeout constants; it does not call the auditor's new mode selector. The
+operational manifest pins this reviewed dependency update. Its hash check caught
+the concurrent upstream change on the PR merge and remains enforced.
+
 ## Components
 
 | File under `ops/dev/gpt02/` | Responsibility |
@@ -277,7 +285,7 @@ requires no environment secrets or deployment permission.
 
 | Validation | Actual result | Boundary |
 | --- | --- | --- |
-| Runtime plus canonical supervisor tests, local Node 24.22.3 | 23/23 passed | Injected database and credential inputs |
+| Runtime plus updated upstream canonical supervisor tests, local Node 24.22.3 | 35/35 passed | Injected database and credential inputs; 18 maintenance tests and 17 canonical tests |
 | Pinned PostgreSQL 17.6 on VPS, isolated Docker container | 27/27 passed, exit 0 | Synthetic database; no live connection |
 | Human-admin staging profile on pinned PostgreSQL 17.6, separate isolated container | 9/9 passed, exit 0 | Actual non-superuser ADMIN semantics; synthetic two-row membership state |
 | Native human password script on pinned PostgreSQL 17.6, separate isolated container | 8/8 passed, exit 0 | Synthetic hidden prompts, mismatch/empty/cancel rollback, fixed-role SCRAM commit while NOLOGIN, repeat denial and protected-state preservation |
@@ -296,8 +304,9 @@ The nine added handoff cases verify pre/post-stage catalog readback, source and
 ACL drift, missing functions, residual expired-reader column grants, wrong abort
 identity, abort without helper-owner access, committed NOLOGIN surviving a real
 termination-permission failure, suppressed false success for a continue-on-error
-client, and safe abort retry. The runtime entrypoint and its canonical dependency
-remain the already tested versions.
+client, and safe abort retry. The runtime entrypoint remains unchanged. The
+canonical dependency is the separately reviewed upstream version described above;
+its maintenance cleanup functions and timeout constants remain unchanged.
 
 The nine focused human-admin cases verify exact original-stage bytes and a
 single transaction, wrong native identity, a missing self-granted row, changed

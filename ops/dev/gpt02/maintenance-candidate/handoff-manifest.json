@@ -43,7 +43,7 @@
     },
     {
       "source": "ops/dev/gpt02/gpt02_issue159_relock_catalog_supervisor.mjs",
-      "sha256": "5d44d934e256ebdf9c62b882231f755805cf737a4db726d45293c1f40ab8a0d2",
+      "sha256": "8e62d5bccf7a20148f7daaab310ec1e7deb4bd7c3e47eb98dc519d4b9da24bb0",
       "destination": "/opt/ai-coding-standalone-dev/gpt02_issue159_relock_catalog_supervisor.mjs",
       "phase": "install_before_first_run",
       "owner": "root",
@@ -103,7 +103,7 @@
     },
     {
       "source": "docs/dev/gpt02_relock_maintenance_executor.md",
-      "sha256": "3dd6d78eac8221a6981cdc0ef1f2796af03e29e5e41e65e03862ce57404cfa64",
+      "sha256": "3783893fbce208d3c24f87b2d21ca5ae33b1f037a8086b20692f99da76794982",
       "destination": null,
       "phase": "operator_reference"
     }
@@ -116,5 +116,6 @@
     "one_bounded_systemd_run",
     "independent_catalog_and_service_acceptance",
     "restore_reviewed_timer_definition_and_enable_cadence"
-  ]
+  ],
+  "canonicalSupervisorSourceCommit": "a439e1e56462ca773ef6722481d561071b13a284"
 }
