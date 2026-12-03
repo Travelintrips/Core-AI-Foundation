@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Isolated primary timer deadline model tests; never arm real timers."""
-from contextlib import redirect_stdout
+from contextlib import contextmanager, redirect_stdout
 import hashlib
 import importlib.util
 from io import StringIO
 import json
+import os
 from pathlib import Path
+import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -104,6 +107,56 @@ class PrimaryTimerBudgetTests(unittest.TestCase):
         self.assertFalse(report["requires_primary_guard_fix"])
         self.assertFalse(report["max_90s_live_close_verified"])
         self.assertFalse(report["owner_e2e_ready"])
+
+    @contextmanager
+    def pinned_source_fixture(self, content):
+        """Use the real bounded descriptor reader on a disposable source file."""
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = Path(directory) / "primary.py"
+            fixture.write_bytes(content)
+            fixture.chmod(0o700)
+            identity = fixture.stat()
+            real_fstat = os.fstat
+            def owned_metadata(fd):
+                meta = real_fstat(fd)
+                if (meta.st_dev, meta.st_ino) != (identity.st_dev, identity.st_ino):
+                    return meta
+                fields = ("st_dev", "st_ino", "st_mode", "st_uid", "st_gid",
+                          "st_nlink", "st_size", "st_mtime_ns", "st_ctime_ns")
+                values = {field: getattr(meta, field) for field in fields}
+                # Ownership is synthetic for non-root CI only. The descriptor,
+                # length, inode and complete source/hash checks remain real.
+                values["st_uid"] = values["st_gid"] = 0
+                return SimpleNamespace(**values)
+            with patch.object(m, "GUARD", fixture), \
+                 patch.object(os, "fstat", side_effect=owned_metadata):
+                yield
+
+    def test_actual_pinned_primary_fits_shared_bound_and_real_reader_models_87s(self):
+        content = SOURCE.with_name("gpt02_owner_ledger_nginx_restore_guard.py").read_bytes()
+        self.assertEqual(hashlib.sha256(content).hexdigest(), m.GUARD_SHA)
+        self.assertGreater(len(content), 20_000)
+        self.assertLessEqual(len(content), m.MAX_GUARD)
+        with self.pinned_source_fixture(content):
+            report = m.audit()
+        self.assertEqual(report["existing_guard_model"]["projected_upper_s"], 87)
+        self.assertFalse(report["max_90s_live_close_verified"])
+        self.assertFalse(report["owner_e2e_ready"])
+
+    def test_oversized_source_is_rejected_even_with_its_matching_hash(self):
+        content = b"# fixture only\n" + b" " * m.MAX_GUARD
+        with self.pinned_source_fixture(content), \
+             patch.object(m, "GUARD_SHA", hashlib.sha256(content).hexdigest()):
+            with self.assertRaisesRegex(RuntimeError, "^UNTRUSTED_ROOT_FILE$"):
+                m.audit()
+
+    def test_source_drift_inside_shared_bound_still_fails_exact_pin(self):
+        content = SOURCE.with_name("gpt02_owner_ledger_nginx_restore_guard.py").read_bytes()
+        changed = content + b"\n# unapproved fixture drift\n"
+        self.assertLessEqual(len(changed), m.MAX_GUARD)
+        with self.pinned_source_fixture(changed):
+            with self.assertRaisesRegex(ValueError, "^GUARD_SHA_DRIFT$"):
+                m.audit()
 
     def test_pr1855_contract_drift_stays_no_go(self):
         source = SOURCE.with_name("gpt02_owner_ledger_nginx_restore_guard.py").read_bytes()

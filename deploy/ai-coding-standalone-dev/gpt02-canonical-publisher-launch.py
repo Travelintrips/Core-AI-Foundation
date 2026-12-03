@@ -12,6 +12,7 @@ import os
 import re
 import stat
 import subprocess
+import sys
 from pathlib import Path
 
 DOCKER = "/usr/bin/docker"
@@ -22,10 +23,11 @@ PROGRAM_DIR = Path("/usr/local/libexec/cst-dev")
 PROGRAMS = ("gpt02-canonical-publisher-server.mjs", "gpt02-canonical-worker-publisher.mjs", "gpt02-worker-proof-publisher.mjs")
 TLS_DIR = Path("/etc/gpt02-dev/publisher-tls")
 CUSTODY_DIR = Path("/run/credentials/gpt02-reader-custody")
+SYSTEMD_PUBLIC_CUSTODY_VIEW = Path("/run/gpt02-canonical-public-custody")
 STATE_DIR = Path("/var/lib/gpt02-canonical-worker-publisher-dev")
 PUBLIC_NAMES = tuple(f"GPT02_DEV_CUSTODY_{p}_PUBLIC_KEY_SPKI_{f}" for p in ("ATTESTOR", "ISSUER") for f in ("B64", "SHA256"))
 SAFE = frozenset({"CANONICAL_DISABLED", "CANONICAL_IMAGE_NOT_PINNED", "CANONICAL_TRUST_INVALID", "CANONICAL_IMAGE_NOT_PRESENT",
-                  "CANONICAL_NETWORK_NOT_PINNED", "CANONICAL_PATH_UNSAFE", "CANONICAL_ROOT_REQUIRED"})
+                  "CANONICAL_NETWORK_NOT_PINNED", "CANONICAL_PATH_UNSAFE", "CANONICAL_ROOT_REQUIRED", "CANONICAL_ARGUMENTS_INVALID"})
 
 
 def deny(code):
@@ -78,8 +80,14 @@ def run_inspect(*args):
     return subprocess.run([DOCKER, *args], check=True, text=True, capture_output=True, timeout=10, env={"PATH": "/usr/bin:/bin"}).stdout
 
 
-def build_command(env, inspect=run_inspect, inspect_path=trusted):
+def build_command(env, inspect=run_inspect, inspect_path=trusted, *, systemd_public_custody_view=False):
     image = public_config(env)
+    if type(systemd_public_custody_view) is not bool:
+        deny("CANONICAL_ARGUMENTS_INVALID")
+    # systemd masks /run/credentials. Its unit exposes only this public subtree
+    # through a fixed readonly alias for metadata inspection. Docker's daemon
+    # still receives the original, fixed canonical host source/target paths.
+    metadata_custody = SYSTEMD_PUBLIC_CUSTODY_VIEW if systemd_public_custody_view else CUSTODY_DIR
     if inspect("image", "inspect", "--format", "{{.Id}}", image).strip() != image:
         deny("CANONICAL_IMAGE_NOT_PRESENT")
     try:
@@ -97,12 +105,12 @@ def build_command(env, inspect=run_inspect, inspect_path=trusted):
     inspect_path(TLS_DIR, directory=True, modes=(0o700,))
     inspect_path(TLS_DIR / "server-key.pem", max_bytes=8192)
     inspect_path(TLS_DIR / "server-cert.pem", modes=(0o644,), max_bytes=16384)
-    for path in (CUSTODY_DIR, STATE_DIR):
+    for path in (metadata_custody, STATE_DIR):
         inspect_path(path, directory=True, modes=(0o700,))
     # Require the current independently issued receipt to exist, then protect
     # its bind mount read-only. The writer can replace only the worker proof;
     # it cannot replace/unlink this mount point without forbidden CAP_SYS_ADMIN.
-    inspect_path(CUSTODY_DIR / "issuer-receipt.json")
+    inspect_path(metadata_custody / "issuer-receipt.json")
     args = [DOCKER, "run", "--rm", "--name", NAME, "--pull=never", "--network", NETWORK,
             "--publish", GATEWAY + ":18893:18893", "--user", "0:0", "--read-only", "--cap-drop", "ALL",
             "--security-opt", "no-new-privileges:true", "--pids-limit", "24", "--memory", "128m", "--cpus", "0.5",
@@ -123,13 +131,23 @@ def build_command(env, inspect=run_inspect, inspect_path=trusted):
     return args + ["--entrypoint", "/usr/local/bin/node", image, "/app/gpt02-canonical-publisher-server.mjs"]
 
 
-def main():
+def parse_arguments(argv):
+    if argv == []:
+        return False
+    if argv == ["--systemd-public-custody-view"]:
+        return True
+    deny("CANONICAL_ARGUMENTS_INVALID")
+
+
+def main(argv=None):
     try:
+        # Reject unknown arguments before config, identity or filesystem access.
+        systemd_view = parse_arguments(sys.argv[1:] if argv is None else argv)
         # Feature gate precedes all path access, image inspection or TLS mount.
         public_config(os.environ)
         if os.geteuid() != 0 or os.getegid() != 0:
             deny("CANONICAL_ROOT_REQUIRED")
-        args = build_command(os.environ)
+        args = build_command(os.environ, systemd_public_custody_view=systemd_view)
         clean = {"PATH": "/usr/bin:/bin", **{name: os.environ[name] for name in PUBLIC_NAMES}}
         os.execve(DOCKER, args, clean)
     except RuntimeError as error:

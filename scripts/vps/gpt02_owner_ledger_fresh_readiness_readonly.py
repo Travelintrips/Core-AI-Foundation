@@ -26,8 +26,8 @@ PRINCIPAL = "openclaw-vps-main"
 ROLE = "gpt02_owner_ledger_reader_1782_dev"
 SCOPE = "GPT02_READER_CREDENTIAL_CUSTODY_CST_DEV"
 READER_PATH = "/run/credentials/gpt02-owner-ledger-reader/reader.json"
-BOOT_SHA = "b6ed317c77234a12ab2d598ce795e162ea73750d321353dac12ab8f5125718d3"
-# PR #1851 owns the full-file canonical Nginx integrity rule. This read-only
+BOOT_SHA = "c1b854f64e35f6024316c280ddaa115a7bdfd48e7a392da0cf34f786b8dd852a"
+# The reviewed boot source owns the full-file canonical Nginx integrity rule. This read-only
 # diagnostic invokes only that PINNED boot source's pure canonical_closed check.
 # No duplicated or separately relaxed upstream allowlist is maintained here.
 GATE = b"""return 503 '{"error":"GPT02_LEDGER_READER_NOT_PROVISIONED"}';"""
@@ -71,7 +71,7 @@ ALLOWED_ENV_NAMES = frozenset((*PIN_NAMES, "APP_ENV", "NODE_ENV", "SUPABASE_URL_
 # All paths are fixed. No CLI override can introduce a credential source.
 VHOST = Path("/etc/nginx/sites-enabled/dev-ai-task.cstlogistic.co.id")
 BOOT = Path("/usr/local/sbin/gpt02-1782-failclosed-boot-precheck.py")
-BACKUP = Path("/etc/nginx/dev-ai-task.gpt02-1782-guard-backup.conf")
+BACKUP = Path("/etc/nginx/dev-ai-task.gpt02-1782-window-backup.conf")
 CONFIG = Path("/etc/gpt02-dev/reader-custodian.env")
 WORKER = Path("/run/credentials/gpt02-reader-custody/worker-attestation.json")
 DBA = Path("/run/credentials/gpt02-reader-custody/issuer-receipt.json")
@@ -333,7 +333,7 @@ def _pinned_canonical_closed(vhost: bytes, boot: bytes) -> bool:
     try:
         context = {"__name__": "gpt02_cst_dev_public_readonly_boot_source",
                    "__builtins__": __builtins__}
-        exec(compile(boot, "<sha256-pinned-pr1851-boot-source>", "exec"), context)
+        exec(compile(boot, "<sha256-pinned-gpt02-closeout-boot-source>", "exec"), context)
         canonical = context.get("canonical_closed")
         return callable(canonical) and canonical(vhost) is True
     except Exception:
@@ -421,7 +421,7 @@ def inspect(now_ms: int | None = None) -> dict:
     states["clock"] = "PASSED"
     current_check = "closed_inputs_read"
     try:
-        closed = verify_closed_files(_root_file(VHOST, 200_000), _root_file(BOOT, 8192, 0o700),
+        closed = verify_closed_files(_root_file(VHOST, 200_000), _root_file(BOOT, 12288, 0o700),
                                      not os.path.lexists(BACKUP))
         states["closed_inputs_read"] = "PASSED"
         states.update({name: _check_state(passed) for name, passed in closed.items()})

@@ -17,31 +17,32 @@ import subprocess
 import sys
 
 GUARD = Path("/usr/local/sbin/gpt02_owner_ledger_nginx_restore_guard.py")
-GUARD_SHA = "2acc76f7ac7b3d364630f1157e633f89494f121c0b62ed026b3bbc054d5d7515"
+GUARD_SHA = "ca5a918a1f21fb0aa17f990f8abe03c5c0ccce860c449ccc505d1d8a9d947f4e"
 ACTIVE = Path("/etc/nginx/sites-enabled/dev-ai-task.cstlogistic.co.id")
 # IMPORTANT: sites-available and sites-enabled are DIFFERENT regular files in
 # the actual DEV host. Always pass the explicit sites-enabled target.
-BACKUP = Path("/etc/nginx/dev-ai-task.gpt02-1782-guard-backup.conf")
+BACKUP = Path("/etc/nginx/dev-ai-task.gpt02-1782-window-backup.conf")
 CLOSED_URL = (
     "https://dev-ai-task.cstlogistic.co.id/api/gpt02-owner-ledger/decision/"
     "00000000-0000-4000-8000-000000000000"
 )
 MAX_SITE = 200_000
-MAX_GUARD = 20_000
+MAX_GUARD = 24_576  # Exact GUARD_SHA is still mandatory.
 
 
 class RecoveryBlocked(RuntimeError):
     """Public bounded code; protected subprocess stderr is never returned."""
 
 
-def read_root_file(path: Path, mode: int, limit: int) -> bytes:
+def read_root_file(path: Path, mode: int | tuple[int, ...], limit: int) -> bytes:
+    allowed_modes = (mode,) if isinstance(mode, int) else mode
     fd = None
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
         before = os.fstat(fd)
         if (not stat.S_ISREG(before.st_mode) or before.st_uid != 0 or
             before.st_gid != 0 or before.st_nlink != 1 or
-            stat.S_IMODE(before.st_mode) != mode or
+            stat.S_IMODE(before.st_mode) not in allowed_modes or
             not 0 < before.st_size <= limit):
             raise RecoveryBlocked("UNTRUSTED_ROOT_FILE")
         data = os.read(fd, limit + 1)
@@ -99,8 +100,9 @@ def recovery_plan(guard: dict, active: bytes, backup: bytes | None) -> str:
 
 def capture_evidence() -> tuple[str, bytes]:
     guard = pinned_guard()
-    # Mode 0644 on the currently active shared DEV vhost; never follow link.
-    active = read_root_file(ACTIVE, 0o644, MAX_SITE)
+    # Current reviewed vhost is root0600; retained legacy root0644 is also safe.
+    # No group/other write, symlink or extra hard link is admitted.
+    active = read_root_file(ACTIVE, (0o600, 0o644), MAX_SITE)
     backup: bytes | None
     try:
         BACKUP.lstat()
