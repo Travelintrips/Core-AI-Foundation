@@ -106,10 +106,16 @@ class ReadOnlyAdmissionTests(unittest.TestCase):
                 code, report = command.command(argv)
                 self.assertEqual(code,2)
                 self.assertFalse(report["executionPermitted"])
-        for action in ("reserve","run-once","close","retire-closed"):
+        for action in ("reserve","run-once","retire-closed"):
             code, report = command.command([action])
             self.assertEqual(code,3)
             self.assertEqual(report["state"],"PHASE_NOT_IMPLEMENTED")
+        # Closing requires the specific fenced generation and a pinned
+        # installed systemd context; an unbound close can never run.
+        code, report = command.command(["close"])
+        self.assertEqual(code, 2)
+        self.assertEqual(report["state"], "INVALID_ARGUMENT")
+        self.assertFalse(report["executionPermitted"])
 
     def test_publisher_ack_feature_flag_is_required_before_database_read(self):
         self.files[guard.CONFIG] = self.files[guard.CONFIG].replace(

@@ -7,6 +7,8 @@ on:
       - 'scripts/vps/gpt02_1782_disposable_registry.py'
       - 'scripts/vps/gpt02_1782_disposable_retirement.py'
       - 'scripts/vps/gpt02_1782_reader_attempt.py'
+      - 'deploy/ai-coding-standalone-dev/gpt02-1782-reader-attempt-close@.service'
+      - 'scripts/vps/test_gpt02_1782_manual_close_unit.py'
       - 'scripts/vps/gpt02_1782_generation_install_audit_readonly.py'
       - 'scripts/vps/test_gpt02_1782_generation_install_audit_readonly.py'
       - 'scripts/vps/test_gpt02_mount_gate_backward_compat.py'
@@ -51,6 +53,8 @@ jobs:
           /tmp/gpt02-reader-attempt-source-venv/bin/python -B -m unittest -q \
             scripts.vps.test_gpt02_1782_attempt_context \
             scripts.vps.test_gpt02_1782_reader_attempt \
+            scripts.vps.test_gpt02_1782_close_coordinator \
+            scripts.vps.test_gpt02_1782_manual_close_unit \
             scripts.vps.test_gpt02_mount_gate_backward_compat \
             scripts.vps.test_gpt02_1782_generation_install_audit_readonly \
             scripts.vps.test_gpt02_1782_public_source_preflight \
@@ -71,6 +75,8 @@ jobs:
             /tmp/gpt02-reader-attempt-source-venv/bin/python -B -m unittest -q \
             scripts.vps.test_gpt02_1782_attempt_context \
             scripts.vps.test_gpt02_1782_reader_attempt \
+            scripts.vps.test_gpt02_1782_close_coordinator \
+            scripts.vps.test_gpt02_1782_manual_close_unit \
             scripts.vps.test_gpt02_mount_gate_backward_compat \
             scripts.vps.test_gpt02_1782_generation_install_audit_readonly \
             scripts.vps.test_gpt02_1782_public_source_preflight \
@@ -82,6 +88,11 @@ jobs:
             scripts.vps.test_gpt02_1782_native_custodian_observation_readonly \
             scripts.vps.test_gpt02_1782_disposable_registry \
             scripts.vps.test_gpt02_1782_disposable_retirement
+      - name: Parse dormant manual close-only systemd unit (no install)
+        run: |
+          set -euo pipefail
+          systemd-analyze verify deploy/ai-coding-standalone-dev/gpt02-1782-reader-attempt-close@.service
+          test ! -e /var/lib/gpt02-1782-reader-attempts-dev
       - name: Confirm source-only scope
         run: |
           set -euo pipefail
