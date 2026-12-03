@@ -116,6 +116,12 @@ def classify_compare(data, base_sha, target_sha):
     return verdict(DECISION_SKIP, "ONLY_ALLOWLISTED_WINDOWS_DEV_SOURCE_CHANGED", len(files))
 
 
+def valid_compare_bearer_token(value):
+    """Validate a bounded RFC 6750 bearer header value without disclosure."""
+    return (type(value) is str and 10 <= len(value) <= 8192 and
+            re.fullmatch(r"[A-Za-z0-9._~+/-]+=*", value) is not None)
+
+
 def compare_remote(base_sha, target_sha, timeout=12):
     base_sha, target_sha = canonical_sha(base_sha), canonical_sha(target_sha)
     if base_sha == target_sha:
@@ -137,8 +143,7 @@ def compare_remote(base_sha, target_sha, timeout=12):
         # and trailing "=" padding. CI credentials may exceed 512 bytes.
         # Keep the ASCII header bounded; reject whitespace, controls,
         # colon and interior "=" without printing any token bytes.
-        if (not 10 <= len(token) <= 8192 or
-                re.fullmatch(r"[A-Za-z0-9._~+/-]+=*", token) is None):
+        if not valid_compare_bearer_token(token):
             raise ComparisonError("invalid GitHub Compare auth configuration")
         headers["Authorization"] = "Bearer " + token
     req = Request(url, headers=headers)
