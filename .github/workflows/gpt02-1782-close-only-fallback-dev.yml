@@ -60,7 +60,7 @@ jobs:
           s=Path('deploy/ai-coding-standalone-dev/gpt02-1782-close-only-fallback.service').read_text()
           t=Path('deploy/ai-coding-standalone-dev/gpt02-1782-close-only-fallback.timer').read_text()
           assert 'ACTIVE = Path("/etc/nginx/sites-enabled/dev-ai-task.cstlogistic.co.id")' in f
-          assert 'GUARD_SHA = "5c35ca1d508ea13b0e6a5a435a9067bb3a466effa3fa61f242c3f457a875e19d"' in f
+          assert 'GUARD_SHA = "984e0d63a4ebb2db25027bf3450d50b023c5d31c82a9f3874bfa4fbbe95bc320"' in f
           assert '"--active", str(ACTIVE), "--backup", str(BACKUP)' in f
           assert 'SYSTEMD_APPROVAL_REQUIRED' in f
           assert 'watcher_timer_resumed": False' in f
