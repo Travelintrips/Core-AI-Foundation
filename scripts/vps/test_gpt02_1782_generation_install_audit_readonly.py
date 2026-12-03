@@ -68,7 +68,7 @@ class SourceFamilySchemaTests(unittest.TestCase):
             with self.subTest(consumer=consumer, provider=provider):
                 data = sources[consumer].read_text(encoding="utf-8")
                 matches = re.findall(
-                    r"(?m)^" + symbol + r'\\s*=\\s*"([0-9a-f]{64})"', data
+                    r"(?m)^" + symbol + r'\s*=\s*"([0-9a-f]{64})"', data
                 )
                 self.assertEqual(matches, [pins[provider]])
 
