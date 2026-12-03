@@ -1,0 +1,24 @@
+name: GPT02-1782 effective custodian drop-in source (DEV offline only)
+
+on:
+  pull_request:
+    branches: [develop]
+    paths:
+      - 'deploy/ai-coding-standalone-dev/gpt02-reader-custodian.service.d/**'
+      - 'scripts/vps/test_gpt02_1782_custodian_dropin_pin.py'
+      - '.github/workflows/gpt02-1782-custodian-dropin-source-dev.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  verify-observed-dropin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: Validate exact effective DEV namespace bind source
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest -q scripts.vps.test_gpt02_1782_custodian_dropin_pin
+          echo 'SOURCE_ONLY: no systemd install, no credentials, no reader, no PROD.'
