@@ -49,6 +49,50 @@ class SourceFamilySchemaTests(unittest.TestCase):
                     f"reviewed source hash drift: {component.key}",
                 )
 
+    def test_transitive_closeout_source_hash_chain(self):
+        """Boot, primary restore and secondary closer must pin the same bundle."""
+        import re
+        root = Path(__file__).resolve().parents[2]
+        pins = {c.key: c.digest for c in audit.COMPONENTS}
+        sources = {
+            "boot": root / "scripts/vps/gpt02_1782_failclosed_boot_precheck.py",
+            "primary": root / "scripts/vps/gpt02_owner_ledger_nginx_restore_guard.py",
+            "fallback": root / "scripts/vps/gpt02_1782_close_only_fallback.py",
+        }
+        expected = (
+            ("boot", "CONTEXT_SOURCE_SHA256", "context"),
+            ("primary", "BOOT_SOURCE_SHA256", "boot"),
+            ("fallback", "GUARD_SHA", "primary"),
+        )
+        for consumer, symbol, provider in expected:
+            with self.subTest(consumer=consumer, provider=provider):
+                data = sources[consumer].read_text(encoding="utf-8")
+                matches = re.findall(
+                    r"(?m)^" + symbol + r'\s*=\s*"([0-9a-f]{64})"', data
+                )
+                self.assertEqual(matches, [pins[provider]])
+
+    def test_fallback_instance_units_are_close_only_and_uninstalled(self):
+        """Static checks only; timer timing alone cannot prove live recovery."""
+        root = Path(__file__).resolve().parents[2]
+        directory = root / "deploy/ai-coding-standalone-dev"
+        service = (directory / "gpt02-1782-close-only-fallback@.service").read_text()
+        timer = (directory / "gpt02-1782-close-only-fallback@.timer").read_text()
+        self.assertIn(
+            "ExecStart=/usr/bin/python3 /usr/local/sbin/gpt02_1782_close_only_fallback.py --close-only --generation %i",
+            service,
+        )
+        for item in ("Type=oneshot", "User=root", "NoNewPrivileges=yes",
+                     "ProtectSystem=strict", "UMask=0077"):
+            self.assertIn(item, service)
+        for item in ("OnActiveSec=25s", "AccuracySec=1s",
+                     "RandomizedDelaySec=0",
+                     "Unit=gpt02-1782-close-only-fallback@%i.service",
+                     "Persistent=false"):
+            self.assertIn(item, timer)
+        self.assertNotIn("[Install]", service)
+        self.assertNotIn("[Install]", timer)
+
     def test_non_root_identity_denied_without_reading_files(self):
         with patch.object(audit.os,"geteuid",return_value=1000), \
              patch.object(audit,"_check_one",side_effect=AssertionError("NO_FILES")):
