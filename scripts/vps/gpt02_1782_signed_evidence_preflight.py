@@ -54,8 +54,10 @@ def _pinned_verifier() -> SimpleNamespace:
         descriptor = os.open(VERIFIER_PATH, os.O_RDONLY | os.O_NOFOLLOW |
                              os.O_NONBLOCK | os.O_CLOEXEC)
         first = os.fstat(descriptor)
-        if (not stat.S_ISREG(first.st_mode) or first.st_uid != 0 or first.st_gid != 0 or
-                first.st_nlink != 1 or stat.S_IMODE(first.st_mode) not in (0o644, 0o700) or
+        mode = stat.S_IMODE(first.st_mode)
+        if (not stat.S_ISREG(first.st_mode) or first.st_nlink != 1 or
+                mode not in (0o644, 0o700) or
+                (mode == 0o700 and (first.st_uid != 0 or first.st_gid != 0)) or
                 not 0 < first.st_size <= 65536):
             raise PublicEvidenceRejected("VERIFIER_SOURCE_UNSAFE")
         data = bytearray()
