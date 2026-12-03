@@ -1,0 +1,120 @@
+"""Candidate generation source audit. Tests only; no runtime unit mutations."""
+from __future__ import annotations
+
+from hashlib import sha256
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import gpt02_1782_generation_install_audit_readonly as audit
+
+
+class SourceFamilySchemaTests(unittest.TestCase):
+    def test_fixed_exact_core_family_and_source_hashes(self):
+        self.assertEqual({x.key for x in audit.COMPONENTS}, {
+            "context","boot","primary","readiness","fallback","negative","budget",
+            "nativeObservation","fallbackService","fallbackTimer"})
+        self.assertEqual(len(audit.COMPONENTS),10)
+        self.assertTrue(all(x.location.is_absolute() for x in audit.COMPONENTS))
+        self.assertTrue(all(x.location.parts[1] in {"usr","etc"} for x in audit.COMPONENTS))
+        self.assertTrue(all(x.mode == 0o700 for x in audit.COMPONENTS[:8]))
+        self.assertTrue(all(x.mode == 0o644 for x in audit.COMPONENTS[8:]))
+        self.assertEqual(len({x.location for x in audit.COMPONENTS}),10)
+        self.assertTrue(all(len(x.digest)==64 for x in audit.COMPONENTS))
+
+    def test_non_root_identity_denied_without_reading_files(self):
+        with patch.object(audit.os,"geteuid",return_value=1000), \
+             patch.object(audit,"_check_one",side_effect=AssertionError("NO_FILES")):
+            result=audit.audit_installed_generation_family()
+        self.assertEqual(result.status,"ROOT_ONLY")
+        self.assertFalse(result.reserve_permitted)
+        self.assertFalse(result.reader_opening_permitted)
+
+    def test_no_authority_even_when_all_exact_files_are_present(self):
+        with patch.object(audit.os,"geteuid",return_value=0), \
+             patch.object(audit.os,"getegid",return_value=0), \
+             patch.object(audit,"_check_one",return_value="MATCHED") as check:
+            result=audit.audit_installed_generation_family()
+        self.assertEqual(result.status,"CORE_SOURCE_FAMILY_MATCHED_NOT_AUTHORITY")
+        self.assertEqual(len(result.matched),10)
+        self.assertEqual(check.call_count,10)
+        for field in ("full_issuer_custody_verified",
+                      "all_generation_dependencies_verified",
+                      "real_owner_authorized","reserve_permitted",
+                      "reader_opening_permitted","reader_e2e_verified",
+                      "job_checkpoint_changed"):
+            self.assertFalse(getattr(result,field))
+
+    def test_unknown_missing_and_changed_keys_are_kept_distinct(self):
+        mapping={"context":"MISSING","boot":"MISMATCHED",
+                 "primary":"MATCHED"}
+        with patch.object(audit.os,"geteuid",return_value=0), \
+             patch.object(audit.os,"getegid",return_value=0), \
+             patch.object(audit,"_check_one",
+                          side_effect=lambda item:mapping.get(item.key,"MATCHED")):
+            result=audit.audit_installed_generation_family()
+        self.assertEqual(result.status,"CORE_SOURCE_FAMILY_INCOMPLETE")
+        self.assertEqual(result.missing,("context",))
+        self.assertEqual(result.mismatched,("boot",))
+        self.assertIn("primary",result.matched)
+        self.assertFalse(result.reserve_permitted)
+
+
+@unittest.skipUnless(os.geteuid()==0 and os.getegid()==0,
+                     "root-only filesystem fixture, disposable")
+class RootFileProtectionTests(unittest.TestCase):
+    def setUp(self):
+        temp=tempfile.TemporaryDirectory(prefix="gpt02-source-audit-")
+        self.addCleanup(temp.cleanup)
+        self.root=Path(temp.name)
+
+    def item(self, name="script", mode=0o700, content=b"safe-synthetic-script"):
+        path=self.root/name
+        path.write_bytes(content)
+        path.chmod(mode)
+        return audit.Component("test",path,sha256(content).hexdigest(),mode)
+
+    def test_root_regular_file_exact_sha_and_mode(self):
+        for mode in (0o600,0o644,0o700):
+            with self.subTest(mode=mode):
+                item=self.item(name=f"src-{mode}",mode=mode)
+                self.assertEqual(audit._check_one(item),"MATCHED")
+
+    def test_mutated_sha_or_mode_is_denied(self):
+        item=self.item()
+        self.assertEqual(audit._check_one(item),"MATCHED")
+        item.location.write_bytes(b"tampered")
+        self.assertEqual(audit._check_one(item),"MISMATCHED")
+        item.location.write_bytes(b"safe-synthetic-script")
+        item.location.chmod(0o755)
+        self.assertEqual(audit._check_one(item),"MISMATCHED")
+
+    def test_symlink_and_hardlink_fail_closed(self):
+        item=self.item()
+        linked=self.root/"linked"
+        linked.symlink_to(item.location)
+        self.assertEqual(audit._check_one(
+            audit.Component("test",linked,item.digest,item.mode)),"MISMATCHED")
+        extra=self.root/"extra"
+        os.link(item.location,extra)
+        self.assertEqual(audit._check_one(item),"MISMATCHED")
+
+    def test_fifo_and_missing_path_do_not_block(self):
+        missing=audit.Component("missing",self.root/"absent","a"*64,0o700)
+        self.assertEqual(audit._check_one(missing),"MISSING")
+        fifo=self.root/"fifo"
+        os.mkfifo(fifo)
+        self.assertEqual(audit._check_one(
+            audit.Component("fifo",fifo,"a"*64,0o700)),"MISMATCHED")
+
+    def test_directory_rejected_without_read_or_action(self):
+        d=self.root/"directory"
+        d.mkdir()
+        self.assertEqual(audit._check_one(
+            audit.Component("directory",d,"a"*64,0o700)),"MISMATCHED")
+
+
+if __name__ == "__main__":
+    unittest.main()

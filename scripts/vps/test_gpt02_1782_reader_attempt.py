@@ -47,6 +47,39 @@ class InspectOnlyControllerTests(unittest.TestCase):
                 self.assertFalse(result["executionPermitted"])
                 self.assertFalse(result["readerE2eVerified"])
 
+    def test_runtime_bundle_audit_reports_missing_and_drift_without_mutation(self):
+        from gpt02_1782_generation_install_audit_readonly import InstalledFamilyAudit
+        record=InstalledFamilyAudit(
+            "CORE_SOURCE_FAMILY_INCOMPLETE",
+            ("readiness",),("context",),("boot","primary"),
+        )
+        with patch.object(controller,"audit_installed_generation_family",return_value=record):
+            code,report=controller.command(["audit-bundle"])
+        self.assertEqual(code,2)
+        self.assertEqual(report["missing"],["context"])
+        self.assertEqual(report["mismatched"],["boot","primary"])
+        self.assertFalse(report["executionPermitted"])
+        self.assertFalse(report["reservePermitted"])
+        self.assertFalse(report["readerE2eVerified"])
+
+    def test_even_complete_installed_source_cannot_grant_opening(self):
+        from gpt02_1782_generation_install_audit_readonly import InstalledFamilyAudit
+        record=InstalledFamilyAudit(
+            "CORE_SOURCE_FAMILY_MATCHED_NOT_AUTHORITY",("context","boot"),(),(),
+        )
+        with patch.object(controller,"audit_installed_generation_family",return_value=record):
+            code,report=controller.command(["audit-bundle"])
+        self.assertEqual(code,0)
+        self.assertFalse(report["executionPermitted"])
+        self.assertFalse(report["reservePermitted"])
+        self.assertFalse(report["realOwnerAuthorized"])
+        self.assertFalse(report["allGenerationDependenciesVerified"])
+
+    def test_bundle_audit_cannot_accept_user_selected_source(self):
+        code,report=controller.command(["audit-bundle","--path","/tmp/fake"])
+        self.assertEqual(code,2)
+        self.assertFalse(report["executionPermitted"])
+
     def test_no_caller_selected_intent(self):
         code, result = controller.command(["reserve", "--intent", "35698828-28d1-46d9-8223-5cd82aa50364"])
         self.assertEqual(code, 2)

@@ -18,6 +18,9 @@ import gpt02_1782_attempt_context as context
 from gpt02_1782_public_source_preflight import (
     inspect_one_current_public_intent, PublicPreflightBlocked,
 )
+from gpt02_1782_generation_install_audit_readonly import (
+    audit_installed_generation_family,
+)
 
 class _SilentArguments(ValueError):
     pass
@@ -33,7 +36,7 @@ class _SilentArgumentParser(argparse.ArgumentParser):
         raise _SilentArguments("INVALID_ARGUMENT")
 
 
-ALLOWED = {"inspect", "preflight", "pre-reserve"}
+ALLOWED = {"inspect", "preflight", "pre-reserve", "audit-bundle"}
 UNIMPLEMENTED = {"reserve", "run-once", "close", "retire-closed"}
 SCOPE = "GPT02-1782-CST-DEV"
 
@@ -62,6 +65,26 @@ def command(argv: list[str]) -> tuple[int, dict]:
         return 3, {"scope": SCOPE, "state": "PHASE_NOT_IMPLEMENTED",
                    "action": args.action, "executionPermitted": False,
                    "readerE2eVerified": False, "jobCheckpointChanged": False}
+    if args.action == "audit-bundle":
+        try:
+            result = audit_installed_generation_family()
+            return (0 if result.status == "CORE_SOURCE_FAMILY_MATCHED_NOT_AUTHORITY"
+                    else 2), {
+                "scope": SCOPE, "state": result.status,
+                "matched": list(result.matched),
+                "missing": list(result.missing),
+                "mismatched": list(result.mismatched),
+                "allGenerationDependenciesVerified": False,
+                "realOwnerAuthorized": False,
+                "executionPermitted": False, "reservePermitted": False,
+                "readerE2eVerified": False, "jobCheckpointChanged": False,
+            }
+        except Exception:
+            return 2, {
+                "scope": SCOPE, "state": "SOURCE_FAMILY_AUDIT_UNAVAILABLE",
+                "executionPermitted": False, "reservePermitted": False,
+                "readerE2eVerified": False, "jobCheckpointChanged": False,
+            }
     if args.action in ("preflight", "pre-reserve"):
         try:
             evidence = inspect_one_current_public_intent(
