@@ -6,6 +6,7 @@ container restart. This module NEVER grants dispatch/production deploy.
 """
 import argparse
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -120,11 +121,22 @@ def compare_remote(base_sha, target_sha, timeout=12):
     if base_sha == target_sha:
         return verdict(DECISION_SKIP, "DEV_ALREADY_AT_EXACT_SHA")
     url = API + base_sha + "..." + target_sha
-    req = Request(url, headers={
+    headers = {
         "User-Agent": "CST-VPS-DEV-Source-Only-Gate/1.0",
         "Accept": "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
-    })
+    }
+    # GitHub Actions uses its short-lived, read-scoped job credential for
+    # Compare. The VPS read-only probe still works without an auth variable.
+    # Never print, journal or persist the credential.
+    token = os.environ.get("GITHUB_COMPARE_TOKEN", "")
+    if os.environ.get("GITHUB_ACTIONS") == "true" and not token:
+        raise ComparisonError("GitHub Actions Compare credential unavailable")
+    if token:
+        if not re.fullmatch(r"[A-Za-z0-9_-]{10,512}", token):
+            raise ComparisonError("invalid GitHub Compare auth configuration")
+        headers["Authorization"] = "Bearer " + token
+    req = Request(url, headers=headers)
     with urlopen(req, timeout=timeout) as response:
         if response.status != 200:
             raise ComparisonError("GitHub Compare was not HTTP 200")

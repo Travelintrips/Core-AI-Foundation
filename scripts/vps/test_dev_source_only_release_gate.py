@@ -1,10 +1,16 @@
 """Offline, synthetic fail-closed release classification (no network or deploy)."""
+import contextlib
 import copy
+import io
+import json
+import os
 import unittest
+from unittest.mock import patch
+from urllib.error import HTTPError
 
 from dev_source_only_release_gate import (
     ComparisonError, DECISION_BLOCK, DECISION_RELEASE, DECISION_SKIP,
-    classify_compare, safe_path,
+    classify_compare, compare_remote, main, safe_path,
 )
 
 BASE = "1" * 40
@@ -162,6 +168,86 @@ class GateTests(unittest.TestCase):
         d["total_commits"] = True
         with self.assertRaises(ComparisonError):
             classify_compare(d, BASE, HEAD)
+
+
+class _SyntheticCompareResponse:
+    status = 200
+
+    def __init__(self, value):
+        self._data = json.dumps(value).encode("utf-8")
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def read(self, max_bytes):
+        return self._data[:max_bytes]
+
+
+class GitHubCompareAuthenticationTests(unittest.TestCase):
+    def test_gha_readonly_bearer_used_only_in_compare_request(self):
+        secret = "ghs_SYNTHETIC_EPHEMERAL_READ_ONLY_TOKEN"
+        with patch.dict(os.environ, {"GITHUB_COMPARE_TOKEN": secret,
+                                          "GITHUB_ACTIONS": "true"}):
+            with patch("dev_source_only_release_gate.urlopen",
+                       return_value=_SyntheticCompareResponse(
+                           make_compare(["scripts/vps/deploy_dev_release.py"]))) as remote:
+                result = compare_remote(BASE, HEAD)
+        self.assertEqual(result["decision"], DECISION_RELEASE)
+        request = remote.call_args.args[0]
+        self.assertEqual(request.get_header("Authorization"), "Bearer " + secret)
+        self.assertEqual(remote.call_args.kwargs, {"timeout": 12})
+        self.assertNotIn(secret, json.dumps(result))
+        self.assertFalse(result["worker_dispatch_permitted"])
+        self.assertFalse(result["prod_permitted"])
+
+    def test_vps_unauthenticated_readonly_probe_still_supported(self):
+        with patch.dict(os.environ, {"GITHUB_COMPARE_TOKEN": "",
+                                          "GITHUB_ACTIONS": "false"}):
+            with patch("dev_source_only_release_gate.urlopen",
+                       return_value=_SyntheticCompareResponse(
+                           make_compare(["scripts/windows/ai-core/safe.js"]))) as remote:
+                result = compare_remote(BASE, HEAD)
+        self.assertEqual(result["decision"], DECISION_SKIP)
+        self.assertIsNone(remote.call_args.args[0].get_header("Authorization"))
+
+    def test_actions_missing_token_fails_closed_before_network(self):
+        with patch.dict(os.environ, {"GITHUB_ACTIONS": "true",
+                                          "GITHUB_COMPARE_TOKEN": ""}):
+            with patch("dev_source_only_release_gate.urlopen") as remote:
+                with self.assertRaisesRegex(
+                        ComparisonError, "credential unavailable"):
+                    compare_remote(BASE, HEAD)
+                remote.assert_not_called()
+
+    def test_invalid_auth_never_attempts_network(self):
+        with patch.dict(os.environ, {"GITHUB_COMPARE_TOKEN": "bad\\nheader"}):
+            with patch("dev_source_only_release_gate.urlopen") as remote:
+                with self.assertRaisesRegex(
+                        ComparisonError, "invalid GitHub Compare auth"):
+                    compare_remote(BASE, HEAD)
+                remote.assert_not_called()
+
+    def test_rate_limit_remains_explicit_fail_closed_no_secret_output(self):
+        secret = "ghs_SYNTHETIC_EPHEMERAL_READ_ONLY_TOKEN"
+        args = ["compare", "--baseline-sha", BASE, "--target-sha", HEAD]
+        with patch.dict(os.environ, {"GITHUB_COMPARE_TOKEN": secret}), \
+                patch("sys.argv", args), \
+                patch("dev_source_only_release_gate.urlopen",
+                      side_effect=HTTPError("https://api.github.com", 403,
+                                           "rate limit", None, None)), \
+                contextlib.redirect_stdout(io.StringIO()) as output:
+            with self.assertRaises(SystemExit) as end:
+                main()
+        self.assertEqual(end.exception.code, 2)
+        verdict = json.loads(output.getvalue())
+        self.assertEqual(verdict["decision"], DECISION_BLOCK)
+        self.assertEqual(verdict["reason"], "HTTP Error 403: rate limit")
+        self.assertFalse(verdict["prod_permitted"])
+        self.assertFalse(verdict["worker_dispatch_permitted"])
+        self.assertNotIn(secret, output.getvalue())
 
 
 if __name__ == "__main__":

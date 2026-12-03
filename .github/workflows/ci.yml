@@ -117,8 +117,9 @@ jobs:
         run: node --test scripts/dev-hostinger-restart-fallback.test.mjs
       - name: Validate isolated VPS DEV release and watcher scripts
         run: |
-          python3 -m py_compile scripts/vps/deploy_dev_release.py scripts/vps/dev_ci_watcher.py
+          python3 -m py_compile scripts/vps/deploy_dev_release.py scripts/vps/dev_ci_watcher.py scripts/vps/dev_source_only_release_gate.py
           bash -n scripts/vps/dev_ssh_gate.sh
+          PYTHONPATH=scripts/vps python3 -B -m unittest -q test_dev_source_only_release_gate test_dev_ci_watcher_source_only
       - name: Validate DELL ChatGPT wake helpers
         run: |
           python3 -m py_compile scripts/windows/ai-core/dev-chatgpt-wake-once.py scripts/windows/ai-core/register-dev-chatgpt-session.py
