@@ -72,3 +72,23 @@ after a retired generation, and missing fence directory. Exact source hashes
 were revised to preserve the entire context/boot/guard pin chain. These
 changes are source-only, not live registry mutation or permission to open
 the reader.
+
+
+## Terminal closeout order (disposable only)
+
+The independent disposable retirement implementation writes an immutable
+terminal.json record (the exact native terminal schema with
+readerE2eVerified=false and jobCheckpointChanged=false) and fsyncs it BEFORE
+removing pending.json and active.json in that order. After both pointers
+are removed, the existing resolver recognizes a terminally retired
+generation as idle, but the used-intents UUID fence remains permanently
+present and refuses replay.
+
+All crash points before/after writing terminal or removing either pointer
+are tested. Interrupted closeout never silently resumes, erases a fence,
+chooses another generation or claims actual ledger completion.
+
+This test module ONLY accepts root-owned /var/lib/.test-gpt02-reserve-*
+fixtures. It does not verify real HTTPS 503 or zero PostgreSQL sessions:
+an input evidence hash is not authority. The live operational CLI keeps
+retire-closed (as well as reserve and run-once) explicitly disabled.
