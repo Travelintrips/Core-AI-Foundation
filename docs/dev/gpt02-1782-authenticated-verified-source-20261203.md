@@ -53,3 +53,20 @@ recorded.
 
 Focused API service/route tests run offline; the PR must pass CI Verify and
 GPT02 canonical-publication gates before any DEV release consideration.
+
+
+## Existing OpenClaw worker transport, read-only
+
+The existing `deploy/ai-workers/external-agent-supervisor.py` has a new
+`canonical_verified_source_http(intent_id, claim_id)` helper. It uses the
+already installed `TOKEN` and fixed `dev.cstlogistic.co.id` HTTPS CA,
+refuses caller-controlled host/URL/path/query, rejects redirects without
+reading their bodies, bounds signed public metadata to 8192 bytes, and checks
+exact 21-column shape plus claim identity/expiry. It does **not** persist the
+result, print the token, call the publisher, start a background job, or touch
+the live generation registry. Its structural check is not signature proof;
+the separate pinned Ed25519 native verifier remains mandatory.
+
+The existing automatic publication loop and once-only tombstone are left
+unchanged. The helper must only be called by a separately reviewed and
+bounded native controller after worker-authenticated canonical publication.
