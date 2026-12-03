@@ -12,7 +12,7 @@ NOW = 1_800_000_000_000
 
 def fixture():
     d = document()
-    d["createdAtMs"] = NOW - 25_000
+    d["createdAtMs"] = NOW - 5_000
     d["workerNotBeforeMs"] = NOW - 120_000
     d["workerExpiresAtMs"] = NOW + 900_000
     assert context.validate_context(d)
@@ -97,6 +97,23 @@ class ReservationPreflightTests(unittest.TestCase):
             i["verified_at"] = value
             with self.assertRaises(ReservationRejected):
                 validate_intent_consistency(i, d, observed_ms=NOW)
+
+    def test_context_must_be_created_after_real_verification(self):
+        intent, document = fixture()
+        document["createdAtMs"] = intent["verified_at"] - 1
+        with self.assertRaises(ReservationRejected):
+            validate_intent_consistency(intent, document, observed_ms=NOW)
+        document["createdAtMs"] = intent["verified_at"]
+        self.assertTrue(validate_intent_consistency(intent, document, observed_ms=NOW).consistent)
+        document["createdAtMs"] = NOW + 1
+        with self.assertRaises(ReservationRejected):
+            validate_intent_consistency(intent, document, observed_ms=NOW)
+
+    def test_generation_creation_must_precede_intent_expiry(self):
+        intent, document = fixture()
+        document["createdAtMs"] = intent["expires_at"]
+        with self.assertRaises(ReservationRejected):
+            validate_intent_consistency(intent, document, observed_ms=intent["expires_at"]-1)
 
     def test_exact_deadline_is_expired(self):
         i, d = fixture()

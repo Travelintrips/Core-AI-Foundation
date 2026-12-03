@@ -20,7 +20,13 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import gpt02_1782_attempt_context as context
-from gpt02_1782_reservation_preflight import ReservationConsistency
+from gpt02_1782_reservation_preflight import (
+    ReservationConsistency, validate_intent_consistency,
+    normalize_native_canonical_intent,
+)
+from gpt02_1782_signed_evidence_preflight import (
+    validate_signed_public_evidence, verify_document_against_signed_evidence,
+)
 
 REGISTRY_SCHEMA = "gpt02-reader-attempt-registry-staged/v1"
 MAX_RECORD = 32768
@@ -144,3 +150,47 @@ def stage_offline_reservation(
         return StagedJournalEvidence(gid, sha)
     finally:
         os.close(lock)
+
+
+def stage_verified_offline_reservation(
+    test_root: Path, intent: dict, public_document: dict,
+    public_config: bytes, signed_worker: bytes, signed_issuer: bytes,
+    *, observed_ms: int, published_worker: bytes | None = None,
+    native_mailbox: bytes | None = None,
+) -> StagedJournalEvidence:
+    """All evidence checks must pass BEFORE test-only O_EXCL reservation.
+
+    The supplied intent dict is still NOT authenticated by this pure function:
+    real activation must obtain it from an independently authenticated DB
+    read. This function cannot write the runtime registry or open Nginx.
+    """
+    signed_evidence = validate_signed_public_evidence(
+        public_config, signed_worker, signed_issuer,
+        observed_ms=observed_ms, published_worker=published_worker,
+        native_mailbox=native_mailbox,
+    )
+    verify_document_against_signed_evidence(public_document, signed_evidence)
+    consistency = validate_intent_consistency(
+        intent, public_document, observed_ms=observed_ms,
+    )
+    return stage_offline_reservation(test_root, public_document, consistency)
+
+
+def stage_verified_native_offline_reservation(
+    test_root: Path, native_row: dict, public_document: dict,
+    public_config: bytes, signed_worker: bytes, signed_issuer: bytes,
+    *, observed_ms: int, published_worker: bytes | None = None,
+    native_mailbox: bytes | None = None,
+) -> StagedJournalEvidence:
+    """Real DB row SHAPE + genuine signatures, but strictly TEST-ONLY mutation.
+
+    Only the DB connector can attest where native_row came from. This function
+    cannot authenticate its caller or write /var/lib/gpt02-1782-reader-attempts-dev.
+    """
+    normalized = normalize_native_canonical_intent(native_row, signed_worker)
+    return stage_verified_offline_reservation(
+        test_root, normalized, public_document,
+        public_config, signed_worker, signed_issuer,
+        observed_ms=observed_ms, published_worker=published_worker,
+        native_mailbox=native_mailbox,
+    )

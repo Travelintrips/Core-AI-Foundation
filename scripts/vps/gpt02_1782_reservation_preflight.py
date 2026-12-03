@@ -94,10 +94,84 @@ def validate_intent_consistency(
             not verified <= now < expires or
             not now + MIN_REMAINING_WORKER_MS < worker_end or
             not 0 < expires - authorized <= MAX_INTENT_MS or
-            not authorized <= document["createdAtMs"] <= verified):
+            # A generation context is created AFTER canonical verification.
+            # It cannot be backdated to the authorization/claim interval.
+            not verified <= document["createdAtMs"] <= now or
+            document["createdAtMs"] >= expires):
             raise ReservationRejected("INTENT_NOT_FRESH_OR_BOUND")
         return ReservationConsistency(generation, digest, claim)
     except context.ContextError:
         raise ReservationRejected("CONTEXT_INVALID") from None
     except (TypeError, KeyError, ValueError):
         raise ReservationRejected("INTENT_INVALID") from None
+
+# The authoritative Supabase table uses these exact 21 columns. Its worker
+# validity timestamps live inside the signed envelope, NOT in separate columns.
+NATIVE_INTENT_FIELDS = frozenset({
+    "id", "version", "scope", "environment", "project_id", "principal",
+    "canonical_path", "owner_id", "credential_id", "credential_binding",
+    "nonce", "digest", "envelope", "issuance_audit_id", "ack_verified_at",
+    "authorized_at", "expires_at", "state", "claim_id", "claimed_at",
+    "verified_at",
+})
+NATIVE_WORKER_RECEIPT_FIELDS = frozenset({
+    "audience", "project", "scope", "principal", "service",
+    "credentialId", "credentialBinding", "issuer", "nonce",
+    "notBefore", "expiresAt",
+})
+
+
+def normalize_native_canonical_intent(row: dict, signed_worker: bytes) -> dict:
+    """Map genuine Supabase row SHAPE to the original consistency contract.
+
+    The row is untrusted until fetched through the scoped authenticated DB
+    connector and cross-checked using validate_signed_public_evidence().
+    This pure adapter grants no database authority or execution permission.
+    """
+    if type(row) is not dict or set(row) != NATIVE_INTENT_FIELDS:
+        raise ReservationRejected("NATIVE_INTENT_SHAPE_INVALID")
+    try:
+        if (type(row["version"]) is not int or row["version"] != 1 or
+                type(row["owner_id"]) is not int or row["owner_id"] <= 0 or
+                type(row["issuance_audit_id"]) is not int or
+                row["issuance_audit_id"] <= 0):
+            raise ReservationRejected("NATIVE_INTENT_AUDIT_INVALID")
+        envelope = context.json_object(signed_worker)
+        if row["envelope"] != envelope or set(envelope) != {"receipt", "signature"}:
+            raise ReservationRejected("NATIVE_ENVELOPE_MISMATCH")
+        receipt = envelope["receipt"]
+        if type(receipt) is not dict or set(receipt) != NATIVE_WORKER_RECEIPT_FIELDS:
+            raise ReservationRejected("NATIVE_RECEIPT_INVALID")
+        ack = _timestamp(row["ack_verified_at"])
+        authorized = _timestamp(row["authorized_at"])
+        claimed = _timestamp(row["claimed_at"])
+        verified = _timestamp(row["verified_at"])
+        expires = _timestamp(row["expires_at"])
+        start = _timestamp(receipt["notBefore"])
+        end = _timestamp(receipt["expiresAt"])
+        if not start <= ack <= authorized <= claimed <= verified < expires <= end:
+            # The canonical reservation's expiry must fit within the signed
+            # worker window; publisher acknowledgements cannot be future.
+            raise ReservationRejected("NATIVE_INTENT_CHRONOLOGY_INVALID")
+        if any((
+            row["credential_id"] != receipt["credentialId"],
+            row["credential_binding"] != receipt["credentialBinding"],
+            row["nonce"] != receipt["nonce"],
+        )):
+            raise ReservationRejected("NATIVE_WORKER_BINDING_MISMATCH")
+        return {
+            "id": row["id"], "state": row["state"], "scope": row["scope"],
+            "environment": row["environment"], "project_id": row["project_id"],
+            "principal": row["principal"], "canonical_path": row["canonical_path"],
+            "credential_id": row["credential_id"],
+            "credential_binding": row["credential_binding"],
+            "nonce": row["nonce"], "digest": row["digest"],
+            "claim_id": row["claim_id"],
+            "worker_not_before_ms": start, "worker_expires_at_ms": end,
+            "authorized_at": authorized, "verified_at": verified,
+            "expires_at": expires,
+        }
+    except ReservationRejected:
+        raise
+    except (TypeError, KeyError, ValueError, context.ContextError):
+        raise ReservationRejected("NATIVE_INTENT_INVALID") from None
