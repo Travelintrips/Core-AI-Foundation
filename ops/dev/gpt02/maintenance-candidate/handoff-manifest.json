@@ -103,13 +103,13 @@
     },
     {
       "source": "docs/dev/gpt02_relock_maintenance_executor.md",
-      "sha256": "bff7e50a74f1ad56114a8b40dbd30ea6fb74a59af73aab012908fbce3c658ed3",
+      "sha256": "036be6b1d3e11eab4ce34faf2a1defbb07d6983b39b1760aa255e3eb35b24aac",
       "destination": null,
       "phase": "operator_reference"
     }
   ],
   "activationOrder": [
-    "resolve_known_capability_blockers",
+    "verify_authorized_inactive_stage_profile",
     "stage_sql_while_nologin_and_password_null",
     "approved_custody_provisioning_while_nologin",
     "verify_and_install_reviewed_payload",

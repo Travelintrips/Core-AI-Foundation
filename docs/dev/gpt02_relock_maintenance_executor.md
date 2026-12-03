@@ -20,12 +20,14 @@ Target: CST-DEV `xssrfshdrtdfupgqwfdw`, PostgreSQL 17.6, VPS `srv1792369`.
 | File under `ops/dev/gpt02/` | Responsibility |
 | --- | --- |
 | `gpt02_relock_executor_stage.CANDIDATE.sql` | Atomic, guarded caller/ACL transition; keeps the executor inactive |
+| `gpt02_relock_executor_owner_stage.MANUAL.sql` | Human-admin staging using one existing membership option inside one transaction, restored before commit |
 | `gpt02_relock_executor_privileges_readonly.sql` | Effective privilege inventory without application data or password verifiers |
 | `gpt02_relock_executor_attest_readonly.sql` | Independent database after-state checks; never a service or authorization permit |
 | `gpt02_relock_executor_abort.CANDIDATE.sql` | Commit NOLOGIN first, then separately terminate remaining executor sessions |
 | `gpt02_relock_maintenance_executor.mjs` | Fixed DEV identity, systemd credential input, four existing cleanup calls |
 | `gpt02_relock_maintenance_executor.test.mjs` | Isolated runtime, denial, partial failure and log-redaction tests |
 | `test_gpt02_relock_executor_pg17.py` | Disposable PostgreSQL 17.6 regression tests |
+| `test_gpt02_relock_executor_owner_stage_pg17.py` | Disposable PostgreSQL 17.6 tests for the exact existing ADMIN and membership profile |
 | `fixtures/relock_before_executor.sql` | Exact five pre-transition function bodies from the 2026-12-03 catalog |
 | `maintenance-candidate/30-maintenance-executor.service.conf` | Uninstalled override for the existing service |
 | `maintenance-candidate/30-maintenance-executor.timer.conf` | Uninstalled override for the existing timer's credential condition |
@@ -77,6 +79,54 @@ The SQL cannot independently authenticate a Supabase project from a database
 name. Its application channel must pin the actual DEV project and verified TLS
 endpoint before submitting it.
 
+### Human-admin staging profile
+
+A later read-only check on 2026-12-03 established that native `postgres`
+already holds ADMIN authority on `gpt02_store_owner`. The exact existing
+memberships for that owner role are:
+
+| Member | Grantor | ADMIN | INHERIT | SET |
+| --- | --- | --- | --- | --- |
+| `postgres` | `supabase_admin` | true | false | false |
+| `postgres` | `postgres` | false | false | false |
+
+PostgreSQL permits an existing role administrator to modify membership options;
+omitted options keep their current values. The authority comes from the existing
+ADMIN grant, not from CREATEROLE alone. See the PostgreSQL 17
+[GRANT on roles documentation](https://www.postgresql.org/docs/17/sql-grant.html).
+
+`gpt02_relock_executor_owner_stage.MANUAL.sql` is the separate human-admin
+profile for precisely this observed state. It requires native and effective
+`postgres`, the exact two existing rows, and effective SET=false. In one outer
+transaction it temporarily changes SET on only the already-existing
+`GRANTED BY postgres` row, embeds the unchanged candidate body, restores SET=false,
+and verifies that both original membership rows, including their OIDs and all
+catalog fields, are exactly restored. It never creates a missing membership or
+changes the `supabase_admin` grant. The embedded original candidate's SHA256 is
+`1337183386cd467a13a643d8f82906d828bfed40e08fedeb0edbdb907abb6034`;
+only its outer BEGIN and COMMIT lines are removed during embedding. All of its
+function, ACL, role, verifier, privilege and cleanup-window guards remain intact.
+The complete manual wrapper's separately reviewed SHA256 is
+`acec73aeb56c735cc0f2a5781d44b8d50c287130066ffc198c692c6510664756`.
+
+The human operator must select CST-DEV project `xssrfshdrtdfupgqwfdw` in the
+Supabase SQL Editor and execute the complete file in one submission as database
+role `postgres`. Do not execute individual membership statements or apply both
+staging files. A missing or changed prerequisite aborts the transaction. The
+nonsecret verification receipt is inside the transaction so an aborted script
+cannot print it even if the client continues after an error. Require successful
+COMMIT and independent catalog readback before treating staging as complete;
+the receipt explicitly sets `commitConfirmedByThisRow=false`. Some editors may
+show only the final command's success instead of the receipt.
+
+This profile stages the five existing functions and four phase ACLs while the
+executor stays NOLOGIN with password NULL. It does not resolve the separately
+blocked credential provisioning, start maintenance, or enable transaction
+authority. The human-admin SQL and its focused test are separately reviewed
+repository sources, with exact stage embedding checked by CI; they are not new
+installation artifacts in the ten-file operational handoff manifest. Its artifact
+set remains the same; the runbook hash is refreshed when this guidance changes.
+
 ## Runtime and custody
 
 The entrypoint accepts no command-line arguments or target override. It uses
@@ -124,6 +174,7 @@ Run from the repository root:
 ```bash
 node --test ops/dev/gpt02/gpt02_relock_maintenance_executor.test.mjs ops/dev/gpt02/gpt02_issue159_relock_catalog_supervisor.test.mjs
 python3 -B ops/dev/gpt02/test_gpt02_relock_executor_pg17.py
+python3 -B ops/dev/gpt02/test_gpt02_relock_executor_owner_stage_pg17.py
 ```
 
 The PostgreSQL harness uses the pinned
@@ -142,6 +193,7 @@ requires no environment secrets or deployment permission.
 | --- | --- | --- |
 | Runtime plus canonical supervisor tests, local Node 24.22.3 | 23/23 passed | Injected database and credential inputs |
 | Pinned PostgreSQL 17.6 on VPS, isolated Docker container | 27/27 passed, exit 0 | Synthetic database; no live connection |
+| Human-admin staging profile on pinned PostgreSQL 17.6, separate isolated container | 9/9 passed, exit 0 | Actual non-superuser ADMIN semantics; synthetic two-row membership state |
 | Assembled service and timer with original 10, installed 20 and candidate 30 overrides, VPS systemd 255 | `systemd-analyze verify` exit 0; no diagnostics | Source parsing; no service/timer activation |
 
 The PostgreSQL run verifies missing-owner and privilege-drift rollback, a role
@@ -159,6 +211,15 @@ termination-permission failure, suppressed false success for a continue-on-error
 client, and safe abort retry. The runtime entrypoint and its canonical dependency
 remain the already tested versions.
 
+The nine focused human-admin cases verify exact original-stage bytes and a
+single transaction, wrong native identity, a missing self-granted row, changed
+membership options, rollback after enabling SET, rollback after changing all
+five functions, no false success or partial commit for a client that continues
+after errors, exact restoration of both membership rows on success, and safe
+rejection of a repeated stage. The final SQL and harness hashes were checked
+on the test host before execution. These are isolated source tests, not evidence
+that the human-admin file has been executed on CST-DEV.
+
 ## Activation blockers observed on 2026-12-03
 
 1. Creating the live encrypted credential was rejected by automatic platform
@@ -167,13 +228,17 @@ remain the already tested versions.
    this package. A supported, approved provisioning route must first exist.
 2. The current native `postgres` connection has
    `pg_has_role('postgres','gpt02_store_owner','SET') = false`. It cannot replace
-   the reader helper. Applying this candidate through that connection must fail
-   before any lasting change; no owner membership should be added as a workaround.
+   the reader helper through the ordinary candidate. The read-only ADMIN check
+   above establishes a separate, explicit human-admin staging path using only
+   the existing self-granted membership option within one transaction. The
+   manual profile remains subject to its exact guards; no new owner membership
+   may be added when those guards reject the observed state.
 
 The SQL requires native `session_user = current_user = postgres` plus that
 existing owner capability. A separate store-owner login does not satisfy the
-candidate's identity contract. Any administrative resolution must be assessed
-against this contract; this package supplies no membership/ownership change.
+candidate's identity contract. The human-admin wrapper retains that identity
+contract and restores the existing membership options before commit; it does
+not change function ownership or leave a lasting owner-capability grant.
 
 At the observed checkpoint, the executor remained NOLOGIN with no password,
 the encrypted credential path was absent, and the timer was masked/inactive.
@@ -182,15 +247,20 @@ The service's previous failure is not evidence that this candidate ran.
 ## Ordered DEV handoff
 
 This sequence is a handoff for the already scoped DEV operation. It is not a
-credential provisioner or an automatic installer. Resolve both capability
-blockers before starting live changes. Keep the timer masked throughout steps
-1–5 and retain the exact reviewed commit and source hashes in the handoff record.
+credential provisioner or an automatic installer. The reviewed human-admin
+profile can complete the inactive SQL stage before credential provisioning is
+available. Do not proceed beyond that inactive stage until the separate approved
+custody route exists. Keep the timer masked throughout steps 1–5 and retain the
+exact reviewed commit and source hashes in the handoff record.
 
 1. **Confirm the target and stage SQL while the account is inactive.** Verify
    the pinned DEV host, project and TLS endpoint from the manifest. Require the
    executor to be NOLOGIN, limit 1, password NULL, with no sessions. Apply
-   `gpt02_relock_executor_stage.CANDIDATE.sql` only through the existing authorized
-   native `postgres` connection. Then run `gpt02_relock_executor_attest_readonly.sql`;
+   the ordinary `gpt02_relock_executor_stage.CANDIDATE.sql` only when its required
+   owner SET capability already exists, or have the authorized human operator
+   execute the complete `gpt02_relock_executor_owner_stage.MANUAL.sql` for the exact
+   ADMIN/two-membership profile above. Both require native `postgres`; apply only
+   one profile. Then run `gpt02_relock_executor_attest_readonly.sql`;
    require `stagedCatalogMatches=true`. Preserve the successful transaction
    evidence, including its internal auditor-verifier equality check.
 2. **Provision only through a separately available, approved custody route.**

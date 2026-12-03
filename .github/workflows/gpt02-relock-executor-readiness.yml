@@ -10,6 +10,7 @@ on:
       - 'ops/dev/gpt02/gpt02_relock_*'
       - 'ops/dev/gpt02/gpt02_issue159_relock_catalog_supervisor*'
       - 'ops/dev/gpt02/test_gpt02_relock_executor_pg17.py'
+      - 'ops/dev/gpt02/test_gpt02_relock_executor_owner_stage_pg17.py'
       - 'ops/dev/gpt02/fixtures/relock_before_executor.sql'
       - 'ops/dev/gpt02/maintenance-candidate/**'
       - 'docs/dev/gpt02_relock_maintenance_executor.md'
@@ -22,6 +23,7 @@ on:
       - 'ops/dev/gpt02/gpt02_relock_*'
       - 'ops/dev/gpt02/gpt02_issue159_relock_catalog_supervisor*'
       - 'ops/dev/gpt02/test_gpt02_relock_executor_pg17.py'
+      - 'ops/dev/gpt02/test_gpt02_relock_executor_owner_stage_pg17.py'
       - 'ops/dev/gpt02/fixtures/relock_before_executor.sql'
       - 'ops/dev/gpt02/maintenance-candidate/**'
       - 'docs/dev/gpt02_relock_maintenance_executor.md'
@@ -91,3 +93,5 @@ jobs:
         run: node --test ops/dev/gpt02/gpt02_relock_maintenance_executor.test.mjs ops/dev/gpt02/gpt02_issue159_relock_catalog_supervisor.test.mjs
       - name: Test SQL transition and cleanup in isolated PostgreSQL 17.6
         run: python3 -B ops/dev/gpt02/test_gpt02_relock_executor_pg17.py
+      - name: Test atomic human-admin staging with existing membership authority
+        run: python3 -B ops/dev/gpt02/test_gpt02_relock_executor_owner_stage_pg17.py
