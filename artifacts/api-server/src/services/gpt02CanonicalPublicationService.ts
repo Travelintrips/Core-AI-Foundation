@@ -293,6 +293,61 @@ export function createGpt02CanonicalPublicationService(deps: Gpt02CanonicalPubli
         live(result.expiresAt); return result;
       });
     },
+    /** Authenticated, non-authorizing projection of exactly one previously
+     * VERIFIED canonical publication. No worker-supplied DB row, no new claim,
+     * no signing, credential changes or promotion to Owner Ledger E2E.
+     *
+     * This is valid only while the original <=60s authorization remains
+     * current, its Owner/credential/ACK remain good, and an independent read
+     * still verifies the exact published worker envelope.
+     */
+    verifiedSource(worker: Gpt02CanonicalWorker, input: { intentId: string; claimId: string }) {
+      return bounded(async () => {
+        if (!UUID.test(input.intentId) || !UUID.test(input.claimId)) reject("CANONICAL_INVALID_REQUEST");
+        const { expiresAt, nativeRow } = await deps.transaction(async tx => {
+          const intent = await tx.readIntent(input.intentId, false);
+          if (!intent || intent.state !== "VERIFIED" || intent.claimId !== input.claimId ||
+              !millis(intent.claimedAt) || !millis(intent.verifiedAt) ||
+              intent.claimedAt < intent.authorizedAt || intent.claimedAt > intent.verifiedAt ||
+              intent.verifiedAt >= intent.expiresAt || intent.verifiedAt > clock()) {
+            reject("CANONICAL_CLAIM_MISMATCH");
+          }
+          await current(tx, intent, worker);
+          const canonical = await deps.readCanonical({ ...worker, now: clock() });
+          if (!canonical || canonical.proof.nonce !== intent.nonce || canonical.proof.digest !== intent.digest ||
+              canonical.proof.credentialId !== intent.credentialId ||
+              canonical.proof.credentialBinding !== intent.credentialBinding ||
+              !sameEnvelope(intent.envelope, canonical.envelope)) {
+            reject("CANONICAL_READBACK_NOT_VERIFIED");
+          }
+          // Recheck authority and expiry AFTER the independently verified file
+          // read, while the exact DB row is still held FOR SHARE in this tx.
+          await current(tx, intent, worker);
+          return {
+            expiresAt: intent.expiresAt,
+            nativeRow: Object.freeze({
+              id: intent.id, version: intent.version, scope: intent.scope,
+              environment: intent.environment, project_id: intent.projectId,
+              principal: intent.principal, canonical_path: intent.canonicalPath,
+              owner_id: intent.ownerId, credential_id: intent.credentialId,
+              credential_binding: intent.credentialBinding,
+              nonce: intent.nonce, digest: intent.digest,
+              envelope: intent.envelope, issuance_audit_id: intent.issuanceAuditId,
+              ack_verified_at: intent.ackVerifiedAt,
+              authorized_at: intent.authorizedAt, expires_at: intent.expiresAt,
+              state: intent.state, claim_id: intent.claimId,
+              claimed_at: intent.claimedAt, verified_at: intent.verifiedAt,
+            }),
+          };
+        });
+        live(expiresAt);
+        return Object.freeze({
+          state: "CANONICAL_VERIFIED_SOURCE_READBACK" as const,
+          intent: nativeRow,
+          ...GPT02_CANONICAL_DENIED_CAPABILITIES,
+        });
+      });
+    },
     readback(worker: Gpt02CanonicalWorker, input: { intentId: string; claimId: string }) {
       return bounded(async () => {
         const { reply, expiresAt } = await deps.transaction(async tx => {

@@ -1,0 +1,86 @@
+name: GPT02-1782 Reader Attempt Source (DEV offline only)
+
+on:
+  pull_request:
+    paths:
+      - 'scripts/vps/gpt02_1782_attempt_context.py'
+      - 'scripts/vps/gpt02_1782_disposable_registry.py'
+      - 'scripts/vps/gpt02_1782_disposable_retirement.py'
+      - 'scripts/vps/gpt02_1782_reader_attempt.py'
+      - 'scripts/vps/gpt02_1782_generation_install_audit_readonly.py'
+      - 'scripts/vps/test_gpt02_1782_generation_install_audit_readonly.py'
+      - 'scripts/vps/gpt02_1782_public_source_preflight.py'
+      - 'docs/dev/gpt02-1782-public-source-preflight-20261203.md'
+      - 'scripts/vps/gpt02_1782_reservation_preflight.py'
+      - 'scripts/vps/gpt02_1782_reservation_journal.py'
+      - 'scripts/vps/gpt02_1782_window_budget.py'
+      - 'scripts/vps/gpt02_1782_signed_evidence_preflight.py'
+      - 'scripts/vps/test_gpt02_1782_*.py'
+      - '.github/workflows/gpt02-reader-attempt-source-dev.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gpt02-reader-source-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  offline-signed-reservation:
+    name: Validate signed reader preflight and one-use journal (no deploy)
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install pinned public-signature verification library
+        run: |
+          python3 -m venv /tmp/gpt02-reader-attempt-source-venv
+          /tmp/gpt02-reader-attempt-source-venv/bin/python -m pip install --disable-pip-version-check --no-input cryptography==41.0.7
+      - name: Offline signed proof, native intent binding and crash tests
+        env:
+          PYTHONPATH: scripts/vps
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          set -euo pipefail
+          test ! -e /var/lib/gpt02-1782-reader-attempts-dev
+          /tmp/gpt02-reader-attempt-source-venv/bin/python -B -m unittest -q \
+            scripts.vps.test_gpt02_1782_attempt_context \
+            scripts.vps.test_gpt02_1782_reader_attempt \
+            scripts.vps.test_gpt02_1782_generation_install_audit_readonly \
+            scripts.vps.test_gpt02_1782_public_source_preflight \
+            scripts.vps.test_gpt02_1782_reservation_preflight \
+            scripts.vps.test_gpt02_1782_reservation_journal \
+            scripts.vps.test_gpt02_1782_window_budget \
+            scripts.vps.test_gpt02_1782_signed_evidence_preflight \
+            scripts.vps.test_gpt02_1782_evidence_to_journal \
+            scripts.vps.test_gpt02_1782_native_custodian_observation_readonly \
+            scripts.vps.test_gpt02_1782_disposable_registry \
+            scripts.vps.test_gpt02_1782_disposable_retirement
+      - name: Root-only protected filesystem fixtures
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          set -euo pipefail
+          sudo -n env PYTHONPATH=scripts/vps PYTHONDONTWRITEBYTECODE=1 \
+            /tmp/gpt02-reader-attempt-source-venv/bin/python -B -m unittest -q \
+            scripts.vps.test_gpt02_1782_attempt_context \
+            scripts.vps.test_gpt02_1782_reader_attempt \
+            scripts.vps.test_gpt02_1782_generation_install_audit_readonly \
+            scripts.vps.test_gpt02_1782_public_source_preflight \
+            scripts.vps.test_gpt02_1782_reservation_preflight \
+            scripts.vps.test_gpt02_1782_reservation_journal \
+            scripts.vps.test_gpt02_1782_window_budget \
+            scripts.vps.test_gpt02_1782_signed_evidence_preflight \
+            scripts.vps.test_gpt02_1782_evidence_to_journal \
+            scripts.vps.test_gpt02_1782_native_custodian_observation_readonly \
+            scripts.vps.test_gpt02_1782_disposable_registry \
+            scripts.vps.test_gpt02_1782_disposable_retirement
+      - name: Confirm source-only scope
+        run: |
+          set -euo pipefail
+          git diff --check
+          test ! -e /var/lib/gpt02-1782-reader-attempts-dev
+          echo 'Source tests only: no issuer, reader login, Nginx opening, command dispatch, PROD probe or deployment.'

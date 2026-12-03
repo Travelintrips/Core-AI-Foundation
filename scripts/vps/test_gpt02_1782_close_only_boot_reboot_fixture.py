@@ -53,9 +53,20 @@ class BootRestartFixtureTests(unittest.TestCase):
         with patch.object(Path,"stat",synthetic_stat):
             return boot.guarded(self.active,self.backup)
 
-    def test_repo_boot_guard_is_exact_reviewed_source(self):
+    def test_prior_reviewed_boot_source_is_preserved_with_only_generation_additions(self):
+        source = SRC.read_text()
+        marker = "\n# Fixed, source-pinned read-only generation resolver."
+        self.assertEqual(source.count(marker), 1)
+        old_body, _, extended = source.partition(marker)
+        self.assertEqual(extended.count('\nif __name__ == "__main__":'), 1)
+        entry = '\nif __name__ == "__main__":' + extended.split(
+            '\nif __name__ == "__main__":', 1)[1]
+        self.assertEqual(entry.count("state, code = guarded_runtime()"), 1)
+        old_source = (old_body + entry.replace(
+            "state, code = guarded_runtime()", "state, code = guarded()", 1)
+        ).replace("import fcntl\n", "").replace("import types\n", "")
         self.assertEqual(
-            hashlib.sha256(SRC.read_bytes()).hexdigest(),
+            hashlib.sha256(old_source.encode()).hexdigest(),
             "c1b854f64e35f6024316c280ddaa115a7bdfd48e7a392da0cf34f786b8dd852a",
         )
 

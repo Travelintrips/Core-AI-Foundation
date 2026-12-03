@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import fcntl
 import hashlib
+import json
 import os
 from pathlib import Path
 import stat
@@ -24,8 +25,8 @@ import time
 # exact existing root-owned file in production; do NOT deploy a second copy.
 LIVE_RESTORE = Path("/usr/local/sbin/gpt02_owner_ledger_nginx_restore_guard.py")
 LIVE_BOOT = Path("/usr/local/sbin/gpt02-1782-failclosed-boot-precheck.py")
-BOOT_SOURCE_SHA256 = "c1b854f64e35f6024316c280ddaa115a7bdfd48e7a392da0cf34f786b8dd852a"
-MAX_BOOT_SOURCE = 12288  # Bounded read; exact source SHA remains mandatory.
+BOOT_SOURCE_SHA256 = "3acc06aada7f139280ba7d80296e00699b4c004ecf9edf698fe84ca9fac18d90"
+MAX_BOOT_SOURCE = 24576  # Bounded read; exact source SHA remains mandatory.
 
 
 def boot_source_path(restore_script: Path) -> tuple[Path, bool]:
@@ -40,7 +41,7 @@ def boot_source_path(restore_script: Path) -> tuple[Path, bool]:
     return resolved.with_name("gpt02_1782_failclosed_boot_precheck.py"), False
 
 
-def load_pinned_boot_canonical(source_path: Path, live: bool):
+def load_pinned_boot_canonical(source_path: Path, live: bool, *, exports: bool = False):
     """Verify file metadata and SHA BEFORE compiling the read bytes.
 
     Compiling the same byte buffer avoids hash-then-import filesystem races.
@@ -71,6 +72,10 @@ def load_pinned_boot_canonical(source_path: Path, live: bool):
         value = scope.get("canonical_closed")
         if not callable(value):
             raise RuntimeError("BOOT_MODULE_CONTRACT_UNAVAILABLE")
+        if exports:
+            if not all(callable(scope.get(name)) for name in ("load_attempt_context", "verify_context_sources")):
+                raise RuntimeError("BOOT_GENERATION_CONTRACT_UNAVAILABLE")
+            return scope
         return value
     except (OSError, ValueError) as exc:
         raise RuntimeError("BOOT_MODULE_UNAVAILABLE") from None
@@ -80,7 +85,9 @@ def load_pinned_boot_canonical(source_path: Path, live: bool):
 
 
 _BOOT_SOURCE, _LIVE_RUNTIME = boot_source_path(Path(__file__))
-canonical_closed = load_pinned_boot_canonical(_BOOT_SOURCE, _LIVE_RUNTIME)
+_boot_exports = load_pinned_boot_canonical(_BOOT_SOURCE, _LIVE_RUNTIME, exports=True)
+canonical_closed = _boot_exports["canonical_closed"]
+attempt_context = _boot_exports["load_attempt_context"]
 
 # The VPS has DIFFERENT regular files in sites-available and sites-enabled.
 # The active boot-guarded route is sites-enabled; default to that EXACT path.
@@ -477,6 +484,158 @@ def arm(active: Path, backup: Path, delay_seconds: int, executable: Path) -> str
     return "WATCHDOG_ARMED_EARLY_WITH_VERIFIED_ACCURACY sha256=" + fingerprint
 
 
+
+# Generation modes use only the immutable context's snapshot. The old backup
+# remains a historical once fence; it is never removed, rotated or overridden.
+MAX_PRIMARY_SOURCE = 49152
+
+
+def generation_unit(gid: str) -> str:
+    return "gpt02-1782-owner-ledger-restore-" + attempt_context().generation_id(gid)
+
+
+def verify_generation_sources(context) -> None:
+    _boot_exports["verify_context_sources"](context)
+    source = _boot_exports["_source_bytes"](Path(__file__).absolute(), MAX_PRIMARY_SOURCE,
+                                           live=_LIVE_RUNTIME)
+    if context.document["sourceHashes"]["primary"] != digest(source):
+        raise GuardError("GENERATION_PRIMARY_SOURCE_DRIFT")
+
+
+def _generation_bound(module, gid, sha):
+    context = module.resolve_bound(gid, sha, purpose="close")
+    verify_generation_sources(context)
+    if not checked(context.snapshot_bytes):
+        raise GuardError("GENERATION_BASELINE_NOT_CANONICAL")
+    return context
+
+
+def _generation_active(module, gid, sha):
+    context = module.resolve_active(purpose="open")
+    if (context is None or context.generation_id != gid or
+            context.context_sha256 != sha or context.coordination != "MATCH"):
+        raise GuardError("GENERATION_NOT_CURRENT")
+    verify_generation_sources(context)
+    if not checked(context.snapshot_bytes):
+        raise GuardError("GENERATION_BASELINE_NOT_CANONICAL")
+    return context
+
+
+def _generation_arm_fence(module, context, unit):
+    parent = module.open_directory(module.generation_path(context.generation_id), exact_mode=0o700)
+    fd = None
+    try:
+        try:
+            fd = os.open("primary-arm.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL |
+                         os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=parent)
+        except FileExistsError:
+            raise GuardError("GENERATION_PRIMARY_ALREADY_ATTEMPTED") from None
+        data = module.canonical_bytes({
+            "schema": "gpt02-reader-attempt-primary-arm/v1", "scope": module.SCOPE,
+            "generationId": context.generation_id, "contextSha256": context.context_sha256,
+            "unit": unit, "delaySeconds": PRIMARY_RESTORE_DELAY_SECONDS,
+            "readerE2eVerified": False,
+        })
+        os.fchmod(fd, 0o600)
+        if os.write(fd, data) != len(data):
+            raise GuardError("GENERATION_ARM_FENCE_INCOMPLETE")
+        os.fsync(fd)
+        os.fsync(parent)
+    finally:
+        if fd is not None:
+            os.close(fd)
+        os.close(parent)
+
+
+def arm_generation(gid: str, context_sha: str) -> str:
+    """At most one exact native timer request; uncertain arm stays consumed."""
+    module = attempt_context()
+    module.generation_id(gid)
+    module.context_digest(context_sha)
+    context = _generation_active(module, gid, context_sha)
+    if Path(__file__).absolute() != LIVE_RESTORE or not trusted_script(LIVE_RESTORE):
+        raise GuardError("GENERATION_NATIVE_GUARD_REQUIRED")
+    if module.read_root_file(NGINX, limit=200000).data != context.snapshot_bytes:
+        raise GuardError("GENERATION_CLOSED_BASELINE_MISMATCH")
+    unit = generation_unit(gid)
+    for suffix in (".service", ".timer"):
+        status = subprocess.run(["systemctl", "show", unit + suffix,
+                                 "--property=LoadState", "--value"],
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                timeout=3, check=False)
+        if status.returncode != 0 or status.stdout.strip() != b"not-found":
+            raise GuardError("GENERATION_UNIT_ALREADY_PRESENT")
+    _generation_arm_fence(module, context, unit)
+    _generation_active(module, gid, context_sha)
+    if module.read_root_file(NGINX, limit=200000).data != context.snapshot_bytes:
+        raise GuardError("GENERATION_BASELINE_CHANGED_BEFORE_ARM")
+    args = ["systemd-run", "--unit=" + unit,
+            "--on-active=" + str(PRIMARY_RESTORE_DELAY_SECONDS) + "s",
+            "--timer-property=AccuracySec=" + PRIMARY_TIMER_ACCURACY,
+            "--timer-property=RandomizedDelaySec=" + PRIMARY_TIMER_RANDOMIZED_DELAY,
+            "--property=Type=oneshot", "--property=TimeoutStartSec=60s",
+            "--property=TimeoutStopSec=5s", "--property=UMask=0077",
+            "--property=NoNewPrivileges=yes", "--property=PrivateTmp=yes",
+            "--property=PrivateDevices=yes", "--property=ProtectSystem=strict",
+            "--property=ReadWritePaths=/etc/nginx", "--property=ProtectHome=yes",
+            "--property=ProtectKernelTunables=yes", "--property=ProtectKernelModules=yes",
+            "--property=ProtectKernelLogs=yes", "--property=ProtectControlGroups=yes",
+            "--property=ProtectClock=yes", "--property=ProtectHostname=yes",
+            "--property=RestrictSUIDSGID=yes", "--property=RestrictNamespaces=yes",
+            "--property=LockPersonality=yes", "--property=SystemCallArchitectures=native",
+            "--property=RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6",
+            "--property=MemoryMax=64M", "--property=TasksMax=12",
+            "--property=LimitNOFILE=128", "--collect",
+            "/usr/bin/python3", str(LIVE_RESTORE), "--restore",
+            "--generation", gid, "--context-sha", context_sha]
+    scheduled = subprocess.run(args, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, timeout=15, check=False)
+    if scheduled.returncode != 0:
+        raise GuardError("GENERATION_WATCHDOG_SCHEDULE_FAILED")
+    verify_armed_timer_properties(unit)
+    return "GENERATION_WATCHDOG_ARMED_SOURCE_VERIFIED"
+
+
+def restore_generation(gid: str, context_sha: str) -> str:
+    """Close only this generation, even after proof/lease expiry.
+
+    A valid newer pointer or a retired bound context rejects before maintenance.
+    Damaged coordination can only yield CLOSED_POINTER_UNRESOLVED, never PASS.
+    """
+    module = attempt_context()
+    context = _generation_bound(module, gid, context_sha)
+    fd = _acquire_backup_lock(context.snapshot_path)
+    try:
+        before = _backup_lock_identity(fd, context.snapshot_path)
+        context = _generation_bound(module, gid, context_sha)
+        current = module.read_root_file(NGINX, limit=200000)
+        closed, opened = context.snapshot_bytes, module.expected_opened(context)
+        if current.data not in (closed, opened):
+            raise GuardError("GENERATION_ACTIVE_BYTES_MISMATCH")
+        unresolved = context.coordination != "MATCH"
+        context = _generation_bound(module, gid, context_sha)
+        unresolved |= context.coordination != "MATCH"
+        if module.read_root_file(NGINX, limit=200000) != current:
+            raise GuardError("GENERATION_ACTIVE_CHANGED_BEFORE_CLOSE")
+        if current.data == opened:
+            atomic_root_write(NGINX, closed, 0o600)
+        # Recheck retirement/newer-pointer even for already closed bytes.
+        context = _generation_bound(module, gid, context_sha)
+        unresolved |= context.coordination != "MATCH"
+        if module.read_root_file(NGINX, limit=200000).data != closed:
+            raise GuardError("GENERATION_CLOSE_READBACK_MISMATCH")
+        run_maintenance(["nginx", "-t"], ["systemctl", "reload", "nginx"], lock_fd=fd)
+        if (module.read_root_file(NGINX, limit=200000).data != closed or
+                _backup_lock_identity(fd, context.snapshot_path) != before):
+            raise GuardError("GENERATION_CLOSE_READBACK_MISMATCH")
+        verify_public_gate_closed()
+        context = _generation_bound(module, gid, context_sha)
+        unresolved |= context.coordination != "MATCH"
+        return "CLOSED_POINTER_UNRESOLVED" if unresolved else "GENERATION_CLOSED_503_VERIFIED"
+    finally:
+        os.close(fd)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--prepare", action="store_true")
@@ -485,6 +644,8 @@ def main() -> int:
     parser.add_argument("--delay-seconds", type=int, default=PRIMARY_RESTORE_DELAY_SECONDS)
     parser.add_argument("--active", type=Path, default=NGINX)
     parser.add_argument("--backup", type=Path, default=BACKUP)
+    parser.add_argument("--generation")
+    parser.add_argument("--context-sha")
     args = parser.parse_args()
     if sum((args.prepare, args.restore, args.arm)) != 1:
         parser.error("Choose exactly one of --prepare, --restore or --arm")
@@ -492,6 +653,21 @@ def main() -> int:
         print("GPT02_GUARD=BLOCKED_ROOT_REQUIRED", file=sys.stderr)
         return 2
     try:
+        bound = args.generation is not None or args.context_sha is not None
+        if bound:
+            if (not args.generation or not args.context_sha or args.prepare or
+                    args.active != NGINX or args.backup != BACKUP or
+                    args.delay_seconds != PRIMARY_RESTORE_DELAY_SECONDS):
+                raise GuardError("GENERATION_ARGUMENTS_INVALID")
+            outcome = (arm_generation(args.generation, args.context_sha) if args.arm
+                       else restore_generation(args.generation, args.context_sha))
+            print("GPT02_GUARD=" + outcome)
+            return 3 if outcome == "CLOSED_POINTER_UNRESOLVED" else 0
+        if _LIVE_RUNTIME:
+            if args.prepare or args.arm:
+                raise GuardError("GENERATION_REQUIRED_FOR_NEW_WINDOW")
+            if attempt_context().resolve_active(purpose="inspect") is not None:
+                raise GuardError("GENERATION_BOUND_CLOSE_REQUIRED")
         if args.arm:
             print("GPT02_GUARD=" + arm(args.active, args.backup, args.delay_seconds,
                                       Path(__file__).resolve()))
@@ -502,7 +678,7 @@ def main() -> int:
                                          ["systemctl", "reload", "nginx"])
             print("GPT02_GUARD=" + outcome)
         return 0
-    except (GuardError, OSError, subprocess.SubprocessError) as exc:
+    except (GuardError, OSError, subprocess.SubprocessError, RuntimeError) as exc:
         code = str(exc) if isinstance(exc, GuardError) else "SYSTEM_OPERATION_FAILED"
         print("GPT02_GUARD=BLOCKED " + code, file=sys.stderr)
         return 1

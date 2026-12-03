@@ -1,0 +1,84 @@
+name: GPT02-1782 Authenticated Verified Source (DEV offline only)
+
+on:
+  pull_request:
+    paths:
+      - 'artifacts/api-server/src/services/gpt02CanonicalPublicationService.ts'
+      - 'artifacts/api-server/src/services/__tests__/gpt02CanonicalPublicationService.test.ts'
+      - 'artifacts/api-server/src/routes/gpt02-canonical-publication.ts'
+      - 'artifacts/api-server/src/routes/__tests__/gpt02-canonical-publication.test.ts'
+      - 'deploy/ai-workers/external-agent-supervisor.py'
+      - 'deploy/ai-workers/test_gpt02_canonical_transport.py'
+      - 'docs/dev/gpt02-1782-authenticated-verified-source-20261203.md'
+      - 'scripts/vps/gpt02_1782_verified_source_binding.py'
+      - 'scripts/vps/test_gpt02_1782_verified_source_binding.py'
+      - '.github/workflows/gpt02-verified-source-boundary-dev.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gpt02-verified-source-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  authenticated-source:
+    name: Worker authenticated canonical readback without reader activation
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      NODE_ENV: test
+      APP_ENV: development
+      PYTHONDONTWRITEBYTECODE: '1'
+      SUPABASE_URL_DEV: https://xssrfshdrtdfupgqwfdw.supabase.co
+      SUPABASE_DEV_DATABASE_URL: postgresql://test:test@db.xssrfshdrtdfupgqwfdw.supabase.co:1/postgres
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+        with:
+          run_install: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Install reproducible existing monorepo dependencies
+        run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Reject mutation before fixture tests
+        run: |
+          set -euo pipefail
+          test ! -e /var/lib/gpt02-1782-reader-attempts-dev
+          test ! -e /run/credentials/gpt02-reader-custody/issuer-receipt.json
+      - name: Service and route auth/reader-E2E-denial regression
+        run: >-
+          pnpm -C artifacts/api-server exec vitest run --maxWorkers=2
+          src/services/__tests__/gpt02CanonicalPublicationService.test.ts
+          src/routes/__tests__/gpt02-canonical-publication.test.ts
+      - name: Offline existing worker HTTPS and one-attempt transport contract
+        run: python3 -B deploy/ai-workers/test_gpt02_canonical_transport.py -q
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install pinned public proof verification dependency
+        run: |
+          set -euo pipefail
+          python3 -m venv /tmp/gpt02-source-binding-venv
+          /tmp/gpt02-source-binding-venv/bin/python -m pip install --disable-pip-version-check --no-input cryptography==41.0.7
+      - name: Offline native-row plus signed worker/issuer binding regression
+        env:
+          PYTHONPATH: scripts/vps
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          set -euo pipefail
+          /tmp/gpt02-source-binding-venv/bin/python -B -m unittest -q scripts.vps.test_gpt02_1782_verified_source_binding
+          test ! -e /var/lib/gpt02-1782-reader-attempts-dev
+      - name: Shared declarations and API type safety
+        run: |
+          set -euo pipefail
+          pnpm exec tsc -b lib/db lib/api-zod lib/api-client-react --pretty false
+          pnpm --filter @workspace/api-server typecheck
+      - name: Source-only safety summary
+        run: |
+          set -euo pipefail
+          git diff --check
+          test ! -e /var/lib/gpt02-1782-reader-attempts-dev
+          echo 'No DEV/PROD live traffic, no credentials, no role lease, no issuer or Nginx mutations, no dispatch or deployment'

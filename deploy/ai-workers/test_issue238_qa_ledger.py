@@ -36,16 +36,22 @@ class DurableQaLedgerTests(unittest.TestCase):
                 reserve(self.db, signed_claims=claims)
 
     def test_concurrent_duplicate_only_one_wins(self):
-        def attempt(_):
-            try:
-                reserve(self.db, signed_claims=self.claims)
-                return "ok"
-            except PermitDenied:
-                return "denied"
-        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as ex:
-            results = list(ex.map(attempt, range(6)))
-        self.assertEqual(results.count("ok"), 1)
-        self.assertEqual(results.count("denied"), 5)
+        # Repeat first-open races against fresh databases: exactly one durable
+        # winner and no raw sqlite3.OperationalError may escape.
+        for round_id in range(12):
+            with self.subTest(round_id=round_id):
+                db = self.root / f"qa-concurrent-{round_id}.sqlite3"
+                def attempt(_):
+                    try:
+                        reserve(db, signed_claims=self.claims)
+                        return "ok"
+                    except PermitDenied:
+                        return "denied"
+                with concurrent.futures.ThreadPoolExecutor(max_workers=6) as ex:
+                    results = list(ex.map(attempt, range(6)))
+                self.assertEqual(results.count("ok"), 1)
+                self.assertEqual(results.count("denied"), 5)
+                self.assertEqual(status(db, self.claims["nonce"])["state"], "RESERVED")
 
     def test_failure_and_unknown_are_terminal(self):
         for state in ("FAIL", "UNKNOWN"):

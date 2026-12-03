@@ -15,6 +15,7 @@ import json
 import os
 from pathlib import Path
 import stat
+import re
 import subprocess
 import sys
 
@@ -23,7 +24,7 @@ from gpt02_owner_ledger_fresh_readiness_readonly import inspect as public_inspec
 HOST = "srv1792369"
 PROJECT = "xssrfshdrtdfupgqwfdw"
 RESTORE_GUARD = Path("/usr/local/sbin/gpt02_owner_ledger_nginx_restore_guard.py")
-RESTORE_SHA256 = "ca5a918a1f21fb0aa17f990f8abe03c5c0ccce860c449ccc505d1d8a9d947f4e"
+RESTORE_SHA256 = "67813c266d7aab9dfff3395cee3b645f8d9d1c0c4591199a2be34e07cd8281fe"
 WATCHER_TIMER = "cst-vps-dev-ci-watcher.timer"
 WATCHER_SERVICE = "cst-vps-dev-ci-watcher.service"
 ROLLBACK_TIMER = "gpt02-1782-owner-ledger-restore.timer"
@@ -43,7 +44,7 @@ def root_guard_verified(path: Path = RESTORE_GUARD) -> bool:
         if (not stat.S_ISREG(meta.st_mode) or meta.st_uid != 0 or
             meta.st_gid != 0 or meta.st_nlink != 1 or
             stat.S_IMODE(meta.st_mode) != 0o700 or
-            not 0 < meta.st_size <= 24_576):
+            not 0 < meta.st_size <= 49_152):
             return False
         data = path.read_bytes()
         if len(data) != meta.st_size:
@@ -53,9 +54,12 @@ def root_guard_verified(path: Path = RESTORE_GUARD) -> bool:
         return False
 
 
+GENERATION_TIMER = re.compile(r"^gpt02-1782-owner-ledger-restore-[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.timer$")
+
+
 def read_unit_state(name: str) -> str:
     """Only systemctl SHOW is allowed; never start, stop, reload or reset."""
-    if name not in (WATCHER_TIMER, WATCHER_SERVICE, ROLLBACK_TIMER):
+    if name not in (WATCHER_TIMER, WATCHER_SERVICE, ROLLBACK_TIMER) and not GENERATION_TIMER.fullmatch(name):
         raise ReadonlyDenied("UNKNOWN_UNIT")
     result = subprocess.run(
         ["systemctl", "show", name, "--property=ActiveState", "--value"],
@@ -69,11 +73,11 @@ def read_unit_state(name: str) -> str:
     return state
 
 
-def evaluate(public: dict, guard_verified: bool, units: dict[str, str]) -> dict:
+def evaluate(public: dict, guard_verified: bool, units: dict[str, str], *, rollback_timer=ROLLBACK_TIMER) -> dict:
     """Pure fail-closed contract; fixture data cannot grant E2E authority."""
     watcher_timer_active = units.get(WATCHER_TIMER) == "active"
     watcher_service_idle = units.get(WATCHER_SERVICE) == "inactive"
-    rollback_idle = units.get(ROLLBACK_TIMER) in ("inactive", "not-found")
+    rollback_idle = units.get(rollback_timer) in ("inactive", "not-found")
     # A FAILed deployment service is not idle, even if it appears stopped.
     watcher_paused = units.get(WATCHER_TIMER) == "inactive" and watcher_service_idle
     public_current = (
@@ -90,6 +94,14 @@ def evaluate(public: dict, guard_verified: bool, units: dict[str, str]) -> dict:
         and public.get("live_e2e_ready") is False
         and public.get("action") == "RETAIN_NGINX_503"
     )
+    generation = public.get("generationId")
+    if generation is not None:
+        public_current = bool(
+            GENERATION_TIMER.fullmatch(rollback_timer) and
+            rollback_timer == "gpt02-1782-owner-ledger-restore-" + generation + ".timer" and
+            public.get("phase") == "opening" and public.get("generation_phase_ready") is True and
+            public.get("readerE2eVerified") is False and public.get("jobCheckpointChanged") is False and
+            public.get("live_e2e_ready") is False and public.get("action") == "RETAIN_NGINX_503")
     outstanding = []
     if not guard_verified:
         outstanding.append("ROOT_RESTORE_GUARD_SHA_UNVERIFIED")
@@ -115,6 +127,9 @@ def evaluate(public: dict, guard_verified: bool, units: dict[str, str]) -> dict:
         "dev_ci_watcher_paused": watcher_paused,
         "dev_ci_watcher_service_idle": watcher_service_idle,
         "rollback_timer_idle": rollback_idle,
+        "bound_primary_timer": rollback_timer,
+        "generationId": generation,
+        "contextSha256": public.get("contextSha256"),
         "live_reader_login_verified": False,
         "fresh_one_use_owner_authorization_verified": False,
         "signed_owner_browser_freshness_verified": False,
@@ -135,9 +150,14 @@ def inspect() -> dict:
         # and never authenticates a database reader or opens the Nginx gate.
         public = public_inspect()
         guard = root_guard_verified()
+        timer = ROLLBACK_TIMER
+        if public.get("generationId") is not None:
+            timer = "gpt02-1782-owner-ledger-restore-" + public["generationId"] + ".timer"
+            if not GENERATION_TIMER.fullmatch(timer):
+                raise ReadonlyDenied("GENERATION_UNIT_INVALID")
         states = {name: read_unit_state(name) for name in
-                  (WATCHER_TIMER, WATCHER_SERVICE, ROLLBACK_TIMER)}
-        return evaluate(public, guard, states)
+                  (WATCHER_TIMER, WATCHER_SERVICE, timer)}
+        return evaluate(public, guard, states, rollback_timer=timer)
     except (OSError, ValueError, ReadonlyDenied, subprocess.SubprocessError):
         return evaluate({}, False, {})
 

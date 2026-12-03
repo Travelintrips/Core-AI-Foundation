@@ -9,6 +9,8 @@ This is strictly narrower than accepting arbitrary unrelated config edits.
 Never loads credentials, connects to PostgreSQL, starts services or opens gate.
 """
 import hashlib
+import fcntl
+import types
 import os
 from pathlib import Path
 import stat
@@ -235,9 +237,153 @@ def guarded(active=ACTIVE, backup=BACKUP, snippet=B00104_SNIPPET, failed_snippet
     return "PASS_RESTORED_GATE", 0
 
 
+# Fixed, source-pinned read-only generation resolver. Legacy pure canonical
+# admission above is unchanged; no pointer failure can select the old snapshot.
+LIVE_BOOT = Path("/usr/local/sbin/gpt02-1782-failclosed-boot-precheck.py")
+LIVE_CONTEXT = Path("/usr/local/sbin/gpt02_1782_attempt_context.py")
+CONTEXT_SOURCE_SHA256 = "66fb302b4b4b22fba5d9dc19f6cfecd1e702b3c950834afbe3edd6a984f76287"
+MAX_CONTEXT_SOURCE = 32768
+MAX_BOOT_SOURCE = 24576
+
+
+def _source_bytes(path, maximum, *, live):
+    fd = None
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        before = os.fstat(fd)
+        if (not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or
+                not 0 < before.st_size <= maximum or
+                (live and (before.st_uid != 0 or before.st_gid != 0 or
+                           stat.S_IMODE(before.st_mode) != 0o700))):
+            raise RuntimeError("ATTEMPT_SOURCE_UNSAFE")
+        data = os.read(fd, maximum + 1)
+        after = os.fstat(fd)
+        named = os.stat(path, follow_symlinks=False)
+        fields = ("st_dev", "st_ino", "st_mode", "st_uid", "st_gid", "st_nlink",
+                  "st_size", "st_mtime_ns", "st_ctime_ns")
+        identity = tuple(getattr(before, key) for key in fields)
+        if (len(data) != before.st_size or
+                tuple(getattr(after, key) for key in fields) != identity or
+                tuple(getattr(named, key) for key in fields) != identity):
+            raise RuntimeError("ATTEMPT_SOURCE_CHANGED")
+        return data
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def load_attempt_context():
+    """Compile only the verified buffer; never execute a resolver CLI."""
+    origin = Path(__file__).absolute()
+    live = origin == LIVE_BOOT
+    if origin.is_symlink() or (not live and origin.name != "gpt02_1782_failclosed_boot_precheck.py"):
+        raise RuntimeError("ATTEMPT_BOOT_PATH_INVALID")
+    path = LIVE_CONTEXT if live else origin.with_name("gpt02_1782_attempt_context.py")
+    data = _source_bytes(path, MAX_CONTEXT_SOURCE, live=live)
+    if hashlib.sha256(data).hexdigest() != CONTEXT_SOURCE_SHA256:
+        raise RuntimeError("ATTEMPT_CONTEXT_SOURCE_DRIFT")
+    name = "gpt02_verified_context_" + CONTEXT_SOURCE_SHA256
+    module = types.ModuleType(name)
+    module.__file__ = str(path)
+    previous = sys.modules.get(name)
+    sys.modules[name] = module
+    try:
+        exec(compile(data, str(path), "exec"), module.__dict__)
+    finally:
+        if previous is None:
+            sys.modules.pop(name, None)
+        else:
+            sys.modules[name] = previous
+    return module
+
+
+def verify_context_sources(context):
+    origin = Path(__file__).absolute()
+    own = _source_bytes(origin, MAX_BOOT_SOURCE, live=origin == LIVE_BOOT)
+    pins = context.document["sourceHashes"]
+    if (pins["context"] != CONTEXT_SOURCE_SHA256 or
+            pins["boot"] != hashlib.sha256(own).hexdigest()):
+        raise RuntimeError("ATTEMPT_SOURCE_PROVENANCE_MISMATCH")
+
+
+def _same_generation(first, current):
+    return (current is not None and current.coordination == "MATCH" and
+            current.generation_id == first.generation_id and
+            current.context_sha256 == first.context_sha256 and
+            current.snapshot_bytes == first.snapshot_bytes)
+
+
+def guarded_generation(module, context, active=ACTIVE,
+                       snippet=B00104_SNIPPET, failed_snippet=B00105_SNIPPET):
+    """Boot close-only: strict active coordination, no freshness or services."""
+    verify_context_sources(context)
+    if not canonical_closed(context.snapshot_bytes, snippet, failed_snippet):
+        return "BLOCK_GENERATION_BASELINE", 2
+    fd = os.open(context.snapshot_path, os.O_RDONLY | os.O_NOFOLLOW |
+                 os.O_NONBLOCK | os.O_CLOEXEC)
+    try:
+        sealed = os.fstat(fd)
+        record = module.read_root_file(context.snapshot_path, limit=200000)
+        if (record.data != context.snapshot_bytes or
+                (sealed.st_dev, sealed.st_ino) != record.identity[:2]):
+            return "BLOCK_GENERATION_SNAPSHOT_CHANGED", 2
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return "BLOCK_GENERATION_CLOSE_BUSY", 2
+        if not _same_generation(context, module.resolve_active(purpose="boot")):
+            return "BLOCK_GENERATION_COORDINATION", 2
+        current = module.read_root_file(active, limit=200000)
+        closed = context.snapshot_bytes
+        if current.data == closed:
+            return "PASS_GENERATION_GATE_CLOSED", 0
+        if current.data != module.expected_opened(context):
+            return "BLOCK_GENERATION_ACTIVE_MISMATCH", 2
+        # Revalidate strict pointers and exact current bytes before replacement.
+        if (not _same_generation(context, module.resolve_active(purpose="boot")) or
+                module.read_root_file(active, limit=200000) != current):
+            return "BLOCK_GENERATION_CHANGED_BEFORE_CLOSE", 2
+        temp_fd, tmp = tempfile.mkstemp(prefix=".gpt02-boot-generation-", dir=str(active.parent))
+        try:
+            os.fchmod(temp_fd, 0o600)
+            os.write(temp_fd, closed)
+            os.fsync(temp_fd)
+            os.close(temp_fd)
+            temp_fd = -1
+            os.replace(tmp, active)
+            directory = os.open(active.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+        finally:
+            if temp_fd >= 0:
+                os.close(temp_fd)
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+        if (module.read_root_file(active, limit=200000).data != closed or
+                not _same_generation(context, module.resolve_active(purpose="boot"))):
+            return "BLOCK_GENERATION_CLOSE_READBACK", 2
+        return "PASS_GENERATION_GATE_RESTORED", 0
+    finally:
+        os.close(fd)
+
+
+def guarded_runtime():
+    """Absent idle registry may use legacy safety; corrupt state never may."""
+    try:
+        module = load_attempt_context()
+        context = module.resolve_active(purpose="boot")
+        if context is None:
+            return guarded()
+        return guarded_generation(module, context)
+    except Exception:
+        return "BLOCK_GENERATION_CONTEXT_UNVERIFIED", 2
+
+
 if __name__ == "__main__":
     try:
-        state, code = guarded()
+        state, code = guarded_runtime()
     except (OSError, ValueError):
         state, code = "BLOCK_IO_ERROR", 2
     print("GPT02_BOOT_GATE=" + state)

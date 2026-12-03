@@ -48,6 +48,8 @@ function appFixture() {
     claim: vi.fn(async () => ({ state: "CLAIMED", intentId, claimId, ...flags })),
     checkClaim: vi.fn(async () => ({ state: "CLAIMED", intentId, claimId, ...flags })),
     readback: vi.fn(async () => ({ state: "CANONICAL_READBACK_VERIFIED", intentId, claimId, verifiedAt: 2, ...flags })),
+    verifiedSource: vi.fn(async () => ({ state: "CANONICAL_VERIFIED_SOURCE_READBACK", intent: {
+      id: intentId, claim_id: claimId, state: "VERIFIED", digest }, ...flags })),
   };
   const app = express();
   app.use(express.json()); app.use(cookieParser());
@@ -143,6 +145,29 @@ describe("canonical publication routes preserve existing authentication", () => 
     const post = () => request(h.app).post(workerPath + "/readback").set("Host", "dev.cstlogistic.co.id");
     expect((await post().send({ intentId, claimId, canonicalPublished: true })).status).toBe(400);
     expect((await post().send({ intentId, claimId })).body).toEqual({ state: "CANONICAL_READBACK_VERIFIED", intentId, claimId, verifiedAt: 2, ...flags });
+  });
+  it("verified-source GET requires the installed worker identity, has no caller-supplied authority, and never dispatches", async () => {
+    const h = appFixture(), url = workerPath + "/verified-source/" + intentId + "/" + claimId;
+    const get = () => request(h.app).get(url).set("Host", "dev.cstlogistic.co.id");
+    const allowed = await get();
+    expect(allowed.status).toBe(200);
+    expect(allowed.body).toEqual({ state: "CANONICAL_VERIFIED_SOURCE_READBACK",
+      intent: { id: intentId, claim_id: claimId, state: "VERIFIED", digest }, ...flags });
+    expect(allowed.headers["cache-control"]).toBe("no-store");
+    expect(h.service.verifiedSource).toHaveBeenCalledExactlyOnceWith(
+      { credentialId: id, credentialBinding: auth.binding }, { intentId, claimId });
+    expect(h.service.authorize).not.toHaveBeenCalled();
+    expect(h.service.claim).not.toHaveBeenCalled();
+    expect(h.service.readback).not.toHaveBeenCalled();
+    expect((await get().query({ ownerId: 7 })).status).toBe(400);
+    expect((await request(h.app).get(workerPath + "/verified-source/invalid/" + claimId)
+      .set("Host", "dev.cstlogistic.co.id")).status).toBe(400);
+    auth.workerAllowed = false;
+    expect((await get()).status).toBe(401);
+    auth.workerAllowed = true;
+    auth.workerName = "not-the-installed-consumer";
+    expect((await get()).status).toBe(409);
+    expect(h.service.verifiedSource).toHaveBeenCalledTimes(1);
   });
   it("disabled/runtime failures stop before auth and return bounded errors", async () => {
     const h = appFixture();
