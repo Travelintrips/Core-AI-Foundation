@@ -51,6 +51,7 @@ jobs:
           /tmp/gpt02-reader-attempt-source-venv/bin/python -B -m unittest -q \
             scripts.vps.test_gpt02_1782_attempt_context \
             scripts.vps.test_gpt02_1782_reader_attempt \
+            scripts.vps.test_gpt02_1782_close_coordinator \
             scripts.vps.test_gpt02_mount_gate_backward_compat \
             scripts.vps.test_gpt02_1782_generation_install_audit_readonly \
             scripts.vps.test_gpt02_1782_public_source_preflight \
@@ -71,6 +72,7 @@ jobs:
             /tmp/gpt02-reader-attempt-source-venv/bin/python -B -m unittest -q \
             scripts.vps.test_gpt02_1782_attempt_context \
             scripts.vps.test_gpt02_1782_reader_attempt \
+            scripts.vps.test_gpt02_1782_close_coordinator \
             scripts.vps.test_gpt02_mount_gate_backward_compat \
             scripts.vps.test_gpt02_1782_generation_install_audit_readonly \
             scripts.vps.test_gpt02_1782_public_source_preflight \
