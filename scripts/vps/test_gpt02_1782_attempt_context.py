@@ -92,7 +92,10 @@ class SchemaTests(unittest.TestCase):
                      "real root-owned fixture metadata requires root; never touches live files")
 class FilesystemTests(unittest.TestCase):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory(prefix=".test-gpt02-context-", dir=Path(__file__).parent)
+        # Root-only fixture must have trusted ancestors even on a CI checkout
+        # in /home/runner (the runner-owned parent is intentionally rejected).
+        # /var/lib is root-owned; this never uses the live GPT02 registry.
+        temp = tempfile.TemporaryDirectory(prefix=".test-gpt02-context-", dir="/var/lib")
         self.addCleanup(temp.cleanup)
         self.base = Path(temp.name)
         self.root = self.base / "registry"
