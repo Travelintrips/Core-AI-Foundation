@@ -222,6 +222,53 @@ class GitHubCompareAuthenticationTests(unittest.TestCase):
                     compare_remote(BASE, HEAD)
                 remote.assert_not_called()
 
+    def test_bounded_rfc6750_token_forms_are_accepted_without_leakage(self):
+        examples = (
+            "ghs_SYNTHETIC.aB_C~dE+fG/hI==",
+            "ghs_" + "A" * 1024 + ".base64url~+/==",
+        )
+        for secret in examples:
+            with self.subTest(length=len(secret)):
+                with patch.dict(os.environ, {
+                    "GITHUB_COMPARE_TOKEN": secret,
+                    "GITHUB_ACTIONS": "true",
+                }):
+                    with patch("dev_source_only_release_gate.urlopen",
+                               return_value=_SyntheticCompareResponse(
+                                   make_compare(["scripts/vps/deploy_dev_release.py"]))) as remote:
+                        result = compare_remote(BASE, HEAD)
+                self.assertEqual(result["decision"], DECISION_RELEASE)
+                self.assertEqual(
+                    remote.call_args.args[0].get_header("Authorization"),
+                    "Bearer " + secret,
+                )
+                self.assertNotIn(secret, json.dumps(result))
+                self.assertFalse(result["prod_permitted"])
+                self.assertFalse(result["worker_dispatch_permitted"])
+
+    def test_bearer_header_injection_and_oversize_tokens_block_before_network(self):
+        bad_values = (
+            "ghs_SYNTHETIC:secret",
+            "ghs_SYNTHETIC WITH_SPACE",
+            "ghs_SYNTHETIC=INTERNAL_PADDING",
+            "ghs_SYNTHETIC" + chr(13) + chr(10) + "INJECTED",
+            "ghs_SYNTHETIC" + chr(9) + "TAB",
+            "ghs_SYNTHETIC" + chr(0) + "NULL",
+            "ghs_" + "A" * 8192,
+            "ghs_SYNTHETIC" + chr(0x2603),
+        )
+        for secret in bad_values:
+            with self.subTest(length=len(secret)):
+                with patch.dict(os.environ, {
+                    "GITHUB_COMPARE_TOKEN": secret,
+                    "GITHUB_ACTIONS": "true",
+                }):
+                    with patch("dev_source_only_release_gate.urlopen") as remote:
+                        with self.assertRaisesRegex(
+                                ComparisonError, "invalid GitHub Compare auth"):
+                            compare_remote(BASE, HEAD)
+                        remote.assert_not_called()
+
     def test_invalid_auth_never_attempts_network(self):
         with patch.dict(os.environ, {"GITHUB_COMPARE_TOKEN": "bad\\nheader"}):
             with patch("dev_source_only_release_gate.urlopen") as remote:
