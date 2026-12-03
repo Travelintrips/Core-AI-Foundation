@@ -4,6 +4,10 @@ import type { Gpt02OwnerActor } from "../services/gpt02RelockOwnerApprovalServic
 const HOST = "dev-ai-task.cstlogistic.co.id";
 const CHALLENGE_UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 const OWNER_EMAIL = "admcst001@gmail.com";
+const STALE_OWNER_SESSION_ERRORS = new Set([
+  "GPT02_HUB_OWNER_GOOGLE_SESSION_NOT_FRESH",
+  "GPT02_HUB_OWNER_GOOGLE_SESSION_NOT_FRESH_SUPERADMIN",
+]);
 
 export type OwnerLedgerReceipt = Readonly<{
   challengeId: string;
@@ -79,7 +83,18 @@ export function createGpt02OwnerLedgerReadRouter(options: OwnerLedgerReadOptions
       return;
     }
     try {
-      const actor = await options.verifyOwnerSession(token);
+      let actor: Gpt02OwnerActor;
+      try {
+        actor = await options.verifyOwnerSession(token);
+      } catch (error) {
+        // Only known session-verifier failures may request Google reauthentication.
+        // Reader, identity-link and unknown failures remain redacted below.
+        if (error instanceof Error && STALE_OWNER_SESSION_ERRORS.has(error.message)) {
+          fail(res, 401, "GPT02_LEDGER_FRESH_OWNER_SESSION_REQUIRED");
+          return;
+        }
+        throw error;
+      }
       if (
         actor.role !== "super_admin" ||
         actor.email.toLowerCase() !== OWNER_EMAIL ||
