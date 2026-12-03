@@ -11,6 +11,8 @@ on:
       - 'ops/dev/gpt02/gpt02_issue159_relock_catalog_supervisor*'
       - 'ops/dev/gpt02/test_gpt02_relock_executor_pg17.py'
       - 'ops/dev/gpt02/test_gpt02_relock_executor_owner_stage_pg17.py'
+      - 'ops/dev/gpt02/test_gpt02_relock_executor_password_pg17.py'
+      - 'ops/dev/gpt02/test_gpt02_relock_executor_seal.py'
       - 'ops/dev/gpt02/fixtures/relock_before_executor.sql'
       - 'ops/dev/gpt02/maintenance-candidate/**'
       - 'docs/dev/gpt02_relock_maintenance_executor.md'
@@ -24,6 +26,8 @@ on:
       - 'ops/dev/gpt02/gpt02_issue159_relock_catalog_supervisor*'
       - 'ops/dev/gpt02/test_gpt02_relock_executor_pg17.py'
       - 'ops/dev/gpt02/test_gpt02_relock_executor_owner_stage_pg17.py'
+      - 'ops/dev/gpt02/test_gpt02_relock_executor_password_pg17.py'
+      - 'ops/dev/gpt02/test_gpt02_relock_executor_seal.py'
       - 'ops/dev/gpt02/fixtures/relock_before_executor.sql'
       - 'ops/dev/gpt02/maintenance-candidate/**'
       - 'docs/dev/gpt02_relock_maintenance_executor.md'
@@ -85,6 +89,21 @@ jobs:
               assert path.is_relative_to(root) and path.is_file()
               assert hashlib.sha256(path.read_bytes()).hexdigest() == item['sha256'], item['source']
           print('GPT02_DEV_HANDOFF_SOURCE_HASHES=PASS')
+          manual = json.loads(Path('ops/dev/gpt02/gpt02_relock_executor_manual_custody_manifest.json').read_text())
+          assert manual['environment'] == 'CST-DEV' and manual['host'] == 'srv1792369'
+          assert manual['projectRef'] == 'xssrfshdrtdfupgqwfdw'
+          assert manual['executorRole'] == 'dev_gpt02_relock_executor'
+          assert manual['humanTerminalOnly'] is True
+          assert manual['assistantRealSecretExecutionPermitted'] is False
+          assert manual['automaticActivation'] is False
+          assert manual['passwordGeneratedByHelper'] is False
+          assert manual['databasePasswordMatchVerifiedBySealer'] is False
+          assert len(manual['sources']) == 3
+          for item in manual['sources']:
+              path = (root / item['path']).resolve()
+              assert path.is_relative_to(root) and path.is_file()
+              assert hashlib.sha256(path.read_bytes()).hexdigest() == item['sha256'], item['path']
+          print('GPT02_HUMAN_ONLY_CUSTODY_SOURCE_HASHES=PASS')
           PY
       - uses: actions/setup-node@v4
         with:
@@ -95,3 +114,7 @@ jobs:
         run: python3 -B ops/dev/gpt02/test_gpt02_relock_executor_pg17.py
       - name: Test atomic human-admin staging with existing membership authority
         run: python3 -B ops/dev/gpt02/test_gpt02_relock_executor_owner_stage_pg17.py
+      - name: Test human password administration only in isolated PostgreSQL 17.6
+        run: python3 -B ops/dev/gpt02/test_gpt02_relock_executor_password_pg17.py
+      - name: Test offline human sealer with synthetic encryption and temporary paths
+        run: python3 -B ops/dev/gpt02/test_gpt02_relock_executor_seal.py

@@ -1,0 +1,38 @@
+{
+  "formatVersion": 1,
+  "environment": "CST-DEV",
+  "host": "srv1792369",
+  "projectRef": "xssrfshdrtdfupgqwfdw",
+  "executorRole": "dev_gpt02_relock_executor",
+  "humanTerminalOnly": true,
+  "assistantRealSecretExecutionPermitted": false,
+  "automaticActivation": false,
+  "passwordGeneratedByHelper": false,
+  "encryptedOutput": "/etc/credstore.encrypted/gpt02-dev-relock-executor-dsn",
+  "credentialName": "relock-executor-dsn",
+  "requiredIntermediateRoleState": "NOLOGIN, connection limit 1",
+  "databasePasswordMatchVerifiedBySealer": false,
+  "sources": [
+    {
+      "path": "ops/dev/gpt02/gpt02_relock_executor_password.MANUAL.sh",
+      "sha256": "1cdddfec55f5d5d240e8909f84c7e97944b69f490fbcedaddeac5edac1ce9589",
+      "owner": "root",
+      "group": "root",
+      "mode": "0644"
+    },
+    {
+      "path": "ops/dev/gpt02/gpt02_relock_executor_password.MANUAL.psql",
+      "sha256": "1c3bed07891ce58cf637b76751c31f59c49c825c328a5915973f7624898b6144",
+      "owner": "root",
+      "group": "root",
+      "mode": "0644"
+    },
+    {
+      "path": "ops/dev/gpt02/gpt02_relock_executor_seal.MANUAL.py",
+      "sha256": "9de143939ee7887cd297c936f587a862ba9d61e45661a9a52be125a98d6351cd",
+      "owner": "root",
+      "group": "root",
+      "mode": "0644"
+    }
+  ]
+}

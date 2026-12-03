@@ -7,10 +7,13 @@ expired writer and scoped-reader windows through the existing four relock
 functions. The runtime reuses the canonical supervisor in `ops/dev/gpt02/`.
 The older writer-only supervisor in `deploy/` is not the source for this change.
 
-This package is source and isolated-test evidence. It does not install a
-credential, enable LOGIN, start a service, unmask a timer, authorize a GPT02
-transaction, or enable signing/dispatch. The existing one-shot, owner-ledger,
-Task183 and transaction gates retain their existing behavior.
+The runtime installation package is source and isolated-test evidence. A
+separate human-only procedure below lets the Owner enter a new executor
+password through native `psql` and seal the same value locally. Preparing or
+copying those sources does not execute the procedure. Neither manual step
+enables LOGIN, starts a service, unmasks a timer, authorizes a GPT02 transaction,
+or enables signing/dispatch. The existing one-shot, owner-ledger, Task183 and
+transaction gates retain their existing behavior.
 
 Source baseline: `develop@ede9483f523e4011ec33c48b450bde07bdbc415e`.
 Target: CST-DEV `xssrfshdrtdfupgqwfdw`, PostgreSQL 17.6, VPS `srv1792369`.
@@ -21,6 +24,12 @@ Target: CST-DEV `xssrfshdrtdfupgqwfdw`, PostgreSQL 17.6, VPS `srv1792369`.
 | --- | --- |
 | `gpt02_relock_executor_stage.CANDIDATE.sql` | Atomic, guarded caller/ACL transition; keeps the executor inactive |
 | `gpt02_relock_executor_owner_stage.MANUAL.sql` | Human-admin staging using one existing membership option inside one transaction, restored before commit |
+| `gpt02_relock_executor_password.MANUAL.sh` | Human-terminal launcher for the existing pinned PostgreSQL client, fixed DEV TLS target and native password prompts |
+| `gpt02_relock_executor_password.MANUAL.psql` | Guarded native password change while the existing executor remains NOLOGIN |
+| `gpt02_relock_executor_seal.MANUAL.py` | Separate offline, root/TTY-only sealing of human-entered JSON credentials; no database or activation operations |
+| `test_gpt02_relock_executor_seal.py` | Synthetic tests of hidden input, path protection, no-overwrite publication and redacted failures |
+| `test_gpt02_relock_executor_password_pg17.py` | Native password prompts and rollback tests in disposable PostgreSQL only |
+| `gpt02_relock_executor_manual_custody_manifest.json` | Hashes for the three separate human-only sources; no automatic execution permit |
 | `gpt02_relock_executor_privileges_readonly.sql` | Effective privilege inventory without application data or password verifiers |
 | `gpt02_relock_executor_attest_readonly.sql` | Independent database after-state checks; never a service or authorization permit |
 | `gpt02_relock_executor_abort.CANDIDATE.sql` | Commit NOLOGIN first, then separately terminate remaining executor sessions |
@@ -120,9 +129,8 @@ the receipt explicitly sets `commitConfirmedByThisRow=false`. Some editors may
 show only the final command's success instead of the receipt.
 
 This profile stages the five existing functions and four phase ACLs while the
-executor stays NOLOGIN with password NULL. It does not resolve the separately
-blocked credential provisioning, start maintenance, or enable transaction
-authority. The human-admin SQL and its focused test are separately reviewed
+executor stays NOLOGIN with password NULL. It does not provision credentials,
+start maintenance, or enable transaction authority. The human-admin SQL and its focused test are separately reviewed
 repository sources, with exact stage embedding checked by CI; they are not new
 installation artifacts in the ten-file operational handoff manifest. Its artifact
 set remains the same; the runbook hash is refreshed when this guidance changes.
@@ -144,6 +152,76 @@ The JSON has exactly seven fields: `database`, `host`, `password`, `port`,
 The runtime reads bounded regular files with checked ownership, permissions and
 path ancestry, accepts legitimate DynamicUser credential ownership, and rejects
 symlinks. It does not create, decrypt by shell, export or log a credential.
+
+### Human-only password entry and sealing
+
+The Owner explicitly requested hands-on technical completion of the remaining
+credential setup. The prior automatic live-generation request received a generic
+platform safety rejection; its exact reason is unavailable. That denial is not
+revoked by these files. Agents must not run either manual entrypoint with real
+credentials, submit passwords through a tool, replay the rejected generation,
+or change platform permissions. Source preparation, review and isolated
+synthetic tests are separate from the Owner's native administrative session.
+
+The reduced-scope procedure has two independent operations. The first invokes
+native PostgreSQL [`\password`](https://www.postgresql.org/docs/17/app-psql.html)
+for only `dev_gpt02_relock_executor`, with the administrator and new-password
+prompts controlled directly by the human. The new password is not an SQL
+literal or a shell argument. The script requires the existing legitimate native
+`postgres` authority, an inactive low-privilege executor without a password,
+and a matching staged catalog. It commits the password change while preserving
+NOLOGIN. It cannot create roles, grant memberships or activate maintenance.
+
+The second operation performs no database or network operations. It accepts the same
+new password through two hidden terminal prompts, forms the exact seven-field
+JSON in memory, and invokes native
+[`systemd-creds encrypt`](https://www.freedesktop.org/software/systemd/man/255/systemd-creds.html)
+with the fixed embedded name `relock-executor-dsn` and `--with-key=host`.
+It requires the existing protected host-key file by metadata; it does not
+directly read or export that key, set up a new key, decrypt another credential,
+or write plaintext input to disk. The native encryptor necessarily uses the
+existing host key. Only encrypted output is published, without overwriting an
+existing credential. A missing host key, unsafe path, absent private terminal,
+or existing destination stops the operation.
+
+Run both steps only from the Owner's own terminal on `srv1792369`. The launcher
+uses the already-present pinned PostgreSQL 17.6 Docker image with `--pull=never`;
+it does not install packages or rebuild the application. Its only file mounts
+are the public TLS CA and reviewed `psql` source. The fixed endpoint uses
+`sslmode=verify-full`. It first asks for the current **CST-DEV database postgres
+password**, then asks twice for a **new dedicated executor password**. Use a
+password manager to prepare a new random 64-character ASCII value, retain it
+privately, and enter that same value twice in the separate sealer. The runtime
+accepts 45–256 characters and rejects NUL, CR and LF.
+
+Stop after either step reports an error. A successful password step followed by
+a failed sealing step leaves the executor NOLOGIN; retain the same password
+privately and investigate the sealing error. Do not rerun the completed SQL
+stage or rotate/reset an unrelated password. Repeating the password script after
+success deliberately fails its password-absent guard. A completed sealer also
+refuses a repeated attempt or replacement of its output.
+A failure after atomic publication can leave the encrypted destination present;
+reconcile its metadata before considering recovery, and do not delete or rerun
+blindly. The helper never claims that every failure leaves the destination absent.
+
+The password receipt proves only its committed database operation. The sealing
+receipt proves only publication of the encrypted file and explicitly sets
+`databasePasswordMatchVerified=false`. Neither proves that both hidden entries
+match, that PID1 can project the credential, or that maintenance can authenticate.
+After the password step, `stagedCatalogMatches=false` is expected: that existing
+predicate deliberately requires a NULL password. `postRunCatalogMatches` also
+remains false while LOGIN is disabled. For this intermediate state, reconcile
+the manual committed receipt with NOLOGIN, limit 1, password presence, the exact
+five function/ACL pins and the unchanged restricted privilege surface; do not
+repeat the original stage to make its earlier-state predicate true again.
+The bounded native service run and independent readback in the ordered handoff
+remain required. No passwords, DSNs, verifiers or encrypted file contents belong
+in chat, PR descriptions or evidence. Record only constant receipts and metadata.
+
+These manual sources are separate from the ten-artifact runtime installation
+manifest. Its `credential.provisioningIncluded=false` continues to describe
+that installation bundle; it is not permission to run these human entrypoints
+automatically.
 
 A native session/role preflight checks the exact identity, low privilege flags,
 connection limit 1, no outgoing memberships, and all four function grants.
@@ -175,6 +253,8 @@ Run from the repository root:
 node --test ops/dev/gpt02/gpt02_relock_maintenance_executor.test.mjs ops/dev/gpt02/gpt02_issue159_relock_catalog_supervisor.test.mjs
 python3 -B ops/dev/gpt02/test_gpt02_relock_executor_pg17.py
 python3 -B ops/dev/gpt02/test_gpt02_relock_executor_owner_stage_pg17.py
+python3 -B ops/dev/gpt02/test_gpt02_relock_executor_password_pg17.py
+python3 -B ops/dev/gpt02/test_gpt02_relock_executor_seal.py
 ```
 
 The PostgreSQL harness uses the pinned
@@ -182,6 +262,12 @@ The PostgreSQL harness uses the pinned
 image, a disposable container with `--network none`, no live database
 configuration, and no host credential mounts. Trust authentication and synthetic
 role state exist only inside that container. Cleanup removes the test container.
+
+The manual-password harness exercises the native `psql` prompt only inside
+the disposable database and uses synthetic input. It never invokes the fixed
+DEV launcher. The offline-sealer tests replace encryption and host checks with
+synthetic objects and temporary paths; they never invoke the real encryptor,
+read a real host key or create the live encrypted credential.
 
 The existing `gpt02-relock-executor-readiness.yml` workflow retains its historical
 read-only gate tests and adds the runtime and isolated PostgreSQL tests. It
@@ -194,6 +280,8 @@ requires no environment secrets or deployment permission.
 | Runtime plus canonical supervisor tests, local Node 24.22.3 | 23/23 passed | Injected database and credential inputs |
 | Pinned PostgreSQL 17.6 on VPS, isolated Docker container | 27/27 passed, exit 0 | Synthetic database; no live connection |
 | Human-admin staging profile on pinned PostgreSQL 17.6, separate isolated container | 9/9 passed, exit 0 | Actual non-superuser ADMIN semantics; synthetic two-row membership state |
+| Native human password script on pinned PostgreSQL 17.6, separate isolated container | 8/8 passed, exit 0 | Synthetic hidden prompts, mismatch/empty/cancel rollback, fixed-role SCRAM commit while NOLOGIN, repeat denial and protected-state preservation |
+| Offline human sealer | 17/17 passed | Fake encryptor/process objects and temporary files only; no real host key, credential or database access |
 | Assembled service and timer with original 10, installed 20 and candidate 30 overrides, VPS systemd 255 | `systemd-analyze verify` exit 0; no diagnostics | Source parsing; no service/timer activation |
 
 The PostgreSQL run verifies missing-owner and privilege-drift rollback, a role
@@ -222,11 +310,13 @@ that the human-admin file has been executed on CST-DEV.
 
 ## Activation blockers observed on 2026-12-03
 
-1. Creating the live encrypted credential was rejected by automatic platform
+1. Automatic creation of the live encrypted credential was rejected by platform
    safety checks. The only supplied reason was the generic safety rejection.
-   No replacement attempt through another tool or encoding is authorized by
-   this package. A supported, approved provisioning route must first exist.
-2. The current native `postgres` connection has
+   No replacement automation through another tool or encoding is authorized.
+   The separate human-only procedure above reduces secret handling to the
+   Owner's native terminal; its preparation is not evidence of execution or a
+   platform-review override.
+2. The native `postgres` connection originally had
    `pg_has_role('postgres','gpt02_store_owner','SET') = false`. It cannot replace
    the reader helper through the ordinary candidate. The read-only ADMIN check
    above establishes a separate, explicit human-admin staging path using only
@@ -244,13 +334,22 @@ At the observed checkpoint, the executor remained NOLOGIN with no password,
 the encrypted credential path was absent, and the timer was masked/inactive.
 The service's previous failure is not evidence that this candidate ran.
 
+At 2026-12-03 06:55:59 UTC, independent readback after the Owner's complete
+manual SQL execution confirmed `stagedCatalogMatches=true` and
+`executorDisabledAndIdle=true`. All five staged functions and the four-function
+privilege surface matched. The original membership options were restored,
+protected roles remained locked, and pending windows/sessions were zero. This
+is committed inactive staging, not credential or service acceptance. The native
+TLS handshake separately passed hostname and CA verification without database
+authentication. Do not repeat the already-committed stage.
+
 ## Ordered DEV handoff
 
 This sequence is a handoff for the already scoped DEV operation. It is not a
-credential provisioner or an automatic installer. The reviewed human-admin
+automatic installer. The reviewed human-admin
 profile can complete the inactive SQL stage before credential provisioning is
-available. Do not proceed beyond that inactive stage until the separate approved
-custody route exists. Keep the timer masked throughout steps 1–5 and retain the
+available. The separate human-only password/sealing procedure must be completed
+and its receipts reconciled before installation and activation. Keep the timer masked throughout steps 1–5 and retain the
 exact reviewed commit and source hashes in the handoff record.
 
 1. **Confirm the target and stage SQL while the account is inactive.** Verify
@@ -263,13 +362,15 @@ exact reviewed commit and source hashes in the handoff record.
    one profile. Then run `gpt02_relock_executor_attest_readonly.sql`;
    require `stagedCatalogMatches=true`. Preserve the successful transaction
    evidence, including its internal auditor-verifier equality check.
-2. **Provision only through a separately available, approved custody route.**
+2. **Have the Owner complete the separate human-only password/sealing steps.**
    Keep NOLOGIN while matching database authentication to the systemd encrypted
    credential. The stage SQL must precede this step: it deliberately rejects a
-   non-NULL executor password. This package contains no credential-generation
-   command, secret value, plaintext placeholder or alternate route around the
-   platform rejection. Merely finding a file at the credential path is not
-   evidence that its identity and database authentication match.
+   non-NULL executor password. Agents do not enter the hidden values or execute
+   the manual entrypoints against the live target. Reconcile the committed
+   password receipt and encrypted-file metadata while the role remains locked.
+   Merely finding a file at the credential path is not evidence that its identity
+   and database authentication match; step 4 must establish that match through
+   the intended service path.
 3. **Install the reviewed source payload.** Verify each source SHA256 in
    `maintenance-candidate/handoff-manifest.json`, retain hashes and recovery
    copies of existing destination files, and install the two runtime files and
