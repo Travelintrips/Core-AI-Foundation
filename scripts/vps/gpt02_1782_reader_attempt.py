@@ -74,6 +74,8 @@ def command(argv: list[str]) -> tuple[int, dict]:
                 "matched": list(result.matched),
                 "missing": list(result.missing),
                 "mismatched": list(result.mismatched),
+                "uncoveredDependencies": list(result.uncovered_dependencies),
+                "unverifiedPredecessors": list(result.unverified_predecessors),
                 "allGenerationDependenciesVerified": False,
                 "realOwnerAuthorized": False,
                 "executionPermitted": False, "reservePermitted": False,
