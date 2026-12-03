@@ -92,3 +92,24 @@ This test module ONLY accepts root-owned /var/lib/.test-gpt02-reserve-*
 fixtures. It does not verify real HTTPS 503 or zero PostgreSQL sessions:
 an input evidence hash is not authority. The live operational CLI keeps
 retire-closed (as well as reserve and run-once) explicitly disabled.
+
+
+## Retired history and next intent (disposable sequence)
+
+A second **different** intent can be appended only after the prior
+generation has an immutable TERMINAL_CLOSED record, both active/pending
+pointers are absent, and the native resolver verifies all historic
+generation UUIDs match permanent used-intents fences exactly. The
+disposable reserve writer no longer treats valid retired history as an
+unresolved active window.
+
+The disposable closeout verifies every previous generation and fence,
+refuses a damaged terminal, missing old fence, active pointer, or reused
+ID, and preserves the complete append-only record. In a two-generation
+fixture, both generations close and become idle, but attempts to
+replay either consumed intent continue to be denied.
+
+This is source-only compatibility logic. It is NOT proof of a new
+Owner intent, signed native issuer receipt, authenticated transport,
+90-second enforcement or a completed live Owner Ledger GET.
+Operational reserve/run-once/retire-closed remain disabled.

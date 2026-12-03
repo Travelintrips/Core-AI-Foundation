@@ -61,11 +61,11 @@ class RegistryTests(unittest.TestCase):
                     root.chmod(0o700)
                     (root/"generations").mkdir(mode=0o700)
                     (root/"used-intents").mkdir(mode=0o700)
-                    with self.assertRaisesRegex(ReservationBlocked, "INJECTED_CRASH"):
-                        reserve_disposable(root,self.doc,CLOSED,inject_at=phase)
-                    with self.assertRaises(ReservationBlocked):
-                        reserve_disposable(root,self.doc,CLOSED)
                     with patch.object(context,"ROOT",root):
+                        with self.assertRaisesRegex(ReservationBlocked, "INJECTED_CRASH"):
+                            reserve_disposable(root,self.doc,CLOSED,inject_at=phase)
+                        with self.assertRaises(ReservationBlocked):
+                            reserve_disposable(root,self.doc,CLOSED)
                         if phase == "after_fence":
                             self.assertEqual(
                                 context.inspect_registry()["state"],"UNRESOLVED")

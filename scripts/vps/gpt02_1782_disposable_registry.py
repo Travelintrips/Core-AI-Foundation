@@ -143,12 +143,26 @@ def reserve_disposable(
         fcntl.flock(root_fd, fcntl.LOCK_EX)
         gen_fd = _subdir(root_fd, "generations")
         used_fd = _subdir(root_fd, "used-intents")
-        # One reservation per disposable registry, including after any
-        # interrupted attempt. A real operator needs a separate terminal
-        # reconcile protocol before admitting the next generation.
-        if (set(os.listdir(root_fd)) != {"generations", "used-intents"} or
-                os.listdir(gen_fd) or os.listdir(used_fd)):
-            raise ReservationBlocked("NONEMPTY_OR_UNRESOLVED_REGISTRY")
+        # A new generation is allowed only after every prior generation has
+        # its immutable TERMINAL_CLOSED marker and both root pointers are
+        # absent. The resolver checks exact context+fence+terminal for all
+        # previous generations, including after crash/partial retirement.
+        # Never clear or reuse any prior UUID/nonce/intent fence.
+        if set(os.listdir(root_fd)) != {"generations", "used-intents"}:
+            raise ReservationBlocked("ACTIVE_OR_UNRESOLVED_REGISTRY")
+        if context.ROOT != root:
+            raise ReservationBlocked("DISPOSABLE_CONTEXT_UNBOUND")
+        try:
+            previous = context.resolve_active(purpose="inspect")
+        except context.ContextError:
+            raise ReservationBlocked("UNRECONCILED_PRIOR_GENERATION") from None
+        if previous is not None:
+            raise ReservationBlocked("ACTIVE_PRIOR_GENERATION")
+        prior = os.listdir(gen_fd)
+        if len(prior) >= context.MAX_GENERATIONS:
+            raise ReservationBlocked("REGISTRY_LIMIT")
+        if gid in prior or gid + ".json" in os.listdir(used_fd):
+            raise ReservationBlocked("CONSUMED_INTENT_ALREADY_USED")
         # Fence is durable BEFORE any generation file or active/pending pointer.
         _once(used_fd, gid + ".json", fence)
         _interrupted(inject_at, "after_fence")

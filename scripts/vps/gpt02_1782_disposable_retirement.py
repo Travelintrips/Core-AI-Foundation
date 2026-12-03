@@ -67,11 +67,30 @@ def retire_disposable(root: Path, gid: str, sha: str, digest: str,
         generation_fd = _subdir(root_fd, "generations")
         used_fd = _subdir(root_fd, "used-intents")
         selected_fd = _subdir(generation_fd, gid)
-        if (set(os.listdir(used_fd)) != {gid + ".json"} or
+        generations = set(os.listdir(generation_fd))
+        fences = set(os.listdir(used_fd))
+        if (gid not in generations or
+                fences != {item + ".json" for item in generations} or
+                len(generations) > context.MAX_GENERATIONS or
                 set(os.listdir(selected_fd)) != {"context.json", "closed-vhost.conf"} or
                 set(os.listdir(root_fd)) != {"generations", "used-intents",
                                             "pending.json", "active.json"}):
             raise ReservationBlocked("REGISTRY_STATE_MISMATCH")
+        # The active pointer resolves one generation; explicitly check
+        # *all* preceding generations are immutable, fenced, and terminal.
+        for prior in generations - {gid}:
+            try:
+                context.generation_id(prior)
+                record = context.read_root_file(
+                    context.generation_path(prior) / "context.json",
+                    limit=context.MAX_CONTEXT_BYTES)
+                prior_sha = context.digest(record.data)
+                context.load_context(prior, prior_sha, coordination="MATCH")
+                context._intent_fence(prior, prior_sha)
+                if not context._terminal_exists(prior, prior_sha):
+                    raise ReservationBlocked("PREVIOUS_GENERATION_NOT_CLOSED")
+            except (context.ContextError, OSError, ValueError):
+                raise ReservationBlocked("PREVIOUS_GENERATION_UNVERIFIED") from None
         record = context.canonical_bytes({
             "schema": context.TERMINAL_SCHEMA, "scope": context.SCOPE,
             "generationId": gid, "contextSha256": sha,

@@ -8,7 +8,7 @@ from unittest.mock import patch
 import gpt02_1782_attempt_context as context
 from gpt02_1782_disposable_registry import reserve_disposable, ReservationBlocked
 from gpt02_1782_disposable_retirement import retire_disposable, PHASES
-from test_gpt02_1782_attempt_context import CLOSED, document, GID
+from test_gpt02_1782_attempt_context import CLOSED, document, GID, OTHER
 
 
 @unittest.skipUnless(os.geteuid() == 0 and os.getegid() == 0,
@@ -78,6 +78,41 @@ class RetirementTests(unittest.TestCase):
                         else:
                             self.assertEqual(context.inspect_registry()["state"], "UNRESOLVED")
                         self.assertTrue((root / "used-intents" / (GID + ".json")).is_file())
+
+    def test_second_generation_uses_new_intent_while_preserving_both_fences(self):
+        self.retire()
+        second = document(gid=OTHER)
+        second["canonicalNonce"] = "E" * 43
+        second["canonicalClaimId"] = "55555555-5555-4555-8555-555555555555"
+        result = reserve_disposable(self.root, second, CLOSED)
+        self.assertEqual(result.generation_id, OTHER)
+        self.assertEqual(context.resolve_active().generation_id, OTHER)
+        second_terminal = retire_disposable(
+            self.root, OTHER, result.context_sha256, "f" * 64,
+            closed_at_ms=200000)
+        self.assertFalse(second_terminal.reader_e2e_verified)
+        self.assertIsNone(context.resolve_active())
+        self.assertEqual(len(list((self.root / "generations").iterdir())), 2)
+        self.assertEqual(set(p.name for p in (self.root / "used-intents").iterdir()),
+                         {GID + ".json", OTHER + ".json"})
+        for item in (self.doc, second):
+            with self.assertRaises(ReservationBlocked):
+                reserve_disposable(self.root, item, CLOSED)
+
+    def test_corrupt_retired_history_blocks_a_fresh_generation(self):
+        self.retire()
+        original = self.root / "generations" / GID / "terminal.json"
+        original.write_bytes(b'{"schema":"invalid"}')
+        second = document(gid=OTHER)
+        with self.assertRaises(ReservationBlocked):
+            reserve_disposable(self.root, second, CLOSED)
+        self.assertFalse((self.root / "used-intents" / (OTHER+".json")).exists())
+
+    def test_missing_historic_fence_blocks_new_intent(self):
+        self.retire()
+        (self.root / "used-intents" / (GID + ".json")).unlink()
+        with self.assertRaises(ReservationBlocked):
+            reserve_disposable(self.root, document(gid=OTHER), CLOSED)
 
     def test_invalid_inputs_do_not_mutate(self):
         for digest, moment in ((True, 100000), ("invalid", 100000),
