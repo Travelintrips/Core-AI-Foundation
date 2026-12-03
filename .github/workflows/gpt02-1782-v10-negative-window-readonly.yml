@@ -42,7 +42,7 @@ jobs:
           from pathlib import Path
           src = Path("scripts/vps/gpt02_1782_negative_window_v10_readonly.py").read_text()
           assert 'from gpt02_owner_ledger_fresh_readiness_readonly import inspect' in src
-          assert 'RESTORE_SHA256 = "ca5a918a1f21fb0aa17f990f8abe03c5c0ccce860c449ccc505d1d8a9d947f4e"' in src
+          assert 'RESTORE_SHA256 = "67813c266d7aab9dfff3395cee3b645f8d9d1c0c4591199a2be34e07cd8281fe"' in src
           assert 'cst-vps-dev-ci-watcher.timer' in src
           assert 'return 2  # Inert preflight' in src
           assert '"ready_to_arm": False' in src
