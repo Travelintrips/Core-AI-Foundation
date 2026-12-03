@@ -39,12 +39,28 @@ COMPONENTS = (
 )
 MAX_FILE = 200000
 
+# These authoritative context keys are mandatory for generation-bound closing.
+# Only ten are covered by the current core audit; unknown dependency paths
+# must NEVER be guessed or silently reported as verified.
+from gpt02_1782_attempt_context import SOURCE_HASH_KEYS, PREDECESSOR_HASH_KEYS
+
+def uncovered_dependency_keys() -> tuple[str, ...]:
+    covered = {component.key for component in COMPONENTS}
+    return tuple(sorted(SOURCE_HASH_KEYS - covered))
+
+def unverified_predecessor_keys() -> tuple[str, ...]:
+    # A hash declaration is not proof that the historical installed file
+    # matches it. These immutable backup/snippet dependencies are separate.
+    return tuple(sorted(PREDECESSOR_HASH_KEYS))
+
 @dataclass(frozen=True)
 class InstalledFamilyAudit:
     status: str
     matched: tuple[str, ...]
     missing: tuple[str, ...]
     mismatched: tuple[str, ...]
+    uncovered_dependencies: tuple[str, ...] = ()
+    unverified_predecessors: tuple[str, ...] = ()
     full_issuer_custody_verified: bool = False
     all_generation_dependencies_verified: bool = False
     real_owner_authorized: bool = False
@@ -101,7 +117,8 @@ def audit_installed_generation_family() -> InstalledFamilyAudit:
     return InstalledFamilyAudit(
         "CORE_SOURCE_FAMILY_MATCHED_NOT_AUTHORITY" if not missing and not mismatch
         else "CORE_SOURCE_FAMILY_INCOMPLETE",
-        tuple(matches), tuple(missing), tuple(mismatch))
+        tuple(matches), tuple(missing), tuple(mismatch),
+        uncovered_dependency_keys(), unverified_predecessor_keys())
 
 if __name__ == "__main__":
     # Use the separate reader CLI for inspect. This source has no
