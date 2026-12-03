@@ -1,0 +1,97 @@
+name: GPT02 canonical publication source DEV
+
+on:
+  pull_request:
+    branches: [develop]
+    paths:
+      - 'artifacts/api-server/src/services/gpt02CanonicalPublication*.ts'
+      - 'artifacts/api-server/src/services/__tests__/gpt02CanonicalPublication*.ts'
+      - 'artifacts/api-server/src/routes/gpt02-canonical-publication.ts'
+      - 'artifacts/api-server/src/routes/__tests__/gpt02-canonical-publication.test.ts'
+      - 'artifacts/api-server/src/app.ts'
+      - 'artifacts/ai-platform/src/components/Gpt02CustodyAttestationPanel.tsx'
+      - 'artifacts/ai-platform/src/components/workspace/__tests__/gpt02CustodyAttestationPanel.test.tsx'
+      - 'deploy/ai-coding-standalone-dev/*gpt02-canonical*'
+      - 'deploy/ai-coding-standalone-dev/test_gpt02_canonical_publisher_launch.py'
+      - 'scripts/migrations/20261203_gpt02_canonical_publication_intents_DEV_ONLY.sql'
+      - 'scripts/test_gpt02_canonical_publication_migration.py'
+      - 'scripts/vps/*gpt02_owner_ledger_fresh_readiness_readonly.py'
+      - 'ops/dev/gpt02/gpt02_issue159_relock_catalog_supervisor*.mjs'
+      - '.github/workflows/gpt02-canonical-publication-dev.yml'
+  push:
+    branches: [develop]
+    paths:
+      - 'artifacts/api-server/src/services/gpt02CanonicalPublication*.ts'
+      - 'artifacts/api-server/src/services/__tests__/gpt02CanonicalPublication*.ts'
+      - 'artifacts/api-server/src/routes/gpt02-canonical-publication.ts'
+      - 'artifacts/api-server/src/routes/__tests__/gpt02-canonical-publication.test.ts'
+      - 'artifacts/api-server/src/app.ts'
+      - 'artifacts/ai-platform/src/components/Gpt02CustodyAttestationPanel.tsx'
+      - 'artifacts/ai-platform/src/components/workspace/__tests__/gpt02CustodyAttestationPanel.test.tsx'
+      - 'deploy/ai-coding-standalone-dev/*gpt02-canonical*'
+      - 'deploy/ai-coding-standalone-dev/test_gpt02_canonical_publisher_launch.py'
+      - 'scripts/migrations/20261203_gpt02_canonical_publication_intents_DEV_ONLY.sql'
+      - 'scripts/test_gpt02_canonical_publication_migration.py'
+      - 'scripts/vps/*gpt02_owner_ledger_fresh_readiness_readonly.py'
+      - 'ops/dev/gpt02/gpt02_issue159_relock_catalog_supervisor*.mjs'
+      - '.github/workflows/gpt02-canonical-publication-dev.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  source-boundaries:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      NODE_ENV: test
+      APP_ENV: development
+      SUPABASE_URL_DEV: https://xssrfshdrtdfupgqwfdw.supabase.co
+      SUPABASE_DEV_DATABASE_URL: postgresql://test:test@db.xssrfshdrtdfupgqwfdw.supabase.co:1/postgres
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Verify Owner, worker, provenance, one-use intent and independent readback
+        run: >-
+          pnpm -C artifacts/api-server exec vitest run --maxWorkers=2
+          src/services/__tests__/gpt02CanonicalPublicationService.test.ts
+          src/services/__tests__/gpt02CanonicalPublicationRepository.test.ts
+          src/services/__tests__/gpt02CanonicalPublicationRuntime.test.ts
+          src/services/__tests__/gpt02CanonicalPublicationMigration.test.ts
+          src/routes/__tests__/gpt02-canonical-publication.test.ts
+      - name: Verify confined publisher, retained backups, replay and uncertain outcome
+        run: >-
+          node --test
+          deploy/ai-coding-standalone-dev/test-gpt02-canonical-worker-publisher.mjs
+          deploy/ai-coding-standalone-dev/test-gpt02-canonical-publisher-server.mjs
+          ops/dev/gpt02/gpt02_issue159_relock_catalog_supervisor.test.mjs
+      - name: Verify fixed launcher and truthful read-only diagnostics
+        run: |
+          python3 deploy/ai-coding-standalone-dev/test_gpt02_canonical_publisher_launch.py
+          python3 scripts/vps/test_gpt02_owner_ledger_fresh_readiness_readonly.py
+      - name: Verify explicit Owner UI without automatic issuance or retry
+        run: >-
+          pnpm --filter @workspace/ai-platform exec vitest run --config vitest.config.ts
+          --project workspace-dom --maxWorkers=2
+          src/components/workspace/__tests__/gpt02CustodyAttestationPanel.test.tsx
+      - name: Build existing workspace declarations and typecheck integration
+        run: |
+          pnpm exec tsc -b lib/db lib/api-zod lib/api-client-react --pretty false
+          pnpm --filter @workspace/api-server typecheck
+          pnpm --filter @workspace/ai-platform typecheck
+
+  isolated-postgres-boundary:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test exact migration, RLS, immutable bindings and one-way transitions
+        # Fresh private Unix-socket cluster only; no service container, hosted
+        # connection URL, repository secret, password change or DEV activation.
+        run: python3 scripts/test_gpt02_canonical_publication_migration.py

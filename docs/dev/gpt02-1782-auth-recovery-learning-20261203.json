@@ -1,0 +1,34 @@
+{
+  "recordType": "LEARNING_CANDIDATE",
+  "caseId": "GPT02-1782-CANONICAL-AND-DIAGNOSTICS-20261203",
+  "scope": "CST-DEV/xssrfshdrtdfupgqwfdw/issue-1782",
+  "commandId": "135c45d9-6329-4748-a86a-f9acc4d154b2",
+  "commandReferenceMeaning": "Existing revision 3 delivery reference only; this source work created no continuation command or new checkpoint.",
+  "intendedStage": "Independent canonical publication and genuine Owner Ledger E2E",
+  "observedCode": "BLOCKED",
+  "expectedCode": "E2E_VERIFIED only after all native acceptance evidence",
+  "evidenceReference": "docs/dev/gpt02-1782-auth-recovery-20261203.md",
+  "rootCauses": [
+    "Pilot handoff acknowledgement lacked a distinct canonical-publication authorization and consumer.",
+    "Readiness booleans alone did not distinguish unattempted checks from actual failures.",
+    "Auditor top-level error prefix check could reflect arbitrary runtime detail.",
+    "Dedicated Owner Ledger and auditor native login windows remain unavailable; source fixes cannot renew them."
+  ],
+  "corrections": [
+    "Disabled-by-default one-use Owner intent with preserved native identity and signature, independent readback and immutable audit.",
+    "Original intent expiry remains fixed across benign ACK refreshes.",
+    "Additive NOT_EVALUATED diagnostics preserve existing closed gates.",
+    "Exact auditor diagnostic allowlist preserves exit 3 and security checks."
+  ],
+  "fixPr": "See the pull request containing this record; no unverified PR identifier is asserted here.",
+  "ci": "Must be verified against the exact PR SHA and linked Actions run.",
+  "productionVerification": "Not applicable and not performed; PROD Payroll remains closed.",
+  "liveOwnerLedgerE2e": "UNKNOWN_UNVERIFIED",
+  "regressionTests": [
+    "artifacts/api-server/src/services/__tests__/gpt02CanonicalPublicationService.test.ts",
+    "artifacts/api-server/src/routes/__tests__/gpt02-canonical-publication.test.ts",
+    "deploy/ai-coding-standalone-dev/test-gpt02-canonical-worker-publisher.mjs",
+    "scripts/vps/test_gpt02_owner_ledger_fresh_readiness_readonly.py",
+    "ops/dev/gpt02/gpt02_issue159_relock_catalog_supervisor.test.mjs"
+  ]
+}

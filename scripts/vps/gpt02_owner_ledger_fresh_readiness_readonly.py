@@ -79,6 +79,28 @@ PUBLISHER = Path("/var/lib/gpt02-worker-proof-public-dev/worker-attestation.json
 MAILBOX = Path("/var/lib/gpt02-custody-handoff-dev/mailbox-v1.json")
 
 
+# Additive diagnostics only. Legacy booleans remain the safety decisions;
+# NOT_EVALUATED is not a negative result or permission to skip a prerequisite.
+PUBLIC_CHECK_NAMES = (
+    "public_pins_valid", "worker_signature_valid", "worker_current_4min",
+    "issuer_signature_valid", "issuer_current_4min", "issuer_worker_binding_valid",
+    "dba_preparation_off", "publisher_lineage_verified", "public_custody_current",
+)
+CLOSED_CHECK_NAMES = (
+    "closed_vhost_sha", "exactly_one_closed_gate", "boot_guard_sha",
+    "rollback_backup_absent",
+)
+LIVE_CHECK_NAMES = (
+    "reader_login_verified", "worker_token_authenticated",
+    "owner_fresh_one_use_authorization_verified", "live_negative_http404_verified",
+    "live_e2e_ready",
+)
+
+
+def _check_state(passed: bool) -> str:
+    return "PASSED" if passed else "FAILED"
+
+
 class PublicProofRejected(Exception):
     pass
 
@@ -231,17 +253,25 @@ def verify_public_custody(config: bytes, worker: bytes, dba: bytes, now_ms: int,
         "dba_preparation_off": False,
         "public_custody_current": False,
     }
+    states = {name: "NOT_EVALUATED" for name in ("configuration", *PUBLIC_CHECK_NAMES)}
+    result["check_states"] = states
+    current_check = "configuration"
     try:
         values, result["dba_preparation_off"] = _parse_pins(config)
+        states["configuration"] = "PASSED"
+        states["dba_preparation_off"] = _check_state(result["dba_preparation_off"])
         handoff_required = values.get(HANDOFF_ACK_FLAG, "false") == "true"
         if handoff_required:
             result["publisher_lineage_verified"] = False
+        current_check = "public_pins_valid"
         attestor = _trust(values, "ATTESTOR")
         issuer = _trust(values, "ISSUER")
         if attestor.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo) == issuer.public_bytes(
                 Encoding.DER, PublicFormat.SubjectPublicKeyInfo):
             raise PublicProofRejected()
         result["public_pins_valid"] = True
+        states["public_pins_valid"] = "PASSED"
+        current_check = "worker_signature_valid"
         w, digest, wc = _signed(worker, WORKER_TARGET, WORKER_FIELDS, attestor, now_ms)
         if not UUID.fullmatch(w["credentialId"]) or not SHA.fullmatch(w["credentialBinding"]) or w["issuer"] != "CST_DEV_AGENT_CREDENTIAL_ADMIN":
             raise PublicProofRejected()
@@ -251,14 +281,22 @@ def verify_public_custody(config: bytes, worker: bytes, dba: bytes, now_ms: int,
                 or not 0 < w["expiresAt"] - w["notBefore"] <= MAX_WORKER_WINDOW_MS):
             raise PublicProofRejected()
         result["worker_signature_valid"] = True
+        states["worker_signature_valid"] = "PASSED"
         result["worker_current_4min"] = wc
+        states["worker_current_4min"] = _check_state(wc)
+        current_check = "issuer_signature_valid"
         d, _, dc = _signed(dba, DBA_TARGET, DBA_FIELDS, issuer, now_ms)
         if not UUID.fullmatch(d["receiptId"]):
             raise PublicProofRejected()
         result["issuer_signature_valid"] = True
+        states["issuer_signature_valid"] = "PASSED"
         result["issuer_current_4min"] = dc
+        states["issuer_current_4min"] = _check_state(dc)
         if handoff_required:
+            current_check = "publisher_lineage_verified"
             result["publisher_lineage_verified"] = verify_publisher_lineage(worker, publisher, mailbox, attestor, now_ms)
+            states["publisher_lineage_verified"] = _check_state(result["publisher_lineage_verified"])
+        current_check = "issuer_worker_binding_valid"
         result["issuer_worker_binding_valid"] = (
             d["credentialId"] == w["credentialId"] and
             d["credentialBinding"] == w["credentialBinding"] and
@@ -266,15 +304,20 @@ def verify_public_custody(config: bytes, worker: bytes, dba: bytes, now_ms: int,
             type(d["notBefore"]) is int and type(d["expiresAt"]) is int and
             d["notBefore"] >= w["notBefore"] and d["expiresAt"] <= w["expiresAt"]
         )
+        states["issuer_worker_binding_valid"] = _check_state(result["issuer_worker_binding_valid"])
     except (PublicProofRejected, ValueError, KeyError, TypeError, UnicodeError, OverflowError, Exception):
+        # The attempted guard failed. Later checks remain NOT_EVALUATED rather
+        # than being misreported as independent signature/login failures.
         # No source exception, path, signature, credential identifier or value is logged.
-        pass
+        states[current_check] = "FAILED"
     result["public_custody_current"] = all((
         result["public_pins_valid"], result["worker_signature_valid"],
         result["worker_current_4min"], result["issuer_signature_valid"],
         result["issuer_current_4min"], result["issuer_worker_binding_valid"],
         result.get("publisher_lineage_verified", True),
     ))
+    # This aggregate was evaluated even when a prerequisite was not reached.
+    states["public_custody_current"] = _check_state(result["public_custody_current"])
     return result
 
 
@@ -350,6 +393,11 @@ def _root_file(path: Path, maximum: int, require_mode: int | None = None) -> byt
 
 
 def inspect(now_ms: int | None = None) -> dict:
+    states = {name: "NOT_EVALUATED" for name in (
+        "execution_context", "clock", "closed_inputs_read", "configuration",
+        "publisher_inputs_read", "custody_inputs_read",
+        *CLOSED_CHECK_NAMES, *PUBLIC_CHECK_NAMES, *LIVE_CHECK_NAMES,
+    )}
     result = {
         "scope": "GPT02-1782-CST-DEV",
         "reader_login_verified": False,
@@ -358,35 +406,55 @@ def inspect(now_ms: int | None = None) -> dict:
         "live_negative_http404_verified": False,
         "live_e2e_ready": False,
         "action": "RETAIN_NGINX_503",
+        "check_states": states,
     }
     if os.geteuid() != 0 or os.getegid() != 0 or sys.argv[1:]:
+        states["execution_context"] = "FAILED"
         result["readiness"] = "BLOCKED"
         return result
+    states["execution_context"] = "PASSED"
     now_ms = int(time.time() * 1000) if now_ms is None else now_ms
     if type(now_ms) is not int or not 0 <= now_ms <= MAX_SAFE_INTEGER:
+        states["clock"] = "FAILED"
         result["readiness"] = "BLOCKED"
         return result
+    states["clock"] = "PASSED"
+    current_check = "closed_inputs_read"
     try:
         closed = verify_closed_files(_root_file(VHOST, 200_000), _root_file(BOOT, 8192, 0o700),
                                      not os.path.lexists(BACKUP))
+        states["closed_inputs_read"] = "PASSED"
+        states.update({name: _check_state(passed) for name, passed in closed.items()})
         result.update(closed)
+        current_check = "configuration"
         config = _root_file(CONFIG, 8192, 0o600)
         values, _ = _parse_pins(config)
+        states["configuration"] = "PASSED"
         publisher = mailbox = None
         if values.get(HANDOFF_ACK_FLAG, "false") == "true":
             try:
                 publisher = _root_file(PUBLISHER, 8192, 0o600)
                 mailbox = _root_file(MAILBOX, 16384, 0o600)
+                states["publisher_inputs_read"] = "PASSED"
             except Exception:
+                states["publisher_inputs_read"] = "FAILED"
                 pass  # A missing or unsafe input cannot establish lineage.
-        evidence = verify_public_custody(config, _root_file(WORKER, 8192, 0o600),
-                                         _root_file(DBA, 8192, 0o600), now_ms,
+        current_check = "custody_inputs_read"
+        worker = _root_file(WORKER, 8192, 0o600)
+        dba = _root_file(DBA, 8192, 0o600)
+        states["custody_inputs_read"] = "PASSED"
+        current_check = None
+        evidence = verify_public_custody(config, worker, dba, now_ms,
                                          publisher=publisher, mailbox=mailbox)
+        states.update(evidence["check_states"])
         result.update(evidence)
+        result["check_states"] = states
         result["readiness"] = "PUBLIC_EVIDENCE_CURRENT_ONLY" if (
             all(closed.values()) and evidence["public_custody_current"] and
             evidence["dba_preparation_off"]) else "BLOCKED"
     except Exception:
+        if current_check is not None:
+            states[current_check] = "FAILED"
         result["readiness"] = "BLOCKED"
     return result
 

@@ -262,6 +262,40 @@ export async function runCombinedRelockLanes(client,{
   });
 }
 
+// Only our exact bounded categories may enter public diagnostics. A database
+// error that happens to begin with RELOCK_ is still untrusted and may contain
+// connection details. Never copy its message or other error properties.
+const SAFE_AUDITOR_FAILURE_CODES = new Set([
+  'RELOCK_CREDENTIAL_SHAPE_INVALID',
+  'RELOCK_CREDENTIAL_FIELDS_INVALID',
+  'RELOCK_IDENTITY_OR_TLS_PIN_INVALID',
+  'RELOCK_PHASE_FUNCTIONS_NOT_INSTALLED',
+  'RELOCK_READER_CATALOG_UNKNOWN',
+  'RELOCK_READER_PARTIAL_INSTALL_DENIED',
+  'RELOCK_SCOPED_ROLE_EXISTS_WITHOUT_CLEANUP',
+  'RELOCK_TASK183_UNVERIFIED_SCOPE_OR_GRANT',
+  'RELOCK_TASK183_UNTRUSTED_RESULT',
+  'RELOCK_TASK183_DATABASE_OR_RUNTIME_UNAVAILABLE',
+  'RELOCK_MULTIPLE_LANES_FAILED',
+  'RELOCK_LEGACY_LANE_FAILED',
+  'RELOCK_EXPLICIT_DEV_MODE_REQUIRED',
+  'RELOCK_SYSTEMD_CREDENTIALS_REQUIRED',
+  'RELOCK_NATIVE_DATABASE_IDENTITY_INVALID',
+  ...['PHASE_A', 'PHASE_B', 'WRITER_A', 'WRITER_B', 'READER_A', 'READER_B']
+    .map((label) => 'RELOCK_' + label + '_RESULT_NOT_BOUNDED_INTEGER'),
+]);
+export function safeAuditorFailureCode(error) {
+  try {
+    const code = error instanceof Error ? error.message : '';
+    return SAFE_AUDITOR_FAILURE_CODES.has(code) ? code :
+      'RELOCK_DATABASE_OR_CUSTODY_UNAVAILABLE';
+  } catch {
+    // Error subclasses can expose throwing accessors. Diagnostics must still
+    // fail closed without reading their cause, detail, stack or SQL state.
+    return 'RELOCK_DATABASE_OR_CUSTODY_UNAVAILABLE';
+  }
+}
+
 export async function main() {
   let client;
   try {
@@ -318,9 +352,7 @@ export async function main() {
     return 0;
   } catch (error) {
     // No SQL text, connection strings, passwords or raw DB errors in logs.
-    const reason = typeof error?.message === 'string' &&
-      error.message.startsWith('RELOCK_') ? error.message :
-      'RELOCK_DATABASE_OR_CUSTODY_UNAVAILABLE';
+    const reason = safeAuditorFailureCode(error);
     console.error(JSON.stringify(result(reason)));
     return 3;
   } finally {
