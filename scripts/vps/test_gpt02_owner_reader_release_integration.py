@@ -90,6 +90,48 @@ class ReaderReleaseIntegrationTests(unittest.TestCase):
             self.assertNotIn(self.values["SESSION_SECRET"], " ".join(map(str, argv)))
             self.assertFalse(any(value in argv for value in ("psql", "systemd-creds", "--privileged")))
 
+    def test_canary_cannot_claim_jobs_while_live_dispatcher_is_enabled(self):
+        self.start()
+        self.start(live=True)
+        commands = [call.args for call in self.command.call_args_list]
+        canary, live = commands[1], commands[4]
+
+        def one_env(argv, prefix):
+            values = [
+                argv[index + 1] for index, value in enumerate(argv[:-1])
+                if value == "-e" and argv[index + 1].startswith(prefix + "=")
+            ]
+            self.assertEqual(len(values), 1)
+            return values[0]
+
+        self.assertEqual(one_env(canary, "AI_DISPATCHER_ENABLED"),
+                         "AI_DISPATCHER_ENABLED=false")
+        self.assertEqual(one_env(canary, "AI_DEV_SAFE_WORKERS_ENABLED"),
+                         "AI_DEV_SAFE_WORKERS_ENABLED=false")
+        self.assertEqual(one_env(live, "AI_DISPATCHER_ENABLED"),
+                         "AI_DISPATCHER_ENABLED=true")
+        self.assertEqual(one_env(live, "AI_DEV_SAFE_WORKERS_ENABLED"),
+                         "AI_DEV_SAFE_WORKERS_ENABLED=true")
+        for argv in (canary, live):
+            self.assertIn("AI_PRODUCTION_WORKERS_ALLOWED=false", argv)
+            self.assertIn("AI_SCHEDULER_ENABLED=false", argv)
+            self.assertIn("AI_INCIDENT_WATCHER_ENABLED=false", argv)
+
+    def test_unexpected_container_or_commit_denied_before_credentials(self):
+        for target, commit in (
+            ("ai-core-prod-api", SHA),
+            ("cst-dev-canary-" + "b" * 12, SHA),
+            ("cst-dev-canary-" + SHA[:12], "bad"),
+            (release.DEV, "a" * 39),
+        ):
+            with self.subTest(target=target, commit=commit):
+                with self.assertRaisesRegex(RuntimeError,
+                    "DEV_RELEASE_(TARGET_INVALID|CONTAINER_NOT_ALLOWLISTED)"):
+                    release.start(target, 18084, "synthetic-test-image", commit)
+        self.environment.assert_not_called()
+        self.command.assert_not_called()
+        self.v6check.assert_not_called()
+
     def test_handoff_mount_is_live_only_and_disabled_by_default(self):
         self.assertEqual(release.prepare_handoff_state(self.values, release.DEV), ("-e", release.HANDOFF_FLAG + "=false"))
         values = {**self.values, release.HANDOFF_FLAG: "true",
