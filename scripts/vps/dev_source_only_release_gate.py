@@ -133,7 +133,12 @@ def compare_remote(base_sha, target_sha, timeout=12):
     if os.environ.get("GITHUB_ACTIONS") == "true" and not token:
         raise ComparisonError("GitHub Actions Compare credential unavailable")
     if token:
-        if not re.fullmatch(r"[A-Za-z0-9_-]{10,512}", token):
+        # RFC 6750 section 2.1 b64token also permits ".", "~", "+", "/"
+        # and trailing "=" padding. CI credentials may exceed 512 bytes.
+        # Keep the ASCII header bounded; reject whitespace, controls,
+        # colon and interior "=" without printing any token bytes.
+        if (not 10 <= len(token) <= 8192 or
+                re.fullmatch(r"[A-Za-z0-9._~+/-]+=*", token) is None):
             raise ComparisonError("invalid GitHub Compare auth configuration")
         headers["Authorization"] = "Bearer " + token
     req = Request(url, headers=headers)
