@@ -7,12 +7,24 @@ on:
       - 'scripts/vps/gpt02_relock_executor_preflight.py'
       - 'scripts/vps/test_gpt02_relock_executor_preflight.py'
       - '.github/workflows/gpt02-relock-executor-readiness.yml'
+      - 'ops/dev/gpt02/gpt02_relock_*'
+      - 'ops/dev/gpt02/gpt02_issue159_relock_catalog_supervisor*'
+      - 'ops/dev/gpt02/test_gpt02_relock_executor_pg17.py'
+      - 'ops/dev/gpt02/fixtures/relock_before_executor.sql'
+      - 'ops/dev/gpt02/maintenance-candidate/**'
+      - 'docs/dev/gpt02_relock_maintenance_executor.md'
   push:
     branches: [develop]
     paths:
       - 'scripts/vps/gpt02_relock_executor_preflight.py'
       - 'scripts/vps/test_gpt02_relock_executor_preflight.py'
       - '.github/workflows/gpt02-relock-executor-readiness.yml'
+      - 'ops/dev/gpt02/gpt02_relock_*'
+      - 'ops/dev/gpt02/gpt02_issue159_relock_catalog_supervisor*'
+      - 'ops/dev/gpt02/test_gpt02_relock_executor_pg17.py'
+      - 'ops/dev/gpt02/fixtures/relock_before_executor.sql'
+      - 'ops/dev/gpt02/maintenance-candidate/**'
+      - 'docs/dev/gpt02_relock_maintenance_executor.md'
 
 permissions:
   contents: read
@@ -44,3 +56,17 @@ jobs:
           assert 'eval(' not in s
           print('GPT02_READ_ONLY_GATE_STATIC=PASS')
           PY
+
+  maintenance-executor-source:
+    name: GPT02 DEV maintenance executor isolated validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Test native identity, custody input and cleanup failure handling
+        run: node --test ops/dev/gpt02/gpt02_relock_maintenance_executor.test.mjs ops/dev/gpt02/gpt02_issue159_relock_catalog_supervisor.test.mjs
+      - name: Test SQL transition and cleanup in isolated PostgreSQL 17.6
+        run: python3 -B ops/dev/gpt02/test_gpt02_relock_executor_pg17.py
