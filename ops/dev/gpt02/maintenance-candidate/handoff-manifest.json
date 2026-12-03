@@ -52,8 +52,8 @@
     },
     {
       "source": "ops/dev/gpt02/maintenance-candidate/30-maintenance-executor.service.conf",
-      "sha256": "399d7591ddabb484a017feac63095a9032845ccbcb5504262a999c4b1eefd3a3",
-      "destination": "/etc/systemd/system/gpt02-issue159-relock-catalog-auditor.service.d/30-maintenance-executor.conf",
+      "sha256": "b96d80d8841fdc9fba649a1ceb9af16671a3687d046f2c4f1f4f9e382c005b6d",
+      "destination": "/etc/systemd/system/gpt02-issue159-relock-catalog-auditor.service.d/zz-maintenance-executor.conf",
       "phase": "install_before_first_run",
       "owner": "root",
       "group": "root",
