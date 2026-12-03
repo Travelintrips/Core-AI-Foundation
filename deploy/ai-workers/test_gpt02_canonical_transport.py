@@ -460,5 +460,136 @@ class CanonicalTransportTests(unittest.TestCase):
             self.assertEqual(sleep.call_count, 3)
 
 
+def canonical_verified_source_fixture(now=1_800_000_000_000):
+    nonce_value=nonce()
+    worker_receipt={
+        "audience":"CST-DEV/GPT02/READER-CUSTODY/WORKER-ATTESTATION/v2",
+        "project":"xssrfshdrtdfupgqwfdw",
+        "scope":"GPT02_READER_CREDENTIAL_CUSTODY_CST_DEV",
+        "principal":"openclaw-vps-main",
+        "service":"openclaw-vps-dev-consumer",
+        "credentialId":INTENT_ID, "credentialBinding":"b"*64,
+        "issuer":"CST_DEV_AGENT_CREDENTIAL_ADMIN", "nonce":nonce_value,
+        "notBefore":now-120_000,"expiresAt":now+600_000,
+    }
+    row={
+        "id":INTENT_ID,"version":1,
+        "scope":"GPT02_CANONICAL_WORKER_PUBLICATION_CST_DEV",
+        "environment":"development","project_id":"xssrfshdrtdfupgqwfdw",
+        "principal":"openclaw-vps-main",
+        "canonical_path":"/run/credentials/gpt02-reader-custody/worker-attestation.json",
+        "owner_id":2,"credential_id":INTENT_ID,"credential_binding":"b"*64,
+        "nonce":nonce_value,"digest":"a"*64,
+        "envelope":{"receipt":worker_receipt,"signature":"A"*86},
+        "issuance_audit_id":699413,"ack_verified_at":now-40_000,
+        "authorized_at":now-35_000,"expires_at":now+15_000,
+        "state":"VERIFIED","claim_id":CLAIM_ID,
+        "claimed_at":now-30_000,"verified_at":now-25_000,
+    }
+    assert set(row) == s.CANONICAL_NATIVE_FIELDS
+    return {"state":"CANONICAL_VERIFIED_SOURCE_READBACK", "intent":row,
+        "readerE2eVerified":False,"signingPermitted":False,"dispatchPermitted":False}
+
+
+class CanonicalVerifiedSourceReadOnlyTests(unittest.TestCase):
+    def setUp(self):
+        self.stack=contextlib.ExitStack()
+        self.addCleanup(self.stack.close)
+        self.stack.enter_context(patch.dict(os.environ, {
+            "GPT02_DEV_CANONICAL_PUBLICATION_ENABLED":"true"}, clear=True))
+        self.stack.enter_context(patch.multiple(
+            s, API_BASE="https://dev.cstlogistic.co.id/api",
+            CLIENT_ID="openclaw-vps-main", STATE_DIR="/var/lib/consumer-state",
+            RUNTIME="openclaw", TOKEN="synthetic-installed-identity"))
+        self.stack.enter_context(patch.object(
+            s.socket,"create_connection",
+            side_effect=AssertionError("network must remain mocked")))
+        self.now=1_800_000_000_000
+
+    def test_exact_read_only_get_existing_worker_token_and_tls(self):
+        packet=canonical_verified_source_fixture(self.now)
+        with patch.object(s.time,"time",return_value=self.now/1000),\
+             patch.object(s.http.client,"HTTPSConnection") as factory,\
+             patch.object(s,"reserve_canonical_attempt",side_effect=AssertionError("NO_RESERVE")),\
+             patch.object(s,"canonical_publication_http",side_effect=AssertionError("NO_SEND")):
+            conn=factory.return_value
+            conn.getresponse.return_value=response(200,packet)
+            status,got=s.canonical_verified_source_http(INTENT_ID,CLAIM_ID)
+            self.assertEqual(status,200)
+            self.assertEqual(got,packet)
+            self.assertEqual(factory.call_args.args,("dev.cstlogistic.co.id",))
+            self.assertEqual(factory.call_args.kwargs["context"].verify_mode,ssl.CERT_REQUIRED)
+            self.assertTrue(factory.call_args.kwargs["context"].check_hostname)
+            method,path=conn.request.call_args.args
+            self.assertEqual(method,"GET")
+            self.assertEqual(path,"/api/gpt02-reader-custody/canonical-publication/verified-source/"+INTENT_ID+"/"+CLAIM_ID)
+            self.assertEqual(conn.request.call_args.kwargs["headers"]["Authorization"],
+                             "Bearer synthetic-installed-identity")
+            conn.close.assert_called_once()
+
+    def test_disabled_or_caller_supplied_path_never_reaches_http(self):
+        with patch.object(s.http.client,"HTTPSConnection",side_effect=AssertionError("NETWORK_USED")):
+            for args in [("../invalid",CLAIM_ID),(INTENT_ID,"not-a-claim"),("bogus",CLAIM_ID)]:
+                with self.assertRaises(ValueError):
+                    s.canonical_verified_source_http(*args)
+            os.environ.pop("GPT02_DEV_CANONICAL_PUBLICATION_ENABLED")
+            with self.assertRaises(ValueError):
+                s.canonical_verified_source_http(INTENT_ID,CLAIM_ID)
+
+    def test_redirect_or_error_never_reads_a_body(self):
+        with patch.object(s.http.client,"HTTPSConnection") as factory:
+            for code in (301,302,307,308,400,401,403,404,409,500,503):
+                conn=factory.return_value
+                res=response(code,raw=b"untrusted error body")
+                conn.getresponse.return_value=res
+                self.assertEqual(s.canonical_verified_source_http(INTENT_ID,CLAIM_ID),(code,None))
+                res.read.assert_not_called()
+                conn.close.assert_called()
+
+    def test_deny_forged_verified_row_and_grants(self):
+        import copy
+        base=canonical_verified_source_fixture(self.now)
+        self.assertTrue(s.valid_canonical_verified_source(base,INTENT_ID,CLAIM_ID,observed_ms=self.now))
+        cases=[
+            lambda p: p.update({"readerE2eVerified":True}),
+            lambda p: p.update({"signingPermitted":True}),
+            lambda p: p.update({"dispatchPermitted":True}),
+            lambda p: p["intent"].update({"project_id":"wrong"}),
+            lambda p: p["intent"].update({"state":"CLAIMED"}),
+            lambda p: p["intent"].update({"claim_id":OTHER_ID}),
+            lambda p: p["intent"].update({"digest":"x"*64}),
+            lambda p: p["intent"].update({"expires_at":self.now}),
+            lambda p: p["intent"].update({"version":True}),
+            lambda p: p["intent"].update({"owner_id":True}),
+            lambda p: p["intent"].update({"signedByOwner":True}),
+            lambda p: p["intent"]["envelope"].update({"signature":"bad"}),
+            lambda p: p["intent"]["envelope"].update({"receipt":None}),
+            lambda p: p["intent"]["envelope"]["receipt"].update({"nonce":nonce(2)}),
+        ]
+        for mutate in cases:
+            with self.subTest(mutate=mutate):
+                changed=copy.deepcopy(base)
+                mutate(changed)
+                self.assertFalse(s.valid_canonical_verified_source(
+                    changed,INTENT_ID,CLAIM_ID,observed_ms=self.now))
+
+    def test_reject_missing_nostore_duplicate_json_and_oversized_or_float(self):
+        packet=canonical_verified_source_fixture(self.now)
+        with patch.object(s.time,"time",return_value=self.now/1000),\
+             patch.object(s.http.client,"HTTPSConnection") as factory:
+            conn=factory.return_value
+            badresponses=[
+                response(200,packet,cache_control=None),
+                response(200,packet,content_type="text/html"),
+                response(200,raw=b'{"x":1,"x":2}'),
+                response(200,raw=b'{"state":NaN}'),
+                response(200,raw=b'A'*8193),
+            ]
+            for bad in badresponses:
+                conn.getresponse.return_value=bad
+                with self.assertRaises(ValueError):
+                    s.canonical_verified_source_http(INTENT_ID,CLAIM_ID)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -216,6 +216,77 @@ describe("GPT02 purpose-specific canonical publication authority", () => {
     h.state.canonical.envelope = { ...h.state.canonical.envelope, signature: "invalid" };
     await expect(h.service.readback(h.worker, claim)).rejects.toMatchObject({ code: "CANONICAL_READBACK_NOT_VERIFIED" });
   });
+  it("exposes an exact read-only 21-column native projection after authenticated VERIFIED readback", async () => {
+    const h = harness(), claim = await h.claim();
+    h.state.canonical = h.fixture.acknowledgement;
+    await h.service.readback(h.worker, claim);
+    const count = h.audits.length;
+    const before = h.intents.get(claim.intentId)!;
+    const result = await h.service.verifiedSource(h.worker, claim);
+    expect(result).toMatchObject({ state: "CANONICAL_VERIFIED_SOURCE_READBACK", ...denied });
+    expect(result.intent).toEqual({
+      id: before.id, version: 1, scope: before.scope,
+      environment: "development", project_id: before.projectId,
+      principal: before.principal, canonical_path: before.canonicalPath,
+      owner_id: before.ownerId, credential_id: before.credentialId,
+      credential_binding: before.credentialBinding,
+      nonce: before.nonce, digest: before.digest, envelope: h.fixture.envelope,
+      issuance_audit_id: before.issuanceAuditId,
+      ack_verified_at: before.ackVerifiedAt,
+      authorized_at: before.authorizedAt, expires_at: before.expiresAt,
+      state: "VERIFIED", claim_id: claim.claimId,
+      claimed_at: before.claimedAt, verified_at: before.verifiedAt,
+    });
+    expect(Object.keys(result.intent)).toHaveLength(21);
+    expect(Object.isFrozen(result)).toBe(true);
+    expect(Object.isFrozen(result.intent)).toBe(true);
+    expect(h.intents.get(claim.intentId)).toEqual(before);
+    expect(h.audits).toHaveLength(count);
+    expect(h.tx.readIntent).toHaveBeenLastCalledWith(claim.intentId, false);
+    expect(h.deps.readCanonical).toHaveBeenCalledTimes(2);
+    expect(h.tx.claimIntent).toHaveBeenCalledOnce();
+    expect(h.tx.verifyIntent).toHaveBeenCalledOnce();
+  });
+  it("never upgrades merely CLAIMED, wrong-claim or other-worker intent to source VERIFIED", async () => {
+    const h = harness(), claim = await h.claim();
+    h.state.canonical = h.fixture.acknowledgement;
+    await expect(h.service.verifiedSource(h.worker, claim)).rejects.toMatchObject({ code: "CANONICAL_CLAIM_MISMATCH" });
+    await h.service.readback(h.worker, claim);
+    const otherWorker = { credentialId: randomUUID(), credentialBinding: h.worker.credentialBinding };
+    await expect(h.service.verifiedSource(otherWorker, claim)).rejects.toMatchObject({ code: "CANONICAL_CREDENTIAL_CHANGED" });
+    await expect(h.service.verifiedSource(h.worker, { ...claim, claimId: randomUUID() }))
+      .rejects.toMatchObject({ code: "CANONICAL_CLAIM_MISMATCH" });
+    await expect(h.service.verifiedSource(h.worker, { ...claim, intentId: "not-a-uuid" }))
+      .rejects.toMatchObject({ code: "CANONICAL_INVALID_REQUEST" });
+    expect(h.intents.get(claim.intentId)?.state).toBe("VERIFIED");
+  });
+  it("verified-source read refuses stale public proof, Owner revocation, credential rotation and expiry", async () => {
+    for (const reason of ["public-proof", "owner", "credential", "credential-binding", "expired"] as const) {
+      const h = harness(), claim = await h.claim();
+      h.state.canonical = h.fixture.acknowledgement;
+      await h.service.readback(h.worker, claim);
+      if (reason === "public-proof") h.state.canonical = null;
+      if (reason === "owner") h.state.owner.status = "inactive";
+      if (reason === "credential") h.state.credential.isActive = false;
+      if (reason === "credential-binding") h.state.credential.tokenHash = "f".repeat(64);
+      if (reason === "expired") h.state.now = claim.expiresAt;
+      const count = h.audits.length;
+      await expect(h.service.verifiedSource(h.worker, claim)).rejects.toBeInstanceOf(Gpt02CanonicalPublicationError);
+      expect(h.audits).toHaveLength(count);
+      expect(h.intents.get(claim.intentId)?.state).toBe("VERIFIED");
+    }
+  });
+  it("verified-source must recheck Owner after independent file read and refuse ambiguous/invalid clock", async () => {
+    const h = harness(), claim = await h.claim();
+    h.state.canonical = h.fixture.acknowledgement;
+    await h.service.readback(h.worker, claim);
+    vi.mocked(h.deps.readCanonical).mockImplementation(async () => {
+      h.state.owner.status = "inactive"; return h.fixture.acknowledgement;
+    });
+    await expect(h.service.verifiedSource(h.worker, claim))
+      .rejects.toMatchObject({ code: "CANONICAL_OWNER_REQUIRED" });
+    expect(h.intents.get(claim.intentId)?.state).toBe("VERIFIED");
+  });
   it("verifies readback idempotently but checks the actual canonical document on every repeat", async () => {
     const h = harness(), claim = await h.claim();
     h.state.canonical = h.fixture.acknowledgement;

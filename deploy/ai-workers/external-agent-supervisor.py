@@ -761,6 +761,125 @@ def canonical_publication_http(publish=False, intent=None):
         conn.close()
 
 
+# A separate, disabled-by-default read-only source adapter. It is not called
+# by the existing publication loop. In particular it cannot reserve a reader,
+# write state, sign an issuer receipt, change credentials or dispatch work.
+CANONICAL_VERIFIED_SOURCE_PREFIX = "/api/gpt02-reader-custody/canonical-publication/verified-source/"
+CANONICAL_NATIVE_FIELDS = frozenset({
+    "id", "version", "scope", "environment", "project_id", "principal",
+    "canonical_path", "owner_id", "credential_id", "credential_binding",
+    "nonce", "digest", "envelope", "issuance_audit_id", "ack_verified_at",
+    "authorized_at", "expires_at", "state", "claim_id", "claimed_at",
+    "verified_at",
+})
+
+
+def valid_canonical_verified_source(reply, intent_id, claim_id, *, observed_ms):
+    """Response shape only. The source requires actual authenticated HTTPS.
+
+    Neither a forged caller object nor this check grants reserve permission.
+    The separately pinned Ed25519 worker+issuer verifier remains mandatory.
+    """
+    if (type(reply) is not dict or set(reply) != {
+            "state", "intent", "readerE2eVerified", "signingPermitted", "dispatchPermitted"}
+            or reply["state"] != "CANONICAL_VERIFIED_SOURCE_READBACK"
+            or any(reply[k] is not False for k in (
+                "readerE2eVerified", "signingPermitted", "dispatchPermitted"))
+            or type(observed_ms) is not int):
+        return False
+    row = reply["intent"]
+    if type(row) is not dict or set(row) != CANONICAL_NATIVE_FIELDS:
+        return False
+    if (row["id"] != intent_id or row["claim_id"] != claim_id
+            or type(row["version"]) is not int or row["version"] != 1
+            or row["scope"] != "GPT02_CANONICAL_WORKER_PUBLICATION_CST_DEV"
+            or row["environment"] != "development"
+            or row["project_id"] != "xssrfshdrtdfupgqwfdw"
+            or row["principal"] != "openclaw-vps-main"
+            or row["canonical_path"] != "/run/credentials/gpt02-reader-custody/worker-attestation.json"
+            or row["state"] != "VERIFIED"):
+        return False
+    if any(type(row[k]) is not int or row[k] < 1 for k in ("owner_id", "issuance_audit_id")):
+        return False
+    for key in ("credential_id", "id", "claim_id"):
+        if type(row[key]) is not str or re.fullmatch(CANONICAL_UUID_PATTERN, row[key]) is None:
+            return False
+    for key in ("credential_binding", "digest"):
+        if type(row[key]) is not str or re.fullmatch(r"[a-f0-9]{64}", row[key]) is None:
+            return False
+    if type(row["nonce"]) is not str or re.fullmatch(CANONICAL_NONCE_PATTERN, row["nonce"]) is None:
+        return False
+    times=("ack_verified_at", "authorized_at", "claimed_at", "verified_at", "expires_at")
+    if any(type(row[k]) is not int or row[k] <= 0 for k in times):
+        return False
+    if not (row["ack_verified_at"] <= row["authorized_at"] <= row["claimed_at"] <=
+            row["verified_at"] <= observed_ms < row["expires_at"] and
+            0 < row["expires_at"]-row["authorized_at"] <= 60_000):
+        return False
+    envelope = row["envelope"]
+    if type(envelope) is not dict or set(envelope) != {"receipt", "signature"}:
+        return False
+    receipt = envelope["receipt"]
+    if (type(receipt) is not dict or
+            type(envelope["signature"]) is not str or
+            re.fullmatch(r"[A-Za-z0-9_-]{86}", envelope["signature"]) is None or
+            receipt.get("nonce") != row["nonce"] or
+            receipt.get("credentialId") != row["credential_id"] or
+            receipt.get("credentialBinding") != row["credential_binding"] or
+            type(receipt.get("expiresAt")) is not int or
+            receipt["expiresAt"] < row["expires_at"]):
+        return False
+    # Signature/digest are still independently verified by the native
+    # pinned source; this is intentionally only structural input rejection.
+    return True
+
+
+def canonical_verified_source_http(intent_id, claim_id):
+    """Use existing installed worker Bearer identity over fixed DEV HTTPS.
+
+    No caller-controlled hostname, path, URL query, auth scope or response
+    persistence. Never called by the automatic publisher loop.
+    """
+    if (not canonical_publication_enabled()
+            or type(intent_id) is not str
+            or re.fullmatch(CANONICAL_UUID_PATTERN, intent_id) is None
+            or type(claim_id) is not str
+            or re.fullmatch(CANONICAL_UUID_PATTERN, claim_id) is None):
+        raise ValueError("CANONICAL_VERIFIED_SOURCE_DISABLED_OR_INVALID")
+    path = CANONICAL_VERIFIED_SOURCE_PREFIX + intent_id + "/" + claim_id
+    conn = http.client.HTTPSConnection(
+        CUSTODY_HANDOFF_HOST, timeout=8, context=ssl.create_default_context())
+    try:
+        conn.request("GET", path, headers={
+            "Authorization": "Bearer " + TOKEN,
+            "Accept": "application/json", "Cache-Control": "no-store",
+        })
+        res = conn.getresponse()
+        if res.status != 200:
+            # Redirects, stale credentials and server errors cannot select
+            # another URL. Do not read untrusted error bodies.
+            return res.status, None
+        if (res.headers.get_content_type() != "application/json" or
+                "no-store" not in {
+                    x.strip().lower() for x in res.headers.get(
+                        "Cache-Control", "").split(",")}):
+            raise ValueError("CANONICAL_VERIFIED_SOURCE_INVALID")
+        raw = res.read(8193)
+        if not raw or len(raw) > 8192:
+            raise ValueError("CANONICAL_VERIFIED_SOURCE_INVALID")
+        def deny_number(_):
+            raise ValueError("CANONICAL_VERIFIED_SOURCE_INVALID")
+        record = json.loads(raw.decode("utf-8", errors="strict"),
+                            object_pairs_hook=_canonical_json_object,
+                            parse_constant=deny_number, parse_float=deny_number)
+        if not valid_canonical_verified_source(
+                record, intent_id, claim_id, observed_ms=int(time.time()*1000)):
+            raise ValueError("CANONICAL_VERIFIED_SOURCE_INVALID")
+        return 200, record
+    finally:
+        conn.close()
+
+
 def reserve_canonical_attempt(intent_id, nonce, *, state_dir=STATE_DIR, owner=(0, 0)):
     """Reserve exactly one send durably before touching the Publisher.
 
