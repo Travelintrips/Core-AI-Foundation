@@ -142,7 +142,7 @@ describe("GPT02 Super Admin Owner ledger read-only HTTP boundary", () => {
     expect(readReceipt).not.toHaveBeenCalled();
   });
 
-  it("fails closed if the Hub rejects an expired signed session", async () => {
+  it("keeps unclassified verifier failures redacted", async () => {
     const { get, verifyOwnerSession, readReceipt } = makeApp();
     verifyOwnerSession.mockRejectedValue(new Error("expired"));
     const result = await get();
