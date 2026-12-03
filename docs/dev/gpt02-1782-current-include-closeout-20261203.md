@@ -137,7 +137,12 @@ symlinks, multiple links and changed files remain rejected.
 The initial PR1920 source-size bounds accommodated its exact SHA-pinned source;
 this B005 follow-up retains those same bounds. They never admit arbitrary code.
 
-## Candidate source pins
+## B005 source pins before the convergence follow-up
+
+These exact hashes record the reviewed B005 family at PR1920 head
+`2d416acc3a15d6dd4a51dae189708855b5024769`. The separate
+[HTTPS convergence candidate](gpt02-1782-closeout-convergence-20261203.md)
+records its changed primary/dependent pins without rewriting this provenance.
 
 | Source / root deployment target | Candidate SHA256 |
 | --- | --- |

@@ -17,7 +17,7 @@ import subprocess
 import sys
 
 GUARD = Path("/usr/local/sbin/gpt02_owner_ledger_nginx_restore_guard.py")
-GUARD_SHA = "984e0d63a4ebb2db25027bf3450d50b023c5d31c82a9f3874bfa4fbbe95bc320"
+GUARD_SHA = "ca5a918a1f21fb0aa17f990f8abe03c5c0ccce860c449ccc505d1d8a9d947f4e"
 ACTIVE = Path("/etc/nginx/sites-enabled/dev-ai-task.cstlogistic.co.id")
 # IMPORTANT: sites-available and sites-enabled are DIFFERENT regular files in
 # the actual DEV host. Always pass the explicit sites-enabled target.

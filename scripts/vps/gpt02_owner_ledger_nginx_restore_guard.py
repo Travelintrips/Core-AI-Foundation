@@ -17,6 +17,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 
 # The installed systemd ExecStartPre filename uses hyphens, not the module
 # underscores used by the GitHub source tree. Load the PINNED bytes from that
@@ -96,9 +97,10 @@ PUBLIC_GATE_URL = "https://dev-ai-task.cstlogistic.co.id/api/gpt02-owner-ledger/
 
 # The observed systemd 255 default AccuracySec=1min makes a timer due at 90s
 # unsuitable as a <=90-second closeout bound. Start MUCH earlier. Model only:
-# 30s due + 1s Accuracy + 20s nginx -t + 20s reload + 7s HTTPS verify
-# + 6s operational margin = 84s. Scheduling latency remains unbounded under
-# host failure; this source change is NOT itself an E2E or hard real-time proof.
+# 30s due + 1s Accuracy + 20s nginx -t + 3s PID1 job probe + 20s reload
+# + 7s total HTTPS verify + 6s operational margin = 87s.
+# Scheduling latency remains unbounded under host failure; this source change
+# is NOT itself an E2E or hard real-time proof.
 PRIMARY_RESTORE_DELAY_SECONDS = 30
 PRIMARY_TIMER_ACCURACY = "1s"
 PRIMARY_TIMER_RANDOMIZED_DELAY = "0"
@@ -221,34 +223,76 @@ def run_maintenance(test_cmd: list[str], reload_cmd: list[str],
             raise GuardError("NGINX_TEST_OR_RELOAD_FAILED")
 
 
-def verify_public_gate_closed() -> None:
-    """Read-only local HTTPS confirmation after a successful Nginx reload.
+PUBLIC_VERIFY_BUDGET_S = 7.0
+PUBLIC_VERIFY_ATTEMPT_S = 2.0
+PUBLIC_VERIFY_MAX_ATTEMPTS = 3
+PUBLIC_VERIFY_BACKOFF_S = (0.5, 1.0)
 
-    Never forwards credentials. The public 503 JSON and no-store header
-    are mandatory; a saved file alone cannot prove active workers are closed.
-    """
-    args = [
-        "curl", "--noproxy", "*", "-sS", "--http1.1", "--connect-timeout", "3",
-        "--max-time", "5", "--resolve",
-        "dev-ai-task.cstlogistic.co.id:443:127.0.0.1",
-        "-i", PUBLIC_GATE_URL,
-    ]
-    response = subprocess.run(
-        args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-        timeout=7, check=False,
-    )
+
+def _public_gate_response_closed(response: subprocess.CompletedProcess) -> bool:
+    """Keep the existing exact public response predicate for every attempt."""
     if response.returncode != 0 or len(response.stdout) > 8192:
-        raise GuardError("PUBLIC_GATE_NOT_VERIFIED_503")
+        return False
     raw = response.stdout.replace(b"\r\n", b"\n")
     if b"\n\n" not in raw:
-        raise GuardError("PUBLIC_GATE_NOT_VERIFIED_503")
+        return False
     headers, body = raw.split(b"\n\n", 1)
     lines = headers.split(b"\n")
-    if (not lines or not lines[0].startswith(b"HTTP/1.1 503 ") or
-        not any(x.lower().strip() == b"cache-control: no-store" for x in lines[1:]) or
-        b"content-type: application/json" not in headers.lower() or
-        body.strip() != b'{"error":"GPT02_LEDGER_READER_NOT_PROVISIONED"}'):
-        raise GuardError("PUBLIC_GATE_NOT_VERIFIED_503")
+    return bool(
+        lines and lines[0].startswith(b"HTTP/1.1 503 ") and
+        any(x.lower().strip() == b"cache-control: no-store" for x in lines[1:]) and
+        b"content-type: application/json" in headers.lower() and
+        body.strip() == b'{"error":"GPT02_LEDGER_READER_NOT_PROVISIONED"}'
+    )
+
+
+def verify_public_gate_closed() -> None:
+    """Read-only local HTTPS confirmation within one seven-second phase.
+
+    Reload completion can precede Nginx worker convergence. At most three fresh
+    curl processes share ONE monotonic deadline, including increasing backoff.
+    No reload, write or rearm is retried. A late valid response is not success.
+    Every attempt retains the exact 503/JSON/no-store/body predicate and sends
+    no credentials. Disable curl config so it cannot add hidden request options.
+    """
+    deadline = time.monotonic() + PUBLIC_VERIFY_BUDGET_S
+    for attempt in range(PUBLIC_VERIFY_MAX_ATTEMPTS):
+        remaining = deadline - time.monotonic()
+        # Floor to milliseconds: curl never receives a zero/unlimited timeout
+        # or a value rounded above this attempt's remaining phase budget.
+        timeout_ms = int(min(PUBLIC_VERIFY_ATTEMPT_S, remaining) * 1000)
+        if timeout_ms < 1:
+            break
+        timeout_s = timeout_ms / 1000
+        curl_timeout = f"{timeout_s:.3f}"
+        args = [
+            "curl", "--disable", "--noproxy", "*", "-sS", "--http1.1",
+            "--connect-timeout", curl_timeout, "--max-time", curl_timeout,
+            "--resolve", "dev-ai-task.cstlogistic.co.id:443:127.0.0.1",
+            "-i", PUBLIC_GATE_URL,
+        ]
+        response = None
+        try:
+            response = subprocess.run(
+                args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                timeout=timeout_s, check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            # Timeout partial stdout and previous-attempt output are untrusted.
+            pass
+        if time.monotonic() >= deadline:
+            break
+        if response is not None and _public_gate_response_closed(response):
+            if time.monotonic() < deadline:
+                return
+            break
+        if attempt + 1 == PUBLIC_VERIFY_MAX_ATTEMPTS:
+            break
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(PUBLIC_VERIFY_BACKOFF_S[attempt], remaining))
+    raise GuardError("PUBLIC_GATE_NOT_VERIFIED_503")
 
 def restore(active: Path, backup: Path, test_cmd: list[str],
             reload_cmd: list[str], *, lock_fd: int | None = None) -> str:

@@ -16,7 +16,7 @@ from pathlib import Path
 import re
 import sys
 
-from gpt02_1782_close_only_fallback import GUARD, GUARD_SHA, read_root_file
+from gpt02_1782_close_only_fallback import GUARD, GUARD_SHA, MAX_GUARD, read_root_file
 
 DEFAULT_SYSTEMD_ACCURACY_S = 60
 WINDOW_LIMIT_S = 90
@@ -135,7 +135,7 @@ def review_existing_guard_source(source: bytes) -> dict:
 
 def audit() -> dict:
     import hashlib
-    source = read_root_file(GUARD, 0o700, 20_000)
+    source = read_root_file(GUARD, 0o700, MAX_GUARD)
     if hashlib.sha256(source).hexdigest() != GUARD_SHA:
         raise ValueError("GUARD_SHA_DRIFT")
     return review_existing_guard_source(source)
