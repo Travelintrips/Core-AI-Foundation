@@ -23,7 +23,7 @@ from gpt02_owner_ledger_fresh_readiness_readonly import inspect as public_inspec
 HOST = "srv1792369"
 PROJECT = "xssrfshdrtdfupgqwfdw"
 RESTORE_GUARD = Path("/usr/local/sbin/gpt02_owner_ledger_nginx_restore_guard.py")
-RESTORE_SHA256 = "5c35ca1d508ea13b0e6a5a435a9067bb3a466effa3fa61f242c3f457a875e19d"
+RESTORE_SHA256 = "984e0d63a4ebb2db25027bf3450d50b023c5d31c82a9f3874bfa4fbbe95bc320"
 WATCHER_TIMER = "cst-vps-dev-ci-watcher.timer"
 WATCHER_SERVICE = "cst-vps-dev-ci-watcher.service"
 ROLLBACK_TIMER = "gpt02-1782-owner-ledger-restore.timer"

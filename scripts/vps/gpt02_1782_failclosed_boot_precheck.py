@@ -3,7 +3,8 @@
 
 Preserves the originally pinned COMPLETE closed Nginx vhost byte-for-byte,
 except the four verified upstream transitions, reviewed PR252/PR254 closed
-snapshots, or one exact reviewed B001-04 vhost/include hash pair. Unknown edits remain denied.
+snapshots, or exact reviewed B001-04 / proposed B001-05 vhost/include pins.
+B001-05 is source-only until explicit Owner activation. Unknown edits remain denied.
 This is strictly narrower than accepting arbitrary unrelated config edits.
 Never loads credentials, connects to PostgreSQL, starts services or opens gate.
 """
@@ -89,7 +90,17 @@ B00104_SNIPPET = Path("/etc/nginx/snippets/ai-task-dev-batch001-recovery.conf")
 B00104_INCLUDE = b"    include /etc/nginx/snippets/ai-task-dev-batch001-recovery.conf;"
 
 
-def pinned_b00104_snippet(path):
+
+# Proposed B001-05 addition: the exact B001-04 vhost plus one adjacent include.
+# Admission pins both independent snippets; it never authorizes arbitrary includes.
+B00105_CLOSED_SHA256 = "65279449b8db413e3ff2f23c33290a87d4d47077235cdf1375cf119ed98e3e1c"
+B00105_SNIPPET_SHA256 = "f79c2640e992f44dc94d3860232ed8d8943a968f5e3eb2d3d6185a9bf92b4f95"
+B00105_SNIPPET_SIZE = 3348
+B00105_SNIPPET = Path("/etc/nginx/snippets/ai-task-dev-b00105-failed-recovery.conf")
+B00105_INCLUDE = b"    include /etc/nginx/snippets/ai-task-dev-b00105-failed-recovery.conf;"
+
+
+def _pinned_snippet(path, expected_size, expected_sha256):
     """Read one exact root-owned include without following a symlink or blocking on a FIFO."""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
@@ -99,9 +110,9 @@ def pinned_b00104_snippet(path):
         before = os.fstat(fd)
         if (not stat.S_ISREG(before.st_mode) or before.st_uid != 0 or
             before.st_gid != 0 or stat.S_IMODE(before.st_mode) not in (0o600, 0o644) or
-            before.st_nlink != 1 or before.st_size != B00104_SNIPPET_SIZE):
+            before.st_nlink != 1 or before.st_size != expected_size):
             return False
-        data = os.read(fd, B00104_SNIPPET_SIZE + 1)
+        data = os.read(fd, expected_size + 1)
         after = os.fstat(fd)
         current = os.stat(path, follow_symlinks=False)
         fields = ("st_dev", "st_ino", "st_mode", "st_uid", "st_gid", "st_nlink",
@@ -110,22 +121,37 @@ def pinned_b00104_snippet(path):
         if (tuple(getattr(after, field) for field in fields) != identity or
             tuple(getattr(current, field) for field in fields) != identity):
             return False
-        return (len(data) == B00104_SNIPPET_SIZE and
-                hashlib.sha256(data).hexdigest() == B00104_SNIPPET_SHA256)
+        return (len(data) == expected_size and
+                hashlib.sha256(data).hexdigest() == expected_sha256)
     except (OSError, ValueError):
         return False
     finally:
         os.close(fd)
 
 
-def canonical_closed(data: bytes, snippet=B00104_SNIPPET) -> bool:
-    """True only for reviewed closed snapshots, with B001-04 include bytes pinned."""
+def pinned_b00104_snippet(path):
+    return _pinned_snippet(path, B00104_SNIPPET_SIZE, B00104_SNIPPET_SHA256)
+
+
+def pinned_b00105_snippet(path):
+    return _pinned_snippet(path, B00105_SNIPPET_SIZE, B00105_SNIPPET_SHA256)
+
+
+def canonical_closed(data: bytes, snippet=B00104_SNIPPET, failed_snippet=B00105_SNIPPET) -> bool:
+    """True only for closed snapshots; B001-05 requires both exact include files."""
     if (len(data) > 200000 or data.count(GATE) != 1 or
         data.count(LOCATION) != 1 or data.count(PROXY) < 1 or
         data.count(COMMENT) != 0):
         return False
 
     digest = hashlib.sha256(data).hexdigest()
+    if digest == B00105_CLOSED_SHA256:
+        return (data.count(B00104_INCLUDE) == 1 and
+                data.count(B00105_INCLUDE) == 1 and
+                data.count(PR254_PASSIVE_SYNC_BLOCK) == 1 and
+                data.count(PR254_SOURCE_EVENT_BLOCK) == 1 and
+                pinned_b00104_snippet(snippet) and
+                pinned_b00105_snippet(failed_snippet))
     if digest == B00104_CLOSED_SHA256:
         return (data.count(B00104_INCLUDE) == 1 and
                 data.count(PR254_PASSIVE_SYNC_BLOCK) == 1 and
@@ -157,13 +183,13 @@ def canonical_closed(data: bytes, snippet=B00104_SNIPPET) -> bool:
     return hashlib.sha256(original).hexdigest() == ORIGINAL_CLOSED_SHA256
 
 
-def guarded(active=ACTIVE, backup=BACKUP, snippet=B00104_SNIPPET):
+def guarded(active=ACTIVE, backup=BACKUP, snippet=B00104_SNIPPET, failed_snippet=B00105_SNIPPET):
     if active.is_symlink() or not active.is_file():
         return "BLOCK_ACTIVE_NOT_REGULAR", 2
     data = active.read_bytes()
     if len(data) > 200000:
         return "BLOCK_ACTIVE_SIZE", 2
-    active_closed = canonical_closed(data, snippet)
+    active_closed = canonical_closed(data, snippet, failed_snippet)
     if active_closed and not os.path.lexists(backup):
         return "PASS_GATE_CLOSED", 0
     if backup.is_symlink() or not backup.is_file():
@@ -174,7 +200,7 @@ def guarded(active=ACTIVE, backup=BACKUP, snippet=B00104_SNIPPET):
         meta.st_size > 200000 or meta.st_nlink != 1):
         return "BLOCK_UNTRUSTED_BACKUP", 2
     original = backup.read_bytes()
-    if not canonical_closed(original, snippet):
+    if not canonical_closed(original, snippet, failed_snippet):
         return "BLOCK_INVALID_BASELINE", 2
     if active_closed:
         # A window snapshot binds both directions: never silently boot an older

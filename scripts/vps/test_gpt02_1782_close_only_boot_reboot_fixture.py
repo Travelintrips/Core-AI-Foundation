@@ -56,7 +56,7 @@ class BootRestartFixtureTests(unittest.TestCase):
     def test_repo_boot_guard_is_exact_reviewed_source(self):
         self.assertEqual(
             hashlib.sha256(SRC.read_bytes()).hexdigest(),
-            "83adf6d6cb94eab7598b9d885614b8eeaebd35d2f7e019e447ec85a10a8e08a7",
+            "c1b854f64e35f6024316c280ddaa115a7bdfd48e7a392da0cf34f786b8dd852a",
         )
 
     def test_boot_with_closed_gate_and_no_backup_passes_without_write(self):
