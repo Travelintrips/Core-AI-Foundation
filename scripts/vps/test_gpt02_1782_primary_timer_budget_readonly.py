@@ -194,7 +194,8 @@ class PrimaryTimerBudgetTests(unittest.TestCase):
         self.assertFalse(report["primary_guard_recognized"])
         self.assertTrue(report["requires_primary_guard_fix"])
 
-    def test_source_only_main_never_claims_timer_armed(self):
+    @patch.object(m, "generation_budget_observation", return_value={"actual_timer_armed_or_verified": False})
+    def test_source_only_main_never_claims_timer_armed(self, generation):
         with patch.object(m.os,"geteuid",return_value=0),\
              patch.object(m.os,"getegid",return_value=0),\
              patch.object(m.sys,"argv",["audit.py","--check"]),\

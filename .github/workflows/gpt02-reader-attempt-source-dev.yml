@@ -4,6 +4,8 @@ on:
   pull_request:
     paths:
       - 'scripts/vps/gpt02_1782_attempt_context.py'
+      - 'scripts/vps/gpt02_1782_disposable_registry.py'
+      - 'scripts/vps/gpt02_1782_disposable_retirement.py'
       - 'scripts/vps/gpt02_1782_reader_attempt.py'
       - 'scripts/vps/gpt02_1782_reservation_preflight.py'
       - 'scripts/vps/gpt02_1782_reservation_journal.py'
@@ -48,7 +50,9 @@ jobs:
             scripts.vps.test_gpt02_1782_window_budget \
             scripts.vps.test_gpt02_1782_signed_evidence_preflight \
             scripts.vps.test_gpt02_1782_evidence_to_journal \
-            scripts.vps.test_gpt02_1782_native_custodian_observation_readonly
+            scripts.vps.test_gpt02_1782_native_custodian_observation_readonly \
+            scripts.vps.test_gpt02_1782_disposable_registry \
+            scripts.vps.test_gpt02_1782_disposable_retirement
       - name: Root-only protected filesystem fixtures
         env:
           PYTHONDONTWRITEBYTECODE: '1'
@@ -63,7 +67,9 @@ jobs:
             scripts.vps.test_gpt02_1782_window_budget \
             scripts.vps.test_gpt02_1782_signed_evidence_preflight \
             scripts.vps.test_gpt02_1782_evidence_to_journal \
-            scripts.vps.test_gpt02_1782_native_custodian_observation_readonly
+            scripts.vps.test_gpt02_1782_native_custodian_observation_readonly \
+            scripts.vps.test_gpt02_1782_disposable_registry \
+            scripts.vps.test_gpt02_1782_disposable_retirement
       - name: Confirm source-only scope
         run: |
           set -euo pipefail

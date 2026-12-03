@@ -17,7 +17,7 @@ import subprocess
 import sys
 
 GUARD = Path("/usr/local/sbin/gpt02_owner_ledger_nginx_restore_guard.py")
-GUARD_SHA = "ca5a918a1f21fb0aa17f990f8abe03c5c0ccce860c449ccc505d1d8a9d947f4e"
+GUARD_SHA = "67813c266d7aab9dfff3395cee3b645f8d9d1c0c4591199a2be34e07cd8281fe"
 ACTIVE = Path("/etc/nginx/sites-enabled/dev-ai-task.cstlogistic.co.id")
 # IMPORTANT: sites-available and sites-enabled are DIFFERENT regular files in
 # the actual DEV host. Always pass the explicit sites-enabled target.
@@ -27,7 +27,7 @@ CLOSED_URL = (
     "00000000-0000-4000-8000-000000000000"
 )
 MAX_SITE = 200_000
-MAX_GUARD = 24_576  # Exact GUARD_SHA is still mandatory.
+MAX_GUARD = 49_152  # Exact GUARD_SHA is still mandatory.
 
 
 class RecoveryBlocked(RuntimeError):
@@ -183,21 +183,107 @@ def close_only() -> dict:
     }
 
 
+
+def generation_evidence(gid):
+    guard = pinned_guard()
+    module = guard["attempt_context"]()
+    context = module.resolve_fenced_bound(gid)
+    guard["verify_generation_sources"](context)
+    origin = Path(__file__).absolute()
+    live = origin == Path("/usr/local/sbin/gpt02_1782_close_only_fallback.py")
+    own = guard["_boot_exports"]["_source_bytes"](origin, 24576, live=live)
+    if hashlib.sha256(own).hexdigest() != context.document["sourceHashes"]["fallback"]:
+        raise RecoveryBlocked("GENERATION_FALLBACK_SOURCE_DRIFT")
+    current = module.read_root_file(ACTIVE, limit=MAX_SITE).data
+    if current not in (context.snapshot_bytes, module.expected_opened(context)):
+        raise RecoveryBlocked("GENERATION_ACTIVE_BYTES_MISMATCH")
+    return guard, module, context, current
+
+
+def close_generation(gid):
+    """Bound instance never selects the current pointer's other generation."""
+    guard, module, context, current = generation_evidence(gid)
+    unresolved = context.coordination != "MATCH"
+    should_restore = True
+    if current == context.snapshot_bytes:
+        try:
+            guard["verify_public_gate_closed"]()
+            should_restore = False
+        except Exception:
+            pass
+    # Recheck permanent fence/terminal/pointers before any maintenance branch.
+    _, _, fresh, same = generation_evidence(gid)
+    if fresh.context_sha256 != context.context_sha256 or same != current:
+        raise RecoveryBlocked("GENERATION_CHANGED_BEFORE_FALLBACK")
+    unresolved |= fresh.coordination != "MATCH"
+    if should_restore:
+        result = subprocess.run([
+            "/usr/bin/python3", str(GUARD), "--restore", "--generation", gid,
+            "--context-sha", context.context_sha256,
+        ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60, check=False)
+        if result.returncode not in (0, 3):
+            raise RecoveryBlocked("GENERATION_PRIMARY_CLOSE_FAILED")
+        unresolved |= result.returncode == 3
+    guard, _, after_context, after = generation_evidence(gid)
+    if (after_context.context_sha256 != context.context_sha256 or
+            after != context.snapshot_bytes):
+        raise RecoveryBlocked("GENERATION_CLOSE_READBACK_MISMATCH")
+    guard["verify_public_gate_closed"]()
+    _, _, last, _ = generation_evidence(gid)
+    unresolved |= after_context.coordination != "MATCH" or last.coordination != "MATCH"
+    return {
+        "scope": "GPT02-1782-CST-DEV", "generationId": gid,
+        "contextSha256": context.context_sha256,
+        "recovery": "CLOSED_POINTER_UNRESOLVED" if unresolved else "GENERATION_CLOSED_503_VERIFIED",
+        "coordination": "UNRESOLVED" if unresolved else "MATCH",
+        "existing_guard_invoked": should_restore,
+        "nginx_http503_json_no_store": True,
+        "readerE2eVerified": False, "jobCheckpointChanged": False,
+        "owner_authorization_granted": False, "watcher_timer_resumed": False,
+        "action": "KEEP_GATE_CLOSED",
+    }
+
+
+def _require_legacy_idle():
+    # A legacy instance must never maintain a current generation's gate.
+    if pinned_guard()["attempt_context"]().resolve_active(purpose="inspect") is not None:
+        raise RecoveryBlocked("GENERATION_BOUND_CLOSE_REQUIRED")
+
+
 def main() -> int:
     if os.geteuid() != 0 or os.getegid() != 0:
         print('{"recovery":"BLOCKED","reason":"ROOT_REQUIRED"}')
         return 2
-    if sys.argv[1:] not in (["--check"], ["--close-only"]):
+    args = sys.argv[1:]
+    generation = None
+    if len(args) == 3 and args[1] == "--generation":
+        generation = args[2]
+        args = args[:1]
+    if args not in (["--check"], ["--close-only"]):
         print('{"recovery":"BLOCKED","reason":"MODE_NOT_APPROVED"}')
         return 2
-    if sys.argv[1:] == ["--close-only"] and (
+    if args == ["--close-only"] and (
         os.environ.get("INVOCATION_ID", "") == "" or
         os.environ.get("GPT02_CLOSE_ONLY_RECOVERY_ENABLED") != "true"
     ):
         print('{"recovery":"BLOCKED","reason":"SYSTEMD_APPROVAL_REQUIRED"}')
         return 2
     try:
-        if sys.argv[1:] == ["--check"]:
+        if generation is not None:
+            if args == ["--check"]:
+                _, _, context, current = generation_evidence(generation)
+                print(json.dumps({"recovery": "GENERATION_SOURCE_CHECK_ONLY",
+                    "generationId": context.generation_id,
+                    "contextSha256": context.context_sha256,
+                    "coordination": context.coordination,
+                    "closed_bytes_match": current == context.snapshot_bytes,
+                    "restoration_executed": False, "ready_to_open": False}, sort_keys=True))
+                return 2
+            result = close_generation(generation)
+            print(json.dumps(result, sort_keys=True, separators=(",", ":")))
+            return 3 if result["coordination"] != "MATCH" else 0
+        _require_legacy_idle()
+        if args == ["--check"]:
             plan, _ = capture_evidence()
             print(json.dumps({
                 "recovery": "SOURCE_CHECK_ONLY", "plan": plan,

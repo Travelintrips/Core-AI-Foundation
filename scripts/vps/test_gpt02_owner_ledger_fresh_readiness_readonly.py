@@ -313,6 +313,8 @@ class CanonicalInstalledBootTests(unittest.TestCase):
 
 class ClosedGateTests(unittest.TestCase):
     def setUp(self):
+        legacy = patch.object(m, "current_generation", return_value=None)
+        legacy.start(); self.addCleanup(legacy.stop)
         self.vhost=(
             b"server {\n location ^~ /api/gpt02-owner-ledger/ {\n"+
             b"  "+m.GATE+b"\n  "+m.PROXY+b"\n }\n"+

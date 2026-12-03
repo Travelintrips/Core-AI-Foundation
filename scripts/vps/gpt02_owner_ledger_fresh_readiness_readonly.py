@@ -16,6 +16,7 @@ from pathlib import Path
 import re
 import stat
 import sys
+from datetime import datetime, timezone
 import time
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
@@ -26,7 +27,7 @@ PRINCIPAL = "openclaw-vps-main"
 ROLE = "gpt02_owner_ledger_reader_1782_dev"
 SCOPE = "GPT02_READER_CREDENTIAL_CUSTODY_CST_DEV"
 READER_PATH = "/run/credentials/gpt02-owner-ledger-reader/reader.json"
-BOOT_SHA = "c1b854f64e35f6024316c280ddaa115a7bdfd48e7a392da0cf34f786b8dd852a"
+BOOT_SHA = "3acc06aada7f139280ba7d80296e00699b4c004ecf9edf698fe84ca9fac18d90"
 # The reviewed boot source owns the full-file canonical Nginx integrity rule. This read-only
 # diagnostic invokes only that PINNED boot source's pure canonical_closed check.
 # No duplicated or separately relaxed upstream allowlist is maintained here.
@@ -419,9 +420,13 @@ def inspect(now_ms: int | None = None) -> dict:
         result["readiness"] = "BLOCKED"
         return result
     states["clock"] = "PASSED"
-    current_check = "closed_inputs_read"
+    current_check = "generation_coordination"
     try:
-        closed = verify_closed_files(_root_file(VHOST, 200_000), _root_file(BOOT, 12288, 0o700),
+        context = current_generation()
+        if context is not None:
+            return inspect_generation(context.generation_id, context.context_sha256, phase="opening")
+        current_check = "closed_inputs_read"
+        closed = verify_closed_files(_root_file(VHOST, 200_000), _root_file(BOOT, 24576, 0o700),
                                      not os.path.lexists(BACKUP))
         states["closed_inputs_read"] = "PASSED"
         states.update({name: _check_state(passed) for name, passed in closed.items()})
@@ -459,7 +464,260 @@ def inspect(now_ms: int | None = None) -> dict:
     return result
 
 
+
+# Public generation reports never replace installed Owner/worker authentication.
+CUSTODIAN_UNIT = "gpt02-reader-custodian.service"
+CUSTODIAN_FRAGMENT = "/etc/systemd/system/" + CUSTODIAN_UNIT
+CUSTODIAN_DROPIN = CUSTODIAN_FRAGMENT + ".d/10-readonly-reader-namespace-bind.conf"
+AUDIT_ROOT = Path("/var/lib/gpt02-reader-custodian-audit")
+NATIVE_ROLE_OID = "512501"
+ISO_MS = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$")
+
+
+def _integer(value):
+    return type(value) is int and 0 <= value <= MAX_SAFE_INTEGER
+
+
+def _iso_ms(value):
+    if type(value) is not str or not ISO_MS.fullmatch(value):
+        raise PublicProofRejected()
+    parsed = datetime.strptime(value, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=timezone.utc)
+    return int(parsed.timestamp()) * 1000 + parsed.microsecond // 1000
+
+
+
+
+
+
+
+
+
+NATIVE_OBSERVATION = Path("/usr/local/sbin/gpt02_1782_native_custodian_observation_readonly.py")
+NATIVE_OBSERVATION_SHA256 = "8b3bba88070d98d887020c16660173d0f8d091278d8f56ec6ae65d5c024e95ba"
+
+
+def load_native_observation():
+    data = _root_file(NATIVE_OBSERVATION, 16384, 0o700)
+    if hashlib.sha256(data).hexdigest() != NATIVE_OBSERVATION_SHA256:
+        raise PublicProofRejected()
+    scope = {"__name__": "gpt02_native_observation_verified", "__file__": str(NATIVE_OBSERVATION)}
+    exec(compile(data, str(NATIVE_OBSERVATION), "exec"), scope)
+    return scope
+
+
+def reconcile_custodian_invocation(native_iid, started_at_ms, completed_at_ms, prior_iid):
+    return load_native_observation()["reconcile_custodian_invocation"](
+        native_iid, started_at_ms, completed_at_ms, prior_iid)
+
+
+def verify_lease_anchor(anchor, context, now_ms, monotonic_ns, boot_id):
+    fields = {"schema", "scope", "generationId", "contextSha256", "createdAtMs",
+              "deadlineAtMs", "monotonicNs", "bootId", "operatorObservations"}
+    if (type(anchor) is not dict or set(anchor) != fields or
+            anchor["schema"] != "gpt02-reader-attempt-lease-anchor/v1" or
+            anchor["scope"] != "GPT02-1782-CST-DEV" or
+            anchor["generationId"] != context.generation_id or
+            anchor["contextSha256"] != context.context_sha256 or
+            not all(_integer(anchor[key]) for key in ("createdAtMs", "deadlineAtMs", "monotonicNs")) or
+            type(monotonic_ns) is not int or not _integer(now_ms) or
+            anchor["bootId"] != boot_id or not UUID.fullmatch(boot_id) or
+            anchor["deadlineAtMs"] != anchor["createdAtMs"] + 90000 or
+            now_ms < anchor["createdAtMs"] or monotonic_ns < anchor["monotonicNs"] or
+            anchor["deadlineAtMs"] - now_ms < 35000 or
+            abs((now_ms - anchor["createdAtMs"]) - (monotonic_ns - anchor["monotonicNs"]) / 1_000_000) > 3000):
+        raise PublicProofRejected()
+    observed = anchor["operatorObservations"]
+    if (type(observed) is not dict or set(observed) != {"nativeLoginAtMs", "ownerCheckAtMs", "classification"} or
+            observed["classification"] != "OPERATOR_OBSERVATIONS_ONLY" or
+            not all(_integer(observed[key]) and -3000 <= anchor["createdAtMs"] - observed[key] <= 60000
+                    for key in ("nativeLoginAtMs", "ownerCheckAtMs"))):
+        raise PublicProofRejected()
+    return True
+
+
+def verify_native_lease_audit(audit, receipt, worker_digest, config_values, anchor, result, now_ms):
+    fields = {"event", "nativeInvocationId", "leaseObservation", "envelope", "workerAttestationSha256",
+              "attestorPublicKeySha256", "issuerPublicKeySha256", "project", "readerRole",
+              "tlsVerified", "readOnlyVerified", "columnSelectVerified", "readerE2eVerified",
+              "credentialGenerationChecked", "authorizationGranted", "dispatchPermitted"}
+    if (type(audit) is not dict or set(audit) != fields or
+            audit["event"] != "gpt02_reader_custody_dba_receipt_prepared" or
+            audit["project"] != PROJECT or audit["readerRole"] != ROLE or
+            audit["nativeInvocationId"] != result["nativeInvocationId"] or
+            audit["envelope"] != receipt or audit["workerAttestationSha256"] != worker_digest or
+            audit["attestorPublicKeySha256"] != config_values[PIN_NAMES[1]] or
+            audit["issuerPublicKeySha256"] != config_values[PIN_NAMES[3]] or
+            any(audit[key] is not True for key in ("tlsVerified", "readOnlyVerified", "columnSelectVerified")) or
+            any(audit[key] is not False for key in ("readerE2eVerified", "credentialGenerationChecked",
+                                                   "authorizationGranted", "dispatchPermitted"))):
+        raise PublicProofRejected()
+    lease = audit["leaseObservation"]
+    expected = {"schemaVersion": 1, "roleOid": NATIVE_ROLE_OID, "role": ROLE,
+                "canLogin": True, "connectionLimit": 1, "transactionTimeoutMs": 15000,
+                "idleSessionTimeoutMs": 5000}
+    if (type(lease) is not dict or set(lease) != {*expected, "observedAt", "validUntil"} or
+            any(type(lease[key]) is not type(value) or lease[key] != value for key, value in expected.items())):
+        raise PublicProofRejected()
+    observed, expiry = _iso_ms(lease["observedAt"]), _iso_ms(lease["validUntil"])
+    if (not result["startedAtMs"] - 3000 <= observed <= result["completedAtMs"] + 3000 or
+            observed > now_ms + 3000 or observed < anchor["createdAtMs"] - 3000 or
+            not now_ms + 35000 <= expiry <= anchor["deadlineAtMs"]):
+        raise PublicProofRejected()
+    return True
+
+
+def _generation_boot():
+    data = _root_file(BOOT, 24576, 0o700)
+    if hashlib.sha256(data).hexdigest() != BOOT_SHA:
+        raise PublicProofRejected()
+    scope = {"__name__": "gpt02_readonly_generation_boot", "__file__": str(BOOT)}
+    exec(compile(data, str(BOOT), "exec"), scope)
+    return scope
+
+
+def current_generation():
+    boot = _generation_boot()
+    return boot["load_attempt_context"]().resolve_active(purpose="inspect")
+
+
+def inspect_generation(gid, context_sha, *, phase="opening"):
+    """Read-only phase checks. A true result is not execution/Owner authority."""
+    report = {"scope": "GPT02-1782-CST-DEV", "phase": phase,
+              "generationId": gid, "contextSha256": context_sha,
+              "generation_phase_ready": False, "readerE2eVerified": False,
+              "jobCheckpointChanged": False, "owner_fresh_one_use_authorization_verified": False,
+              "live_e2e_ready": False, "action": "RETAIN_NGINX_503"}
+    stage = "GENERATION_CONTEXT"
+    try:
+        if phase not in ("reservation", "opening") or os.geteuid() != 0 or os.getegid() != 0:
+            raise PublicProofRejected()
+        boot = _generation_boot()
+        module = boot["load_attempt_context"]()
+        context = module.resolve_active(purpose="open")
+        if (context is None or context.generation_id != gid or context.context_sha256 != context_sha):
+            raise PublicProofRejected()
+        boot["verify_context_sources"](context)
+        stage = "GENERATION_SOURCES"
+        if context.document["sourceHashes"]["nativeObservation"] != NATIVE_OBSERVATION_SHA256:
+            raise PublicProofRejected()
+        sources = {
+            "primary": "/usr/local/sbin/gpt02_owner_ledger_nginx_restore_guard.py",
+            "readiness": "/usr/local/sbin/gpt02_owner_ledger_fresh_readiness_readonly.py",
+            "fallback": "/usr/local/sbin/gpt02_1782_close_only_fallback.py",
+            "negative": "/usr/local/sbin/gpt02_1782_negative_window_v10_readonly.py",
+            "budget": "/usr/local/sbin/gpt02_1782_primary_timer_budget_readonly.py",
+        }
+        for key, name in sources.items():
+            if hashlib.sha256(_root_file(Path(name), 65536, 0o700)).hexdigest() != context.document["sourceHashes"][key]:
+                raise PublicProofRejected()
+        for key, name in (("custodianUnit", CUSTODIAN_FRAGMENT), ("custodianDropIn", CUSTODIAN_DROPIN)):
+            if hashlib.sha256(_root_file(Path(name), 8192, 0o644)).hexdigest() != context.document["sourceHashes"][key]:
+                raise PublicProofRejected()
+        stage = "GENERATION_CLOSED_SNAPSHOT"
+        current = _root_file(VHOST, 200000, 0o600)
+        if current != context.snapshot_bytes or not boot["canonical_closed"](current):
+            raise PublicProofRejected()
+        if hashlib.sha256(_root_file(BACKUP, 200000, 0o600)).hexdigest() != context.document["predecessorHashes"]["legacySnapshot"]:
+            raise PublicProofRejected()
+        stage = "GENERATION_WORKER_LINEAGE"
+        now = int(time.time() * 1000)
+        config = _root_file(CONFIG, 8192, 0o600)
+        values, preparation_off = _parse_pins(config)
+        attestor, issuer = _trust(values, "ATTESTOR"), _trust(values, "ISSUER")
+        if (not preparation_off or values.get(HANDOFF_ACK_FLAG) != "true" or
+                attestor.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo) ==
+                issuer.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)):
+            raise PublicProofRejected()
+        worker = _root_file(WORKER, 8192, 0o600)
+        w, worker_digest, worker_current = _signed(worker, WORKER_TARGET, WORKER_FIELDS, attestor, now)
+        if (not worker_current or w["issuer"] != "CST_DEV_AGENT_CREDENTIAL_ADMIN" or
+                not _worker_nonce_valid(w["nonce"]) or
+                worker_digest != context.document["workerAttestationSha256"] or
+                any(w[field] != context.document[target] for field, target in (
+                    ("credentialId", "credentialId"), ("credentialBinding", "credentialBinding"),
+                    ("nonce", "canonicalNonce"), ("notBefore", "workerNotBeforeMs"),
+                    ("expiresAt", "workerExpiresAtMs")))):
+            raise PublicProofRejected()
+        publisher = _root_file(PUBLISHER, 8192, 0o600)
+        mailbox = _root_file(MAILBOX, 16384, 0o600)
+        if not verify_publisher_lineage(worker, publisher, mailbox, attestor, now):
+            raise PublicProofRejected()
+        if phase == "opening":
+            stage = "GENERATION_NATIVE_CUSTODY"
+            folder = module.generation_path(gid)
+            result = module.json_object(module.read_root_file(folder / "custodian-result.json").data)
+            fields = {"schema", "scope", "generationId", "contextSha256", "state", "startedAtMs",
+                      "completedAtMs", "priorInvocationId", "nativeInvocationId", "wrapperExitCode",
+                      "receiptId", "receiptSha256", "auditSha256", "preparationRestored", "unitTerminal",
+                      "journalEvidence", "readerE2eVerified"}
+            if (set(result) != fields or result["schema"] != "gpt02-reader-attempt-custodian-result/v1" or
+                    result["scope"] != report["scope"] or result["generationId"] != gid or
+                    result["contextSha256"] != context_sha or result["state"] != "CUSTODY_VERIFIED" or
+                    type(result["wrapperExitCode"]) is not int or result["wrapperExitCode"] != 0 or
+                    result["preparationRestored"] is not True or result["readerE2eVerified"] is not False or
+                    not all(_integer(result[key]) for key in ("startedAtMs", "completedAtMs")) or
+                    not result["startedAtMs"] <= result["completedAtMs"] <= now):
+                raise PublicProofRejected()
+            module.generation_id(result["receiptId"])
+            dba = _root_file(DBA, 8192, 0o600)
+            receipt = _json_bytes(dba)
+            if (hashlib.sha256(dba).hexdigest() != result["receiptSha256"] or
+                    receipt["receipt"]["receiptId"] != result["receiptId"] or
+                    receipt["receipt"]["notBefore"] < result["startedAtMs"]):
+                raise PublicProofRejected()
+            evidence = verify_public_custody(config, worker, dba, now, publisher=publisher, mailbox=mailbox)
+            if not evidence["public_custody_current"] or not evidence["dba_preparation_off"]:
+                raise PublicProofRejected()
+            audit_data = _root_file(AUDIT_ROOT / (result["receiptId"] + ".json"), 16384, 0o600)
+            if hashlib.sha256(audit_data).hexdigest() != result["auditSha256"]:
+                raise PublicProofRejected()
+            stage = "GENERATION_LEASE_BOUNDS"
+            anchor = module.json_object(module.read_root_file(folder / "lease-anchor.json").data)
+            with open("/proc/sys/kernel/random/boot_id", "r", encoding="ascii") as source:
+                boot_id = source.read(64).strip()
+            verify_lease_anchor(anchor, context, now, time.monotonic_ns(), boot_id)
+            if result["startedAtMs"] < anchor["createdAtMs"]:
+                raise PublicProofRejected()
+            verify_native_lease_audit(_json_bytes(audit_data), receipt, worker_digest, values, anchor, result, now)
+            stage = "GENERATION_NATIVE_JOURNAL"
+            native = reconcile_custodian_invocation(result["nativeInvocationId"], result["startedAtMs"],
+                                                    result["completedAtMs"], result["priorInvocationId"])
+            if result["unitTerminal"] != native["unitTerminal"]:
+                raise PublicProofRejected()
+            historic = result["journalEvidence"]
+            fresh = native["journalEvidence"]
+            if (type(historic) is not dict or set(historic) != set(fresh) or
+                    any(historic[key] != fresh[key] for key in
+                        ("schema", "unit", "nativeInvocationId", "startAtUs", "deactivatedAtUs", "jobDoneAtUs", "bootId"))):
+                raise PublicProofRejected()
+            # Slow observation cannot turn an expired or shortened lease into READY.
+            now = int(time.time() * 1000)
+            verify_lease_anchor(anchor, context, now, time.monotonic_ns(), boot_id)
+            verify_native_lease_audit(_json_bytes(audit_data), receipt, worker_digest, values, anchor, result, now)
+        stage = "GENERATION_FINAL_READBACK"
+        latest = module.resolve_active(purpose="open")
+        if (latest is None or latest.generation_id != gid or latest.context_sha256 != context_sha or
+                _root_file(VHOST, 200000, 0o600) != current or
+                _root_file(CONFIG, 8192, 0o600) != config or _root_file(WORKER, 8192, 0o600) != worker or
+                _root_file(PUBLISHER, 8192, 0o600) != publisher or _root_file(MAILBOX, 16384, 0o600) != mailbox):
+            raise PublicProofRejected()
+        if phase == "opening" and (_root_file(DBA, 8192, 0o600) != dba or
+                _root_file(AUDIT_ROOT / (result["receiptId"] + ".json"), 16384, 0o600) != audit_data):
+            raise PublicProofRejected()
+        report["generation_phase_ready"] = True
+        report["readiness"] = "GENERATION_PUBLIC_PHASE_CURRENT_ONLY"
+    except Exception:
+        report["readiness"] = "BLOCKED"
+        report["blocked_check"] = stage
+    return report
+
+
 def main() -> int:
+    args = sys.argv[1:]
+    if len(args) == 6 and args[0] == "--generation" and args[2] == "--context-sha" and args[4] == "--phase":
+        result = inspect_generation(args[1], args[3], phase=args[5])
+        print(json.dumps(result, sort_keys=True, separators=(",", ":")))
+        return 0 if result["generation_phase_ready"] else 2
     result = inspect()
     # Whitelist fixed public status keys; never emit identities, tokens, paths or hashes.
     print(json.dumps(result, sort_keys=True, separators=(",", ":")))

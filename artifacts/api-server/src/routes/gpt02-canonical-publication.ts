@@ -129,6 +129,18 @@ export function createGpt02CanonicalPublicationRouter(
     try { res.json(await service.checkClaim(worker(res), params.data)); }
     catch (error) { deny(res, error); }
   });
+  /** Read-only intent projection, behind the same installed-worker token and
+   * credential binding as claim/readback. It never authorizes opening a reader. */
+  router.get(GPT02_CANONICAL_WORKER_ROUTE + "/verified-source/:intentId/:claimId", ...workerAuth, async (req, res) => {
+    const params = ClaimIdentity.safeParse(req.params);
+    if (!params.success || !Empty.safeParse(req.query).success ||
+        req.headers["transfer-encoding"] !== undefined ||
+        (req.headers["content-length"] !== undefined && req.headers["content-length"] !== "0")) {
+      res.status(400).json({ error: "CANONICAL_INVALID_REQUEST" }); return;
+    }
+    try { res.json(await service.verifiedSource(worker(res), params.data)); }
+    catch (error) { deny(res, error); }
+  });
   router.post(GPT02_CANONICAL_WORKER_ROUTE + "/readback", ...workerAuth, async (req, res) => {
     const body = ClaimIdentity.safeParse(req.body);
     if (!body.success || !Empty.safeParse(req.query).success) { res.status(400).json({ error: "CANONICAL_INVALID_REQUEST" }); return; }
