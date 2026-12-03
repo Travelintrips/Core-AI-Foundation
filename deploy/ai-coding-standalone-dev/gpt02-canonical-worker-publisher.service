@@ -11,13 +11,15 @@ Group=root
 EnvironmentFile=/etc/gpt02-dev/gpt02-canonical-publisher-launch.env
 Environment=APP_ENV=development
 Environment=NODE_ENV=development
-ExecStart=/usr/bin/python3 -B /usr/local/libexec/cst-dev/gpt02-canonical-publisher-launch.py
+ExecStart=/usr/bin/python3 -B /usr/local/libexec/cst-dev/gpt02-canonical-publisher-launch.py --systemd-public-custody-view
 ExecStop=-/usr/bin/docker stop --time 5 gpt02-canonical-worker-publisher-dev
 Restart=no
 UMask=0077
 NoNewPrivileges=yes
 ProtectHome=yes
 ProtectSystem=strict
+# Keep credential masking; expose only public proof metadata at a fixed alias.
+BindReadOnlyPaths=/run/credentials/gpt02-reader-custody:/run/gpt02-canonical-public-custody
 PrivateTmp=yes
 PrivateDevices=yes
 ProtectKernelTunables=yes
