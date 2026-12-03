@@ -90,5 +90,76 @@
       "subState": "dead"
     }
   },
-  "actionsInThisObservation": "SELECT queries, Git source comparison, Unix-socket health GET and systemd metadata reads only; no continuation, deployment, role/password, relock or service-state changes."
+  "actionsInThisObservation": "SELECT queries, Git source comparison, Unix-socket health GET and systemd metadata reads only; no continuation, deployment, role/password, relock or service-state changes.",
+  "task183Catalog": {
+    "metadataCensusObservedRangeUtc": [
+      "2026-12-03T07:02:00Z",
+      "2026-12-03T07:05:59Z"
+    ],
+    "rangePrecision": "Minute-level range from separate SELECT statements, not one transaction timestamp.",
+    "legacyWriterWindows": {
+      "total": 1,
+      "open": 0,
+      "eligible": 0
+    },
+    "legacyReaderWindows": {
+      "total": 0,
+      "open": 0
+    },
+    "inspectionIdentityBypassesRls": true,
+    "catalogAuditor": {
+      "role": "dev_gpt02_relock_catalog_auditor",
+      "canLogin": false,
+      "connectionLimit": 0,
+      "sessions": 0,
+      "legacyExecuteAllowed": false,
+      "legacyExecutorMembership": false,
+      "approvedTask183ExecuteAllowed": true
+    },
+    "ownerReader": {
+      "role": "gpt02_owner_ledger_reader_1782_dev",
+      "canLogin": true,
+      "connectionLimit": 1,
+      "validUntil": "2026-11-26T19:23:57.649742Z",
+      "sessions": 0
+    },
+    "approvedFunction": {
+      "catalogDerivationObservedAt": "2026-12-03T07:13:45Z",
+      "signature": "gpt02_guard.relock_task183_preparer()",
+      "oid": 510412,
+      "sha256": "29b12f360e075433fb7590282b1a7605388f41b9b424c50ab2f7e7e85364b045",
+      "alterRoleStatementCount": 1,
+      "alterRoleTarget": "gpt02_core_prep_login",
+      "alterRoleOptions": [
+        "NOLOGIN",
+        "CONNECTION LIMIT 0",
+        "PASSWORD NULL",
+        "VALID UNTIL '2000-01-01'"
+      ],
+      "terminationCallCount": 1,
+      "terminationUserFilter": "gpt02_core_prep_login",
+      "ownerRoleAltered": false,
+      "dynamicExecuteFormatPresent": false,
+      "grantOrRevokePresent": false,
+      "ownerReaderReferenced": false,
+      "baseReaderReferenced": false,
+      "executedByThisAudit": false
+    },
+    "preparerRolesObserved": [
+      {
+        "role": "gpt02_core_prep_login",
+        "canLogin": false,
+        "connectionLimit": 0,
+        "validUntil": "2000-01-01",
+        "sessions": 0
+      },
+      {
+        "role": "gpt02_core_prep_owner",
+        "canLogin": false,
+        "connectionLimit": 0,
+        "sessions": 0
+      }
+    ],
+    "limitations": "Empty current windows do not authorize a generic timer or prove future scope; Task183-only is not Owner reader #1782 closeout, and a zero-session observation is not a connected-session termination test."
+  }
 }

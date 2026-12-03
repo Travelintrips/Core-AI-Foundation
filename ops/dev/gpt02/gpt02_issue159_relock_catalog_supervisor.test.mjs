@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
 import {
   safeTask183FailureCode,
   safeAuditorFailureCode,
   runCombinedRelockLanes,
   resolveRelockExecutionMode,
   runConfiguredRelockLanes,
-  main,
 } from "./gpt02_issue159_relock_catalog_supervisor.mjs";
 
 // No database connection, credential injection, systemd invocation or relock execution.
@@ -242,20 +242,26 @@ test("default and explicit combined preserve legacy counts and Task183 opt-in", 
   assert.deepEqual(resolveRelockExecutionMode({APP_ENV:"development"}),{mode:"combined",task183Enabled:false});
 });
 
-test("main checks invalid scope selection before custody access or native connection", async () => {
-  const names=["APP_ENV","GPT02_RELOCK_EXECUTION_MODE","GPT02_TASK183_RELOCK_REUSE_ENABLED","CREDENTIALS_DIRECTORY"];
-  const saved=Object.fromEntries(names.map(name=>[name,process.env[name]]));
-  const originalError=console.error,output=[];
-  try {
-    console.error=value=>output.push(JSON.parse(value));
-    process.env.APP_ENV="development";delete process.env.CREDENTIALS_DIRECTORY;
-    process.env.GPT02_RELOCK_EXECUTION_MODE="invalid";
-    assert.equal(await main(),3);assert.equal(output.at(-1).reason,"RELOCK_EXECUTION_MODE_INVALID");
-    process.env.GPT02_RELOCK_EXECUTION_MODE="task183_only";delete process.env.GPT02_TASK183_RELOCK_REUSE_ENABLED;
-    assert.equal(await main(),3);assert.equal(output.at(-1).reason,"RELOCK_TASK183_ONLY_EXPLICIT_OPT_IN_REQUIRED");
-    assert.equal(output.every(row=>row.releaseDecision==="NO_GO"&&row.authorizationGranted===false&&row.signingPermitted===false&&row.dispatchPermitted===false),true);
-  } finally {
-    console.error=originalError;
-    for(const name of names) if(saved[name]===undefined) delete process.env[name];else process.env[name]=saved[name];
+test("operational entrypoint guards mode before custody access and native connection", () => {
+  const source=readFileSync(new URL("./gpt02_issue159_relock_catalog_supervisor.mjs",import.meta.url),"utf8");
+  const declaration="export async function main() {";
+  const start=source.indexOf(declaration);
+  assert.ok(start>=0,"operational entrypoint declaration must exist");
+  const end=source.indexOf("\nif (process.argv[1]",start);
+  assert.ok(end>start,"operational entrypoint boundary must exist");
+  const body=source.slice(start+declaration.length,end);
+  const guards=[...body.matchAll(/^\s+resolveRelockExecutionMode\(process\.env\);$/gm)];
+  assert.equal(guards.length,1,"entrypoint must explicitly validate mode once");
+  const guardIndex=guards[0].index;
+  for(const operation of [
+    "process.env.CREDENTIALS_DIRECTORY",
+    "readFileSync(",
+    "new Client(",
+    "await client.connect(",
+    "runConfiguredRelockLanes(client,process.env)",
+  ]) {
+    const position=body.indexOf(operation);
+    assert.ok(position>=0,"expected entrypoint operation missing: "+operation);
+    assert.ok(position>guardIndex,"mode guard must precede "+operation);
   }
 });

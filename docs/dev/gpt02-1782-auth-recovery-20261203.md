@@ -251,10 +251,13 @@ The new output stays `NO_GO`, with authorization/signing/dispatch false,
 `legacyRelockAttempted:false`, no invented legacy counts and
 `connectedSessionTerminationProven:false`.
 
-The approved Task183 function targets its fixed preparer lane. It is not an
-Owner reader #1782 closeout mechanism. It contains password-clearing/role-locking
-and backend-termination behavior, so it cannot be run under the user's current
-no-password/no-relock restriction. Neither restoring login nor source tests
+The approved Task183 function targets only `gpt02_core_prep_login` for its one
+`ALTER ROLE`: NOLOGIN, connection limit 0, PASSWORD NULL and expiry 2000-01-01.
+Its backend termination is also filtered to that exact login. Catalog-derived
+inspection at 07:13:45 UTC found no ALTER of `gpt02_core_prep_owner`, no dynamic
+EXECUTE format or grant/revoke, and no reference to either Owner reader role.
+It is not an Owner reader #1782 closeout mechanism and cannot be run under the
+user's current no-password/no-relock restriction. Neither restoring login nor source tests
 prove a genuine connected-session termination. The installed auditor and its
 masked timer have not been changed.
 
