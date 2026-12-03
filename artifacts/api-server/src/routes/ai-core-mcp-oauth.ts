@@ -7,6 +7,7 @@ import {
 } from "../services/internalAuthService.js";
 import {
   AI_CORE_MCP_SCOPES,
+  McpOAuthUserLookupUnavailableError,
   exchangeAuthorizationCode,
   issueAuthorizationCode,
   issueDynamicClientId,
@@ -462,6 +463,16 @@ router.post("/api/ai/core-chat/oauth/token", async (req, res): Promise<void> => 
 
     res.status(400).json({ error: "unsupported_grant_type" });
   } catch (error) {
+    if (error instanceof McpOAuthUserLookupUnavailableError) {
+      req.log?.warn?.(
+        { code: "MCP_OAUTH_USER_LOOKUP_UNAVAILABLE" },
+        "[mcp-oauth] token exchange temporarily unavailable",
+      );
+      res.setHeader("Cache-Control", "no-store");
+      res.setHeader("Retry-After", "5");
+      res.status(503).json({ error: "temporarily_unavailable" });
+      return;
+    }
     const message = error instanceof Error ? error.message : "invalid_grant";
     const allowed = new Set(["invalid_grant", "invalid_client", "invalid_target"]);
     res.status(400).json({ error: allowed.has(message) ? message : "invalid_grant" });
