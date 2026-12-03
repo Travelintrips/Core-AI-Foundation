@@ -131,6 +131,22 @@ jobs:
               raise SystemExit("CI_GITHUB_COMPARE_TOKEN_SHAPE_INVALID")
           print("CI_GITHUB_COMPARE_TOKEN_SHAPE_VALID")
           PY
+      - name: Verify authenticated GitHub Compare classifies historical immutable commits
+        env:
+          GITHUB_COMPARE_TOKEN: ${{ github.token }}
+        run: |
+          PYTHONPATH=scripts/vps python3 -B - <<'PY'
+          from dev_source_only_release_gate import compare_remote, DECISION_RELEASE
+          baseline = "387c802f8b2d6e92d6653b88ccb72496fec16510"
+          target = "28ccc1143cc26cd406c875650ab01b59e35a3527"
+          result = compare_remote(baseline, target)
+          if (result["decision"] != DECISION_RELEASE or
+                  result["changed_file_count"] != 80 or
+                  result["prod_permitted"] or
+                  result["worker_dispatch_permitted"]):
+              raise SystemExit("CI_GITHUB_COMPARE_CLASSIFICATION_FAILED")
+          print("CI_GITHUB_COMPARE_AUTHENTICATED_READONLY_PASS")
+          PY
       - name: Validate DELL ChatGPT wake helpers
         run: |
           python3 -m py_compile scripts/windows/ai-core/dev-chatgpt-wake-once.py scripts/windows/ai-core/register-dev-chatgpt-session.py
