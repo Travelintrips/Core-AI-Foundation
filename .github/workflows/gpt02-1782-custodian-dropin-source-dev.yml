@@ -6,6 +6,8 @@ on:
     paths:
       - 'deploy/ai-coding-standalone-dev/gpt02-reader-custodian.service.d/**'
       - 'scripts/vps/test_gpt02_1782_custodian_dropin_pin.py'
+      - 'scripts/vps/test_gpt02_1782_mount_gate_legacy_ast.py'
+      - 'scripts/vps/gpt02_superadmin_reader_mount_gate.py'
       - '.github/workflows/gpt02-1782-custodian-dropin-source-dev.yml'
 
 permissions:
@@ -20,5 +22,5 @@ jobs:
       - name: Validate exact effective DEV namespace bind source
         run: |
           set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest -q scripts.vps.test_gpt02_1782_custodian_dropin_pin
+          PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest -q scripts.vps.test_gpt02_1782_custodian_dropin_pin scripts.vps.test_gpt02_1782_mount_gate_legacy_ast
           echo 'SOURCE_ONLY: no systemd install, no credentials, no reader, no PROD.'
