@@ -130,6 +130,8 @@ def compare_remote(base_sha, target_sha, timeout=12):
     # Compare. The VPS read-only probe still works without an auth variable.
     # Never print, journal or persist the credential.
     token = os.environ.get("GITHUB_COMPARE_TOKEN", "")
+    if os.environ.get("GITHUB_ACTIONS") == "true" and not token:
+        raise ComparisonError("GitHub Actions Compare credential unavailable")
     if token:
         if not re.fullmatch(r"[A-Za-z0-9_-]{10,512}", token):
             raise ComparisonError("invalid GitHub Compare auth configuration")
