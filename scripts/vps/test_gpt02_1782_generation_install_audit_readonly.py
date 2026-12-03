@@ -24,6 +24,31 @@ class SourceFamilySchemaTests(unittest.TestCase):
         self.assertEqual(len({x.location for x in audit.COMPONENTS}),10)
         self.assertTrue(all(len(x.digest)==64 for x in audit.COMPONENTS))
 
+    def test_reviewed_source_bytes_match_all_ten_runtime_pins(self):
+        """Pin values must refer to actual source bytes, not just valid-looking SHA."""
+        root = Path(__file__).resolve().parents[2]
+        source = {
+            "context": "scripts/vps/gpt02_1782_attempt_context.py",
+            "boot": "scripts/vps/gpt02_1782_failclosed_boot_precheck.py",
+            "primary": "scripts/vps/gpt02_owner_ledger_nginx_restore_guard.py",
+            "readiness": "scripts/vps/gpt02_owner_ledger_fresh_readiness_readonly.py",
+            "fallback": "scripts/vps/gpt02_1782_close_only_fallback.py",
+            "negative": "scripts/vps/gpt02_1782_negative_window_v10_readonly.py",
+            "budget": "scripts/vps/gpt02_1782_primary_timer_budget_readonly.py",
+            "nativeObservation": "scripts/vps/gpt02_1782_native_custodian_observation_readonly.py",
+            "fallbackService": "deploy/ai-coding-standalone-dev/gpt02-1782-close-only-fallback@.service",
+            "fallbackTimer": "deploy/ai-coding-standalone-dev/gpt02-1782-close-only-fallback@.timer",
+        }
+        self.assertEqual(set(source), {c.key for c in audit.COMPONENTS})
+        for component in audit.COMPONENTS:
+            with self.subTest(component=component.key):
+                file = root / source[component.key]
+                self.assertTrue(file.is_file(), f"missing reviewed source: {component.key}")
+                self.assertEqual(
+                    sha256(file.read_bytes()).hexdigest(), component.digest,
+                    f"reviewed source hash drift: {component.key}",
+                )
+
     def test_non_root_identity_denied_without_reading_files(self):
         with patch.object(audit.os,"geteuid",return_value=1000), \
              patch.object(audit,"_check_one",side_effect=AssertionError("NO_FILES")):
