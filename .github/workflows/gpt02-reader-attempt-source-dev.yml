@@ -7,6 +7,8 @@ on:
       - 'scripts/vps/gpt02_1782_disposable_registry.py'
       - 'scripts/vps/gpt02_1782_disposable_retirement.py'
       - 'scripts/vps/gpt02_1782_reader_attempt.py'
+      - 'scripts/vps/gpt02_1782_public_source_preflight.py'
+      - 'docs/dev/gpt02-1782-public-source-preflight-20261203.md'
       - 'scripts/vps/gpt02_1782_reservation_preflight.py'
       - 'scripts/vps/gpt02_1782_reservation_journal.py'
       - 'scripts/vps/gpt02_1782_window_budget.py'
@@ -45,6 +47,7 @@ jobs:
           /tmp/gpt02-reader-attempt-source-venv/bin/python -B -m unittest -q \
             scripts.vps.test_gpt02_1782_attempt_context \
             scripts.vps.test_gpt02_1782_reader_attempt \
+            scripts.vps.test_gpt02_1782_public_source_preflight \
             scripts.vps.test_gpt02_1782_reservation_preflight \
             scripts.vps.test_gpt02_1782_reservation_journal \
             scripts.vps.test_gpt02_1782_window_budget \
@@ -62,6 +65,7 @@ jobs:
             /tmp/gpt02-reader-attempt-source-venv/bin/python -B -m unittest -q \
             scripts.vps.test_gpt02_1782_attempt_context \
             scripts.vps.test_gpt02_1782_reader_attempt \
+            scripts.vps.test_gpt02_1782_public_source_preflight \
             scripts.vps.test_gpt02_1782_reservation_preflight \
             scripts.vps.test_gpt02_1782_reservation_journal \
             scripts.vps.test_gpt02_1782_window_budget \
