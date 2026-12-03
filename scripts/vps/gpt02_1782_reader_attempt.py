@@ -74,10 +74,14 @@ def _close_generation_only(generation: str) -> tuple[int, dict]:
             not os.environ.get("INVOCATION_ID") or
             os.environ.get("GPT02_CLOSE_ONLY_RECOVERY_ENABLED") != "true"):
         return _closed_report("CLOSE_SYSTEMD_INSTALLED_CONTEXT_REQUIRED")
+    invoked = False
     try:
         fallback = context.read_root_file(LIVE_FALLBACK, limit=24576, mode=0o700).data
         if context.digest(fallback) != FALLBACK_PIN:
             return _closed_report("CLOSE_FALLBACK_SOURCE_DRIFT")
+        # From this point forward an exception or timeout must not imply
+        # the child was never started. It may have already closed Nginx.
+        invoked = True
         result = subprocess.run(
             ["/usr/bin/python3", str(LIVE_FALLBACK), "--close-only",
              "--generation", generation],
@@ -113,7 +117,7 @@ def _close_generation_only(generation: str) -> tuple[int, dict]:
         # A timeout or readback exception may occur AFTER the closer ran.
         # Never imply either successful E2E or that nothing changed.
         return _closed_report("CLOSE_RESULT_UNVERIFIED",
-                              generation=generation, may_have_run=True)
+                              generation=generation, may_have_run=invoked)
 
 
 def command(argv: list[str]) -> tuple[int, dict]:
