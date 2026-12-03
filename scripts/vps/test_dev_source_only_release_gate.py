@@ -222,11 +222,11 @@ class GitHubCompareAuthenticationTests(unittest.TestCase):
     def test_rate_limit_remains_explicit_fail_closed_no_secret_output(self):
         secret = "ghs_SYNTHETIC_EPHEMERAL_READ_ONLY_TOKEN"
         args = ["compare", "--baseline-sha", BASE, "--target-sha", HEAD]
-        with patch.dict(os.environ, {"GITHUB_COMPARE_TOKEN": secret}), \\
-                patch("sys.argv", args), \\
+        with patch.dict(os.environ, {"GITHUB_COMPARE_TOKEN": secret}), \
+                patch("sys.argv", args), \
                 patch("dev_source_only_release_gate.urlopen",
                       side_effect=HTTPError("https://api.github.com", 403,
-                                           "rate limit", None, None)), \\
+                                           "rate limit", None, None)), \
                 contextlib.redirect_stdout(io.StringIO()) as output:
             with self.assertRaises(SystemExit) as end:
                 main()
