@@ -253,7 +253,26 @@ def deduplicate_exact_mounts(options, existing):
     return tuple(result)
 
 
+def dispatcher_flags_for_container(name, sha):
+    """Forbid a second DEV dispatcher during release canary smoke tests.
+
+    The existing deployed DEV container already runs with dispatcher enabled;
+    the isolated canary must not claim jobs or start safe workers in parallel.
+    Reject every unrecognized target before reading any protected host config.
+    """
+    if (type(name) is not str or type(sha) is not str or
+            re.fullmatch(r"[a-f0-9]{40}", sha) is None):
+        raise RuntimeError("DEV_RELEASE_TARGET_INVALID")
+    if name == DEV:
+        return ("AI_DEV_SAFE_WORKERS_ENABLED=true", "AI_DISPATCHER_ENABLED=true")
+    if name == "cst-dev-canary-" + sha[:12]:
+        return ("AI_DEV_SAFE_WORKERS_ENABLED=false", "AI_DISPATCHER_ENABLED=false")
+    raise RuntimeError("DEV_RELEASE_CONTAINER_NOT_ALLOWLISTED")
+
+
 def start(name, port, image, sha):
+    # Select the exact DEV/canary role BEFORE touching protected config.
+    safe_worker_flag, dispatcher_flag = dispatcher_flags_for_container(name, sha)
     # Revalidate immediately before both canary and live container creation.
     # Loader units only consume separately authorized, externally sealed inputs.
     values = env_guard()
@@ -282,8 +301,8 @@ def start(name, port, image, sha):
             "-e", "PUBLIC_APP_URL=https://" + DOMAIN,
             "-e", "ALLOWED_ORIGINS=https://" + DOMAIN,
             "-e", "AI_PRODUCTION_WORKERS_ALLOWED=false",
-            "-e", "AI_DEV_SAFE_WORKERS_ENABLED=true",
-            "-e", "AI_DISPATCHER_ENABLED=true",
+            "-e", safe_worker_flag,
+            "-e", dispatcher_flag,
             "-e", "AI_SCHEDULER_ENABLED=false",
             "-e", "AI_INCIDENT_WATCHER_ENABLED=false",
             "-e", "AI_PROVIDER_BILLING_MONITOR_ENABLED=false",

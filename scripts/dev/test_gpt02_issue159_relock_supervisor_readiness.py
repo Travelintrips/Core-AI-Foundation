@@ -7,7 +7,8 @@ import unittest
 from types import SimpleNamespace
 
 from gpt02_issue159_relock_supervisor_readiness import (
-    TIMER, SERVICE, independent_relock_supervisor_ready,
+    TIMER, SERVICE, TIMER_FRAGMENT, SERVICE_FRAGMENT, EXPECTED_EXEC_PREFIX,
+    independent_relock_supervisor_ready,
 )
 
 NOW_US = 2_000_000_000
@@ -21,7 +22,8 @@ class RelockSupervisorReadinessTest(unittest.TestCase):
         )
         self.timer = {
             "LoadState": "loaded", "UnitFileState": "enabled",
-            "ActiveState": "active",
+            "ActiveState": "active", "FragmentPath": TIMER_FRAGMENT,
+            "DropInPaths": "",
         }
         self.service = {
             "LoadState": "loaded", "ConditionResult": "yes",
@@ -29,6 +31,15 @@ class RelockSupervisorReadinessTest(unittest.TestCase):
             "ActiveState": "inactive",
             "ExecMainStartTimestampMonotonic": str(NOW_US - 2_000_000),
             "ExecMainExitTimestampMonotonic": str(NOW_US - 1_000_000),
+            "FragmentPath": SERVICE_FRAGMENT,
+            "DropInPaths": (
+                SERVICE_FRAGMENT + ".d/10-node-jitless.conf"
+            ),
+            "ExecStart": (
+                EXPECTED_EXEC_PREFIX +
+                "start_time=[n/a] ; stop_time=[n/a] ; pid=48 ; "
+                "code=exited ; status=0/SUCCESS }"
+            ),
         }
         self.calls = []
         self.fail_command = False
@@ -78,8 +89,48 @@ class RelockSupervisorReadinessTest(unittest.TestCase):
                 self.assertEqual(len(self.calls), 1)
                 self.timer = {
                     "LoadState": "loaded", "UnitFileState": "enabled",
-                    "ActiveState": "active",
+                    "ActiveState": "active", "FragmentPath": TIMER_FRAGMENT,
+                    "DropInPaths": "",
                 }
+
+    def test_repurposed_maintenance_executor_is_never_independent_supervisor(self):
+        # Reproduces the actual VPS: same timer/service name and success
+        # metadata, but effective ExecStart is maintenance, NOT supervisor.
+        original = self.service["ExecStart"]
+        self.service["ExecStart"] = original.replace(
+            "gpt02_issue159_relock_catalog_supervisor.mjs",
+            "gpt02_relock_maintenance_executor.mjs",
+        )
+        self.assertFalse(self.probe())
+        self.service["ExecStart"] = original
+
+        self.service["DropInPaths"] += (
+            " " + SERVICE_FRAGMENT + ".d/zz-maintenance-executor.conf"
+        )
+        self.assertFalse(self.probe())
+
+    def test_timer_override_and_unreviewed_service_dropins_are_refused(self):
+        self.timer["DropInPaths"] = (
+            TIMER_FRAGMENT + ".d/30-maintenance-executor.conf"
+        )
+        self.assertFalse(self.probe())
+        self.timer["DropInPaths"] = ""
+        for key, value in (
+            ("FragmentPath", "/tmp/untrusted.service"),
+            ("DropInPaths", SERVICE_FRAGMENT + ".d/unknown.conf"),
+            ("DropInPaths", SERVICE_FRAGMENT + ".d/10-node-jitless.conf "
+                + SERVICE_FRAGMENT + ".d/10-node-jitless.conf"),
+            ("ExecStart", "invalid"),
+            ("ExecStart", self.service["ExecStart"].replace(
+                " ; pid=48", " ; argv[]=extra ; pid=48")),
+        ):
+            with self.subTest(key=key, value=value[:32]):
+                old = self.service[key]
+                self.service[key] = value
+                self.assertFalse(self.probe())
+                self.service[key] = old
+        self.timer["FragmentPath"] = "/tmp/alternate.timer"
+        self.assertFalse(self.probe())
 
     def test_skipped_oneshot_with_stale_success_cannot_pass(self):
         # Exact observed VPS failure: systemctl start 0 but no invocation.
