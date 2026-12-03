@@ -1,0 +1,13 @@
+[Unit]
+Description=GPT02-1782 CST-DEV generation-bound secondary close-only fallback
+Documentation=https://github.com/Travelintrips/Core-AI-Foundation/issues/1782
+
+[Timer]
+# Defense in depth after the primary 30s timer, not a 90s guarantee.
+OnActiveSec=110s
+AccuracySec=1s
+RandomizedDelaySec=0
+Unit=gpt02-1782-close-only-fallback@%i.service
+Persistent=false
+
+# No Install target. No automatic boot activation or attempt renewal.

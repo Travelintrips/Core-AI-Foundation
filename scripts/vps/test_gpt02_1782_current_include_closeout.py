@@ -401,7 +401,21 @@ class ReviewedSourceBoundaryTests(unittest.TestCase):
     def test_current_source_is_exact_hub283_and_preserves_prior_window_policy(self):
         current = SOURCE.read_text()
         prior = PR1920_BASELINE.read_text()
-        self.assertEqual(hashlib.sha256(current.encode()).hexdigest(), HUB283_SHA)
+        # The new generation functions are appended. Reconstruct the exact
+        # previously reviewed Hub283 body to ensure no original boot policy
+        # was altered, rather than comparing the entire extended module.
+        marker = "\n# Fixed, source-pinned read-only generation resolver."
+        self.assertEqual(current.count(marker), 1)
+        original, _, tail = current.partition(marker)
+        self.assertEqual(tail.count('\nif __name__ == "__main__":'), 1)
+        old_entrypoint = '\nif __name__ == "__main__":' + tail.split(
+            '\nif __name__ == "__main__":', 1)[1]
+        self.assertEqual(old_entrypoint.count("state, code = guarded_runtime()"), 1)
+        reconstructed = (
+            original + old_entrypoint.replace(
+                "state, code = guarded_runtime()", "state, code = guarded()", 1)
+        ).replace("import fcntl\n", "").replace("import types\n", "")
+        self.assertEqual(hashlib.sha256(reconstructed.encode()).hexdigest(), HUB283_SHA)
         self.assertEqual(hashlib.sha256(prior.encode()).hexdigest(), CORE_WINDOW_SHA)
         def function(source, name):
             return copy.deepcopy(next(n for n in ast.parse(source).body

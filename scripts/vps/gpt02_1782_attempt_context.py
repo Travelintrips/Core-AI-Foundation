@@ -40,6 +40,7 @@ SOURCE_HASH_KEYS = frozenset({
     "context", "boot", "primary", "readiness", "fallback", "negative", "budget",
     "wrapper", "loader", "mountGate", "custodianUnit", "readerLoaderUnit",
     "custodianBundle", "custodianDropIn", "fallbackService", "fallbackTimer",
+    "nativeObservation",
 })
 PREDECESSOR_HASH_KEYS = frozenset({
     "legacySnapshot", "historicalSnapshot", "openerSource", "issuerSource",

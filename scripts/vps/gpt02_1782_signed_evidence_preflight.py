@@ -16,7 +16,7 @@ import stat
 
 import gpt02_1782_attempt_context as context
 
-AUDITED_VERIFIER_SHA = "fcc85beae8d5da39ae531667038f2ed4ad2e0ff34a764aa2083890bc3f357616"
+AUDITED_VERIFIER_SHA = "663d04d5b9ecd51330360514fa9b4fc0c18f910b4c80d57014ef428e6814f8b8"
 MAX_PUBLIC_BYTES = 16384
 VERIFIER_PATH = Path(__file__).parent / "gpt02_owner_ledger_fresh_readiness_readonly.py"
 

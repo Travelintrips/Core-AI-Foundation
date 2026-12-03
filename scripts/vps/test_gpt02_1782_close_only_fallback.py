@@ -202,7 +202,8 @@ class RecoveryTests(unittest.TestCase):
              patch.object(m.sys,"argv",["x","--check"]),\
              patch.object(m,"capture_evidence",
                           return_value=("OPEN_SITE_RESTORE_APPROVED_GUARD",OPEN)),\
-             patch.object(m,"run_existing_restore",side_effect=AssertionError("NO_RESTORE")):
+             patch.object(m,"run_existing_restore",side_effect=AssertionError("NO_RESTORE")),\
+             patch.object(m,"_require_legacy_idle",return_value=None) as legacy_check:
             buf=StringIO()
             with contextlib.redirect_stdout(buf):
                 result=m.main()
@@ -210,6 +211,7 @@ class RecoveryTests(unittest.TestCase):
         report=json.loads(buf.getvalue())
         self.assertEqual(report["plan"],"OPEN_SITE_RESTORE_APPROVED_GUARD")
         self.assertFalse(report["restoration_executed"])
+        legacy_check.assert_called_once_with()
 
     def test_closeonly_never_grants_reader_watcher_or_owner(self):
         with patch.object(m,"capture_evidence",
