@@ -17,6 +17,38 @@ def bundle(source=None):
 
 
 class SignedPreflightTests(unittest.TestCase):
+    def test_signed_worker_and_publisher_ack_before_issuer_exists(self):
+        f, cfg, signed_worker, signed_issuer = bundle()
+        from gpt02_1782_signed_evidence_preflight import validate_signed_worker_publication
+        import json
+        import gpt02_1782_signed_evidence_preflight as preflight
+        digest = hashlib.sha256(json_bytes(f["worker"])).hexdigest()
+        cfg += b"GPT02_DEV_CUSTODY_DBA_REQUIRE_HANDOFF_ACK=true\n"
+        mailbox = json_bytes({
+            "version":1,"reservation":None,"pending":{
+                "ownerId":1,"envelope":json.loads(signed_worker),"digest":digest,
+            },"readbackLost":False,"verifiedAt":NOW-1000,
+        })
+        proof = validate_signed_worker_publication(
+            cfg,signed_worker,signed_worker,mailbox,observed_ms=NOW,
+        )
+        self.assertEqual(proof.worker_digest,digest)
+        self.assertTrue(proof.attestor_signature_verified)
+        self.assertTrue(proof.publisher_ack_verified)
+        self.assertFalse(proof.issuer_private_custody_verified)
+        self.assertFalse(proof.execution_permitted)
+        self.assertFalse(proof.reader_e2e_verified)
+        broken_cfg=cfg.replace(b"GPT02_DEV_CUSTODY_DBA_REQUIRE_HANDOFF_ACK=true",
+                               b"GPT02_DEV_CUSTODY_DBA_REQUIRE_HANDOFF_ACK=false")
+        with self.assertRaises(preflight.PublicEvidenceRejected):
+            validate_signed_worker_publication(
+                broken_cfg,signed_worker,signed_worker,mailbox,observed_ms=NOW,
+            )
+        with self.assertRaises(preflight.PublicEvidenceRejected):
+            validate_signed_worker_publication(
+                cfg,signed_worker,signed_worker,mailbox,observed_ms=NOW+90_000,
+            )
+
     def test_signed_native_evidence_is_non_authorizing(self):
         f, cfg, w, d = bundle()
         proof = preflight.validate_signed_public_evidence(cfg, w, d, observed_ms=NOW)

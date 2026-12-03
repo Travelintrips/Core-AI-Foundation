@@ -83,11 +83,77 @@ def _pinned_verifier() -> SimpleNamespace:
     scope = {"__name__": "gpt02_1782_pinned_public_verifier", "__file__": str(VERIFIER_PATH)}
     # This is the exact original reviewed module, not user-controlled code.
     exec(compile(bytes(data), str(VERIFIER_PATH), "exec"), scope)
-    needed = ("verify_public_custody", "_parse_pins", "_trust", "_signed",
+    needed = ("verify_public_custody", "verify_publisher_lineage",
+              "_parse_pins", "_trust", "_signed",
               "WORKER_TARGET", "WORKER_FIELDS", "DBA_TARGET", "DBA_FIELDS")
     if any(name not in scope for name in needed):
         raise PublicEvidenceRejected("VERIFIER_CONTRACT_INVALID")
     return SimpleNamespace(**{key: scope[key] for key in needed})
+
+
+@dataclass(frozen=True)
+class SignedWorkerPublication:
+    worker_digest: str
+    credential_id: str
+    credential_binding: str
+    worker_nonce: str
+    worker_not_before_ms: int
+    worker_expires_ms: int
+    attestor_signature_verified: bool = True
+    publisher_ack_verified: bool = True
+    issuer_private_custody_verified: bool = False
+    canonical_owner_session_verified: bool = False
+    execution_permitted: bool = False
+    reader_e2e_verified: bool = False
+
+
+def validate_signed_worker_publication(
+    public_config: bytes, signed_worker: bytes, published_worker: bytes,
+    native_mailbox: bytes, *, observed_ms: int,
+) -> SignedWorkerPublication:
+    """Reservation-stage proof: worker+Publisher ACK, NEVER require DBA receipt.
+
+    The genuine signed issuer receipt is generated only AFTER a protected
+    generation is reserved and its native custodian begins. Requiring it at
+    reservation would create an impossible circular dependency.
+    """
+    if (type(observed_ms) is not int or
+            not 0 < observed_ms <= context.MAX_SAFE_INTEGER or
+            any(type(b) is not bytes or not 0 < len(b) <= MAX_PUBLIC_BYTES
+                for b in (public_config, signed_worker, published_worker,
+                          native_mailbox))):
+        raise PublicEvidenceRejected("INPUT_INVALID")
+    try:
+        from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+        verifier = _pinned_verifier()
+        values, preparation_off = verifier._parse_pins(public_config)
+        # Without exact opt-in the existing verifier intentionally treats
+        # Publisher ACK as optional. This new reserve-stage path never does.
+        if (not preparation_off or
+                public_config.splitlines().count(
+                    b"GPT02_DEV_CUSTODY_DBA_REQUIRE_HANDOFF_ACK=true") != 1):
+            raise PublicEvidenceRejected("PUBLISHER_ACK_REQUIRED")
+        attestor = verifier._trust(values, "ATTESTOR")
+        issuer_pin = verifier._trust(values, "ISSUER")
+        if (attestor.public_bytes(Encoding.Raw,PublicFormat.Raw) ==
+                issuer_pin.public_bytes(Encoding.Raw,PublicFormat.Raw)):
+            raise PublicEvidenceRejected("SIGNER_SEPARATION_FAILED")
+        worker, digest, current = verifier._signed(
+            signed_worker, verifier.WORKER_TARGET,
+            verifier.WORKER_FIELDS, attestor, observed_ms,
+        )
+        if (current is not True or not verifier.verify_publisher_lineage(
+                signed_worker, published_worker, native_mailbox, attestor,
+                observed_ms)):
+            raise PublicEvidenceRejected("PUBLISHER_LINEAGE_UNVERIFIED")
+        return SignedWorkerPublication(
+            digest, worker["credentialId"],worker["credentialBinding"],
+            worker["nonce"],worker["notBefore"],worker["expiresAt"],
+        )
+    except PublicEvidenceRejected:
+        raise
+    except Exception:
+        raise PublicEvidenceRejected("WORKER_PUBLICATION_UNVERIFIED") from None
 
 
 def validate_signed_public_evidence(
