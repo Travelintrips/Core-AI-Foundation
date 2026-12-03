@@ -21,16 +21,27 @@ Target: CST-DEV `xssrfshdrtdfupgqwfdw`, PostgreSQL 17.6, VPS `srv1792369`.
 | --- | --- |
 | `gpt02_relock_executor_stage.CANDIDATE.sql` | Atomic, guarded caller/ACL transition; keeps the executor inactive |
 | `gpt02_relock_executor_privileges_readonly.sql` | Effective privilege inventory without application data or password verifiers |
+| `gpt02_relock_executor_attest_readonly.sql` | Independent database after-state checks; never a service or authorization permit |
+| `gpt02_relock_executor_abort.CANDIDATE.sql` | Commit NOLOGIN first, then separately terminate remaining executor sessions |
 | `gpt02_relock_maintenance_executor.mjs` | Fixed DEV identity, systemd credential input, four existing cleanup calls |
 | `gpt02_relock_maintenance_executor.test.mjs` | Isolated runtime, denial, partial failure and log-redaction tests |
 | `test_gpt02_relock_executor_pg17.py` | Disposable PostgreSQL 17.6 regression tests |
 | `fixtures/relock_before_executor.sql` | Exact five pre-transition function bodies from the 2026-12-03 catalog |
 | `maintenance-candidate/30-maintenance-executor.service.conf` | Uninstalled override for the existing service |
 | `maintenance-candidate/30-maintenance-executor.timer.conf` | Uninstalled override for the existing timer's credential condition |
+| `maintenance-candidate/handoff-manifest.json` | Fixed DEV target, source hashes and intended installation destinations |
 
 The candidate files are outside automatic migration and service deployment
 directories. Existing deployment scripts cannot activate these overrides merely
 because the source is merged.
+
+Merging this PR is nevertheless an operational action: the currently active
+DEV release watcher classifies these paths as a normal application release.
+After its develop-branch CI quorum, it can rebuild and replace `core-ai-dev`.
+The dedicated maintenance CI job is not an exemption from that release path.
+Do not describe merge as an inactive source-only operation or widen the
+release exemption to avoid this consequence. The reviewed source package can
+be kept in an isolated staging directory while the PR remains unmerged.
 
 ## Database transition
 
@@ -130,8 +141,8 @@ requires no environment secrets or deployment permission.
 | Validation | Actual result | Boundary |
 | --- | --- | --- |
 | Runtime plus canonical supervisor tests, local Node 24.22.3 | 23/23 passed | Injected database and credential inputs |
-| Pinned PostgreSQL 17.6 on VPS, isolated Docker container | 18/18 passed, exit 0 | Synthetic database; no live connection |
-| Assembled service with original 10, installed 20 and candidate 30 overrides, VPS systemd 255 | `systemd-analyze verify` exit 0; no diagnostics | Source parsing; no service activation |
+| Pinned PostgreSQL 17.6 on VPS, isolated Docker container | 27/27 passed, exit 0 | Synthetic database; no live connection |
+| Assembled service and timer with original 10, installed 20 and candidate 30 overrides, VPS systemd 255 | `systemd-analyze verify` exit 0; no diagnostics | Source parsing; no service/timer activation |
 
 The PostgreSQL run verifies missing-owner and privilege-drift rollback, a role
 change during staging, exact five-function source/ACL transition, native caller
@@ -140,6 +151,13 @@ RLS failure handling, all seven private table/column grant revocations, and the
 single native connection limit. The initial sequence-check failure was corrected
 with a CASE guard so PostgreSQL cannot evaluate a sequence-only privilege
 function against a table before applying the relation-kind filter.
+
+The nine added handoff cases verify pre/post-stage catalog readback, source and
+ACL drift, missing functions, residual expired-reader column grants, wrong abort
+identity, abort without helper-owner access, committed NOLOGIN surviving a real
+termination-permission failure, suppressed false success for a continue-on-error
+client, and safe abort retry. The runtime entrypoint and its canonical dependency
+remain the already tested versions.
 
 ## Activation blockers observed on 2026-12-03
 
@@ -152,19 +170,91 @@ function against a table before applying the relation-kind filter.
    the reader helper. Applying this candidate through that connection must fail
    before any lasting change; no owner membership should be added as a workaround.
 
+The SQL requires native `session_user = current_user = postgres` plus that
+existing owner capability. A separate store-owner login does not satisfy the
+candidate's identity contract. Any administrative resolution must be assessed
+against this contract; this package supplies no membership/ownership change.
+
 At the observed checkpoint, the executor remained NOLOGIN with no password,
 the encrypted credential path was absent, and the timer was masked/inactive.
 The service's previous failure is not evidence that this candidate ran.
 
-After those specific blockers are resolved through authorized administration,
-deployment must verify the exact source/ACL transition, provision custody and
-LOGIN coherently, install the reviewed entrypoint with its canonical dependency,
-and perform a bounded DEV service run before enabling the existing timer.
-Independently read back zero expired pending windows, zero protected sessions,
-locked protected roles, preserved auditor verifier, exact executor privileges,
-and a successful current service result. A green source test alone does not
-satisfy existing live-readiness or transaction gates.
+## Ordered DEV handoff
 
-If that validation fails, keep the timer masked and the executor NOLOGIN,
-stop the candidate service, and retain the redacted failure evidence. Do not
-restore the historical auditor's LOGIN or reuse its verifier for the new role.
+This sequence is a handoff for the already scoped DEV operation. It is not a
+credential provisioner or an automatic installer. Resolve both capability
+blockers before starting live changes. Keep the timer masked throughout steps
+1–5 and retain the exact reviewed commit and source hashes in the handoff record.
+
+1. **Confirm the target and stage SQL while the account is inactive.** Verify
+   the pinned DEV host, project and TLS endpoint from the manifest. Require the
+   executor to be NOLOGIN, limit 1, password NULL, with no sessions. Apply
+   `gpt02_relock_executor_stage.CANDIDATE.sql` only through the existing authorized
+   native `postgres` connection. Then run `gpt02_relock_executor_attest_readonly.sql`;
+   require `stagedCatalogMatches=true`. Preserve the successful transaction
+   evidence, including its internal auditor-verifier equality check.
+2. **Provision only through a separately available, approved custody route.**
+   Keep NOLOGIN while matching database authentication to the systemd encrypted
+   credential. The stage SQL must precede this step: it deliberately rejects a
+   non-NULL executor password. This package contains no credential-generation
+   command, secret value, plaintext placeholder or alternate route around the
+   platform rejection. Merely finding a file at the credential path is not
+   evidence that its identity and database authentication match.
+3. **Install the reviewed source payload.** Verify each source SHA256 in
+   `maintenance-candidate/handoff-manifest.json`, retain hashes and recovery
+   copies of existing destination files, and install the two runtime files and
+   service/timer `30` overrides at their exact listed destinations, owned by
+   root with mode 0644. Preserve the existing base service and `10`/`20` drop-ins;
+   the reviewed `30` override disables Task183 and selects the new credential.
+   Verify the installed `pg` driver and pinned CA path. Run systemd source
+   verification on the assembled configuration and reload unit definitions.
+   Source copying and daemon reload do not establish successful execution.
+4. **Run one bounded service cycle.** Through the authorized database channel,
+   permit native executor LOGIN only after steps 1–3 succeed; retain limit 1 and
+   the reviewed low privilege attributes. Start the existing service once via
+   systemd so PID1 supplies the credential. Require a fresh successful service
+   result, exit status 0, and the current maintenance `JOB_COMPLETED` receipt
+   with authorization/signing/dispatch false. Use the reviewed 60-second start
+   bound. If any step fails or its outcome is unknown, perform the abort sequence
+   below rather than rerunning activation blindly.
+5. **Independently accept the database and service result.** Run the read-only
+   attestation through the trusted native database channel after the service
+   exits. Require `postRunCatalogMatches=true`, the five exact source/owner/ACL
+   pins, no expired pending windows or protected/executor sessions, locked
+   protected roles and the exact allowed privilege surface. Correlate this with
+   the actual installed source hashes and the service run from step 4. The SQL
+   cannot verify systemd, TLS, credential contents, or prior verifier equality;
+   verifier presence alone is not preservation evidence. A database match is
+   neither live service readiness nor transaction authorization.
+6. **Restore the reviewed timer definition and enable its cadence.** The current
+   timer is masked, so unmasking alone may expose no base timer file. At this
+   final step, while the timer is stopped, remove only its reviewed `/dev/null`
+   mask and install the manifest's pinned repository timer definition as a
+   regular file; do not copy through the mask symlink. Retain its five-second
+   `OnUnitInactiveSec` cadence and reviewed new credential condition override.
+   Reload unit definitions after restoring the base timer and verify the
+   assembled timer. Enable and start the cadence only after step 5 acceptance,
+   then observe a subsequent successful service cycle and repeat the independent
+   database readback. Keep the existing one-shot and transaction readiness
+   gates distinct from this maintenance acceptance.
+
+## Abort or suspend the maintenance executor
+
+If installation, startup or acceptance fails, keep the timer masked or stop and
+mask it, then stop the candidate service. Execute
+`gpt02_relock_executor_abort.CANDIDATE.sql` through the authorized native DEV
+database channel. Its first transaction commits executor NOLOGIN. Its separate
+second transaction terminates remaining executor sessions with a bounded wait
+and checks a refreshed zero-session count. A second-phase failure cannot undo
+the committed login lock. Do not wrap both phases in an outer transaction.
+
+The abort retains the executor's existing verifier and connection limit, and
+does not change the auditor, helper, phase functions, memberships, completed
+cleanup records or revoked reader grants. It requires no helper-owner SET path.
+After a successful abort, require `executorDisabledAndIdle=true` from the
+read-only attestation and verify the stopped service and masked timer separately.
+This containment field is independent of the source/ACL match flags, which can
+remain false when source drift was the reason for stopping maintenance. Keep
+failure evidence redacted. Restoring old helper bodies is not required to stop
+maintenance, and reopening protected roles or restoring their data grants is
+not a rollback of this installation.

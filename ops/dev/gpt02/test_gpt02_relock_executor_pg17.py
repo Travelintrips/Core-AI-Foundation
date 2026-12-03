@@ -61,6 +61,8 @@ class Harness:
         self.candidate = (HERE / "gpt02_relock_executor_stage.CANDIDATE.sql").read_text()
         self.snapshot = (HERE / "fixtures/relock_before_executor.sql").read_text()
         self.inventory = (HERE / "gpt02_relock_executor_privileges_readonly.sql").read_text()
+        self.attestation = (HERE / "gpt02_relock_executor_attest_readonly.sql").read_text()
+        self.abort = (HERE / "gpt02_relock_executor_abort.CANDIDATE.sql").read_text()
         self.expected_bodies: dict[str, tuple[str, str]] = {}
         pattern = re.compile(
             r"CREATE OR REPLACE FUNCTION ([^(]+)\(([^)]*)\).*?"
@@ -173,6 +175,20 @@ class Harness:
             raise FixtureFailure("failed candidate was not atomic: " + case)
         self.passed_case(case)
 
+    def attest(self) -> dict:
+        result = json.loads(self.query("postgres", self.attestation))
+        if any(result.get(key) is not False for key in (
+            "authorizationGranted", "signingPermitted", "dispatchPermitted",
+            "targetHostVerifiedByThisQuery", "serviceOrTimerVerifiedByThisQuery",
+        )) or result.get("releaseDecision") != "NO_GO":
+            raise FixtureFailure("catalog readback made an authorization, service or host claim")
+        if result.get("auditorVerifierPreservation") != "NOT_PROVED_BY_PRESENCE_READBACK":
+            raise FixtureFailure("catalog readback claimed auditor preservation from presence")
+        text = json.dumps(result)
+        if "SCRAM-SHA-" in text or "disposable-fixture-state-only" in text:
+            raise FixtureFailure("catalog readback emitted a fixture credential or verifier")
+        return result
+
     def bootstrap(self) -> None:
         if shutil.which("docker") is None:
             raise FixtureFailure("Docker is required; no live-database fallback exists")
@@ -266,6 +282,13 @@ class Harness:
                      "fixture admin must not be superuser")
 
     def stage_tests(self) -> None:
+        before = self.state()
+        report = self.attest()
+        if report["stagedCatalogMatches"] or report["postRunCatalogMatches"]:
+            raise FixtureFailure("pre-transition catalog incorrectly matched after-state pins")
+        if self.state() != before:
+            raise FixtureFailure("read-only attestation changed the fixture")
+        self.passed_case("attestation_rejects_pre_transition_state_without_mutation")
         self.rejected_candidate("EXECUTOR_STAGE_EXISTING_HELPER_OWNER_ACCESS_REQUIRED",
                                 "existing_helper_owner_access_missing_is_atomic")
         # Fixture-only modeling of a *pre-existing* authorized owner path. Never
@@ -314,6 +337,55 @@ class Harness:
         if len(inventory) != 7 or inventory[2:6] != ["0", "0", "4", "0"]:
             raise FixtureFailure("post-stage effective privilege inventory is not zero relations/zero sequences/four functions")
         self.passed_case("exact_body_acl_transition_preserves_inert_roles_and_auditor_verifier")
+        before = self.state()
+        report = self.attest()
+        if (report["stagedCatalogMatches"] is not True or report["postRunCatalogMatches"] is not False
+                or len(report["functionPins"]) != 5 or report["executor"]["passwordPresent"] is not False):
+            raise FixtureFailure("read-only attestation did not identify the exact inert staged catalog")
+        if self.state() != before:
+            raise FixtureFailure("staged catalog attestation changed fixture state")
+        self.passed_case("attestation_identifies_staged_catalog_without_claiming_activation")
+        self.attestation_drift_test()
+
+    def attestation_drift_test(self) -> None:
+        before = self.state()
+        definition = self.scalar("SELECT pg_get_functiondef('gpt02_relock_audit.relock_expired_phase_a()'::regprocedure);").rstrip().rstrip(";") + ";\n"
+        changed = definition.replace("n integer:=0;", "n integer := 0;", 1)
+        if changed == definition:
+            raise FixtureFailure("fixture function source substitution did not apply")
+        self.query("fixture_root", changed)
+        report = self.attest()
+        if report["stagedCatalogMatches"] or all(pin["source_matches"] for pin in report["functionPins"]):
+            raise FixtureFailure("attestation missed exact function source drift")
+        self.query("fixture_root", definition)
+        self.query("fixture_root", "DROP FUNCTION gpt02_relock_audit.relock_expired_phase_a();")
+        report = self.attest()
+        if report["stagedCatalogMatches"] or report["postRunCatalogMatches"]:
+            raise FixtureFailure("attestation treated a missing function as a match")
+        self.query("fixture_root", definition + f"""
+          ALTER FUNCTION gpt02_relock_audit.relock_expired_phase_a() OWNER TO postgres;
+          REVOKE ALL ON FUNCTION gpt02_relock_audit.relock_expired_phase_a() FROM PUBLIC;
+          GRANT EXECUTE ON FUNCTION gpt02_relock_audit.relock_expired_phase_a() TO {EXECUTOR};
+          GRANT EXECUTE ON FUNCTION gpt02_private.revoke_expired_scoped_reader_grants(name) TO {EXECUTOR};
+        """)
+        report = self.attest()
+        if report["stagedCatalogMatches"] or report["executor"]["helperExecute"] is not True:
+            raise FixtureFailure("attestation missed owner-helper ACL drift")
+        self.query("fixture_root", f"REVOKE EXECUTE ON FUNCTION gpt02_private.revoke_expired_scoped_reader_grants(name) FROM {EXECUTOR};")
+        self.query("fixture_root", """
+          CREATE TABLE public.fixture_attest_maintain(id int);
+          GRANT MAINTAIN ON public.fixture_attest_maintain TO PUBLIC;
+          CREATE SEQUENCE public.fixture_attest_sequence;
+          GRANT USAGE ON public.fixture_attest_sequence TO PUBLIC;
+        """)
+        report = self.attest()
+        if (report["stagedCatalogMatches"] or report["effectivePrivileges"]["relations"] != 1
+                or report["effectivePrivileges"]["sequences"] != 1):
+            raise FixtureFailure("attestation missed effective PUBLIC MAINTAIN or sequence access")
+        self.query("fixture_root", "DROP TABLE public.fixture_attest_maintain; DROP SEQUENCE public.fixture_attest_sequence;")
+        if self.state() != before or self.attest()["stagedCatalogMatches"] is not True:
+            raise FixtureFailure("fixture did not return to exact staged state after attestation drift tests")
+        self.passed_case("attestation_detects_source_missing_function_helper_acl_and_public_privilege_drift")
 
     def concurrent_role_drift_test(self) -> None:
         before = self.state()
@@ -363,7 +435,7 @@ class Harness:
         self.passed_case("wrong_native_identity_and_retired_auditor_are_denied")
         # Trust-auth exists only inside the network-none fixture. This LOGIN is
         # not part of the candidate and does not create or exercise credentials.
-        self.query("fixture_root", f"ALTER ROLE {EXECUTOR} LOGIN;")
+        self.query("fixture_root", f"ALTER ROLE {EXECUTOR} LOGIN PASSWORD 'disposable-fixture-state-only';")
         for phase in PHASES:
             if self.scalar(f"SELECT gpt02_relock_audit.{phase}();", EXECUTOR) != "0":
                 raise FixtureFailure("empty maintenance phase did not return zero")
@@ -501,6 +573,103 @@ class Harness:
         self.query("fixture_root", f"ALTER ROLE {EXECUTOR} NOLOGIN;")
         self.passed_case("native_connection_limit_one_prevents_concurrent_executor_sessions")
 
+    def post_run_attestation_tests(self) -> None:
+        report = self.attest()
+        if report["postRunCatalogMatches"] is not True or report["stagedCatalogMatches"] is not False:
+            raise FixtureFailure("post-run attestation did not match completed idle maintenance state")
+        self.passed_case("attestation_identifies_idle_post_run_state_without_service_or_authorization_claim")
+        self.query("fixture_root", f"""
+          SET ROLE gpt02_store_owner;
+          GRANT SELECT(marker) ON gpt02_private.approvals TO {READER};
+          RESET ROLE;
+        """)
+        report = self.attest()
+        if report["postRunCatalogMatches"] or report["windows"]["expired_reader_roles_with_grants"] != 1:
+            raise FixtureFailure("attestation missed a column grant restored after reader cleanup")
+        self.query("fixture_root", f"""
+          SET ROLE gpt02_store_owner;
+          REVOKE SELECT(marker) ON gpt02_private.approvals FROM {READER};
+          RESET ROLE;
+        """)
+        if self.attest()["postRunCatalogMatches"] is not True:
+            raise FixtureFailure("post-run catalog did not recover after fixture grant removal")
+        self.passed_case("attestation_detects_expired_reader_column_grant_restored_after_cleanup")
+
+    def executor_verifier_state(self) -> str:
+        # Synthetic fixture only. Return a digest to the test, never its input.
+        return self.scalar(f"""
+          SELECT rolconnlimit::text || ':' || encode(sha256(convert_to(rolpassword,'UTF8')),'hex')
+          FROM pg_authid WHERE rolname='{EXECUTOR}';
+        """)
+
+    def abort_tests(self) -> None:
+        self.query("fixture_root", f"ALTER ROLE {EXECUTOR} LOGIN;")
+        before = self.state()
+        self.query("fixture_root", self.abort, expect_error="EXECUTOR_ABORT_NATIVE_DEV_ADMIN_REQUIRED")
+        if self.state() != before:
+            raise FixtureFailure("wrong native abort caller changed the catalog")
+        self.passed_case("abort_rejects_wrong_native_administrator_without_mutation")
+
+        # Real-world blocker remains: abort must work without helper-owner SET
+        # and despite ordinary phase ACL drift. No restore is needed to lock.
+        self.query("fixture_root", f"""
+          REVOKE gpt02_store_owner FROM postgres;
+          REVOKE EXECUTE ON FUNCTION gpt02_relock_audit.relock_expired_phase_a() FROM {EXECUTOR};
+        """)
+        self.require("SELECT NOT pg_has_role('postgres','gpt02_store_owner','SET');",
+                     "fixture helper-owner access was not removed")
+        preserved = self.executor_verifier_state()
+        session = self.start_session(EXECUTOR)
+        result = json.loads(self.query("postgres", self.abort))
+        if result.get("scope") != "EXECUTOR_DISABLED_AND_IDLE" or result.get("authorizationGranted") is not False:
+            raise FixtureFailure("abort did not emit a maintenance-only disabled-state receipt")
+        self.finish_killed_session(session)
+        if self.executor_verifier_state() != preserved:
+            raise FixtureFailure("abort changed executor connection limit or verifier")
+        report = self.attest()
+        if report["executorDisabledAndIdle"] is not True or report["postRunCatalogMatches"]:
+            raise FixtureFailure("abort did not independently disable executor under phase ACL drift")
+        self.require(f"SELECT NOT has_function_privilege('{EXECUTOR}','gpt02_relock_audit.relock_expired_phase_a()','EXECUTE');",
+                     "abort unexpectedly restored phase ACLs")
+        self.passed_case("abort_locks_and_terminates_without_helper_owner_access_or_phase_acl_readiness")
+
+        self.query("fixture_root", f"""
+          GRANT EXECUTE ON FUNCTION gpt02_relock_audit.relock_expired_phase_a() TO {EXECUTOR};
+          ALTER ROLE {EXECUTOR} LOGIN;
+        """)
+        session = self.start_session(EXECUTOR)
+        # Remove a real capability only in the disposable cluster. The first
+        # transaction must still commit its login lock before this denial.
+        self.query("fixture_root", "REVOKE EXECUTE ON FUNCTION pg_catalog.pg_terminate_backend(integer,bigint) FROM PUBLIC;")
+        self.query("postgres", self.abort, expect_error="permission denied for function pg_terminate_backend")
+        self.require(f"SELECT NOT rolcanlogin AND rolconnlimit=1 FROM pg_authid WHERE rolname='{EXECUTOR}';",
+                     "termination denial rolled back the committed executor login lock")
+        self.require(f"SELECT count(*)=1 FROM pg_stat_activity WHERE usename='{EXECUTOR}';",
+                     "termination-denial fixture lost its still-connected backend")
+        if self.executor_verifier_state() != preserved:
+            raise FixtureFailure("failed abort changed executor verifier or connection limit")
+        self.query(EXECUTOR, "SELECT 1;", expect_error="is not permitted to log in")
+        # Also exercise a client that continues after SQL errors. It must not
+        # receive the success receipt from an already-aborted second phase.
+        command = [part.replace("ON_ERROR_STOP=1", "ON_ERROR_STOP=0")
+                   for part in self.psql_command("postgres")]
+        continued = subprocess.run(command, input=self.abort, text=True,
+                                   capture_output=True, timeout=30)
+        if ("permission denied for function pg_terminate_backend" not in continued.stderr
+                or "RESULT_VERIFIED" in continued.stdout):
+            raise FixtureFailure("continue-on-error client received a false abort success receipt")
+        self.passed_case("abort_commits_login_lock_before_termination_failure_and_never_emits_false_success")
+        self.query("fixture_root", "GRANT EXECUTE ON FUNCTION pg_catalog.pg_terminate_backend(integer,bigint) TO PUBLIC;")
+        self.query("postgres", self.abort)
+        self.finish_killed_session(session)
+        locked_state = self.state()
+        self.query("postgres", self.abort)
+        if self.state() != locked_state or self.executor_verifier_state() != preserved:
+            raise FixtureFailure("repeated abort changed already-disabled state")
+        if self.attest()["executorDisabledAndIdle"] is not True:
+            raise FixtureFailure("abort retry did not verify zero executor sessions")
+        self.passed_case("abort_retry_terminates_remaining_session_and_repeated_abort_is_idempotent")
+
     def close(self) -> None:
         if self.started:
             self.docker("rm", "-f", self.name, timeout=15)
@@ -525,7 +694,9 @@ def main() -> int:
         harness.authority_tests()
         harness.writer_tests()
         harness.reader_tests()
+        harness.post_run_attestation_tests()
         harness.concurrency_test()
+        harness.abort_tests()
         print(json.dumps({"stage": "DISPOSABLE_PG17", "status": "PASS",
                           "passed_cases": harness.passed, "postgres": "17.6",
                           "live_database_contacted": False}), flush=True)
