@@ -36,3 +36,22 @@ No code in this branch publishes a worker proof, issues a DBA receipt, changes `
 | `scripts/vps/gpt02_1782_primary_timer_budget_readonly.py` | `4daed19973f9d1f4274b210f40ce873ac93ad25eda286e86b9341650b808cacc` |
 | `scripts/vps/gpt02_1782_signed_evidence_preflight.py` | `7354d97ffe668ab925671ac80959b742068c4e37e3e86c771cd68a1f3f657de3` |
 | `scripts/vps/gpt02_1782_native_custodian_observation_readonly.py` | `8b3bba88070d98d887020c16660173d0f8d091278d8f56ec6ae65d5c024e95ba` |
+
+
+## Exact-format disposable reservation rehearsal (additional source tests)
+
+`gpt02_1782_disposable_registry.py` now writes the **real generation resolver disk
+layout** under root-owned `/var/lib/.test-gpt02-reserve-*` only, never under
+the operational registry `/var/lib/gpt02-1782-reader-attempts-dev`.
+It creates a durable intent fence before snapshot and pending/active pointers,
+fsyncs each step, serializes concurrent writers with an inode lock, and tests
+every crash boundary. A source-only test proves the native
+`resolve_active(purpose="boot")` and `resolve_fenced_bound` can read the
+completed fixture. A failed/partial fixture is not retried or silently removed.
+
+This **does not** establish a trusted canonical DB-origin proof, actual Owner
+authorization, sourceHash provenance for a live window, runtime credential
+lease, issuer, or automatic-close guarantee. In particular, the ordinary CLI
+still rejects `reserve`, `run-once`, `close` and `retire-closed`. No
+disposable result can grant authorization, and neither real gate nor role
+is changed by these offline tests.
