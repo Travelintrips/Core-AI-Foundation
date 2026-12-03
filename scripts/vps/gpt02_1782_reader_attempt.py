@@ -33,7 +33,7 @@ class _SilentArgumentParser(argparse.ArgumentParser):
         raise _SilentArguments("INVALID_ARGUMENT")
 
 
-ALLOWED = {"inspect", "preflight"}
+ALLOWED = {"inspect", "preflight", "pre-reserve"}
 UNIMPLEMENTED = {"reserve", "run-once", "close", "retire-closed"}
 SCOPE = "GPT02-1782-CST-DEV"
 
@@ -47,9 +47,9 @@ def command(argv: list[str]) -> tuple[int, dict]:
         args = parser.parse_args(argv)
     except _SilentArguments:
         return 2, {"scope": SCOPE, "state": "INVALID_ARGUMENT", "executionPermitted": False}
-    if ((args.action == "preflight") !=
+    if ((args.action in ("preflight", "pre-reserve")) !=
             (args.intent is not None and args.claim is not None) or
-            (args.action != "preflight" and
+            (args.action not in ("preflight", "pre-reserve") and
              (args.intent is not None or args.claim is not None)) or
             (args.intent is not None and
              (type(args.intent) is not str or
@@ -62,12 +62,16 @@ def command(argv: list[str]) -> tuple[int, dict]:
         return 3, {"scope": SCOPE, "state": "PHASE_NOT_IMPLEMENTED",
                    "action": args.action, "executionPermitted": False,
                    "readerE2eVerified": False, "jobCheckpointChanged": False}
-    if args.action == "preflight":
+    if args.action in ("preflight", "pre-reserve"):
         try:
-            evidence = inspect_one_current_public_intent(args.intent, args.claim)
+            evidence = inspect_one_current_public_intent(
+                args.intent, args.claim,
+                phase="reservation" if args.action == "pre-reserve" else "opening",
+            )
             return 0, {
                 "scope": SCOPE, "state": evidence.state,
                 "authenticatedNativeRow": evidence.authenticated_cst_dev_native_row,
+                "currentSignedWorker": evidence.current_signed_worker,
                 "currentSignedWorkerIssuer": evidence.current_signed_worker_and_issuer,
                 "publisherLineageCurrent": evidence.publisher_lineage_current,
                 "closedNginxVerified": evidence.closed_nginx_source_verified,

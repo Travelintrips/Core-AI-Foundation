@@ -27,7 +27,8 @@ from gpt02_1782_reservation_preflight import (
     normalize_native_canonical_intent, ReservationRejected,
 )
 from gpt02_1782_signed_evidence_preflight import (
-    validate_signed_public_evidence, PublicEvidenceRejected,
+    validate_signed_public_evidence, validate_signed_worker_publication,
+    PublicEvidenceRejected,
 )
 
 VHOST = Path("/etc/nginx/sites-enabled/dev-ai-task.cstlogistic.co.id")
@@ -51,6 +52,7 @@ class PublicPreflight:
     scope: str = context.SCOPE
     state: str = "CURRENT_NATIVE_PUBLIC_SOURCE_ONLY"
     authenticated_cst_dev_native_row: bool = True
+    current_signed_worker: bool = True
     current_signed_worker_and_issuer: bool = True
     publisher_lineage_current: bool = True
     closed_nginx_source_verified: bool = True
@@ -65,9 +67,12 @@ class PublicPreflight:
     job_checkpoint_changed: bool = False
 
 
-def inspect_one_current_public_intent(intent_id: str, claim_id: str) -> PublicPreflight:
+def inspect_one_current_public_intent(
+    intent_id: str, claim_id: str, *, phase: str = "opening"
+) -> PublicPreflight:
     """No filesystem writes, systemd calls or arbitrary role/credential selection."""
-    if (os.geteuid() != 0 or os.getegid() != 0 or
+    if (phase not in ("reservation", "opening") or
+            os.geteuid() != 0 or os.getegid() != 0 or
             type(intent_id) is not str or
             context.UUID.fullmatch(intent_id) is None or
             type(claim_id) is not str or
@@ -95,19 +100,29 @@ def inspect_one_current_public_intent(intent_id: str, claim_id: str) -> PublicPr
                 b"GPT02_DEV_CUSTODY_DBA_REQUIRE_HANDOFF_ACK=true") != 1):
             raise PublicPreflightBlocked("PUBLISHER_ACK_REQUIRED")
         worker = context.read_root_file(WORKER, limit=8192, mode=0o600).data
-        issuer = context.read_root_file(ISSUER, limit=8192, mode=0o600).data
+        # The issuer receipt does not exist yet at reservation time; the
+        # native custodian produces it AFTER reserving the generation.
+        # Opening phase separately demands a current signed issuer receipt.
+        issuer = (context.read_root_file(ISSUER, limit=8192, mode=0o600).data
+                  if phase == "opening" else None)
         published = context.read_root_file(PUBLISHER, limit=8192, mode=0o600).data
         mailbox = context.read_root_file(MAILBOX, limit=16384, mode=0o600).data
         now = int(time.time() * 1000)
 
         # Reject stale/forged local public receipts BEFORE opening any DB
         # connection. Even signed bytes can be old or from the wrong worker.
-        proof = validate_signed_public_evidence(
-            config, worker, issuer, observed_ms=now,
-            published_worker=published, native_mailbox=mailbox,
-        )
+        if phase == "opening":
+            proof = validate_signed_public_evidence(
+                config, worker, issuer, observed_ms=now,
+                published_worker=published, native_mailbox=mailbox,
+            )
+        else:
+            proof = validate_signed_worker_publication(
+                config, worker, published, mailbox, observed_ms=now,
+            )
         if (proof.worker_expires_ms < now + PROOF_HEADROOM_MS or
-                proof.issuer_expires_ms < now + PROOF_HEADROOM_MS):
+                (phase == "opening" and
+                 proof.issuer_expires_ms < now + PROOF_HEADROOM_MS)):
             raise PublicPreflightBlocked("PUBLIC_PROOF_HEADROOM_INSUFFICIENT")
 
         native = read_current_verified_native_intent(intent_id)
@@ -140,10 +155,16 @@ def inspect_one_current_public_intent(intent_id: str, claim_id: str) -> PublicPr
                 context.inspect_registry() != inspected or
                 context.read_root_file(CONFIG, limit=8192, mode=0o600).data != config or
                 context.read_root_file(WORKER, limit=8192, mode=0o600).data != worker or
-                context.read_root_file(ISSUER, limit=8192, mode=0o600).data != issuer or
+                (phase == "opening" and
+                 context.read_root_file(ISSUER, limit=8192, mode=0o600).data != issuer) or
                 context.read_root_file(PUBLISHER, limit=8192, mode=0o600).data != published or
                 context.read_root_file(MAILBOX, limit=16384, mode=0o600).data != mailbox):
             raise PublicPreflightBlocked("PUBLIC_SOURCE_CHANGED_DURING_READ")
+        if phase == "reservation":
+            return PublicPreflight(
+                state="CURRENT_NATIVE_WORKER_RESERVATION_SOURCE_ONLY",
+                current_signed_worker_and_issuer=False,
+            )
         return PublicPreflight()
     except PublicPreflightBlocked:
         raise

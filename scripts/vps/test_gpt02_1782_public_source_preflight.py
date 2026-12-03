@@ -97,6 +97,8 @@ class ReadOnlyAdmissionTests(unittest.TestCase):
             ["inspect","--intent",self.native.intent_id],
             ["preflight","--intent",self.native.intent_id],
             ["preflight","--claim",self.native.native_row["claim_id"]],
+            ["pre-reserve","--intent",self.native.intent_id],
+            ["pre-reserve","--claim",self.native.native_row["claim_id"]],
             ["reserve","--intent",self.native.intent_id],
             ["run-once","--intent",self.native.intent_id],
         ]:
@@ -139,6 +141,58 @@ class ReadOnlyAdmissionTests(unittest.TestCase):
         self.assertEqual(code,2)
         self.assertEqual(error.getvalue(),"")
         self.assertNotIn("DONT_LEAK_USER_INPUT",str(report))
+
+    def test_reservation_phase_does_not_depend_on_yet_unissued_dba_receipt(self):
+        # Real protocol: reserve generation BEFORE invoking native DBA
+        # custodian, so a previously expired issuer must not deadlock reserve.
+        self.files[guard.ISSUER] = b"old-or-not-yet-issued"
+        result = guard.inspect_one_current_public_intent(
+            self.native.intent_id, self.native.native_row["claim_id"],
+            phase="reservation",
+        )
+        self.assertEqual(result.state,
+                         "CURRENT_NATIVE_WORKER_RESERVATION_SOURCE_ONLY")
+        self.assertTrue(result.current_signed_worker)
+        self.assertFalse(result.current_signed_worker_and_issuer)
+        self.assertTrue(result.publisher_lineage_current)
+        self.assertFalse(result.reserve_permitted)
+        self.assertFalse(result.execution_permitted)
+        self.assertFalse(any(p == guard.ISSUER for p,_ in self.reads))
+        with self.assertRaises(guard.PublicPreflightBlocked):
+            guard.inspect_one_current_public_intent(
+                self.native.intent_id, self.native.native_row["claim_id"],
+                phase="opening",
+            )
+
+    def test_reservation_cli_cannot_enable_live_mutation(self):
+        self.files[guard.ISSUER] = b"expired"
+        code, report = command.command([
+            "pre-reserve", "--intent", self.native.intent_id,
+            "--claim", self.native.native_row["claim_id"],
+        ])
+        self.assertEqual(code,0)
+        self.assertEqual(report["state"],
+                         "CURRENT_NATIVE_WORKER_RESERVATION_SOURCE_ONLY")
+        self.assertTrue(report["currentSignedWorker"])
+        self.assertFalse(report["currentSignedWorkerIssuer"])
+        for k in ("executionPermitted","reservePermitted",
+                  "ownerFreshSessionVerified","readerRoleLeaseVerified",
+                  "readerE2eVerified","jobCheckpointChanged"):
+            self.assertFalse(report[k])
+
+    def test_reservation_rejects_expired_ack_before_database_read(self):
+        import json
+        state=json.loads(self.files[guard.MAILBOX])
+        state["verifiedAt"] = NOW-70_000
+        self.files[guard.MAILBOX] = json.dumps(
+            state,sort_keys=True,separators=(",",":")).encode()
+        with patch.object(guard,"read_current_verified_native_intent",
+                          side_effect=AssertionError("NO_DB_FOR_STALE_ACK")):
+            with self.assertRaises(guard.PublicPreflightBlocked):
+                guard.inspect_one_current_public_intent(
+                    self.native.intent_id, self.native.native_row["claim_id"],
+                    phase="reservation",
+                )
 
     def test_stale_worker_or_issuer_rejected_before_db_open(self):
         now = NOW + 480_000
