@@ -103,8 +103,8 @@ class SourceFamilySchemaTests(unittest.TestCase):
         self.assertEqual(set(audit.uncovered_dependency_keys()), {
             "wrapper", "loader", "mountGate", "custodianUnit",
             "readerLoaderUnit", "custodianBundle", "custodianDropIn"})
-        with patch.object(audit.os, "geteuid", return_value=0), \\
-             patch.object(audit.os, "getegid", return_value=0), \\
+        with patch.object(audit.os, "geteuid", return_value=0), \
+             patch.object(audit.os, "getegid", return_value=0), \
              patch.object(audit, "_check_one", return_value="MATCHED"):
             result = audit.audit_installed_generation_family()
         self.assertEqual(result.status, "CORE_SOURCE_FAMILY_MATCHED_NOT_AUTHORITY")
