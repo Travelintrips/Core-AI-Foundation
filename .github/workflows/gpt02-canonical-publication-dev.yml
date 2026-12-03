@@ -13,9 +13,17 @@ on:
       - 'artifacts/ai-platform/src/components/workspace/__tests__/gpt02CustodyAttestationPanel.test.tsx'
       - 'deploy/ai-coding-standalone-dev/*gpt02-canonical*'
       - 'deploy/ai-coding-standalone-dev/test_gpt02_canonical_publisher_launch.py'
+      - 'deploy/ai-workers/external-agent-supervisor.py'
+      - 'deploy/ai-workers/test_gpt02_canonical_transport.py'
+      - 'deploy/ai-workers/docker-compose.openclaw-dev-canonical-publication.yml'
       - 'scripts/migrations/20261203_gpt02_canonical_publication_intents_DEV_ONLY.sql'
       - 'scripts/test_gpt02_canonical_publication_migration.py'
       - 'scripts/vps/*gpt02_owner_ledger_fresh_readiness_readonly.py'
+      - 'scripts/vps/gpt02_superadmin_reader_mount_gate.py'
+      - 'scripts/vps/deploy_dev_release.py'
+      - 'scripts/vps/test_gpt02_canonical_publication_release_integration.py'
+      - 'scripts/vps/test_gpt02_superadmin_reader_mount_gate.py'
+      - 'scripts/vps/test_gpt02_owner_reader_release_integration.py'
       - 'ops/dev/gpt02/gpt02_issue159_relock_catalog_supervisor*.mjs'
       - '.github/workflows/gpt02-canonical-publication-dev.yml'
   push:
@@ -30,9 +38,17 @@ on:
       - 'artifacts/ai-platform/src/components/workspace/__tests__/gpt02CustodyAttestationPanel.test.tsx'
       - 'deploy/ai-coding-standalone-dev/*gpt02-canonical*'
       - 'deploy/ai-coding-standalone-dev/test_gpt02_canonical_publisher_launch.py'
+      - 'deploy/ai-workers/external-agent-supervisor.py'
+      - 'deploy/ai-workers/test_gpt02_canonical_transport.py'
+      - 'deploy/ai-workers/docker-compose.openclaw-dev-canonical-publication.yml'
       - 'scripts/migrations/20261203_gpt02_canonical_publication_intents_DEV_ONLY.sql'
       - 'scripts/test_gpt02_canonical_publication_migration.py'
       - 'scripts/vps/*gpt02_owner_ledger_fresh_readiness_readonly.py'
+      - 'scripts/vps/gpt02_superadmin_reader_mount_gate.py'
+      - 'scripts/vps/deploy_dev_release.py'
+      - 'scripts/vps/test_gpt02_canonical_publication_release_integration.py'
+      - 'scripts/vps/test_gpt02_superadmin_reader_mount_gate.py'
+      - 'scripts/vps/test_gpt02_owner_reader_release_integration.py'
       - 'ops/dev/gpt02/gpt02_issue159_relock_catalog_supervisor*.mjs'
       - '.github/workflows/gpt02-canonical-publication-dev.yml'
 
@@ -75,6 +91,15 @@ jobs:
         run: |
           python3 deploy/ai-coding-standalone-dev/test_gpt02_canonical_publisher_launch.py
           python3 scripts/vps/test_gpt02_owner_ledger_fresh_readiness_readonly.py
+      - name: Verify installed identity transport and durable one-attempt fence
+        run: |
+          python3 deploy/ai-workers/test_gpt02_canonical_transport.py
+          python3 deploy/ai-workers/test_event_consumer_transport.py
+      - name: Verify canonical public readback is independent of sealed reader activation
+        run: |
+          python3 scripts/vps/test_gpt02_canonical_publication_release_integration.py
+          python3 scripts/vps/test_gpt02_superadmin_reader_mount_gate.py
+          python3 scripts/vps/test_gpt02_owner_reader_release_integration.py
       - name: Verify explicit Owner UI without automatic issuance or retry
         run: >-
           pnpm --filter @workspace/ai-platform exec vitest run --config vitest.config.ts

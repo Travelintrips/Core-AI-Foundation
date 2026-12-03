@@ -23,6 +23,7 @@ WORKER_PROOF = CUSTODY_DIR / "worker-attestation.json"
 DBA_PROOF = CUSTODY_DIR / "issuer-receipt.json"
 DEV_PROJECT = "xssrfshdrtdfupgqwfdw"
 WORKER_ISSUER_FLAG = "GPT02_DEV_CUSTODY_WORKER_ISSUER_ENABLED"
+CANONICAL_PUBLICATION_FLAG = "GPT02_DEV_CANONICAL_PUBLICATION_ENABLED"
 WORKER_KEY_DIR = Path("/run/credentials/gpt02-reader-custody-worker-attestor")
 WORKER_KEY_FILE = WORKER_KEY_DIR / "private-key.pkcs8"
 
@@ -169,6 +170,76 @@ def get_custody_mounts() -> tuple[str, ...]:
         raise ReaderMountDenied("READER_PINNED_CA_CUSTODY_INVALID")
     # Bind the directory, not individual evidence inodes: an authorized host
     # removal/replacement of a receipt must be visible on the next request.
+    return (
+        "--mount", f"type=bind,source={CUSTODY_DIR},target={CUSTODY_DIR},readonly",
+    )
+
+
+
+def validate_canonical_publication_environment(values: dict[str, str]) -> bool:
+    """Strict independent opt-in; disabled performs no public-proof inspection."""
+    if not isinstance(values, dict):
+        raise ReaderMountDenied("CANONICAL_RELEASE_ENV_INVALID")
+    flag = values.get(CANONICAL_PUBLICATION_FLAG, "false")
+    if flag not in ("true", "false"):
+        raise ReaderMountDenied("CANONICAL_FEATURE_FLAG_INVALID")
+    if flag == "true" and (
+        values.get("APP_ENV") != "development" or values.get("NODE_ENV") != "development"
+    ):
+        raise ReaderMountDenied("CANONICAL_MOUNT_DEV_ONLY")
+    return flag == "true"
+
+
+def validate_canonical_publication_configuration(values: dict[str, str]) -> None:
+    """Public trust and existing pilot opt-in only; never authorize issuance."""
+    if not validate_canonical_publication_environment(values):
+        raise ReaderMountDenied("CANONICAL_FEATURE_DISABLED")
+    if (
+        values.get("SUPABASE_URL_DEV") != f"https://{DEV_PROJECT}.supabase.co"
+        or values.get("SUPABASE_URL") or values.get("SUPABASE_SERVICE_ROLE_KEY")
+    ):
+        raise ReaderMountDenied("CANONICAL_PROJECT_MISMATCH")
+    if values.get("GPT02_DEV_CUSTODY_HANDOFF_ENABLED") != "true":
+        raise ReaderMountDenied("CANONICAL_HANDOFF_NOT_ENABLED")
+    keys = [
+        _public_key(values, name, "CANONICAL_TRUST_CONFIGURATION_INVALID")
+        for name in ("ATTESTOR", "ISSUER")
+    ]
+    if keys[0] == keys[1]:
+        raise ReaderMountDenied("CANONICAL_ISSUERS_MUST_DIFFER")
+
+
+def get_canonical_publication_mounts(
+    *, enabled: bool, environment: str, production: bool,
+) -> tuple[str, ...]:
+    """Read-only public directory before the independent reader bootstrap.
+
+    No credential, private key, CA, signature or freshness is read here. An old
+    public proof may be present; cryptographic authority is checked on each API
+    operation. Bind its directory so atomic host replacement is visible.
+    """
+    if type(enabled) is not bool:
+        raise ReaderMountDenied("CANONICAL_FEATURE_FLAG_INVALID")
+    if not enabled:
+        return ()
+    if environment != "development" or production:
+        raise ReaderMountDenied("CANONICAL_MOUNT_DEV_ONLY")
+    try:
+        directory = CUSTODY_DIR.lstat()
+        if (
+            not stat.S_ISDIR(directory.st_mode) or directory.st_uid != 0
+            or directory.st_gid != 0 or stat.S_IMODE(directory.st_mode) != 0o700
+            or not _root_parents(CUSTODY_DIR)
+        ):
+            raise ReaderMountDenied("CANONICAL_PUBLIC_DIRECTORY_UNSAFE")
+        entries = tuple(CUSTODY_DIR.iterdir())
+        if any(path not in (WORKER_PROOF, DBA_PROOF) for path in entries):
+            raise ReaderMountDenied("CANONICAL_PUBLIC_DIRECTORY_UNSAFE")
+        for path in entries:
+            if not _regular_root_file(path, mode=0o600, max_bytes=8192):
+                raise ReaderMountDenied("CANONICAL_PUBLIC_DIRECTORY_UNSAFE")
+    except OSError:
+        raise ReaderMountDenied("CANONICAL_PUBLIC_DIRECTORY_UNAVAILABLE") from None
     return (
         "--mount", f"type=bind,source={CUSTODY_DIR},target={CUSTODY_DIR},readonly",
     )

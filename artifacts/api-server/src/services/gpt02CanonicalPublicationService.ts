@@ -23,7 +23,7 @@ export type Gpt02CanonicalErrorCode =
   | "CANONICAL_OWNER_REQUIRED" | "CANONICAL_CREDENTIAL_UNAVAILABLE"
   | "CANONICAL_CREDENTIAL_CHANGED" | "CANONICAL_ACK_NOT_READY"
   | "CANONICAL_PROVENANCE_REQUIRED" | "CANONICAL_INTENT_ALREADY_USED"
-  | "CANONICAL_INTENT_UNAVAILABLE" | "CANONICAL_INTENT_EXPIRED"
+  | "CANONICAL_INTENT_UNAVAILABLE" | "CANONICAL_INTENT_EXPIRED" | "CANONICAL_INTENT_AMBIGUOUS"
   | "CANONICAL_CLAIM_MISMATCH" | "CANONICAL_READBACK_NOT_VERIFIED"
   | "CANONICAL_AUDIT_UNAVAILABLE" | "CANONICAL_PUBLICATION_UNAVAILABLE";
 export class Gpt02CanonicalPublicationError extends Error {
@@ -61,6 +61,7 @@ export interface Gpt02CanonicalTransaction {
   readIssuanceAuditId(input: Gpt02CanonicalOwnerInput & Gpt02CanonicalAcknowledgement): Promise<number | null>;
   hasIntentForNonce(credentialId: string, nonce: string): Promise<boolean>;
   readIntent(id: string, forUpdate: boolean): Promise<Gpt02CanonicalIntent | null>;
+  readAuthorizedIntentsForWorker(worker: Gpt02CanonicalWorker, now: number): Promise<readonly Gpt02CanonicalIntent[]>;
   insertIntent(intent: Gpt02CanonicalIntent): Promise<boolean>;
   claimIntent(id: string, claimId: string, claimedAt: number): Promise<boolean>;
   verifyIntent(id: string, claimId: string, verifiedAt: number): Promise<boolean>;
@@ -124,21 +125,26 @@ export function createGpt02CanonicalPublicationService(deps: Gpt02CanonicalPubli
       reject("CANONICAL_PUBLICATION_UNAVAILABLE");
     }
   }
-  async function authority(tx: Gpt02CanonicalTransaction, input: Gpt02CanonicalOwnerInput) {
-    validOwner(input);
-    const owner = await tx.readOwnerForShare(input.ownerId);
-    if (!owner || owner.id !== input.ownerId || owner.role !== "owner" || owner.status !== "active" ||
-        owner.accountType !== "internal" || owner.mustChangePassword !== false) reject("CANONICAL_OWNER_REQUIRED");
-    const credential = await tx.readCredentialForShare(input.credentialId);
+  async function currentCredential(tx: Gpt02CanonicalTransaction, worker: Gpt02CanonicalWorker): Promise<number> {
+    if (!UUID.test(worker.credentialId) || !SHA.test(worker.credentialBinding)) reject("CANONICAL_INVALID_REQUEST");
+    const credential = await tx.readCredentialForShare(worker.credentialId);
     const credentialExpiresAt = credential?.expiresAt === null ? Number.MAX_SAFE_INTEGER
       : credential?.expiresAt instanceof Date ? credential.expiresAt.getTime() : NaN;
-    if (!credential || credential.id !== input.credentialId || credential.name !== "openclaw-vps-dev-consumer" ||
+    if (!credential || credential.id !== worker.credentialId || credential.name !== "openclaw-vps-dev-consumer" ||
         !credential.isActive || !Array.isArray(credential.scopes) ||
         !(credential.scopes.includes("agent:presence") || credential.scopes.includes("*")) ||
         !SHA.test(credential.tokenHash) || !millis(credentialExpiresAt) || credentialExpiresAt <= clock()) {
       reject("CANONICAL_CREDENTIAL_UNAVAILABLE");
     }
-    if (gpt02CustodyCredentialBinding(credential.tokenHash) !== input.expectedCredentialBinding) reject("CANONICAL_CREDENTIAL_CHANGED");
+    if (gpt02CustodyCredentialBinding(credential.tokenHash) !== worker.credentialBinding) reject("CANONICAL_CREDENTIAL_CHANGED");
+    return credentialExpiresAt;
+  }
+  async function authority(tx: Gpt02CanonicalTransaction, input: Gpt02CanonicalOwnerInput) {
+    validOwner(input);
+    const owner = await tx.readOwnerForShare(input.ownerId);
+    if (!owner || owner.id !== input.ownerId || owner.role !== "owner" || owner.status !== "active" ||
+        owner.accountType !== "internal" || owner.mustChangePassword !== false) reject("CANONICAL_OWNER_REQUIRED");
+    const credentialExpiresAt = await currentCredential(tx, { credentialId: input.credentialId, credentialBinding: input.expectedCredentialBinding });
     const acknowledged = await deps.readAcknowledgement({ ...input, now: clock() });
     const { proof, ackVerifiedAt } = acknowledged;
     const now = clock();
@@ -196,6 +202,29 @@ export function createGpt02CanonicalPublicationService(deps: Gpt02CanonicalPubli
   }
   return {
     verifyRuntimeIsolation: deps.verifyRuntimeIsolation,
+    // Retrieval is not a claim. Expose only the public identity of one still-
+    // authorized intent for this authenticated credential generation. Never
+    // choose a winner among multiple live candidates or create a work command.
+    pending(worker: Gpt02CanonicalWorker) {
+      return bounded(async () => {
+        const result = await deps.transaction(async tx => {
+          if (!UUID.test(worker.credentialId) || !SHA.test(worker.credentialBinding)) reject("CANONICAL_INVALID_REQUEST");
+          const candidates = await tx.readAuthorizedIntentsForWorker(worker, clock());
+          if (candidates.length !== 1) {
+            await currentCredential(tx, worker);
+            if (candidates.length > 1) reject("CANONICAL_INTENT_AMBIGUOUS");
+            return null;
+          }
+          const intent = candidates[0]!;
+          if (intent.state !== "AUTHORIZED") reject("CANONICAL_INTENT_UNAVAILABLE");
+          await current(tx, intent, worker);
+          return { expiresAt: intent.expiresAt, pending: Object.freeze({ intentId: intent.id, nonce: intent.nonce, digest: intent.digest }) };
+        });
+        if (!result) return null;
+        live(result.expiresAt);
+        return result.pending;
+      });
+    },
     ready(input: Gpt02CanonicalOwnerInput) {
       return bounded(async () => {
         const result = await deps.transaction(async tx => {

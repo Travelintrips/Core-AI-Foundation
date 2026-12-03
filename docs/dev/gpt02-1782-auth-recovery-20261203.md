@@ -127,6 +127,51 @@ launch flag is false. These files are not installed or started by this PR.
 Actual image/TLS/bridge/mount confinement must be verified during an authorized
 DEV deployment; source tests do not prove that live boundary.
 
+## Installed worker transport
+
+An explicit Owner canonical-publication intent is made available through the
+fixed DEV `GET /api/gpt02-reader-custody/canonical-publication/pending` route.
+The route authenticates the already installed worker and scopes its read to the
+current credential generation. It returns only the public `intentId`, `nonce`
+and `digest` after checking the original intent window, current Owner, both
+pins, issuance provenance, signed proof and fresh ACK. No candidate yields 204;
+multiple current candidates are rejected. Reading a pending intent does not
+claim it, create a command, issue proof or create a checkpoint.
+
+A separate default-off transport in the existing dedicated DEV consumer pulls
+that intent and sends its three public identifiers to the fixed canonical
+HTTPS listener at `172.20.0.1:18893`, validating the genuine certificate for
+`dev.cstlogistic.co.id`. It reuses only its existing in-process Authorization
+identity. Before any POST, it reserves a durable attempt in its existing state
+volume. An uncertain response stays reserved after restart; neither automatic
+retry nor automatic Owner re-issuance is introduced. A bounded state ledger
+fails closed when full. Logs expose only fixed status codes.
+
+The separate Compose overlay defaults the canonical flag to false and mounts
+only the standard public CA bundle read-only. No token file, publisher private
+key, database credential or new signing key is added to the worker. The pilot
+transport and the existing work execution path remain separate; this change
+does not rebuild the OpenClaw gateway or DELL. Even verified canonical
+readback leaves Owner Ledger E2E, DBA receipt and generic signing/dispatch
+permissions false.
+
+## Independent canonical readback mount
+
+The existing API release path now has a separate strict, default-off public
+custody mount gate. Only a new launch named exactly `core-ai-dev` can receive
+the canonical flag; candidate/rollback names receive explicit false. The gate
+requires DEV, the exact project, both distinct public pins and existing handoff
+opt-in before any previously configured loader is called. It mounts only the
+protected canonical public directory read-only; sealed reader activation and
+its credential loader remain independent. Identical reader mounts are deduplicated
+without replacing or broadening other mounts.
+
+This directory mount permits atomic publisher renames to become visible at
+independent API readback. Metadata checks may accept old or absent public proofs;
+cryptographic validity and freshness remain mandatory runtime checks. The new
+fixture verifies pathname reads after atomic replacement through a directory
+descriptor; it is not evidence that a live Docker mount was inspected.
+
 ## Database changes and verification
 
 The source-only migration creates a purpose-specific intent table with forced
@@ -147,18 +192,32 @@ Local isolated verification before PR:
 
 | Suite | Result |
 | --- | --- |
-| Canonical service, repository, runtime, migration contract and HTTP authorization | 74 tests PASS |
+| Canonical service, repository, runtime, migration contract and HTTP authorization | 92 tests PASS |
 | Owner custody panel, including new canonical actions | 69 tests PASS |
 | Canonical writer and HTTP boundary | 25 tests PASS |
 | Canonical fixed launcher | 6 tests PASS |
 | Read-only readiness diagnostics | 22 tests PASS |
 | Task183 safe diagnostics | 9 tests PASS |
+| Installed canonical intent transport, mocked network/TLS | 27 tests PASS |
+| Existing consumer event transport | 2 tests PASS |
+| Independent canonical public-directory deployment gate | 14 tests PASS |
+| Existing reader mount/release integration | 28 tests PASS |
 | Full API and frontend TypeScript checks | PASS after building existing workspace declarations |
+
+The selected suites above total 294 source/unit/mock checks. An additional 14
+legacy consumer regression cases passed locally; its existing test that
+creates a synthetic TLS certificate was not run, and is not counted as PASS.
+The new transport tests use mocked TLS failure/success and create no certificate.
 
 The initial real PostgreSQL CI fixture exposed an operator-precedence defect
 in the new JSON constraint. The receipt extraction is now explicitly grouped
 before key subtraction, with a regression test. CI is pinned to PostgreSQL 17
 tools to match the hosted major version; no package is installed on the VPS.
+
+The first successful dedicated run was [47053068534](https://github.com/Travelintrips/Core-AI-Foundation/actions/runs/47053068534)
+at SHA `261246ab0fce7ac1b703b14d5631f77c9eb3ecb2`, including all 11 actual
+PostgreSQL 17.12 fixture checks. That is predecessor evidence; the later
+transport/deployment integration changes still require their own exact-head CI.
 
 The dedicated CI also applies the exact SQL to a fresh private Unix-socket
 PostgreSQL cluster and tests RLS, ACLs, immutable fields, replay, transitions and

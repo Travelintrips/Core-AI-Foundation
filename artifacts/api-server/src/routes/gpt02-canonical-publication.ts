@@ -32,7 +32,7 @@ function deny(res: Response, error: unknown): void {
     : code === "CANONICAL_OWNER_REQUIRED" ? 403
     : ["CANONICAL_CREDENTIAL_UNAVAILABLE", "CANONICAL_CREDENTIAL_CHANGED", "CANONICAL_ACK_NOT_READY",
       "CANONICAL_PROVENANCE_REQUIRED", "CANONICAL_INTENT_ALREADY_USED", "CANONICAL_INTENT_UNAVAILABLE",
-      "CANONICAL_INTENT_EXPIRED", "CANONICAL_CLAIM_MISMATCH", "CANONICAL_READBACK_NOT_VERIFIED"].includes(code) ? 409 : 503;
+      "CANONICAL_INTENT_EXPIRED", "CANONICAL_INTENT_AMBIGUOUS", "CANONICAL_CLAIM_MISMATCH", "CANONICAL_READBACK_NOT_VERIFIED"].includes(code) ? 409 : 503;
   res.status(status).json({ error: code });
 }
 function boundedAuth(guard: RequestHandler): RequestHandler {
@@ -105,6 +105,17 @@ export function createGpt02CanonicalPublicationRouter(
     }
     try { res.status(201).json(await service.authorize({ ...body.data, ownerId: req.internalUser.id, credentialId: id.data })); }
     catch (error) { deny(res, error); }
+  });
+  router.get(GPT02_CANONICAL_WORKER_ROUTE + "/pending", ...workerAuth, async (req, res) => {
+    if (!Empty.safeParse(req.query).success || req.headers["transfer-encoding"] !== undefined ||
+        (req.headers["content-length"] !== undefined && req.headers["content-length"] !== "0")) {
+      res.status(400).json({ error: "CANONICAL_INVALID_REQUEST" }); return;
+    }
+    try {
+      const pending = await service.pending(worker(res));
+      if (!pending) { res.status(204).end(); return; }
+      res.json(pending);
+    } catch (error) { deny(res, error); }
   });
   router.post(GPT02_CANONICAL_WORKER_ROUTE + "/claim", ...workerAuth, async (req, res) => {
     const body = ClaimBody.safeParse(req.body);

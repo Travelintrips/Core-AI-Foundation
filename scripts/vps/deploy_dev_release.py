@@ -15,9 +15,13 @@ from urllib.error import HTTPError
 from urllib.request import urlopen
 
 from gpt02_superadmin_reader_mount_gate import (
+    CANONICAL_PUBLICATION_FLAG,
+    get_canonical_publication_mounts,
     get_custody_mounts,
     get_reader_mounts,
     get_worker_issuer_mounts,
+    validate_canonical_publication_configuration,
+    validate_canonical_publication_environment,
     validate_custody_configuration,
     validate_release_environment,
     validate_worker_issuer_configuration,
@@ -103,6 +107,7 @@ def env_guard():
             # disagree about whether issuance is enabled with valid pins.
             literal_custody_keys = {
                 HANDOFF_FLAG,
+                CANONICAL_PUBLICATION_FLAG,
                 "GPT02_DEV_CUSTODY_WORKER_ISSUER_ENABLED",
                 "GPT02_DEV_CUSTODY_ATTESTOR_PUBLIC_KEY_SPKI_B64",
                 "GPT02_DEV_CUSTODY_ATTESTOR_PUBLIC_KEY_SPKI_SHA256",
@@ -221,6 +226,33 @@ def prepare_handoff_state(values, name):
             "-e", HANDOFF_FLAG + "=true")
 
 
+
+def prepare_canonical_publication_state(values, name):
+    # This validates public custody only, before either existing key/credential
+    # loader can run. Canary/rollback containers never gain canonical authority.
+    enabled = validate_canonical_publication_environment(values)
+    if not enabled or name != DEV:
+        return ("-e", CANONICAL_PUBLICATION_FLAG + "=false")
+    validate_canonical_publication_configuration(values)
+    return get_canonical_publication_mounts(
+        enabled=True, environment="development", production=False,
+    ) + ("-e", CANONICAL_PUBLICATION_FLAG + "=true")
+
+
+def deduplicate_exact_mounts(options, existing):
+    """Drop only identical bind options; never broaden/replace another mount."""
+    existing_mounts = {
+        existing[index + 1] for index, value in enumerate(existing[:-1])
+        if value == "--mount"
+    }
+    result = []
+    for index in range(0, len(options), 2):
+        flag, value = options[index:index + 2]
+        if flag != "--mount" or value not in existing_mounts:
+            result.extend((flag, value))
+    return tuple(result)
+
+
 def start(name, port, image, sha):
     # Revalidate immediately before both canary and live container creation.
     # Loader units only consume separately authorized, externally sealed inputs.
@@ -229,8 +261,10 @@ def start(name, port, image, sha):
     if reader_ipv6:
         verify_gpt02_reader_ipv6_network()
     handoff_state = prepare_handoff_state(values, name)
+    canonical_state = prepare_canonical_publication_state(values, name)
     worker_issuer_mounts = prepare_worker_issuer_mounts(values)
     reader_mounts = prepare_reader_mounts(values)
+    canonical_state = deduplicate_exact_mounts(canonical_state, reader_mounts)
     command("docker", "run", "-d", "--name", name,
             "--restart", "unless-stopped",
             "--network", DEV_NETWORK,
@@ -242,6 +276,7 @@ def start(name, port, image, sha):
             "--security-opt", "no-new-privileges", "--cap-drop", "ALL",
             "--env-file", ENV,
             *handoff_state,
+            *canonical_state,
             "-e", "APP_ENV=development", "-e", "NODE_ENV=development",
             "-e", "PORT=3000", "-e", "SERVE_STATIC_FRONTEND=true",
             "-e", "PUBLIC_APP_URL=https://" + DOMAIN,

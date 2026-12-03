@@ -11,16 +11,20 @@
   "rootCauses": [
     "Pilot handoff acknowledgement lacked a distinct canonical-publication authorization and consumer.",
     "Readiness booleans alone did not distinguish unattempted checks from actual failures.",
-    "Auditor top-level error prefix check could reflect arbitrary runtime detail.",
-    "Dedicated Owner Ledger and auditor native login windows remain unavailable; source fixes cannot renew them."
+    "Auditor source permitted unsafe top-level error reflection; the historical live exit-3 cause remains unverified because its journal is unavailable.",
+    "Dedicated Owner Ledger and auditor native login windows remain unavailable; source fixes cannot renew them.",
+    "The installed worker transport knew only the pilot listener and could not deliver an explicit canonical intent through its existing identity.",
+    "The release path coupled canonical public readback mounts to sealed reader activation, creating an incorrect bootstrap dependency."
   ],
   "corrections": [
     "Disabled-by-default one-use Owner intent with preserved native identity and signature, independent readback and immutable audit.",
     "Original intent expiry remains fixed across benign ACK refreshes.",
     "Additive NOT_EVALUATED diagnostics preserve existing closed gates.",
-    "Exact auditor diagnostic allowlist preserves exit 3 and security checks."
+    "Exact auditor diagnostic allowlist preserves exit 3 and security checks.",
+    "Read-only current-credential pending-intent discovery plus fixed TLS transport with durable one-attempt reservations; no new work command or token export.",
+    "Default-off read-only canonical directory mounting independent of sealed reader loading, with explicit canary disablement."
   ],
-  "fixPr": "See the pull request containing this record; no unverified PR identifier is asserted here.",
+  "fixPr": "https://github.com/Travelintrips/Core-AI-Foundation/pull/1919",
   "ci": "Must be verified against the exact PR SHA and linked Actions run.",
   "productionVerification": "Not applicable and not performed; PROD Payroll remains closed.",
   "liveOwnerLedgerE2e": "UNKNOWN_UNVERIFIED",
@@ -29,6 +33,9 @@
     "artifacts/api-server/src/routes/__tests__/gpt02-canonical-publication.test.ts",
     "deploy/ai-coding-standalone-dev/test-gpt02-canonical-worker-publisher.mjs",
     "scripts/vps/test_gpt02_owner_ledger_fresh_readiness_readonly.py",
-    "ops/dev/gpt02/gpt02_issue159_relock_catalog_supervisor.test.mjs"
+    "ops/dev/gpt02/gpt02_issue159_relock_catalog_supervisor.test.mjs",
+    "deploy/ai-workers/test_gpt02_canonical_transport.py",
+    "scripts/vps/test_gpt02_canonical_publication_release_integration.py",
+    "scripts/test_gpt02_canonical_publication_migration.py"
   ]
 }

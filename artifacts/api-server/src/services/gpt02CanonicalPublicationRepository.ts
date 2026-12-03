@@ -91,6 +91,18 @@ export async function canonicalPublicationTransaction<T>(
       `);
       return result.rows.length === 1 ? intentRow(result.rows[0] as Record<string, unknown>) : null;
     },
+    async readAuthorizedIntentsForWorker(worker, now) {
+      const result = await tx.execute(sql`
+        SELECT id, version, scope, environment, project_id, principal, canonical_path,
+          owner_id, credential_id, credential_binding, nonce, digest, envelope, issuance_audit_id,
+          ack_verified_at, authorized_at, expires_at, state, claim_id, claimed_at, verified_at
+        FROM ai_platform.gpt02_canonical_publication_intents
+        WHERE credential_id = ${worker.credentialId}::uuid AND credential_binding = ${worker.credentialBinding}
+          AND state = 'AUTHORIZED' AND expires_at > ${now}
+        ORDER BY authorized_at, id LIMIT 2 FOR SHARE
+      `);
+      return result.rows.map(row => intentRow(row as Record<string, unknown>));
+    },
     async insertIntent(intent) {
       const result = await tx.execute(sql`
         INSERT INTO ai_platform.gpt02_canonical_publication_intents

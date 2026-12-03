@@ -6,6 +6,7 @@ import {
   type Gpt02CanonicalAudit,
 } from "../gpt02CanonicalPublicationService.js";
 import { canonicalFixture } from "./gpt02CanonicalPublicationFixtures.js";
+import { gpt02CustodyCredentialBinding } from "../gpt02ReaderCustodyAttestation.js";
 
 function harness() {
   const fixture = canonicalFixture();
@@ -16,7 +17,7 @@ function harness() {
       scopes: ["agent:presence"], isActive: true, expiresAt: null as Date | null },
     acknowledgement: structuredClone(fixture.acknowledgement),
     canonical: null as null | { proof: typeof fixture.acknowledgement.proof; envelope: typeof fixture.envelope },
-    auditId: 501 as number | null, auditFailure: false, loseClaimResponse: false, expireReadbackCommit: false,
+    auditId: 501 as number | null, auditFailure: false, loseClaimResponse: false, expireReadbackCommit: false, expirePendingCommit: false,
   };
   const intents = new Map<string, Gpt02CanonicalIntent>(), audits: Gpt02CanonicalAudit[] = [];
   let serial: Promise<unknown> = Promise.resolve();
@@ -26,6 +27,10 @@ function harness() {
     readIssuanceAuditId: vi.fn(async () => state.auditId),
     hasIntentForNonce: vi.fn(async (id, nonce) => [...intents.values()].some(x => x.credentialId === id && x.nonce === nonce)),
     readIntent: vi.fn(async id => intents.get(id) ?? null),
+    readAuthorizedIntentsForWorker: vi.fn(async (worker, now) => [...intents.values()]
+      .filter(x => x.credentialId === worker.credentialId && x.credentialBinding === worker.credentialBinding &&
+        x.state === "AUTHORIZED" && x.expiresAt > now)
+      .sort((a, b) => a.authorizedAt - b.authorizedAt || a.id.localeCompare(b.id)).slice(0, 2)),
     insertIntent: vi.fn(async intent => {
       if ([...intents.values()].some(x => x.credentialId === intent.credentialId && x.nonce === intent.nonce)) return false;
       intents.set(intent.id, structuredClone(intent)); return true;
@@ -62,6 +67,9 @@ function harness() {
         }
         if (state.expireReadbackCommit && (result as { reply?: { state?: string } }).reply?.state === "CANONICAL_READBACK_VERIFIED") {
           state.now = [...intents.values()][0]!.expiresAt;
+        }
+        if (state.expirePendingCommit && (result as { pending?: unknown } | null)?.pending) {
+          state.now = (result as { expiresAt: number }).expiresAt;
         }
         return result;
       });
@@ -250,5 +258,73 @@ describe("GPT02 purpose-specific canonical publication authority", () => {
     vi.mocked(h.deps.verifyRuntimeIsolation).mockImplementation(() => undefined);
     vi.mocked(h.tx.readOwnerForShare).mockRejectedValue(new Error("synthetic private connection details"));
     await expect(h.service.ready(h.owner)).rejects.toThrow(/^CANONICAL_PUBLICATION_UNAVAILABLE$/);
+  });
+});
+
+
+describe("installed worker retrieval of already-authorized intents", () => {
+  it("returns no work without an Owner intent and does not manufacture authority", async () => {
+    const h = harness();
+    expect(await h.service.pending(h.worker)).toBeNull();
+    expect(h.tx.readCredentialForShare).toHaveBeenCalledOnce();
+    expect(h.deps.readAcknowledgement).not.toHaveBeenCalled();
+    expect(h.tx.insertIntent).not.toHaveBeenCalled(); expect(h.tx.insertAudit).not.toHaveBeenCalled();
+    expect(h.tx.claimIntent).not.toHaveBeenCalled();
+  });
+  it("returns only the exact public intent identity and leaves repeated GETs unconsumed", async () => {
+    const h = harness(), intent = await h.authorize(), auditCount = h.audits.length;
+    const expected = { intentId: intent.intentId, nonce: h.fixture.nonce, digest: h.fixture.digest };
+    expect(await h.service.pending(h.worker)).toEqual(expected);
+    expect(await h.service.pending(h.worker)).toEqual(expected);
+    expect(h.intents.get(intent.intentId)?.state).toBe("AUTHORIZED");
+    expect(h.audits).toHaveLength(auditCount); expect(h.tx.claimIntent).not.toHaveBeenCalled();
+  });
+  it("never redelivers a consumed or verified intent", async () => {
+    const h = harness(), claimed = await h.claim();
+    expect(await h.service.pending(h.worker)).toBeNull();
+    h.state.canonical = h.fixture.acknowledgement; await h.service.readback(h.worker, claimed);
+    expect(await h.service.pending(h.worker)).toBeNull();
+  });
+  it("retains expired history without returning it as new work", async () => {
+    const h = harness(), intent = await h.authorize(); h.state.now = intent.expiresAt;
+    expect(await h.service.pending(h.worker)).toBeNull();
+    expect(h.intents.get(intent.intentId)?.state).toBe("AUTHORIZED"); expect(h.intents.size).toBe(1);
+  });
+  it("fails closed on two live candidates rather than choosing by timestamp", async () => {
+    const h = harness(), intent = await h.authorize(), first = h.intents.get(intent.intentId)!;
+    const secondId = randomUUID(), secondNonce = Buffer.alloc(32, 8).toString("base64url");
+    h.intents.set(secondId, { ...first, id: secondId, nonce: secondNonce, digest: "f".repeat(64),
+      envelope: { ...first.envelope, receipt: { ...first.envelope.receipt, nonce: secondNonce } } });
+    await expect(h.service.pending(h.worker)).rejects.toMatchObject({ code: "CANONICAL_INTENT_AMBIGUOUS" });
+    expect(h.tx.claimIntent).not.toHaveBeenCalled(); expect(h.intents.size).toBe(2);
+  });
+  it.each(["owner", "generation", "proof", "ack", "audit"] as const)("revalidates current %s before exposing a pending intent", async field => {
+    const h = harness(); await h.authorize();
+    if (field === "owner") h.state.owner.status = "inactive";
+    if (field === "generation") h.state.credential.tokenHash = "b".repeat(64);
+    if (field === "proof") h.state.acknowledgement.proof.digest = "f".repeat(64);
+    if (field === "ack") h.state.acknowledgement.ackVerifiedAt = h.state.now - 60_000;
+    if (field === "audit") h.state.auditId = null;
+    await expect(h.service.pending(h.worker)).rejects.toBeInstanceOf(Gpt02CanonicalPublicationError);
+    expect(h.tx.claimIntent).not.toHaveBeenCalled(); expect(h.audits).toHaveLength(1);
+  });
+  it("does not expose an old generation's intent to a new current generation", async () => {
+    const h = harness(); await h.authorize(); h.state.credential.tokenHash = "b".repeat(64);
+    const current = { ...h.worker, credentialBinding: gpt02CustodyCredentialBinding(h.state.credential.tokenHash) };
+    expect(await h.service.pending(current)).toBeNull(); expect(h.tx.claimIntent).not.toHaveBeenCalled();
+  });
+  it("rejects expiry crossed during GET commit without consuming the intent", async () => {
+    const h = harness(), intent = await h.authorize(); h.state.expirePendingCommit = true;
+    await expect(h.service.pending(h.worker)).rejects.toMatchObject({ code: "CANONICAL_INTENT_EXPIRED" });
+    expect(h.intents.get(intent.intentId)?.state).toBe("AUTHORIZED"); expect(h.audits).toHaveLength(1);
+  });
+  it("rejects before lookup when disabled and bounds database failures", async () => {
+    const h = harness();
+    vi.mocked(h.deps.verifyRuntimeIsolation).mockImplementation(() => { throw new Gpt02CanonicalPublicationError("CANONICAL_PUBLICATION_DISABLED"); });
+    await expect(h.service.pending(h.worker)).rejects.toMatchObject({ code: "CANONICAL_PUBLICATION_DISABLED" });
+    expect(h.tx.readAuthorizedIntentsForWorker).not.toHaveBeenCalled();
+    vi.mocked(h.deps.verifyRuntimeIsolation).mockImplementation(() => undefined);
+    vi.mocked(h.tx.readAuthorizedIntentsForWorker).mockRejectedValue(new Error("synthetic private SQL detail"));
+    await expect(h.service.pending(h.worker)).rejects.toThrow(/^CANONICAL_PUBLICATION_UNAVAILABLE$/);
   });
 });

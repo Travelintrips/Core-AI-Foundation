@@ -70,6 +70,18 @@ describe("canonical publication DB contract without a database connection", () =
     const q = query(state.queries[0]); expect(q.sql).not.toContain(hostile);
     expect(q.params).toEqual([hostile]); expect(q.sql).toContain("FOR SHARE");
   });
+  it("scopes pending retrieval to current credential+binding and live AUTHORIZED only, with ambiguity bound", async () => {
+    const intent = fixtureIntent(), now = intent.authorizedAt;
+    state.rows = [databaseRow(intent)];
+    expect(await run(tx => tx.readAuthorizedIntentsForWorker({ credentialId: intent.credentialId,
+      credentialBinding: intent.credentialBinding }, now))).toEqual([intent]);
+    const q = query(state.queries[0]);
+    expect(q.sql).toContain("credential_id ="); expect(q.sql).toContain("credential_binding =");
+    expect(q.sql).toContain("state = 'AUTHORIZED' AND expires_at >");
+    expect(q.sql).toContain("LIMIT 2 FOR SHARE");
+    expect(q.sql).not.toMatch(/UPDATE |INSERT |DELETE /);
+    expect(q.params).toEqual([intent.credentialId, intent.credentialBinding, now]);
+  });
   it("uses permanent credential+nonce uniqueness and never upserts an old intent", async () => {
     const intent = fixtureIntent();
     expect(await run(tx => tx.insertIntent(intent))).toBe(true);

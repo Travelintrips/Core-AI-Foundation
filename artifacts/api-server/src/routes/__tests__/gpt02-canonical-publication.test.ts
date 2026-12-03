@@ -42,6 +42,7 @@ const flags = { readerE2eVerified: false, signingPermitted: false, dispatchPermi
 function appFixture() {
   const service = {
     verifyRuntimeIsolation: vi.fn(),
+    pending: vi.fn(async (): Promise<{ intentId: string; nonce: string; digest: string } | null> => null),
     ready: vi.fn(async () => ({ state: "READY", nonce, digest, ackVerifiedAt: 1, expiresAt: 60_000, ...flags })),
     authorize: vi.fn(async () => ({ state: "AUTHORIZED", intentId, expiresAt: 60_000, ...flags })),
     claim: vi.fn(async () => ({ state: "CLAIMED", intentId, claimId, ...flags })),
@@ -158,5 +159,47 @@ describe("canonical publication routes preserve existing authentication", () => 
     const source = readFileSync(new URL("../../app.ts", import.meta.url), "utf8");
     expect(source.indexOf('app.use("/api", createGpt02CanonicalPublicationRouter())')).toBeLessThan(source.indexOf('app.use("/api", optionalSessionAuth)'));
     expect(source).toContain('process.env.NODE_ENV === "development" && process.env.APP_ENV === "development"');
+  });
+});
+
+
+describe("installed worker canonical pending route", () => {
+  it("returns only three public fields with no-store JSON and never claims", async () => {
+    const h = appFixture(); h.service.pending.mockResolvedValue({ intentId, nonce, digest });
+    const response = await request(h.app).get(workerPath + "/pending").set("Host", "dev.cstlogistic.co.id");
+    expect(response.status).toBe(200); expect(response.body).toEqual({ intentId, nonce, digest });
+    expect(response.headers["content-type"]).toMatch(/^application\/json/);
+    expect(response.headers["cache-control"]).toBe("no-store");
+    expect(h.service.pending).toHaveBeenCalledExactlyOnceWith({ credentialId: id, credentialBinding: auth.binding });
+    expect(h.service.claim).not.toHaveBeenCalled(); expect(h.service.authorize).not.toHaveBeenCalled();
+    expect(auth.workerCalls).toBe(1); expect(auth.ownerCalls).toBe(0);
+  });
+  it("returns empty 204 for no authorized current intent", async () => {
+    const h = appFixture();
+    const response = await request(h.app).get(workerPath + "/pending").set("Host", "dev.cstlogistic.co.id");
+    expect(response.status).toBe(204); expect(response.text).toBe("");
+    expect(response.headers["cache-control"]).toBe("no-store");
+    expect(h.service.claim).not.toHaveBeenCalled();
+  });
+  it("rejects caller scope/identity/query/body and requires installed worker auth", async () => {
+    const h = appFixture();
+    const get = () => request(h.app).get(workerPath + "/pending").set("Host", "dev.cstlogistic.co.id");
+    expect((await get().query({ credentialId: id })).status).toBe(400);
+    expect((await get().send({})).status).toBe(400);
+    expect(h.service.pending).not.toHaveBeenCalled();
+    auth.workerAllowed = false; expect((await get()).status).toBe(401);
+    expect(h.service.pending).not.toHaveBeenCalled();
+  });
+  it("bounds ambiguity/stale failures and checks disabled gate before auth", async () => {
+    const h = appFixture();
+    const get = () => request(h.app).get(workerPath + "/pending").set("Host", "dev.cstlogistic.co.id");
+    for (const code of ["CANONICAL_INTENT_AMBIGUOUS", "CANONICAL_ACK_NOT_READY"] as const) {
+      h.service.pending.mockRejectedValue(new Gpt02CanonicalPublicationError(code));
+      const response = await get(); expect(response.status).toBe(409); expect(response.body).toEqual({ error: code });
+    }
+    h.service.pending.mockRejectedValue(new Error("synthetic private Owner/audit/proof data"));
+    expect((await get()).body).toEqual({ error: "CANONICAL_PUBLICATION_UNAVAILABLE" });
+    h.service.verifyRuntimeIsolation.mockImplementation(() => { throw new Gpt02CanonicalPublicationError("CANONICAL_PUBLICATION_DISABLED"); });
+    const before = auth.workerCalls; expect((await get()).status).toBe(404); expect(auth.workerCalls).toBe(before);
   });
 });
