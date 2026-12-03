@@ -93,6 +93,26 @@ class SourceFamilySchemaTests(unittest.TestCase):
         self.assertNotIn("[Install]", service)
         self.assertNotIn("[Install]", timer)
 
+    def test_dependency_gap_is_exact_and_never_admits_installation(self):
+        from gpt02_1782_attempt_context import SOURCE_HASH_KEYS, PREDECESSOR_HASH_KEYS
+        covered = {component.key for component in audit.COMPONENTS}
+        self.assertEqual(set(audit.uncovered_dependency_keys()),
+                         SOURCE_HASH_KEYS - covered)
+        self.assertEqual(set(audit.unverified_predecessor_keys()),
+                         PREDECESSOR_HASH_KEYS)
+        self.assertEqual(set(audit.uncovered_dependency_keys()), {
+            "wrapper", "loader", "mountGate", "custodianUnit",
+            "readerLoaderUnit", "custodianBundle", "custodianDropIn"})
+        with patch.object(audit.os, "geteuid", return_value=0), \\
+             patch.object(audit.os, "getegid", return_value=0), \\
+             patch.object(audit, "_check_one", return_value="MATCHED"):
+            result = audit.audit_installed_generation_family()
+        self.assertEqual(result.status, "CORE_SOURCE_FAMILY_MATCHED_NOT_AUTHORITY")
+        self.assertEqual(result.uncovered_dependencies, audit.uncovered_dependency_keys())
+        self.assertEqual(result.unverified_predecessors, audit.unverified_predecessor_keys())
+        self.assertFalse(result.all_generation_dependencies_verified)
+        self.assertFalse(result.reserve_permitted)
+
     def test_non_root_identity_denied_without_reading_files(self):
         with patch.object(audit.os,"geteuid",return_value=1000), \
              patch.object(audit,"_check_one",side_effect=AssertionError("NO_FILES")):
