@@ -34,7 +34,7 @@
   "artifacts": [
     {
       "source": "ops/dev/gpt02/gpt02_relock_maintenance_executor.mjs",
-      "sha256": "1bad50b1eaa9fd0ff73b649b99f6c04a4298d38bb81ba1a4176fd61326f7ef69",
+      "sha256": "fe889d876b6cb0af32a45b712f4c414c394fc0e06e85ab2e6f76e8e3b8903a42",
       "destination": "/opt/ai-coding-standalone-dev/gpt02_relock_maintenance_executor.mjs",
       "phase": "install_before_first_run",
       "owner": "root",
@@ -103,7 +103,7 @@
     },
     {
       "source": "docs/dev/gpt02_relock_maintenance_executor.md",
-      "sha256": "3783893fbce208d3c24f87b2d21ca5ae33b1f037a8086b20692f99da76794982",
+      "sha256": "b156a876273c3dd94ece5d259caee873fc19353734587dff49c4db74503f109a",
       "destination": null,
       "phase": "operator_reference"
     }

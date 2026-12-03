@@ -160,6 +160,11 @@ The JSON has exactly seven fields: `database`, `host`, `password`, `port`,
 The runtime reads bounded regular files with checked ownership, permissions and
 path ancestry, accepts legitimate DynamicUser credential ownership, and rejects
 symlinks. It does not create, decrypt by shell, export or log a credential.
+A live systemd 255 metadata-only probe on srv1792369 showed its projected
+root:root credential as mode 0440. The reviewed private-file validator accepts
+that exact root-owned projection in addition to 0400/0600; it does not accept
+0440 for DynamicUser-owned or mixed-owner files. The fixed parent-path,
+non-symlink, single-link, size, identity and TLS checks remain unchanged.
 
 ### Human-only password entry and sealing
 

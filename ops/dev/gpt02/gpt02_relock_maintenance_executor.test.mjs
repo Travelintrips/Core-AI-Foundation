@@ -287,6 +287,11 @@ test('PID1 private credential accepts DynamicUser ownership and rejects unsafe m
   const policy = { privateInput: true, uid: 61234, gid: 61234, maxBytes: 8192 };
   assert.equal(validInputMetadata(meta, policy), true);
   assert.equal(validInputMetadata({ ...meta, uid: 0, gid: 0, mode: 0o600 }, policy), true);
+  // systemd 255 projects host-encrypted credentials as readable root:root 0440.
+  assert.equal(validInputMetadata({ ...meta, uid: 0, gid: 0, mode: 0o440 }, policy), true);
+  assert.equal(validInputMetadata({ ...meta, uid: 61234, gid: 61234, mode: 0o440 }, policy), false);
+  assert.equal(validInputMetadata({ ...meta, uid: 0, gid: 61234, mode: 0o440 }, policy), false);
+  assert.equal(validInputMetadata({ ...meta, uid: 61234, gid: 0, mode: 0o440 }, policy), false);
   for (const change of [
     { uid: 1000 }, { gid: 1000 }, { mode: 0o644 }, { mode: 0o660 },
     { nlink: 2 }, { size: 0 }, { size: 8193 },

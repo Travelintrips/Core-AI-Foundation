@@ -119,7 +119,8 @@ export function validInputMetadata(meta, { privateInput, uid, gid, maxBytes }) {
     (meta.gid === 0 || (privateInput && meta.gid === gid)) &&
     meta.nlink === 1 && Number.isSafeInteger(meta.size) &&
     meta.size > 0 && meta.size <= maxBytes &&
-    (privateInput ? [0o400, 0o600].includes(meta.mode & 0o777) :
+    (privateInput ? ([0o400, 0o600].includes(meta.mode & 0o777) ||
+      ((meta.mode & 0o777) === 0o440 && meta.uid === 0 && meta.gid === 0)) :
       (meta.mode & 0o777) === 0o644);
 }
 
