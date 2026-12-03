@@ -91,7 +91,7 @@ CREATE TABLE ai_platform.gpt02_canonical_publication_intents (
     AND expires_at <= 9007199254740991
   ),
   CONSTRAINT gpt02_canonical_envelope_binding CHECK ((
-    (envelope->'receipt' - ARRAY['audience', 'project', 'scope', 'principal', 'service',
+    ((envelope->'receipt') - ARRAY['audience', 'project', 'scope', 'principal', 'service',
       'credentialId', 'credentialBinding', 'issuer', 'nonce', 'notBefore', 'expiresAt']) = '{}'::jsonb
     AND envelope->'receipt'->>'audience' = 'CST-DEV/GPT02/READER-CUSTODY/WORKER-ATTESTATION/v2'
     AND envelope->'receipt'->>'project' = project_id

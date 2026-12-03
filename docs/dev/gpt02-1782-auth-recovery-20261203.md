@@ -24,7 +24,7 @@ retry mechanism at 05:41 UTC. Its actual Unix-socket `/health` response was HTTP
 200 with `readerReady:true`, `twoSessionsVerified:true`, the correct independent
 Hub/Core identities, and `signingPermitted:false`, `dispatchPermitted:false`.
 The same real native probe passed at 05:55:45 UTC after the database restarted
-at 05:55:20 UTC. This is Hub/Core reader PASS, not Owner Ledger E2E PASS.
+at 05:55:20 UTC, and again at 06:42:23 UTC after source preparation. This is Hub/Core reader PASS, not Owner Ledger E2E PASS.
 
 Historical v6/v9 canonical publication and the earlier positive Owner Ledger
 E2E remain historical PASS. Their expiring evidence and consumed one-use
@@ -147,13 +147,18 @@ Local isolated verification before PR:
 
 | Suite | Result |
 | --- | --- |
-| Canonical service, repository, runtime, migration contract and HTTP authorization | 73 tests PASS |
+| Canonical service, repository, runtime, migration contract and HTTP authorization | 74 tests PASS |
 | Owner custody panel, including new canonical actions | 69 tests PASS |
 | Canonical writer and HTTP boundary | 25 tests PASS |
 | Canonical fixed launcher | 6 tests PASS |
 | Read-only readiness diagnostics | 22 tests PASS |
 | Task183 safe diagnostics | 9 tests PASS |
 | Full API and frontend TypeScript checks | PASS after building existing workspace declarations |
+
+The initial real PostgreSQL CI fixture exposed an operator-precedence defect
+in the new JSON constraint. The receipt extraction is now explicitly grouped
+before key subtraction, with a regression test. CI is pinned to PostgreSQL 17
+tools to match the hosted major version; no package is installed on the VPS.
 
 The dedicated CI also applies the exact SQL to a fresh private Unix-socket
 PostgreSQL cluster and tests RLS, ACLs, immutable fields, replay, transitions and

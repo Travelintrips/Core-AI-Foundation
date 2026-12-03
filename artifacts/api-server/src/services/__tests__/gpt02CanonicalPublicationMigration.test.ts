@@ -112,6 +112,15 @@ describe("canonical publication migration security boundaries (source only)", ()
     expect(sql).not.toMatch(/ALTER POLICY|DROP POLICY/i);
   });
 
+  it("extracts the receipt before JSONB key subtraction", () => {
+    // PostgreSQL binds '-' more tightly than '->'. Without these parentheses,
+    // it tries to subtract from the text key 'receipt' before JSON extraction.
+    expect(sql).toContain("((envelope->'receipt') - ARRAY[");
+    const ungroupedArithmetic = /->>?\s*'(?:[^']|'')*'\s*(?:-(?!>)|[+*/])/;
+    expect(ungroupedArithmetic.test("(envelope->'receipt' - ARRAY['audience'])")).toBe(true);
+    expect(sql).not.toMatch(ungroupedArithmetic);
+  });
+
   it("ties the audit FK and envelope to the same immutable credential and Owner", () => {
     for (const fragment of [
       "a.id = NEW.issuance_audit_id",
@@ -124,7 +133,7 @@ describe("canonical publication migration security boundaries (source only)", ()
       "envelope->'receipt'->>'nonce' = nonce",
       "(envelope->'receipt'->>'notBefore')::bigint >= 0",
       "(envelope->'receipt'->>'notBefore')::bigint BETWEEN 1 AND 3600000",
-      "(envelope->'receipt' - ARRAY['audience', 'project', 'scope', 'principal', 'service'",
+      "((envelope->'receipt') - ARRAY['audience', 'project', 'scope', 'principal', 'service'",
 
       "GPT02_CANONICAL_ISSUANCE_AUDIT_MISMATCH",
     ]) expect(sql).toContain(fragment);
