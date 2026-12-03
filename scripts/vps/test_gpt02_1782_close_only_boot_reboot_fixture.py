@@ -30,7 +30,7 @@ class BootRestartFixtureTests(unittest.TestCase):
         self.backup=root/"gpt02-approved-backup.conf"
         self.active.write_bytes(CLOSED)
         self.allowed=patch.object(boot,"canonical_closed",
-                                  side_effect=lambda data:data==CLOSED)
+                                  side_effect=lambda data,*_args:data==CLOSED)
         self.allowed.start()
         self.addCleanup(self.allowed.stop)
 
@@ -53,10 +53,21 @@ class BootRestartFixtureTests(unittest.TestCase):
         with patch.object(Path,"stat",synthetic_stat):
             return boot.guarded(self.active,self.backup)
 
-    def test_repo_boot_guard_is_exact_reviewed_source(self):
+    def test_prior_reviewed_boot_source_is_preserved_with_only_generation_additions(self):
+        source = SRC.read_text()
+        marker = "\n# Fixed, source-pinned read-only generation resolver."
+        self.assertEqual(source.count(marker), 1)
+        old_body, _, extended = source.partition(marker)
+        self.assertEqual(extended.count('\nif __name__ == "__main__":'), 1)
+        entry = '\nif __name__ == "__main__":' + extended.split(
+            '\nif __name__ == "__main__":', 1)[1]
+        self.assertEqual(entry.count("state, code = guarded_runtime()"), 1)
+        old_source = (old_body + entry.replace(
+            "state, code = guarded_runtime()", "state, code = guarded()", 1)
+        ).replace("import fcntl\n", "").replace("import types\n", "")
         self.assertEqual(
-            hashlib.sha256(SRC.read_bytes()).hexdigest(),
-            "b6ed317c77234a12ab2d598ce795e162ea73750d321353dac12ab8f5125718d3",
+            hashlib.sha256(old_source.encode()).hexdigest(),
+            "c1b854f64e35f6024316c280ddaa115a7bdfd48e7a392da0cf34f786b8dd852a",
         )
 
     def test_boot_with_closed_gate_and_no_backup_passes_without_write(self):
@@ -145,7 +156,7 @@ class BootRestartFixtureTests(unittest.TestCase):
         a=primary.read_text()
         b=secondary.read_text()
         self.assertIn('unit = "gpt02-1782-owner-ledger-restore"',a)
-        self.assertIn('BACKUP = Path("/etc/nginx/dev-ai-task.gpt02-1782-guard-backup.conf")',b)
+        self.assertIn('BACKUP = Path("/etc/nginx/dev-ai-task.gpt02-1782-window-backup.conf")',b)
         self.assertIn('"--active", str(ACTIVE)',b)
         self.assertNotIn('"--arm",',b)
         # Not an actual multi-timer race test or live boot proof.

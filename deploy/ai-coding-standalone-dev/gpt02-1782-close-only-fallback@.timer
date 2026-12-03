@@ -1,0 +1,16 @@
+[Unit]
+Description=GPT02-1782 CST-DEV generation-bound secondary close-only fallback
+Documentation=https://github.com/Travelintrips/Core-AI-Foundation/issues/1782
+
+[Timer]
+# Generation-bound redundant close-only safeguard. Fires earlier than the
+# 30s primary to create a modeled <=90s completion budget even if the
+# independent primary later fails. Actual scheduler/reload time is NOT
+# guaranteed; this source alone never authorizes any live window.
+OnActiveSec=25s
+AccuracySec=1s
+RandomizedDelaySec=0
+Unit=gpt02-1782-close-only-fallback@%i.service
+Persistent=false
+
+# No Install target. No automatic boot activation or attempt renewal.

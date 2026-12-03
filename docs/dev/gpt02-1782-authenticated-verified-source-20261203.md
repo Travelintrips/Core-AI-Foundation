@@ -70,3 +70,27 @@ the separate pinned Ed25519 native verifier remains mandatory.
 The existing automatic publication loop and once-only tombstone are left
 unchanged. The helper must only be called by a separately reviewed and
 bounded native controller after worker-authenticated canonical publication.
+
+
+## Public proof binding (source-only)
+
+The additional gpt02_1782_verified_source_binding.py verifies that an
+exact 21-column CANONICAL_VERIFIED_SOURCE_READBACK response matches the
+nonce/digest, claim, immutable generation context, actual signed worker
+attestation, native signed issuer receipt and publisher mailbox ACK. It
+reuses the independently pinned Ed25519 verifier and rejects stale or
+altered proof, including false readerE2eVerified, signingPermitted or
+dispatchPermitted flags.
+
+The return type explicitly has authenticated_transport_proven=false,
+live_owner_authorization_verified=false, issuer_private_custody_verified=false,
+reserve_permitted=false, reader_e2e_verified=false and
+job_checkpoint_changed=false. This is deliberate: JSON inputs can be forged
+unless obtained inside a separately verified worker-to-Core transport, and
+public signatures do not establish the private custody/lease or fresh
+Owner presence. The root-only operational reserve caller remains disabled.
+
+The offline worker-in-container execution proposal was not activated or
+installed: direct container command execution was not permitted by the
+terminal's access control. No token was accessed, no running container mount
+was changed, and the unapproved temporary probe file was discarded.

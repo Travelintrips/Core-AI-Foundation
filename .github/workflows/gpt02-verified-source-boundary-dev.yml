@@ -10,6 +10,8 @@ on:
       - 'deploy/ai-workers/external-agent-supervisor.py'
       - 'deploy/ai-workers/test_gpt02_canonical_transport.py'
       - 'docs/dev/gpt02-1782-authenticated-verified-source-20261203.md'
+      - 'scripts/vps/gpt02_1782_verified_source_binding.py'
+      - 'scripts/vps/test_gpt02_1782_verified_source_binding.py'
       - '.github/workflows/gpt02-verified-source-boundary-dev.yml'
 
 permissions:
@@ -53,6 +55,22 @@ jobs:
           src/routes/__tests__/gpt02-canonical-publication.test.ts
       - name: Offline existing worker HTTPS and one-attempt transport contract
         run: python3 -B deploy/ai-workers/test_gpt02_canonical_transport.py -q
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install pinned public proof verification dependency
+        run: |
+          set -euo pipefail
+          python3 -m venv /tmp/gpt02-source-binding-venv
+          /tmp/gpt02-source-binding-venv/bin/python -m pip install --disable-pip-version-check --no-input cryptography==41.0.7
+      - name: Offline native-row plus signed worker/issuer binding regression
+        env:
+          PYTHONPATH: scripts/vps
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          set -euo pipefail
+          /tmp/gpt02-source-binding-venv/bin/python -B -m unittest -q scripts.vps.test_gpt02_1782_verified_source_binding
+          test ! -e /var/lib/gpt02-1782-reader-attempts-dev
       - name: Shared declarations and API type safety
         run: |
           set -euo pipefail

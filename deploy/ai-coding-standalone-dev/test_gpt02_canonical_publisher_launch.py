@@ -1,9 +1,12 @@
 import base64
+import contextlib
+import io
 import hashlib
 import importlib.util
 import json
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location("canonical_launch", Path(__file__).with_name("gpt02-canonical-publisher-launch.py"))
 module = importlib.util.module_from_spec(spec)
@@ -71,6 +74,87 @@ class CanonicalLauncherTests(unittest.TestCase):
             env[f"GPT02_DEV_CUSTODY_ISSUER_PUBLIC_KEY_SPKI_{suffix}"] = env[f"GPT02_DEV_CUSTODY_ATTESTOR_PUBLIC_KEY_SPKI_{suffix}"]
         with self.assertRaisesRegex(RuntimeError, "CANONICAL_TRUST_INVALID"):
             module.public_config(env)
+
+    def test_systemd_view_changes_only_metadata_inspection_not_docker_mounts(self):
+        host_paths = []
+        alias_paths = []
+        host = module.build_command(configuration(), inspect=self.inspect,
+                                    inspect_path=lambda p, **k: host_paths.append(p))
+        sandbox = module.build_command(configuration(), inspect=self.inspect,
+                                       inspect_path=lambda p, **k: alias_paths.append(p),
+                                       systemd_public_custody_view=True)
+        self.assertEqual(sandbox, host)
+        self.assertIn(module.CUSTODY_DIR, host_paths)
+        self.assertIn(module.CUSTODY_DIR / "issuer-receipt.json", host_paths)
+        self.assertIn(module.SYSTEMD_PUBLIC_CUSTODY_VIEW, alias_paths)
+        self.assertIn(module.SYSTEMD_PUBLIC_CUSTODY_VIEW / "issuer-receipt.json", alias_paths)
+        self.assertNotIn(module.CUSTODY_DIR, alias_paths)
+        self.assertNotIn(module.CUSTODY_DIR / "issuer-receipt.json", alias_paths)
+        self.assertNotIn(str(module.SYSTEMD_PUBLIC_CUSTODY_VIEW), " ".join(sandbox))
+
+    def test_unsafe_or_missing_systemd_view_has_no_host_path_fallback(self):
+        paths = []
+
+        def inspect_path(path, **kwargs):
+            paths.append(path)
+            if path == module.SYSTEMD_PUBLIC_CUSTODY_VIEW:
+                raise RuntimeError("CANONICAL_PATH_UNSAFE")
+
+        with self.assertRaisesRegex(RuntimeError, "CANONICAL_PATH_UNSAFE"):
+            module.build_command(configuration(), inspect=self.inspect, inspect_path=inspect_path,
+                                 systemd_public_custody_view=True)
+        self.assertNotIn(module.CUSTODY_DIR, paths)
+        self.assertNotIn(module.CUSTODY_DIR / "issuer-receipt.json", paths)
+
+    def test_cli_accepts_only_default_or_exact_fixed_view_switch(self):
+        self.assertFalse(module.parse_arguments([]))
+        self.assertTrue(module.parse_arguments(["--systemd-public-custody-view"]))
+        for argv in (["--unknown"], ["--systemd-public-custody-view=/tmp/other"],
+                     ["--systemd-public-custody-view", "/tmp/other"],
+                     ["--systemd-public-custody-view", "--systemd-public-custody-view"]):
+            with self.subTest(argv=argv), patch.object(module, "public_config") as config, \
+                    patch.object(module.os, "geteuid") as uid, patch.object(module.os, "getegid") as gid, \
+                    patch.object(module, "build_command") as build, patch.object(module.os, "execve") as execute:
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    self.assertEqual(module.main(argv), 78)
+                self.assertEqual(output.getvalue().strip(), "CANONICAL_ARGUMENTS_INVALID")
+                for mock in (config, uid, gid, build, execute):
+                    mock.assert_not_called()
+
+    def test_systemd_view_selection_requires_a_boolean_before_native_inspection(self):
+        for value in ("true", 1, None):
+            with self.assertRaisesRegex(RuntimeError, "CANONICAL_ARGUMENTS_INVALID"):
+                module.build_command(configuration(),
+                                     inspect=lambda *a: self.fail("unexpected native inspection"),
+                                     inspect_path=lambda *a, **k: self.fail("unexpected path read"),
+                                     systemd_public_custody_view=value)
+
+    def test_service_exposes_only_exact_public_alias_and_preserves_hardening(self):
+        unit = Path(module.__file__).with_name("gpt02-canonical-worker-publisher.service").read_text()
+        section = None
+        service = {}
+        for line in unit.splitlines():
+            line = line.strip()
+            if line.startswith("["):
+                section = line
+            elif section == "[Service]" and line and not line.startswith("#"):
+                key, value = line.split("=", 1)
+                service.setdefault(key, []).append(value)
+        self.assertEqual(service["BindReadOnlyPaths"],
+                         ["/run/credentials/gpt02-reader-custody:/run/gpt02-canonical-public-custody"])
+        self.assertNotIn("BindPaths", service)
+        self.assertNotIn("ReadWritePaths", service)
+        self.assertEqual(service["ExecStart"],
+                         ["/usr/bin/python3 -B /usr/local/libexec/cst-dev/gpt02-canonical-publisher-launch.py --systemd-public-custody-view"])
+        for key, value in (("User", "root"), ("Group", "root"), ("Restart", "no"),
+                           ("NoNewPrivileges", "yes"), ("ProtectHome", "yes"),
+                           ("ProtectSystem", "strict"), ("PrivateTmp", "yes"),
+                           ("PrivateDevices", "yes"), ("ProtectKernelTunables", "yes"),
+                           ("ProtectKernelModules", "yes"), ("ProtectControlGroups", "yes"),
+                           ("RestrictSUIDSGID", "yes"), ("LockPersonality", "yes")):
+            self.assertEqual(service[key], [value])
+        self.assertNotIn("[Install]", unit)
 
     def test_no_state_or_certificate_provisioning_in_launcher(self):
         code = Path(module.__file__).read_text()
