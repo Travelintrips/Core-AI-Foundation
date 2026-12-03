@@ -29,6 +29,7 @@ import {
 const NOW = 1_800_000_000_000;
 const ID = "11111111-2222-4333-8444-555555555555";
 const RECEIPT_ID = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+const NATIVE_INVOCATION_ID = "0123456789abcdef0123456789abcdef";
 const PRIVATE_MARKER = "SYNTHETIC_PRIVATE_DIAGNOSTIC_NEVER_RETURNED";
 const TOKEN_HASH = createHash("sha256").update("synthetic-dba-test-worker").digest("hex");
 const BINDING = gpt02CustodyCredentialBinding(TOKEN_HASH);
@@ -44,6 +45,10 @@ const IDENTITY = {
   role_superuser: false, role_bypassrls: false, role_inherit: false,
   role_create_db: false, role_create_role: false, role_replication: false,
   role_can_login: true, role_connection_limit: 1,
+  lease_observed_at: new Date(NOW + 123).toISOString(), role_oid: "512501",
+  role_valid_until: new Date(NOW + 90_000).toISOString(),
+  transaction_timeout_setting: "15000", transaction_timeout_unit: "ms",
+  idle_session_timeout_setting: "5000", idle_session_timeout_unit: "ms",
 };
 const PRIVILEGES = ["gpt02_relock_owner_approval_challenges", "gpt02_relock_owner_approval_decisions"].map((relation) => ({
   relation, schema_usage: true, schema_create: false, table_select: false,
@@ -63,6 +68,7 @@ function fixture() {
   const workerKey = keys(); const dbaKey = keys();
   const env: NodeJS.ProcessEnv = {
     APP_ENV: "development", NODE_ENV: "development", [GPT02_DBA_PREPARATION_FLAG]: "true",
+    INVOCATION_ID: NATIVE_INVOCATION_ID,
     SUPABASE_URL_DEV: "https://xssrfshdrtdfupgqwfdw.supabase.co", CREDENTIALS_DIRECTORY: PATHS.credentialsDirectory,
     GPT02_DEV_CUSTODY_ATTESTOR_PUBLIC_KEY_SPKI_B64: workerKey.publicB64,
     GPT02_DEV_CUSTODY_ATTESTOR_PUBLIC_KEY_SPKI_SHA256: workerKey.fingerprint,
@@ -411,6 +417,154 @@ describe("separate host DBA custody issuer", () => {
     };
     await denied(f.issuer.issueAndPublish(), codes[what]);
     expect(f.state.audits).toHaveLength(1); expect(f.state.published).toEqual([]);
+  });
+});
+
+
+describe("native reader lease observations", () => {
+  beforeEach(() => vi.resetAllMocks());
+
+  it("binds a strict public server observation to the existing receipt, worker digest and native invocation", async () => {
+    const f = fixture();
+    const observedAt = new Date(NOW + 321).toISOString();
+    f.state.identity.lease_observed_at = observedAt;
+    // Additional driver fields must never flow into public evidence.
+    Object.assign(f.state.identity, { password: PRIVATE_MARKER, token: PRIVATE_MARKER });
+    await f.issuer.issueAndPublish();
+    const audit = f.state.audits[0];
+    expect(audit.nativeInvocationId).toBe(NATIVE_INVOCATION_ID);
+    expect(audit.leaseObservation).toEqual({
+      schemaVersion: 1, observedAt, roleOid: "512501", role: CONFIG.user,
+      validUntil: new Date(NOW + 90_000).toISOString(), canLogin: true, connectionLimit: 1,
+      transactionTimeoutMs: 15_000, idleSessionTimeoutMs: 5_000,
+    });
+    expect(Object.isFrozen(audit.leaseObservation)).toBe(true);
+    expect(audit.envelope.receipt.receiptId).toBe(RECEIPT_ID);
+    expect(audit.workerAttestationSha256).toBe(audit.envelope.receipt.workerAttestationSha256);
+    expect(audit.envelope).toEqual(f.state.published[0]);
+    expect(audit.envelope.receipt.expiresAt).toBe(NOW + 15 * 60_000);
+    expect(Object.keys(audit.envelope).sort()).toEqual(["receipt", "signature"]);
+    expect(audit.envelope.receipt).not.toHaveProperty("leaseObservation");
+    expect(audit.envelope.receipt).not.toHaveProperty("nativeInvocationId");
+    expect(f.verify(audit.envelope).verified).toBe(true);
+    expect(f.deps.createPool).toHaveBeenCalledOnce();
+    expect(f.pool.connect).toHaveBeenCalledOnce();
+    expect(JSON.stringify(audit)).not.toContain(PRIVATE_MARKER);
+    expect(f.state.events.indexOf("COMMIT")).toBeLessThan(f.state.events.indexOf("audit"));
+  });
+
+  it("reads current role metadata and effective timeout units without changing settings or selecting secret columns", async () => {
+    const f = fixture();
+    await f.issuer.issueAndPublish();
+    expect(GPT02_DBA_PROBE_IDENTITY_SQL).toContain("pg_catalog.clock_timestamp()");
+    expect(GPT02_DBA_PROBE_IDENTITY_SQL).toContain("r.oid::text AS role_oid");
+    expect(GPT02_DBA_PROBE_IDENTITY_SQL).toContain("pg_catalog.isfinite(r.rolvaliduntil)");
+    expect(GPT02_DBA_PROBE_IDENTITY_SQL).toContain("r.rolvaliduntil AT TIME ZONE 'UTC'");
+    expect(GPT02_DBA_PROBE_IDENTITY_SQL).toContain("tx.name = 'transaction_timeout'");
+    expect(GPT02_DBA_PROBE_IDENTITY_SQL).toContain("idle.name = 'idle_session_timeout'");
+    expect(GPT02_DBA_PROBE_IDENTITY_SQL).toContain("tx.unit AS transaction_timeout_unit");
+    expect(GPT02_DBA_PROBE_IDENTITY_SQL).toContain("idle.unit AS idle_session_timeout_unit");
+    expect(GPT02_DBA_PROBE_IDENTITY_SQL).not.toMatch(/rolpassword|pg_authid|rolconfig|sourcefile|reset_val/i);
+    expect(f.client.query.mock.calls.map(([sql]) => sql).join("\n"))
+      .not.toMatch(/^\s*(SET|ALTER|GRANT|REVOKE|UPDATE|INSERT|DELETE|CALL)\b/im);
+    expect(f.deps.createPool).toHaveBeenCalledWith(expect.objectContaining({
+      statement_timeout: 3000, ssl: { ca: CA, rejectUnauthorized: true, servername: CONFIG.host },
+    }));
+  });
+
+  it("reports disabled timeouts and unlimited connections honestly without manufacturing the required cap", async () => {
+    const f = fixture();
+    f.state.identity.transaction_timeout_setting = "0";
+    f.state.identity.idle_session_timeout_setting = "0";
+    f.state.identity.role_connection_limit = -1;
+    await f.issuer.issueAndPublish();
+    expect(f.state.audits[0].leaseObservation).toMatchObject({
+      transactionTimeoutMs: 0, idleSessionTimeoutMs: 0, connectionLimit: -1,
+    });
+    expect(f.state.audits[0]).toMatchObject({
+      readerE2eVerified: false, credentialGenerationChecked: false,
+      authorizationGranted: false, dispatchPermitted: false,
+    });
+  });
+
+  it.each([
+    ["missing server clock", { lease_observed_at: undefined }],
+    ["null server clock", { lease_observed_at: null }],
+    ["false server clock", { lease_observed_at: false }],
+    ["numeric zero server clock", { lease_observed_at: 0 }],
+    ["NaN server clock", { lease_observed_at: Number.NaN }],
+    ["infinite server clock", { lease_observed_at: Number.POSITIVE_INFINITY }],
+    ["noncanonical server clock", { lease_observed_at: new Date(NOW).toISOString().replace(".000Z", "Z") }],
+    ["invalid calendar date", { lease_observed_at: "2026-02-30T00:00:00.000Z" }],
+    ["missing expiry", { role_valid_until: null }],
+    ["infinite expiry", { role_valid_until: "infinity" }],
+    ["negative infinite expiry", { role_valid_until: "-infinity" }],
+    ["expired lease", { role_valid_until: new Date(NOW - 1).toISOString() }],
+    ["zero role OID", { role_oid: "0" }],
+    ["noncanonical role OID", { role_oid: "0512501" }],
+    ["numeric role OID", { role_oid: 512501 }],
+    ["out-of-range role OID", { role_oid: "4294967296" }],
+    ["noninteger connection limit", { role_connection_limit: 1.5 }],
+    ["infinite connection limit", { role_connection_limit: Number.POSITIVE_INFINITY }],
+    ["unknown transaction unit", { transaction_timeout_unit: "s" }],
+    ["unknown idle unit", { idle_session_timeout_unit: "min" }],
+    ["missing transaction unit", { transaction_timeout_unit: null }],
+    ["negative timeout", { transaction_timeout_setting: "-1" }],
+    ["fractional timeout", { idle_session_timeout_setting: "1.5" }],
+    ["numeric driver timeout", { transaction_timeout_setting: 15000 }],
+    ["timeout suffix", { transaction_timeout_setting: "15s" }],
+    ["noncanonical timeout", { idle_session_timeout_setting: "05000" }],
+    ["infinite timeout", { idle_session_timeout_setting: "Infinity" }],
+    ["out-of-range timeout", { transaction_timeout_setting: "2147483648" }],
+  ])("rejects %s before key IO, audit or publication", async (_name, patch) => {
+    const f = fixture();
+    Object.assign(f.state.identity, patch);
+    await denied(f.issuer.issueAndPublish(), "CUSTODY_DBA_LEASE_OBSERVATION_UNAVAILABLE");
+    expect(f.client.query).toHaveBeenCalledWith("ROLLBACK");
+    expect(f.client.release).toHaveBeenCalledOnce();
+    expect(f.pool.end).toHaveBeenCalledOnce();
+    expect(f.state.readBuffers.some(({ path }) => path === PATHS.privateKey)).toBe(false);
+    expect(f.deps.writeAudit).not.toHaveBeenCalled();
+    expect(f.deps.publishReceipt).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, "", "A".repeat(32), "a".repeat(31), "a".repeat(33), " "+NATIVE_INVOCATION_ID])
+    ("rejects a missing or noncanonical native invocation before any protected IO (%s)", async (value) => {
+      const f = fixture();
+      f.env.INVOCATION_ID = value;
+      await denied(f.issuer.issueAndPublish(), "CUSTODY_DBA_SYSTEMD_REQUIRED");
+      expect(f.deps.readProtectedFile).not.toHaveBeenCalled();
+      expect(f.deps.createPool).not.toHaveBeenCalled();
+      expect(f.deps.writeAudit).not.toHaveBeenCalled();
+      expect(f.deps.publishReceipt).not.toHaveBeenCalled();
+    });
+
+  it.each(["probe", "audit", "before atomic commit", "after publication"])(
+    "rejects a changed native invocation after %s without assigning fresh authority", async (stage) => {
+      const f = fixture();
+      const change = () => { f.env.INVOCATION_ID = "f".repeat(32); };
+      if (stage === "probe") f.state.afterQuery = (sql) => { if (sql === "COMMIT") change(); };
+      else if (stage === "audit") f.state.afterAudit = change;
+      else if (stage === "before atomic commit") f.state.beforeCommit = change;
+      else f.state.afterPublication = change;
+      await denied(f.issuer.issueAndPublish(), "CUSTODY_DBA_TRUST_UNAVAILABLE");
+      expect(f.state.audits).toHaveLength(stage === "probe" ? 0 : 1);
+      expect(f.state.published).toHaveLength(stage === "after publication" ? 1 : 0);
+      if (stage !== "probe") expect(f.state.audits[0].nativeInvocationId).toBe(NATIVE_INVOCATION_ID);
+      for (const audit of f.state.audits) expect(audit).toMatchObject({
+        readerE2eVerified: false, authorizationGranted: false, dispatchPermitted: false,
+      });
+    },
+  );
+
+  it("does not publish a parsed observation if its reader transaction fails to commit", async () => {
+    const f = fixture();
+    f.state.afterQuery = (sql) => { if (sql === "COMMIT") throw new Error(PRIVATE_MARKER); };
+    await denied(f.issuer.issueAndPublish(), "CUSTODY_DBA_PROBE_FAILED");
+    expect(f.client.query).toHaveBeenCalledWith("ROLLBACK");
+    expect(f.state.readBuffers.some(({ path }) => path === PATHS.privateKey)).toBe(false);
+    expect(f.deps.writeAudit).not.toHaveBeenCalled();
+    expect(f.deps.publishReceipt).not.toHaveBeenCalled();
   });
 });
 

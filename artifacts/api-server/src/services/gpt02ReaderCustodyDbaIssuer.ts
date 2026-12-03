@@ -2,6 +2,7 @@ import { createHash, createPrivateKey, createPublicKey, randomUUID, sign, timing
 import { constants, type Stats } from "node:fs";
 import { lstat, open, rename, link, unlink } from "node:fs/promises";
 import { dirname } from "node:path";
+import { TextDecoder } from "node:util";
 import { Pool, type PoolConfig } from "@workspace/db/pg";
 import { readProtectedRuntimeFile, type ProtectedRuntimeFilePolicy } from "./gpt02ProtectedRuntimeFile.js";
 import {
@@ -29,6 +30,8 @@ const ROLE = "gpt02_owner_ledger_reader_1782_dev";
 const TTL_MS = 15 * 60_000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const SHA256 = /^[0-9a-f]{64}$/;
+const INVOCATION_ID = /^[0-9a-f]{32}$/;
+const ISO_UTC_MILLIS = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 const PKCS8_PREFIX = Buffer.from("302e020100300506032b657004220420", "hex");
 const CODES = [
   "CUSTODY_DBA_DISABLED", "CUSTODY_DBA_DEV_REQUIRED", "CUSTODY_DBA_ROOT_REQUIRED",
@@ -36,6 +39,7 @@ const CODES = [
   "CUSTODY_DBA_WORKER_PROOF_INVALID", "CUSTODY_DBA_WORKER_PROOF_CHANGED",
   "CUSTODY_DBA_PRIVATE_KEY_UNAVAILABLE", "CUSTODY_DBA_READER_UNAVAILABLE", "CUSTODY_DBA_READER_CHANGED",
   "CUSTODY_DBA_CA_UNAVAILABLE", "CUSTODY_DBA_PROBE_FAILED", "CUSTODY_DBA_READER_BUSY",
+  "CUSTODY_DBA_LEASE_OBSERVATION_UNAVAILABLE",
   "CUSTODY_DBA_EXPIRED", "CUSTODY_DBA_AUDIT_UNAVAILABLE", "CUSTODY_DBA_PUBLICATION_FAILED",
   "CUSTODY_DBA_ARGUMENTS_INVALID", "CUSTODY_DBA_UNAVAILABLE", "CUSTODY_DBA_HANDOFF_LINEAGE_UNVERIFIED",
 ] as const;
@@ -61,8 +65,18 @@ export type Gpt02DbaCustodyPublication = Readonly<{
   readerE2eVerified: false; credentialGenerationChecked: false;
   authorizationGranted: false; dispatchPermitted: false;
 }>;
+/** Non-authorizing metadata observed by the native reader connection. The
+ * lifecycle controller independently enforces the OID, limits and lease cap. */
+export type Gpt02DbaReaderLeaseObservation = Readonly<{
+  schemaVersion: 1;
+  observedAt: string; roleOid: string; role: typeof ROLE; validUntil: string;
+  canLogin: boolean; connectionLimit: number;
+  transactionTimeoutMs: number; idleSessionTimeoutMs: number;
+}>;
 export type Gpt02DbaCustodyAudit = Readonly<{
   event: "gpt02_reader_custody_dba_receipt_prepared";
+  nativeInvocationId: string;
+  leaseObservation: Gpt02DbaReaderLeaseObservation;
   envelope: Gpt02DbaCustodyEnvelope;
   workerAttestationSha256: string; attestorPublicKeySha256: string; issuerPublicKeySha256: string;
   project: "xssrfshdrtdfupgqwfdw"; readerRole: typeof ROLE;
@@ -93,10 +107,21 @@ SELECT session_user::text AS actor, current_user::text AS effective,
        s.ssl, r.rolsuper AS role_superuser, r.rolbypassrls AS role_bypassrls,
        r.rolinherit AS role_inherit, r.rolcreatedb AS role_create_db,
        r.rolcreaterole AS role_create_role, r.rolreplication AS role_replication,
-       r.rolcanlogin AS role_can_login, r.rolconnlimit AS role_connection_limit
+       r.rolcanlogin AS role_can_login, r.rolconnlimit AS role_connection_limit,
+       pg_catalog.to_char(pg_catalog.clock_timestamp() AT TIME ZONE 'UTC',
+         'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS lease_observed_at,
+       r.oid::text AS role_oid,
+       CASE WHEN pg_catalog.isfinite(r.rolvaliduntil)
+         THEN pg_catalog.to_char(r.rolvaliduntil AT TIME ZONE 'UTC',
+           'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') END AS role_valid_until,
+       tx.setting AS transaction_timeout_setting, tx.unit AS transaction_timeout_unit,
+       idle.setting AS idle_session_timeout_setting, idle.unit AS idle_session_timeout_unit
 FROM pg_catalog.pg_roles AS r
 JOIN pg_catalog.pg_stat_ssl AS s ON s.pid = pg_catalog.pg_backend_pid()
-WHERE r.rolname = session_user`;
+CROSS JOIN pg_catalog.pg_settings AS tx
+CROSS JOIN pg_catalog.pg_settings AS idle
+WHERE r.rolname = session_user
+  AND tx.name = 'transaction_timeout' AND idle.name = 'idle_session_timeout'`;
 
 export const GPT02_DBA_PROBE_PRIVILEGES_SQL = `
 SELECT c.relname::text AS relation,
@@ -126,9 +151,53 @@ SELECT challenge_id, decision, decided_at, approval_method, owner_email,
 FROM gpt02_owner_approval.gpt02_relock_owner_approval_decisions
 WHERE false LIMIT 0`;
 
+function leaseTimestamp(value: unknown): string {
+  if (typeof value !== "string" || !ISO_UTC_MILLIS.test(value)) {
+    return deny("CUSTODY_DBA_LEASE_OBSERVATION_UNAVAILABLE");
+  }
+  const parsed = Date.parse(value);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0 || new Date(parsed).toISOString() !== value) {
+    return deny("CUSTODY_DBA_LEASE_OBSERVATION_UNAVAILABLE");
+  }
+  return value;
+}
+
+function timeoutMilliseconds(setting: unknown, unit: unknown): number {
+  // pg_settings exposes the effective session value in its declared base unit.
+  // Unknown units and non-integer representations are never guessed. Zero is
+  // recorded honestly; the controller independently rejects disabled limits.
+  if (unit !== "ms" || typeof setting !== "string" || !/^(0|[1-9][0-9]{0,9})$/.test(setting)) {
+    return deny("CUSTODY_DBA_LEASE_OBSERVATION_UNAVAILABLE");
+  }
+  const value = Number(setting);
+  if (!Number.isSafeInteger(value) || value > 2_147_483_647) {
+    return deny("CUSTODY_DBA_LEASE_OBSERVATION_UNAVAILABLE");
+  }
+  return value;
+}
+
+function readerLeaseObservation(row: Record<string, unknown>): Gpt02DbaReaderLeaseObservation {
+  const observedAt = leaseTimestamp(row.lease_observed_at);
+  const validUntil = leaseTimestamp(row.role_valid_until);
+  const roleOid = row.role_oid;
+  const canLogin = row.role_can_login;
+  const connectionLimit = row.role_connection_limit;
+  if (typeof roleOid !== "string" || !/^[1-9][0-9]{0,9}$/.test(roleOid) || Number(roleOid) > 4_294_967_295 ||
+      typeof canLogin !== "boolean" || typeof connectionLimit !== "number" ||
+      !Number.isInteger(connectionLimit) || connectionLimit < -1 || connectionLimit > 2_147_483_647 ||
+      Date.parse(validUntil) <= Date.parse(observedAt)) {
+    return deny("CUSTODY_DBA_LEASE_OBSERVATION_UNAVAILABLE");
+  }
+  return Object.freeze({
+    schemaVersion: 1, observedAt, roleOid, role: ROLE, validUntil, canLogin, connectionLimit,
+    transactionTimeoutMs: timeoutMilliseconds(row.transaction_timeout_setting, row.transaction_timeout_unit),
+    idleSessionTimeoutMs: timeoutMilliseconds(row.idle_session_timeout_setting, row.idle_session_timeout_unit),
+  });
+}
+
 export async function probeGpt02ReaderCustodyRole(
   createPool: Gpt02DbaCustodianDeps["createPool"], config: Record<string, unknown>,
-): Promise<void> {
+): Promise<Gpt02DbaReaderLeaseObservation> {
   let pool: Gpt02DbaProbePool | undefined;
   let client: Gpt02DbaProbeClient | undefined;
   let transaction = false;
@@ -143,6 +212,7 @@ export async function probeGpt02ReaderCustodyRole(
         row.default_read_only !== "on" || row.ssl !== true || row.role_can_login !== true ||
         ["role_superuser", "role_bypassrls", "role_create_db", "role_create_role", "role_replication"]
           .some((name) => row[name] !== false)) deny("CUSTODY_DBA_PROBE_FAILED");
+    const leaseObservation = readerLeaseObservation(row);
     const privileges = await client.query(GPT02_DBA_PROBE_PRIVILEGES_SQL);
     const required = new Set(["gpt02_relock_owner_approval_challenges", "gpt02_relock_owner_approval_decisions"]);
     if (privileges.rowCount !== 2 || privileges.rows.length !== 2) deny("CUSTODY_DBA_PROBE_FAILED");
@@ -158,12 +228,13 @@ export async function probeGpt02ReaderCustodyRole(
       if (projection.rowCount !== 0 || projection.rows.length !== 0) deny("CUSTODY_DBA_PROBE_FAILED");
     }
     await client.query("COMMIT"); transaction = false;
+    return leaseObservation;
   } catch (error) {
     if (error instanceof Gpt02DbaCustodianError) throw error;
     if (error && typeof error === "object" && "code" in error && error.code === "53300") {
-      deny("CUSTODY_DBA_READER_BUSY");
+      return deny("CUSTODY_DBA_READER_BUSY");
     }
-    deny("CUSTODY_DBA_PROBE_FAILED");
+    return deny("CUSTODY_DBA_PROBE_FAILED");
   } finally {
     if (client) {
       if (transaction) await client.query("ROLLBACK").catch(() => undefined);
@@ -296,12 +367,16 @@ export function createGpt02ReaderCustodyDbaIssuer(overrides: Partial<Gpt02DbaCus
         env.SUPABASE_URL || env.SUPABASE_SERVICE_ROLE_KEY) deny("CUSTODY_DBA_DEV_REQUIRED");
     if (deps.uid() !== 0 || deps.gid() !== 0) deny("CUSTODY_DBA_ROOT_REQUIRED");
     if (env.CREDENTIALS_DIRECTORY !== GPT02_DBA_CUSTODIAN_PATHS.credentialsDirectory) deny("CUSTODY_DBA_SYSTEMD_REQUIRED");
+    const nativeInvocationId = env.INVOCATION_ID;
+    if (typeof nativeInvocationId !== "string" || !INVOCATION_ID.test(nativeInvocationId)) {
+      return deny("CUSTODY_DBA_SYSTEMD_REQUIRED");
+    }
     const attestor = publicTrust(env.GPT02_DEV_CUSTODY_ATTESTOR_PUBLIC_KEY_SPKI_B64, env.GPT02_DEV_CUSTODY_ATTESTOR_PUBLIC_KEY_SPKI_SHA256);
     const issuer = publicTrust(env.GPT02_DEV_CUSTODY_ISSUER_PUBLIC_KEY_SPKI_B64, env.GPT02_DEV_CUSTODY_ISSUER_PUBLIC_KEY_SPKI_SHA256);
     if (attestor.fingerprint === issuer.fingerprint) deny("CUSTODY_DBA_KEYS_NOT_SEPARATE");
     const requireHandoffAck = env[GPT02_DBA_REQUIRE_HANDOFF_ACK_FLAG] ?? "false";
     if (requireHandoffAck !== "true" && requireHandoffAck !== "false") deny("CUSTODY_DBA_HANDOFF_LINEAGE_UNVERIFIED");
-    return { attestor, issuer, requireHandoffAck };
+    return { attestor, issuer, requireHandoffAck, nativeInvocationId };
   }
   const read = (path: string, maxBytes: number, permissionBits = 0o077) => deps.readProtectedFile(path, {
     maxBytes, forbiddenPermissionBits: permissionBits, requireRootGroup: true,
@@ -324,7 +399,7 @@ export function createGpt02ReaderCustodyDbaIssuer(overrides: Partial<Gpt02DbaCus
             const document = json(await read(GPT02_DBA_CUSTODIAN_PATHS.worker, 8192));
             const raw = document as { receipt?: { credentialId?: unknown; credentialBinding?: unknown } };
             const currentTrust = context();
-            if (currentTrust.attestor.fingerprint !== trust.attestor.fingerprint || currentTrust.issuer.fingerprint !== trust.issuer.fingerprint || currentTrust.requireHandoffAck !== trust.requireHandoffAck) {
+            if (currentTrust.attestor.fingerprint !== trust.attestor.fingerprint || currentTrust.issuer.fingerprint !== trust.issuer.fingerprint || currentTrust.requireHandoffAck !== trust.requireHandoffAck || currentTrust.nativeInvocationId !== trust.nativeInvocationId) {
               deny("CUSTODY_DBA_TRUST_UNAVAILABLE");
             }
             // Verify the signed identity/generation claim. This host process
@@ -371,7 +446,7 @@ export function createGpt02ReaderCustodyDbaIssuer(overrides: Partial<Gpt02DbaCus
           ca = new TextDecoder("utf-8", { fatal: true }).decode(caBytes);
           if (!ca.includes("-----BEGIN CERTIFICATE-----")) throw new Error();
         } catch { return deny("CUSTODY_DBA_CA_UNAVAILABLE"); }
-        await probeGpt02ReaderCustodyRole(deps.createPool, {
+        const leaseObservation = await probeGpt02ReaderCustodyRole(deps.createPool, {
           host: HOST, port: 5432, database: "postgres", user: ROLE, password: config.password,
           ssl: { ca, rejectUnauthorized: true, servername: HOST }, max: 1,
           connectionTimeoutMillis: 4000, idleTimeoutMillis: 500, query_timeout: 3000,
@@ -427,6 +502,7 @@ export function createGpt02ReaderCustodyDbaIssuer(overrides: Partial<Gpt02DbaCus
         try {
           await deps.writeAudit({
             event: "gpt02_reader_custody_dba_receipt_prepared", envelope,
+            nativeInvocationId: trust.nativeInvocationId, leaseObservation,
             workerAttestationSha256: worker.digest, attestorPublicKeySha256: trust.attestor.fingerprint,
             issuerPublicKeySha256: trust.issuer.fingerprint, project: GPT02_DBA_CUSTODY_TARGET.project,
             readerRole: ROLE, tlsVerified: true, readOnlyVerified: true, columnSelectVerified: true,
