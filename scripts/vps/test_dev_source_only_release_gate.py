@@ -10,7 +10,7 @@ from urllib.error import HTTPError
 
 from dev_source_only_release_gate import (
     ComparisonError, DECISION_BLOCK, DECISION_RELEASE, DECISION_SKIP,
-    classify_compare, compare_remote, main, safe_path,
+    classify_compare, compare_remote, main, safe_path, valid_compare_bearer_token,
 )
 
 BASE = "1" * 40
@@ -253,10 +253,13 @@ class GitHubCompareAuthenticationTests(unittest.TestCase):
             "ghs_SYNTHETIC=INTERNAL_PADDING",
             "ghs_SYNTHETIC" + chr(13) + chr(10) + "INJECTED",
             "ghs_SYNTHETIC" + chr(9) + "TAB",
-            "ghs_SYNTHETIC" + chr(0) + "NULL",
             "ghs_" + "A" * 8192,
             "ghs_SYNTHETIC" + chr(0x2603),
         )
+        # os.environ itself rejects NUL before any code under test runs.
+        # Exercise that impossible header byte against the pure validator.
+        self.assertFalse(valid_compare_bearer_token(
+            "ghs_SYNTHETIC" + chr(0) + "NULL"))
         for secret in bad_values:
             with self.subTest(length=len(secret)):
                 with patch.dict(os.environ, {
