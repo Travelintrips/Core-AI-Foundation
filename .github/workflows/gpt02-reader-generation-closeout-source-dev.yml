@@ -12,6 +12,7 @@ on:
       - 'scripts/vps/gpt02_owner_ledger_fresh_readiness_readonly.py'
       - 'scripts/vps/gpt02_1782_negative_window_v10_readonly.py'
       - 'scripts/vps/gpt02_1782_primary_timer_budget_readonly.py'
+      - 'scripts/vps/gpt02_1782_secondary_closeout_budget_readonly.py'
       - 'scripts/vps/gpt02_1782_signed_evidence_preflight.py'
       - 'scripts/vps/test_gpt02_1782_*.py'
       - 'scripts/vps/test_gpt02_owner_ledger_*.py'
@@ -60,6 +61,7 @@ jobs:
             scripts.vps.test_gpt02_1782_disposable_retirement \
             scripts.vps.test_gpt02_1782_current_include_closeout \
             scripts.vps.test_gpt02_1782_primary_timer_budget_readonly \
+            scripts.vps.test_gpt02_1782_secondary_closeout_budget_readonly \
             scripts.vps.test_gpt02_1782_failclosed_boot_precheck \
             scripts.vps.test_gpt02_owner_ledger_nginx_restore_guard \
             scripts.vps.test_gpt02_1782_close_only_fallback \
@@ -86,6 +88,7 @@ jobs:
             scripts.vps.test_gpt02_1782_disposable_retirement \
             scripts.vps.test_gpt02_1782_current_include_closeout \
             scripts.vps.test_gpt02_1782_primary_timer_budget_readonly \
+            scripts.vps.test_gpt02_1782_secondary_closeout_budget_readonly \
             scripts.vps.test_gpt02_1782_failclosed_boot_precheck \
             scripts.vps.test_gpt02_owner_ledger_nginx_restore_guard \
             scripts.vps.test_gpt02_1782_close_only_fallback \

@@ -113,3 +113,28 @@ This is source-only compatibility logic. It is NOT proof of a new
 Owner intent, signed native issuer receipt, authenticated transport,
 90-second enforcement or a completed live Owner Ledger GET.
 Operational reserve/run-once/retire-closed remain disabled.
+
+
+## Generation-bound secondary closure modeled within the 90-second lease
+
+The historical, non-instance legacy fallback remains at 110 seconds and
+cannot be accepted as the 90-second gate. The separate, still-uninstalled
+generation-bound gpt02-1782-close-only-fallback@.timer candidate now
+starts at 25 seconds (AccuracySec=1s, zero randomized delay). Its matching
+instance service has a 55-second start timeout and 5-second stop timeout.
+The static modeled total is 25+1+55+5 = 86 seconds, giving four seconds
+of theoretical headroom under the 90-second role lease.
+
+The independent read-only checker
+gpt02_1782_secondary_closeout_budget_readonly.py refuses source drift,
+late timers, changed instance identity, unsafe ExecStart, extra service
+precommands, auto-install targets, and relaxed systemd filesystem guards.
+No running host unit is replaced or armed by these source changes.
+
+A model is not a real-time guarantee. PID1 scheduler pauses, Docker/host
+load, lock contention, nginx reload duration and the independent PostgreSQL
+lease can still exceed this calculation. Moreover, the secondary can start
+before the 30-second primary. This requires a later real supervised
+window rehearsal with a fresh Owner intent, native issuer, positive/negative
+HTTP readback, and exact close/relock evidence. The operational
+reserve/run-once/retire-closed CLI remains disabled.
