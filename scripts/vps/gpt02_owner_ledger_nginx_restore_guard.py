@@ -23,8 +23,8 @@ import tempfile
 # exact existing root-owned file in production; do NOT deploy a second copy.
 LIVE_RESTORE = Path("/usr/local/sbin/gpt02_owner_ledger_nginx_restore_guard.py")
 LIVE_BOOT = Path("/usr/local/sbin/gpt02-1782-failclosed-boot-precheck.py")
-BOOT_SOURCE_SHA256 = "b6ed317c77234a12ab2d598ce795e162ea73750d321353dac12ab8f5125718d3"
-MAX_BOOT_SOURCE = 8192
+BOOT_SOURCE_SHA256 = "83adf6d6cb94eab7598b9d885614b8eeaebd35d2f7e019e447ec85a10a8e08a7"
+MAX_BOOT_SOURCE = 12288  # Bounded read; exact source SHA remains mandatory.
 
 
 def boot_source_path(restore_script: Path) -> tuple[Path, bool]:
@@ -84,7 +84,9 @@ canonical_closed = load_pinned_boot_canonical(_BOOT_SOURCE, _LIVE_RUNTIME)
 # The VPS has DIFFERENT regular files in sites-available and sites-enabled.
 # The active boot-guarded route is sites-enabled; default to that EXACT path.
 NGINX = Path("/etc/nginx/sites-enabled/dev-ai-task.cstlogistic.co.id")
-BACKUP = Path("/etc/nginx/dev-ai-task.gpt02-1782-guard-backup.conf")
+HISTORICAL_BACKUP = Path("/etc/nginx/dev-ai-task.gpt02-1782-guard-backup.conf")
+BACKUP = Path("/etc/nginx/dev-ai-task.gpt02-1782-window-backup.conf")
+B00104_INCLUDE = b"    include /etc/nginx/snippets/ai-task-dev-batch001-recovery.conf;\n"
 GATE = b"""return 503 '{"error":"GPT02_LEDGER_READER_NOT_PROVISIONED"}';"""
 LOCATION = b"location ^~ /api/gpt02-owner-ledger/ {"
 PROXY = b"proxy_pass http://127.0.0.1:18082;"
@@ -125,6 +127,22 @@ def permitted_open_to_closed(data: bytes) -> bytes:
     return closed
 
 
+def permitted_closed_to_open(data: bytes, window_backup: bytes) -> bytes:
+    """Pure bytes helper for an already authorized, timer-bounded operator.
+
+    This function performs NO opening or timer/API operation and supplies no
+    authorization. Opening must use the exact fresh window snapshot, preserving
+    every unrelated route/include. The same bytes are restorable by boot, primary
+    and fallback. Live operator must independently verify timers before use.
+    """
+    if not checked(data) or data != window_backup:
+        raise GuardError("WINDOW_BASELINE_MISMATCH")
+    opened = data.replace(GATE, COMMENT, 1)
+    if permitted_open_to_closed(opened) != window_backup:
+        raise GuardError("WINDOW_OPEN_NOT_EXACTLY_REVERSIBLE")
+    return opened
+
+
 def atomic_root_write(path: Path, data: bytes, mode: int) -> None:
     fd, temp = tempfile.mkstemp(prefix=".gpt02-gate-", dir=str(path.parent))
     try:
@@ -147,6 +165,8 @@ def atomic_root_write(path: Path, data: bytes, mode: int) -> None:
 
 
 def prepare(active: Path, backup: Path) -> str:
+    if backup.absolute() == HISTORICAL_BACKUP:
+        raise GuardError("HISTORICAL_BACKUP_IMMUTABLE")
     if backup.exists() or backup.is_symlink():
         raise GuardError("BACKUP_EXISTS")
     if active.is_symlink() or not active.is_file():
@@ -232,6 +252,8 @@ def verify_public_gate_closed() -> None:
 
 def restore(active: Path, backup: Path, test_cmd: list[str],
             reload_cmd: list[str], *, lock_fd: int | None = None) -> str:
+    if backup.absolute() == HISTORICAL_BACKUP:
+        raise GuardError("HISTORICAL_BACKUP_NOT_WINDOW_BASELINE")
     if active.is_symlink() or backup.is_symlink():
         raise GuardError("SYMLINK_REFUSED")
     if not active.is_file() or not backup.is_file():
@@ -246,6 +268,8 @@ def restore(active: Path, backup: Path, test_cmd: list[str],
     if not checked(original):
         raise GuardError("UNTRUSTED_BACKUP_GATE")
     if checked(current):
+        if (B00104_INCLUDE in current or B00104_INCLUDE in original) and current != original:
+            raise GuardError("WINDOW_BASELINE_MISMATCH")
         # File may already be closed while the running Nginx worker still serves
         # the old open configuration (e.g. earlier reload failed). Reconcile.
         run_maintenance(test_cmd, reload_cmd, lock_fd=lock_fd)
@@ -254,6 +278,8 @@ def restore(active: Path, backup: Path, test_cmd: list[str],
         verify_public_gate_closed()
         return "ALREADY_CLOSED_RELOADED_VERIFIED"
     closed = permitted_open_to_closed(current)
+    if (B00104_INCLUDE in closed or B00104_INCLUDE in original) and closed != original:
+        raise GuardError("WINDOW_BASELINE_MISMATCH")
     # Conservative re-read before replace. A separately coordinated short
     # Nginx deployment freeze is still required; not an atomic filesystem CAS.
     if active.read_bytes() != current:

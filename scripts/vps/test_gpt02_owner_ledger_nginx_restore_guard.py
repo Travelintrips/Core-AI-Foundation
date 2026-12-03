@@ -87,13 +87,13 @@ class GuardTests(unittest.TestCase):
             "ORIGINAL_CLOSED_SHA256", verified_pin))
 
     @contextmanager
-    def root_backup_metadata(self):
+    def root_backup_metadata(self, owner_uid=0):
         old_stat = Path.stat
         def f(path, *args, **kwargs):
             item = old_stat(path, *args, **kwargs)
             if path == self.backup:
                 return SimpleNamespace(
-                    st_mode=item.st_mode, st_uid=0, st_gid=0,
+                    st_mode=item.st_mode, st_uid=owner_uid, st_gid=0,
                     st_nlink=1, st_size=item.st_size
                 )
             return item
@@ -282,8 +282,9 @@ class GuardTests(unittest.TestCase):
     def test_backup_not_root_or_not_mode_0600_denied(self):
         self.prepare_closed()
         self.active.write_bytes(BASELINE.replace(mod.GATE, mod.COMMENT, 1))
-        with self.assertRaisesRegex(mod.GuardError, "INVALID_BACKUP"):
-            mod.restore(self.active, self.backup, [], [])
+        with self.root_backup_metadata(owner_uid=1001):
+            with self.assertRaisesRegex(mod.GuardError, "INVALID_BACKUP"):
+                mod.restore(self.active, self.backup, [], [])
         self.backup.chmod(0o644)
         with self.root_backup_metadata():
             with self.assertRaisesRegex(mod.GuardError, "INVALID_BACKUP"):

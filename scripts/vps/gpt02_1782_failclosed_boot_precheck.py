@@ -2,8 +2,8 @@
 """GPT02-1782 fail-closed startup precheck; install only with Owner approval.
 
 Preserves the originally pinned COMPLETE closed Nginx vhost byte-for-byte,
-except the four verified upstream transitions or two exact reviewed closed
-PR252 frontend snapshots. Unknown edits remain denied.
+except the four verified upstream transitions, reviewed PR252/PR254 closed
+snapshots, or one exact reviewed B001-04 vhost/include hash pair. Unknown edits remain denied.
 This is strictly narrower than accepting arbitrary unrelated config edits.
 Never loads credentials, connects to PostgreSQL, starts services or opens gate.
 """
@@ -59,7 +59,9 @@ PR254_SOURCE_EVENT_BLOCK = b"""        # Only the canonical UUID-shaped result o
             proxy_pass http://127.0.0.1:18181;
         }"""
 ACTIVE = Path("/etc/nginx/sites-enabled/dev-ai-task.cstlogistic.co.id")
-BACKUP = Path("/etc/nginx/dev-ai-task.gpt02-1782-guard-backup.conf")
+# Keep the historical PR254 backup immutable. A bounded window snapshots the
+# CURRENT reviewed closed vhost here, including the independently approved PR280 include.
+BACKUP = Path("/etc/nginx/dev-ai-task.gpt02-1782-window-backup.conf")
 
 # Recorded independent AI Task DEV releases: 17:05:43 UTC default cutover;
 # 17:51:29 UTC three read-only bridge-admin routes. The approved values are
@@ -77,14 +79,58 @@ ALLOWED_UPSTREAM_TRANSITIONS = (
 )
 
 
-def canonical_closed(data: bytes) -> bool:
-    """True only for reviewed full-file closed baselines plus exact PR254 additions."""
+# Exact reviewed PR280 B001-04 closed vhost: only a blank line and the
+# fixed include below differ from the trusted PR254 baseline. The include's
+# bytes and root-owned regular-file metadata are part of this admission.
+B00104_CLOSED_SHA256 = "bdefed9bf4f35c6dc12a5c1bcb0d51dc7960c22fa02f843603fef6396a97ba60"
+B00104_SNIPPET_SHA256 = "dbdd62263288ad8e7738924a7f8097cf43910ed1e9e7657de70a9fc88c9fd6e7"
+B00104_SNIPPET_SIZE = 3268
+B00104_SNIPPET = Path("/etc/nginx/snippets/ai-task-dev-batch001-recovery.conf")
+B00104_INCLUDE = b"    include /etc/nginx/snippets/ai-task-dev-batch001-recovery.conf;"
+
+
+def pinned_b00104_snippet(path):
+    """Read one exact root-owned include without following a symlink or blocking on a FIFO."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        return False
+    try:
+        before = os.fstat(fd)
+        if (not stat.S_ISREG(before.st_mode) or before.st_uid != 0 or
+            before.st_gid != 0 or stat.S_IMODE(before.st_mode) not in (0o600, 0o644) or
+            before.st_nlink != 1 or before.st_size != B00104_SNIPPET_SIZE):
+            return False
+        data = os.read(fd, B00104_SNIPPET_SIZE + 1)
+        after = os.fstat(fd)
+        current = os.stat(path, follow_symlinks=False)
+        fields = ("st_dev", "st_ino", "st_mode", "st_uid", "st_gid", "st_nlink",
+                  "st_size", "st_mtime_ns", "st_ctime_ns")
+        identity = tuple(getattr(before, field) for field in fields)
+        if (tuple(getattr(after, field) for field in fields) != identity or
+            tuple(getattr(current, field) for field in fields) != identity):
+            return False
+        return (len(data) == B00104_SNIPPET_SIZE and
+                hashlib.sha256(data).hexdigest() == B00104_SNIPPET_SHA256)
+    except (OSError, ValueError):
+        return False
+    finally:
+        os.close(fd)
+
+
+def canonical_closed(data: bytes, snippet=B00104_SNIPPET) -> bool:
+    """True only for reviewed closed snapshots, with B001-04 include bytes pinned."""
     if (len(data) > 200000 or data.count(GATE) != 1 or
         data.count(LOCATION) != 1 or data.count(PROXY) < 1 or
         data.count(COMMENT) != 0):
         return False
 
     digest = hashlib.sha256(data).hexdigest()
+    if digest == B00104_CLOSED_SHA256:
+        return (data.count(B00104_INCLUDE) == 1 and
+                data.count(PR254_PASSIVE_SYNC_BLOCK) == 1 and
+                data.count(PR254_SOURCE_EVENT_BLOCK) == 1 and
+                pinned_b00104_snippet(snippet))
     if digest in PR254_CLOSED_SNAPSHOTS:
         return (data.count(PR254_PASSIVE_SYNC_BLOCK) == 1 and
                 data.count(PR254_SOURCE_EVENT_BLOCK) == 1)
@@ -111,13 +157,14 @@ def canonical_closed(data: bytes) -> bool:
     return hashlib.sha256(original).hexdigest() == ORIGINAL_CLOSED_SHA256
 
 
-def guarded(active=ACTIVE, backup=BACKUP):
+def guarded(active=ACTIVE, backup=BACKUP, snippet=B00104_SNIPPET):
     if active.is_symlink() or not active.is_file():
         return "BLOCK_ACTIVE_NOT_REGULAR", 2
     data = active.read_bytes()
     if len(data) > 200000:
         return "BLOCK_ACTIVE_SIZE", 2
-    if canonical_closed(data):
+    active_closed = canonical_closed(data, snippet)
+    if active_closed and not os.path.lexists(backup):
         return "PASS_GATE_CLOSED", 0
     if backup.is_symlink() or not backup.is_file():
         return "BLOCK_MISSING_BACKUP", 2
@@ -127,8 +174,15 @@ def guarded(active=ACTIVE, backup=BACKUP):
         meta.st_size > 200000 or meta.st_nlink != 1):
         return "BLOCK_UNTRUSTED_BACKUP", 2
     original = backup.read_bytes()
-    if not canonical_closed(original):
+    if not canonical_closed(original, snippet):
         return "BLOCK_INVALID_BASELINE", 2
+    if active_closed:
+        # A window snapshot binds both directions: never silently boot an older
+        # closed snapshot that dropped the independently approved current include.
+        if ((B00104_INCLUDE in data or B00104_INCLUDE in original) and
+                data != original):
+            return "BLOCK_WINDOW_BASELINE_MISMATCH", 2
+        return "PASS_GATE_CLOSED", 0
     if data != original.replace(GATE, COMMENT, 1):
         return "BLOCK_UNEXPECTED_ACTIVE_CHANGE", 2
     mode = stat.S_IMODE(active.stat().st_mode)
