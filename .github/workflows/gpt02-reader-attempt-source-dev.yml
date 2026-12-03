@@ -47,7 +47,8 @@ jobs:
             scripts.vps.test_gpt02_1782_reservation_journal \
             scripts.vps.test_gpt02_1782_window_budget \
             scripts.vps.test_gpt02_1782_signed_evidence_preflight \
-            scripts.vps.test_gpt02_1782_evidence_to_journal
+            scripts.vps.test_gpt02_1782_evidence_to_journal \
+            scripts.vps.test_gpt02_1782_native_custodian_observation_readonly
       - name: Root-only protected filesystem fixtures
         env:
           PYTHONDONTWRITEBYTECODE: '1'
@@ -61,7 +62,8 @@ jobs:
             scripts.vps.test_gpt02_1782_reservation_journal \
             scripts.vps.test_gpt02_1782_window_budget \
             scripts.vps.test_gpt02_1782_signed_evidence_preflight \
-            scripts.vps.test_gpt02_1782_evidence_to_journal
+            scripts.vps.test_gpt02_1782_evidence_to_journal \
+            scripts.vps.test_gpt02_1782_native_custodian_observation_readonly
       - name: Confirm source-only scope
         run: |
           set -euo pipefail
