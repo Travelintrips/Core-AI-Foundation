@@ -111,6 +111,19 @@ class CloseOnlyCoordinatorTests(unittest.TestCase):
         self.assertEqual(item["state"], "CLOSE_FALLBACK_SOURCE_DRIFT")
         self.assertFalse(item["closeMayHaveRun"])
 
+    def test_failed_fallback_read_cannot_claim_child_invoked(self):
+        patches = self.installed()
+        with patches[0], patches[1], patches[2], patches[3], (
+            patch.object(controller.context, "read_root_file",
+                         side_effect=OSError("private detail redacted"))
+        ), patch.object(controller.subprocess, "run", side_effect=AssertionError("must not run")):
+            code, item = controller.command(["close", "--generation", GID])
+        self.assertEqual(code, 2)
+        self.assertEqual(item["state"], "CLOSE_RESULT_UNVERIFIED")
+        self.assertFalse(item["closeMayHaveRun"])
+        self.assertFalse(item["readerE2eVerified"])
+        self.assertNotIn("private detail", str(item))
+
     def test_valid_close_only_delegate_never_promotes_to_owner_e2e(self):
         args = []
         def child(command, **kwargs):
