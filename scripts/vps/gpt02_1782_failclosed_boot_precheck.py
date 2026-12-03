@@ -241,7 +241,7 @@ def guarded(active=ACTIVE, backup=BACKUP, snippet=B00104_SNIPPET, failed_snippet
 # admission above is unchanged; no pointer failure can select the old snapshot.
 LIVE_BOOT = Path("/usr/local/sbin/gpt02-1782-failclosed-boot-precheck.py")
 LIVE_CONTEXT = Path("/usr/local/sbin/gpt02_1782_attempt_context.py")
-CONTEXT_SOURCE_SHA256 = "2545fae8aa4e00f4bf335be1fe90ce426a48e32575d3592c1c362b0cf6e1a96e"
+CONTEXT_SOURCE_SHA256 = "66fb302b4b4b22fba5d9dc19f6cfecd1e702b3c950834afbe3edd6a984f76287"
 MAX_CONTEXT_SOURCE = 32768
 MAX_BOOT_SOURCE = 24576
 

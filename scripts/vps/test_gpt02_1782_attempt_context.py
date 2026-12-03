@@ -326,6 +326,41 @@ class FilesystemTests(unittest.TestCase):
             with self.assertRaisesRegex(context.ContextError, "COORDINATION_UNRESOLVED"):
                 context.resolve_active(purpose="open")
 
+    def test_consumed_intent_fence_without_generation_never_looks_idle(self):
+        # Crash immediately after the O_EXCL used-intents write.
+        for name in (self.root / "active.json", self.root / "pending.json"):
+            name.unlink()
+        import shutil
+        shutil.rmtree(self.generation)
+        self.assertEqual(list((self.root / "generations").iterdir()), [])
+        with self.assertRaisesRegex(context.ContextError, "ORPHANED_GENERATION"):
+            context.resolve_active(purpose="boot")
+        self.assertEqual(context.inspect_registry()["state"], "UNRESOLVED")
+
+    def test_unknown_fence_after_previous_terminal_is_not_idle(self):
+        self.terminal()
+        (self.root / "active.json").unlink()
+        (self.root / "pending.json").unlink()
+        self.write(self.root / "used-intents" / (OTHER + ".json"),
+                   context.canonical_bytes({
+                       "schema": context.FENCE_SCHEMA, "scope": context.SCOPE,
+                       "generationId": OTHER, "contextSha256": "e"*64,
+                   }))
+        with self.assertRaisesRegex(context.ContextError, "ORPHANED_GENERATION"):
+            context.resolve_active(purpose="inspect")
+
+    def test_empty_root_with_missing_fence_directory_is_not_idle(self):
+        self.generation.joinpath("terminal.json").write_bytes(
+            context.canonical_bytes({"schema": context.TERMINAL_SCHEMA, "scope": context.SCOPE,
+                "generationId": GID, "contextSha256": self.sha, "state":"TERMINAL_CLOSED",
+                "closedAtMs":1, "evidenceSha256":"e"*64,
+                "readerE2eVerified":False,"jobCheckpointChanged":False}))
+        (self.root / "active.json").unlink()
+        (self.root / "pending.json").unlink()
+        import shutil
+        shutil.rmtree(self.root / "used-intents")
+        self.assertEqual(context.inspect_registry()["state"], "UNRESOLVED")
+
     def test_public_inspection_never_claims_fresh_identity_or_e2e(self):
         result = context.inspect_registry()
         self.assertEqual(result["action"], "INSPECT_ONLY")

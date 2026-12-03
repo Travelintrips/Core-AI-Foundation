@@ -358,18 +358,28 @@ def _terminal_exists(gid: str, sha256: str) -> bool:
 
 
 def _assert_no_orphan() -> None:
+    """An empty/retired registry needs EXACTLY matching intent fences.
+
+    A crash after the O_EXCL fence but before the generation directory must
+    never be misclassified as an idle registry eligible for legacy admission.
+    Unknown/extra filenames or missing directories fail closed.
+    """
+    generation_fd = fence_fd = None
     try:
-        descriptor = open_directory(ROOT / "generations", exact_mode=0o700)
-    except FileNotFoundError:
-        return
-    try:
-        entries = os.listdir(descriptor)
-        if len(entries) > MAX_GENERATIONS:
+        generation_fd = open_directory(ROOT / "generations", exact_mode=0o700)
+        fence_fd = open_directory(ROOT / "used-intents", exact_mode=0o700)
+        entries = os.listdir(generation_fd)
+        fenced = os.listdir(fence_fd)
+        if len(entries) > MAX_GENERATIONS or len(fenced) > MAX_GENERATIONS:
             raise ContextError("REGISTRY_LIMIT")
         for gid in entries:
             generation_id(gid)
+        if set(fenced) != {gid + ".json" for gid in entries}:
+            raise ContextError("ORPHANED_GENERATION")
+        for gid in entries:
+            generation_id(gid)
             child = os.open(gid, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW |
-                            os.O_CLOEXEC, dir_fd=descriptor)
+                            os.O_CLOEXEC, dir_fd=generation_fd)
             try:
                 _directory(os.fstat(child), 0o700)
             finally:
@@ -389,7 +399,10 @@ def _assert_no_orphan() -> None:
     except OSError:
         raise ContextError("COORDINATION_UNRESOLVED") from None
     finally:
-        os.close(descriptor)
+        if fence_fd is not None:
+            os.close(fence_fd)
+        if generation_fd is not None:
+            os.close(generation_fd)
 
 
 def load_context(gid: str, sha256: str, *, coordination: str) -> AttemptContext:

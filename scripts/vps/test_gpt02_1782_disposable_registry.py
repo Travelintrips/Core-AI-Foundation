@@ -66,7 +66,10 @@ class RegistryTests(unittest.TestCase):
                     with self.assertRaises(ReservationBlocked):
                         reserve_disposable(root,self.doc,CLOSED)
                     with patch.object(context,"ROOT",root):
-                        if phase != "after_active":
+                        if phase == "after_fence":
+                            self.assertEqual(
+                                context.inspect_registry()["state"],"UNRESOLVED")
+                        elif phase != "after_active":
                             self.assertNotEqual(
                                 context.inspect_registry()["state"],"GENERATION_RESERVED")
 

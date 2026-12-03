@@ -27,14 +27,14 @@ No code in this branch publishes a worker proof, issues a DBA receipt, changes `
 
 | Source | SHA-256 |
 |---|---|
-| `scripts/vps/gpt02_1782_attempt_context.py` | `2545fae8aa4e00f4bf335be1fe90ce426a48e32575d3592c1c362b0cf6e1a96e` |
-| `scripts/vps/gpt02_1782_failclosed_boot_precheck.py` | `e448d371230bfebb6c8b713f7d09ab0e83c1682ff18806068666951742ddd76b` |
-| `scripts/vps/gpt02_owner_ledger_nginx_restore_guard.py` | `d87f3dcc272e0c82d5b40965ff0408facb99c764e0332f8dc7915b7238909479` |
-| `scripts/vps/gpt02_1782_close_only_fallback.py` | `289e7aecc0beaea4545f263dbcc36171f46b0720f140d5579d1cdb6193e5cc9d` |
-| `scripts/vps/gpt02_owner_ledger_fresh_readiness_readonly.py` | `663d04d5b9ecd51330360514fa9b4fc0c18f910b4c80d57014ef428e6814f8b8` |
-| `scripts/vps/gpt02_1782_negative_window_v10_readonly.py` | `dd194c18cfff314a8a0ffd6829401348c194d61c2be1ef47eeb48f57c27775e6` |
+| `scripts/vps/gpt02_1782_attempt_context.py` | `66fb302b4b4b22fba5d9dc19f6cfecd1e702b3c950834afbe3edd6a984f76287` |
+| `scripts/vps/gpt02_1782_failclosed_boot_precheck.py` | `3acc06aada7f139280ba7d80296e00699b4c004ecf9edf698fe84ca9fac18d90` |
+| `scripts/vps/gpt02_owner_ledger_nginx_restore_guard.py` | `67813c266d7aab9dfff3395cee3b645f8d9d1c0c4591199a2be34e07cd8281fe` |
+| `scripts/vps/gpt02_1782_close_only_fallback.py` | `9e091afa110e8b6e543a0e6985ccc2ba62df08cc39c1b07c2973b2f302bc3d4a` |
+| `scripts/vps/gpt02_owner_ledger_fresh_readiness_readonly.py` | `c7dd31c804f6ba4cb0ec5fec3fd4c1b0d6e71cc8768e6d447294f442c2c92bd5` |
+| `scripts/vps/gpt02_1782_negative_window_v10_readonly.py` | `38d495475f223c059fb1b22d6e6aaa0ad79c84375ac63b80c38c5901b7152d23` |
 | `scripts/vps/gpt02_1782_primary_timer_budget_readonly.py` | `4daed19973f9d1f4274b210f40ce873ac93ad25eda286e86b9341650b808cacc` |
-| `scripts/vps/gpt02_1782_signed_evidence_preflight.py` | `7354d97ffe668ab925671ac80959b742068c4e37e3e86c771cd68a1f3f657de3` |
+| `scripts/vps/gpt02_1782_signed_evidence_preflight.py` | `ddff8e89e9ca0b2e867008528ecf1b5f6b2b0870e40b4f4de22f3973267f20af` |
 | `scripts/vps/gpt02_1782_native_custodian_observation_readonly.py` | `8b3bba88070d98d887020c16660173d0f8d091278d8f56ec6ae65d5c024e95ba` |
 
 
@@ -55,3 +55,20 @@ lease, issuer, or automatic-close guarantee. In particular, the ordinary CLI
 still rejects `reserve`, `run-once`, `close` and `retire-closed`. No
 disposable result can grant authorization, and neither real gate nor role
 is changed by these offline tests.
+
+## Crash boundary hardening — orphan intent fence
+
+An O_EXCL fence can be durable while the matching generation directory has
+not yet been created. The prior _assert_no_orphan scanned generations/ but
+could classify the root as idle when only an unmatched entry in used-intents/
+remained. The resolver now requires exact equality of the generation UUID set
+and the permanent fence filename set before accepting a fully closed/retired
+idle registry. A missing/unsafe fence directory, rogue file, or unexpected
+UUID rejects admission; it never reuses the old intent or authorizes the
+legacy boot branch.
+
+Root-only fixture cases verify crash-after-fence, mismatched extra fence
+after a retired generation, and missing fence directory. Exact source hashes
+were revised to preserve the entire context/boot/guard pin chain. These
+changes are source-only, not live registry mutation or permission to open
+the reader.
