@@ -30,7 +30,7 @@ Git blob SHA-1 pins exact Git file content. SHA-256 is the independently compute
 | `engineeringIntelligenceStage2.REVIEW_GATE_CHECKLIST.md` | `08e46462638893ce79a555612aa7f74cf7262a1d` | `4212b22cefd24fd27e0915227adc3f3c0a9e232366ab0586265ad611bc5c62da` |
 | `engineeringIntelligenceStage2.REMEDIATION_CONTRACTS.md` | `a271c7a7e647913e67f584b1924eb2a084103e43` | `55cafbba93b8d6dbcee9e7513f202a28211d632580f79fa2a61383e7c90aa495` |
 | `engineeringIntelligenceStage2.TERMINAL_WRITER_INVENTORY.md` | `686800168ca25bf6c6a396cff2343bb9915e2a02` | `375c50cf1041b1e9d8ca581dc57d574212c8ade43a4d1f5d64de883dfb3d2681` |
-| `engineeringIntelligenceStage2.LEAST_PRIVILEGE_TARGET_ARCHITECTURE.md` (simplified Owner/reviewer flow) | `54e7f0dd76938a83872d0d9f414af314adba9fc2` | `4BF0CFF9CD2454FF26217358C6A7DD47EC29E42F0670F5C4495A925B25AAB3BC` |
+| `engineeringIntelligenceStage2.LEAST_PRIVILEGE_TARGET_ARCHITECTURE.md` (simplified Owner/reviewer flow) | `81399b82cf545dd24ab82def89a32dc483624f92` | `3438A9D80DC9458C29AE712026B36D16DAC947803269EF1E800C62B1E443D4AF` |
 | `engineeringIntelligenceStage2.OWNER_REVIEWER_ATTESTATION_PROTOCOL.md` (simple Owner OTP + reviewer evidence) | `49c9fe516526e9bce671ce0b033f0799649db656` | `1A50E10E5B4643A57D94B1222B1D6D3A8895906B0F30B59E0A09BCB8B6236974` |
 | `engineeringIntelligenceStage2.REVIEW_REVISIONS_20261205.md` | `5ecfa73ec14f918713867da375b3cc4be9de82b2` | `7DD3C2B649DE43DBD7406D4FA98AA6F9BE61E179C6E52A4464CA75EBEEE07590` |
 
@@ -176,6 +176,10 @@ Links: [CI Verify](https://github.com/Travelintrips/Core-AI-Foundation/actions/r
 On 2026-12-05, the user explicitly agreed to the simpler model: retain one DELL and the existing Owner account; keep GPT02 as executor; use OpenClaw reviewer output as advisory read-only evidence; require the existing Owner session plus a fresh email OTP for the Owner's decision; and record an append-only decision receipt with a SHA-256 integrity digest.
 
 Record this design decision as:
+- `CURRENT_ARCHITECTURE_BLOB=81399b82cf545dd24ab82def89a32dc483624f92`
+- `CURRENT_ARCHITECTURE_SHA256=3438A9D80DC9458C29AE712026B36D16DAC947803269EF1E800C62B1E443D4AF`
+- `CURRENT_PROTOCOL_BLOB=49c9fe516526e9bce671ce0b033f0799649db656`
+- `CURRENT_PROTOCOL_SHA256=1A50E10E5B4643A57D94B1222B1D6D3A8895906B0F30B59E0A09BCB8B6236974`
 - `SIMPLE_OWNER_EMAIL_OTP_DESIGN_ACCEPTED=true`
 - `REVIEWER_SIGNATURE_REQUIRED=false`
 - `SEPARATE_REVIEWER_SIGNER_REQUIRED=false`
