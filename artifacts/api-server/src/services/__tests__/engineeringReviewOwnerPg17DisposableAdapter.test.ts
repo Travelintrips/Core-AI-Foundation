@@ -31,6 +31,7 @@ function fakePool(options: {
   database?: string;
   socket?: boolean;
   actor?: string;
+  sessionActor?: string;
   issueOutcome?: unknown;
   consumeOutcome?: unknown;
   failOnQuery?: number;
@@ -46,6 +47,7 @@ function fakePool(options: {
           db_name: options.database ?? "qa_issue1947",
           socket_only: options.socket ?? true,
           actor: options.actor ?? "qa_issue1947_caller",
+          login_actor: options.sessionActor ?? options.actor ?? "qa_issue1947_caller",
         }],
       };
       if (sql.includes("issue_nonce(")) return {
@@ -71,6 +73,7 @@ describe("Issue #1947 PostgreSQL 17 disposable adapter — UNMOUNTED TEST ONLY",
     expect(result).toBe("ISSUE_STORED");
     expect(f.calls).toHaveLength(2);
     expect(f.calls[0]?.sql).toContain("current_database()");
+    expect(f.calls[0]?.sql).toContain("session_user");
     expect(f.calls[1]?.sql).toContain("qa_issue1947.issue_nonce($1");
     expect(f.calls[1]?.values).toEqual([
       ISSUE.reviewId, ISSUE.ownerId, ISSUE.nonceSha256,
@@ -90,6 +93,18 @@ describe("Issue #1947 PostgreSQL 17 disposable adapter — UNMOUNTED TEST ONLY",
       .toBe("DENIED");
     expect(f.calls).toHaveLength(1);
     expect(f.releases).toBe(1);
+  });
+
+  it("rejects postgres session impersonation via SET ROLE even when current_user is caller", async () => {
+    const f = fakePool({
+      database: "qa_issue1947", socket: true,
+      actor: "qa_issue1947_caller", sessionActor: "postgres",
+    });
+    const adapter = createPg17DisposableAtomicDraftStore(f.pool);
+    expect(await adapter.issueReplacingPrevious(ISSUE)).toBe("DENIED");
+    expect(await adapter.consumeAndAppendIntentOnce(CONSUME)).toBe("EXPIRED_OR_REPLAYED");
+    expect(f.calls).toHaveLength(2);
+    expect(f.releases).toBe(2);
   });
 
   it("rejects malformed nonce/review/owner or nonsensical expiry without any connection", async () => {
