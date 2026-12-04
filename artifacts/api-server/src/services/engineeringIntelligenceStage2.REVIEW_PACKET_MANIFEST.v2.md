@@ -95,6 +95,12 @@ The signed-URL deletion test observed HTTP 200 immediately after object and temp
 - This was a second-agent design review, not a cryptographic signature. `reviewerSigningIdentityVerified=false`, `ownerApprovalRecorded=false`, `implementationAuthorized=false`, `releaseDecision=NO_GO` remain the truthful states.
 - The OTP step-up is a design proposal only. No OTP was sent, no key/signer was provisioned, and no approval route/table/receipt was created.
 
+### 6.2 Read-only DELL signer metadata check
+
+A metadata-only read on DELL found local accounts `cstdev_sign_reviewer` and `cstdev_sign_security` present but disabled. No matching certificates were found in `CurrentUser\\My` or `LocalMachine\\My` for the searched CST/reviewer/engineering names. No private-key material was read or exported. These account names arose in separate staging work; their purpose and custody are not proven for Issue #1947, so do **not** enable or reuse them as the Engineering Intelligence reviewer or approval issuer. This inventory does not enumerate every CNG/TPM key container and is not proof that no key exists anywhere.
+
+
+
 The existing email transport source was also inspected read-only: `emailService.ts` blob `3a0b1074c6ceb77618612a0f265c4839062658c4` returns an explicit `ok` result and logs recipient/subject/message ID metadata, not the email body; `aiAuditService.ts` blob `e8e063354973f200cf55f3b3a2d61749592f5fda` catches audit insert failures, so it is best-effort rather than the authoritative approval ledger. The protocol now requires `sendEmail.ok=false` to invalidate the pending challenge and keeps the dedicated transactional decision ledger authoritative. Actual SMTP delivery into the Owner mailbox remains unverified.
 
 
