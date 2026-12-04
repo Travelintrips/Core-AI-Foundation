@@ -244,6 +244,56 @@ This is a target contract only. No Google token, key, session, nonce or approval
 
 - Do not access or copy live payment proof objects until a separate Owner-authorized migration window is approved.
 
+## 8.7 DEV service-consumer to target-role mapping
+
+The following is an explicit **configuration-level migration map** derived from the read-only container/role inventory. It is not a verified SQL call graph, per-container authenticated-session attribution, or permission to create/alter roles. All target names are proposed logical identities, not live PostgreSQL roles.
+
+| Current DEV consumer | Configured DB identity at audit snapshot | Proposed target identity | Verified / unresolved boundary |
+|---|---|---|---|
+| `ai-task-development` | `postgres.xssrfshdrtdfupgqwfdw` via CST-DEV pooler | `ai_task_api_dev_login` | Node API process confirmed; exact query/RPC/Storage call graph and minimum DML still need source-image matching |
+| `ai-task-dev-google-direct-authonly-20261121` | `postgres.xssrfshdrtdfupgqwfdw` via CST-DEV pooler | `ai_task_google_auth_dev_login` | Container name suggests auth-only; actual scope is unverified and must not be inferred from its name |
+| `ai-task190-scoped-dev` | `postgres.xssrfshdrtdfupgqwfdw` via CST-DEV pooler | `ai_task_task190_dev_login` | Container name identifies task 190; exact tables, RPCs and transitions are unverified |
+| `ai-task189-scoped-dev-2e2c774a-direct` | `postgres.xssrfshdrtdfupgqwfdw` via CST-DEV pooler | `ai_task_task189_dev_login` | Container name identifies task 189; exact tables, RPCs and transitions are unverified |
+| `ai-task-dev-task183-reconciliation-7a4442b` | `postgres` via CST-DEV direct DB host | `ai_task_task183_reconciliation_dev_login` | Container name identifies reconciliation; exact read/write set and transaction boundaries are unverified |
+| `oc-task183-reader-canary` | `postgres.xssrfshdrtdfupgqwfdw` via CST-DEV pooler | `ai_task_batch_observer_dev` | Name suggests reader canary, but configured identity is privileged. Target must be SELECT-only, no BYPASSRLS, no batch/outbox DML and exact task scope |
+| `core-ai-dev` | `aicore_dev_runtime.xssrfshdrtdfupgqwfdw` | Existing `aicore_dev_runtime`, narrowed to AI Core objects only | Current role has cross-domain inheritance/function paths that require consumer mapping and separate purpose identities |
+| Legacy `ai_task_hostinger` | Role exists; no container using it was found in the audited VPS inventory; no active session at that snapshot | **Unassigned / unresolved** | External Hostinger consumer, deploy secret source and last-use window are unknown; do not disable, revoke or rotate based on this snapshot |
+
+**Hard cutover rules:**
+1. These mappings are candidates only. For each service, pin the exact running image digest and source commit, then map every SQL statement, RPC/SECURITY DEFINER call, Storage/PostgREST operation, background job and state transition from that exact image.
+2. Confirm the current Supavisor identity cannot be attributed to a specific container from one pooled session snapshot. Do not claim per-container live authentication until a dedicated application-name/connection marker or another safe attribution method is proven.
+3. A service may share a target role only when its complete call graph, data scope and transition requirements are identical. Otherwise retain separate purpose roles.
+4. Every general API, task worker, reader and canary target role must have `BYPASSRLS=false`, `CREATEDB=false`, `CREATEROLE=false`, no unrelated schema `CREATE`, no broad future default ACL, and no unrelated cross-domain function execution.
+5. The reader canary must have no DML. B001 ACK/failure roles remain fixed-job, narrow-transition capabilities; do not grant their membership or ADMIN OPTION until their evidence-verification contracts are independently proven.
+6. The general AI Core runtime must not directly write batch/job/outbox state. The dispatch broker is the sole future write boundary; generic runtime direct DML must be removed only after consumer mapping, disposable negative tests, parallel cutover and rollback are approved.
+7. `ai_task_hostinger` remains unresolved. Identify the actual Hostinger app/worker, connection host, deploy secret source and consumer call graph before proposing a separate Owner-approved disable/revoke plan.
+8. Do not create any of these proposed roles, change a DSN, grant/revoke membership, rotate credentials or restart a container under this design-only packet.
+
+## 8.8 Payment-proof migration sequence and rollback cut-offs
+
+The existing public `payment-proofs` bucket and its 301 objects remain untouched. The temporary private canary is not a migration. The source-level Storage routes include upload, private-object and public-object paths; the audited upload/download routes lack a hard application-auth gate in source, while external Nginx reachability remains unconfirmed. The exact running image and ingress must be matched before relying on route controls.
+
+**Pre-migration inventory (no object content access):**
+1. Enumerate all database references and URL formats for payment proofs without returning object names or contents in the audit report.
+2. Map all producer/consumer paths: intake upload, OCR, payment reconciliation, Customer Portal, WhatsApp/Fonnte, tenant/admin views, deletion/revocation and any external clients.
+3. Resolve the actual Nginx/API ingress for each route and match the running image digest to the reviewed source.
+4. Record current bucket flags, object count, metadata policy, link/token TTL and current direct-public URL dependencies. Do not infer that opaque-token validation protects a direct public object URL.
+
+**Private-bucket migration (future, separately authorized):**
+1. Provision a new private DEV bucket in a disposable canary scope. Validate object-scoped Storage RLS or the selected narrow server-side operation; do not put a persistent service-role key in a general API container.
+2. Build a migration manifest containing a stable source-object identifier, destination identifier, byte length, content type, metadata and SHA-256 for each object. Never log bearer tokens, signed URLs, object content or customer-identifying paths.
+3. Copy the 301 objects only in an approved migration window. Require source/destination count equality, byte-for-byte SHA-256 equality and metadata checks before updating canonical references.
+4. Add a compatibility resolver for existing short links. It must bind the opaque token hash to tenant/company, purpose and exact object; preserve existing link identifiers where possible; and route to the selected Section 8.6 redirect or proxy guarantee.
+5. Exercise upload, OCR, Customer Portal, WhatsApp/Fonnte, reconciliation, download, expiry and revocation using synthetic data first, then a separately approved limited DEV canary. A successful canary does not authorize the 301-object migration.
+6. Switch canonical references only after all destination objects and consumer tests pass. Then set the old bucket private under the approved cutover and verify direct public access is denied while intended compatibility links still work.
+7. Observe all consumers for an agreed period. Retire old objects only in a later separately approved operation; preserve a verified mapping and source backup until then.
+
+**Storage rollback cut-offs:**
+- Before reference switch: stop the migration and leave the original bucket, objects and references unchanged; delete only disposable canary data.
+- After reference switch but before old-bucket privacy change: restore the prior canonical-reference mapping and route configuration from the signed migration manifest; do not copy unverified bytes back.
+- After old-bucket privacy change: rollback by restoring the prior route/reference mapping only if the original object bytes and metadata are verified. Do **not** automatically make the bucket public. If compatibility cannot be restored privately, stop the affected download path and request an explicit Owner decision rather than silently reopening public access.
+- At every cut-off, compare the 301-object inventory, canonical reference counts and application health; confirm B001/GPT02 protected evidence has no effect. No rollback step may alter PROD.
+
 ## 9. Explicit non-authorization
 
 The architecture is not a claim that any role has been migrated or any issue fixed. It does not authorize role DDL, grants, bucket privacy changes, credential removal/rotation, service restart, deployment, B001 worker execution, Owner approval or PROD change. The current security findings remain open until a separate approved implementation and independent readback pass.
