@@ -167,9 +167,13 @@ export async function evaluateEngineeringOwnerDraftPreflight(
     return result("TECHNICAL_REVIEW_NOT_APPROVED");
   }
 
+  // Check self-review BEFORE literal-identity narrowing. Otherwise TS knows
+  // the two required agent literals cannot be equal and rejects the comparison.
+  if (review.reviewerAgent === review.executorAgent) {
+    return result("REVIEWER_NOT_INDEPENDENT");
+  }
   if (review.reviewerAgent !== "cst-engineering-reviewer" ||
-      review.executorAgent !== "gpt02-dev" ||
-      review.reviewerAgent === review.executorAgent) {
+      review.executorAgent !== "gpt02-dev") {
     return result("REVIEWER_NOT_INDEPENDENT");
   }
 
