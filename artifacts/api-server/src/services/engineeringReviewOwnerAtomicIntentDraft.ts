@@ -40,8 +40,9 @@ export interface AtomicIssueRow {
   expiresAtMs: number;
 }
 
-export interface AtomicConsumeRow extends AtomicIssueRow {
-  capturedAtMs: number;
+export interface AtomicConsumeRow extends Omit<AtomicIssueRow, "expiresAtMs"> {
+  /** Server time for DB expiry check. Not a nonce expiry supplied by caller. */
+  attemptedAtMs: number;
   intent: typeof OWNER_ATOMIC_DRAFT_INTENT;
 }
 
@@ -210,8 +211,7 @@ export function createOwnerAtomicIntentDraft(
       nonceSha256: sha256(input.nonce),
       sessionSha256: sha256(session),
       bindingSha256: bindingSha256(input),
-      expiresAtMs: nowMs, // the durable store MUST compare expires_at > server time
-      capturedAtMs: nowMs,
+      attemptedAtMs: nowMs, // DB must check stored expires_at > trusted DB time
       intent: OWNER_ATOMIC_DRAFT_INTENT,
     };
     try {
