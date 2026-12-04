@@ -79,3 +79,29 @@ The same Node DB-client source hash across all six containers makes this more th
 - Set certificate verification to true (or pin an approved CA) only after disposable connectivity tests, pool startup, reconnect and rollback tests pass.
 - Do not set DB_SSL=false as a workaround.
 - Cut over the privileged DB identity to least-privilege roles before considering the TLS finding closed; never rotate passwords without a tested service cutover.
+
+## F. Supabase DEV service-role key is also present in two running task API containers
+
+A metadata-only Docker environment inspection confirmed that SUPABASE_SERVICE_ROLE_KEY_DEV is present (value never read) in:
+- ai-task-development
+- ai-task-dev-google-direct-authonly-20261121
+
+Both containers' SUPABASE_URL_DEV host resolves from configuration to xssrfshdrtdfupgqwfdw.supabase.co. The other four task containers in the prior inventory did not have that environment variable. Live PostgreSQL catalog confirms the project's service_role has BYPASSRLS=true (NOLOGIN).
+
+Exact in-container source evidence:
+- /app/artifacts/api-server/src/lib/supabase.ts SHA-256 9caf8e4fcb2fa8cd45415dfb5a435953458fc33d4cc6a36685f2349fec8530e9 in both containers.
+- That source selects SUPABASE_SERVICE_ROLE_KEY_DEV for NODE_ENV=development and passes it to createClient(supabaseUrl, supabaseServiceKey, ...).
+- /app/artifacts/api-server/src/app.ts calls ensurePaymentProofBucket() at startup. In ai-task-development, DISABLE_STORAGE_BUCKET_AUTO_CREATE is unset; in the google-direct-authonly container it is true.
+- ensurePaymentProofBucket() uses the privileged Supabase client to list storage buckets and, unless the disable flag is true, create the payment-proofs bucket if missing. This is actual server-side use of the service-role key; it does not prove any arbitrary client can obtain the key.
+- /app/artifacts/api-server/src/lib/order-sync-scheduler.ts SHA-256 e899582567909e8506f34dd29a6af3d37a6c4df4b2734c9b1267ee5289265e4e also selects the DEV service key for REST calls. However, ai-task-development has LOGISTIC_ORDER_SYNC_ENABLED=false, and app startup disables the scheduler in this development runtime. Do not claim this scheduler is active in that container.
+
+This is distinct from the direct PostgreSQL DSN username postgres.<project-ref>: the service-role key is a separate privileged API credential. The fact that it exists in a server-side environment is not itself proof of disclosure or exploitation, but it grants the application process a service-role path that bypasses RLS and needs a purpose-specific access inventory.
+
+**Required next proof (not performed):**
+1. Trace all call sites/routes using the service-role Supabase client and identify the minimum required Storage/PostgREST operations.
+2. Confirm neither service-role key is injected into frontend/browser bundles, logs, HTML, error responses, or client-visible configuration.
+3. Separate narrowly scoped storage/service tasks from generic task API runtime; use dedicated Storage policies or a dedicated broker where possible. Do not blindly remove the key while existing upload/payment-proof flows may depend on it.
+4. Preserve current bucket state and task evidence; use a disposable DEV test project or isolated credentials for negative tests, then owner-approved parallel cutover and rollback.
+5. Keep the order sync disabled in CST-DEV unless separately authorized; no sync was triggered during this audit.
+
+No key value was read, copied, emitted, or changed. No Storage bucket was listed or modified during this review.
