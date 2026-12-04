@@ -84,7 +84,7 @@ GRANT SELECT,INSERT ON public.ei_evidence_receipts TO ei_evidence_verifier;
 GRANT SELECT ON public.ei_evidence_receipts TO ei_failure_writer,ei_ack_writer,ei_dispatch_broker;
 GRANT SELECT ON public.ei_jobs TO ei_failure_writer,ei_dispatch_broker;
 GRANT UPDATE(status,checkpoint,evidence) ON public.ei_jobs TO ei_failure_writer;
-GRANT SELECT,UPDATE(status,callback_received_at,result_verified_at) ON public.ei_bridge_jobs TO ei_ack_writer;
+GRANT SELECT,UPDATE(status,callback_received_at,result_verified_at,callback_receipt_id) ON public.ei_bridge_jobs TO ei_ack_writer;
 GRANT SELECT ON public.ei_bridge_jobs TO ei_ack_writer;
 GRANT SELECT ON public.ei_dispatch_outbox TO ei_dispatch_broker;
 GRANT SELECT ON public.ei_verified_callbacks TO ei_dispatch_broker;
