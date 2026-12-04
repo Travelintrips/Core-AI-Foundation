@@ -33,7 +33,7 @@ Names below are **proposed logical roles**, not live roles and not instructions 
 | `ai_task_hostinger` | Legacy Hostinger connector | To be identified; no use until purpose and live consumer are verified | BYPASSRLS runtime use, broad batch/outbox DML |
 | `postgres` / `service_role` | Platform administration | Supabase/platform maintenance and isolated privileged broker only | Any persistent task API, reader, worker, canary or browser-facing service |
 
-The existing B001-06 NOLOGIN roles are useful building blocks, but their exact write contract must be proven. Live catalog shows `postgres` has membership edges to the ACK writer, failure writer and observer roles with `ADMIN OPTION=true` (but `SET OPTION=false` and `INHERIT OPTION=false`). This is an administrative grant-management path, not proof that `postgres` can `SET ROLE` to those identities. Do not assume a role is safe solely because it is NOLOGIN; membership, admin option, SECURITY DEFINER functions, grants and connection identity all matter. The observer role itself is LOGIN and needs a separate consumer inventory.
+The existing B001-06 NOLOGIN roles are useful building blocks, but their exact write contract must be proven. Live catalog shows `postgres` has membership edges to the ACK writer, failure writer and observer roles with `ADMIN OPTION=true` (but `SET OPTION=false` and `INHERIT OPTION=false`). This is an administrative grant-management path, not proof that `postgres` can `SET ROLE` to those identities. No runtime login should have ADMIN OPTION on any application role. Keep role-administration authority only in a separately controlled migration process; remove ADMIN OPTION from non-administrative principals only after dependency and rollback review. Do not assume a role is safe solely because it is NOLOGIN; membership, admin option, SECURITY DEFINER functions, grants and connection identity all matter. The observer role itself is LOGIN and needs a separate consumer inventory.
 
 ## 3. Findings that must be addressed
 
@@ -47,7 +47,7 @@ Two task API containers have `SUPABASE_SERVICE_ROLE_KEY_DEV` present. The key is
 `aicore_dev_runtime` inherits `qris_gmail_dev_runtime`, has CREATE on `public` and `ai_platform`, broad direct DML ACLs and default ACL grants for future public tables, sequences and functions. It can execute the Customer Portal finance resolver and PUBLIC Sport Center X904 check-in function. Remove unrelated inheritance and grants only after independent service consumers have moved.
 
 ### D. Batch state and dispatch
-The runtime has broad permissive `USING(true) WITH CHECK(true)` policies on `autonomous_batches` and `autonomous_batch_jobs`, plus direct DML on the no-RLS dispatch outbox. A direct DML path bypasses the evidence/lease checks in SECURITY INVOKER functions. The role `ai_task_hostinger` is another LOGIN/BYPASSRLS identity with broad batch/outbox DML; it had no session observed at the catalog snapshot, so its external consumer remains unresolved.
+The runtime has broad permissive `USING(true) WITH CHECK(true)` policies on `autonomous_batches` and `autonomous_batch_jobs`, plus direct DML on the no-RLS dispatch outbox. A direct DML path bypasses the evidence/lease checks in SECURITY INVOKER functions. The role `ai_task_hostinger` is another LOGIN/BYPASSRLS identity with public schema USAGE+CREATE and direct DML on 842 public tables, including batch/outbox. It has connection limit 10, no CREATEDB/CREATEROLE, and no session was observed in the catalog snapshot. It was not found in the scanned running task container DSNs or scanned /opt workspace source, but this does not rule out an external Hostinger consumer. Treat it as a separate unresolved privileged identity; no application may adopt it until its owner, host, purpose, consumer and rollback are proven.
 
 ### E. Owner approval
 The GPT02 Owner ledger is purpose-bound and has RLS/trigger protections, but its DB trigger does not cryptographically verify a Google Owner signature. No route-level verification for this exact GPT02 approval ledger was established in this audit. The separately inspected AI Core MCP OAuth pairing route is a different feature and is not evidence for GPT02 Owner approval. Do not reuse this ledger for Engineering Intelligence.
@@ -122,3 +122,30 @@ No phase is PASS until all relevant checks are evidenced:
 `DESIGN_ONLY` / `NO_LIVE_PRIVILEGE_CHANGES` / `NO_CREDENTIAL_ROTATION` / `NO_BUCKET_MUTATION` / `NO_CONTAINER_RESTART` / `B001_GPT02_PRESERVED` / `SUPERADMIN_APPROVAL_NOT_RECORDED` / `REVIEWER_SIGNATURE_NOT_VERIFIED` / `IMPLEMENTATION_NO_GO` / `MERGE_NO_GO` / `DEPLOY_NO_GO`.
 
 This plan intentionally stops before any production-like mutation. It requires an explicit Owner decision on payment-proof privacy and a separate authorization for each DEV cutover.
+
+## 7. Additional implementation detail required before any future approval
+
+### Service-role separation roadmap
+- First migrate Storage user flows to authenticated Supabase JWTs and Storage RLS policies scoped by bucket, owner/company, and exact object path. The API should request signed upload/download URLs only after proving the caller owns or is authorized for that object.
+- Move bucket creation, listing and policy administration out of application startup and into an approved migration/deployment workflow. The ordinary API must not call listBuckets/createBucket.
+- Remove SUPABASE_SERVICE_ROLE_KEY_DEV from task API container environments after the authenticated Storage flow is verified on a disposable bucket. No persistent general-purpose service-role broker is the default design.
+- If a specific operation cannot be expressed with RLS, require a separate threat-model and Owner exception: a short-lived isolated function with a fixed operation allowlist, one object path bound to a verified user/task, strict size/MIME checks, no arbitrary bucket/object list, no caller-supplied storage bucket, audit receipt and automatic expiry. This exception is not an open-ended service-role API.
+- Validate that the app's custom internal JWT is not treated as a Supabase Auth JWT. If a Supabase JWT is needed, issue it through an approved identity exchange or use a server-side short-lived broker; never fabricate trusted auth.uid claims.
+
+### Cryptographic Owner approval contract
+Before an Engineering Intelligence approval is implemented, specify and test a signed assertion with at least:
+- issuer and audience identifying the approved Owner identity provider and the Engineering Intelligence verifier;
+- immutable Owner subject and Supabase/internal-user identity binding;
+- exact project ID, environment, scope, request ID, manifest SHA-256, decision, nonce, issued-at and expiry;
+- an approved asymmetric signature algorithm and key ID; the verifier uses a pinned public key and rejects unknown/rotated keys until explicitly trusted;
+- atomic one-time nonce consumption and replay rejection;
+- independent reviewer evidence bound to the same manifest and scope, with a separately verified reviewer signing identity;
+- immutable receipt/readback proving the exact bytes verified, verifier version, key ID and decision.
+The private signing key must not be held by the worker, task runtime, database role or the same process that executes the approved change. A SHA-256 field, a 64-hex format check, a literal approval_method string or a valid internal JWT alone is not proof of a fresh Google Owner signature. No specific cryptographic implementation is selected or authorized by this design document.
+
+### B001 role administration and safe use
+- The current postgres ADMIN OPTION membership edges on the three B001 roles must be included in the admin threat model. The B001 roles are not safe merely because some are NOLOGIN.
+- The observer role is LOGIN and SELECT-only at the checked batch tables; verify its exact host, user and intended reader before retaining it.
+- The ACK writer currently has no direct INSERT/UPDATE privilege on the checked batch/job/outbox tables; do not label it an effective ACK writer until its actual write path is identified.
+- The failure writer has a narrow RLS transition for B001-06 PENDING→FAILED and column UPDATE privileges on status/checkpoint/evidence/updated_at; verify actual consumer, column contract and proof validation before use.
+- No generic runtime or application role may hold ADMIN OPTION on these roles. Role-admin operations belong to the isolated migration authority and must be logged/reviewed.
