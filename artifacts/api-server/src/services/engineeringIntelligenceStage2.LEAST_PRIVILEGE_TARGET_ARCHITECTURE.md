@@ -210,3 +210,29 @@ This is a target contract only. No Google token, key, session, nonce or approval
 The architecture is not a claim that any role has been migrated or any issue fixed. It does not authorize role DDL, grants, bucket privacy changes, credential removal/rotation, service restart, deployment, B001 worker execution, Owner approval or PROD change. The current security findings remain open until a separate approved implementation and independent readback pass.
 
 - The public autonomous_batch_jobs table has no user-defined triggers; its constraints require evidence to be a JSON array and non-empty only when status=PASS. A non-empty array is not a cryptographic evidence check. The failure writer can change checkpoint/evidence while moving the one fixed B001-06 row from PENDING to FAILED. This may be an intended failure receipt, but must be independently validated before a login/membership can use it.
+
+## 10. First implementation preflight — disposable PostgreSQL 17 contract test
+
+Owner authorized staged CST-DEV implementation on 2026-12-05. The first step was deliberately confined to a disposable local PostgreSQL 17.12 container with `--network none`; no shared CST-DEV database was changed.
+
+A reproducible fixture was added:
+- `scripts/security/stage2-least-privilege-sandbox.pg17.sql`
+- Git blob `39b262100eaced9c8b1fa13173c28d4bc674086e`
+- It creates synthetic roles/tables and illustrative RLS policies; it is **not** a production migration and contains no real project credentials or data.
+
+Independent fresh-container replay:
+- PostgreSQL version: 17.12
+- generic API role cannot read/update protected batch jobs;
+- ACK role can see/update only the fixed synthetic B001-06 bridge job and cannot update a second job;
+- dispatch broker cannot update an out-of-scope outbox row but can update its single scoped test row;
+- result: `SANDBOX_POLICY_NEGATIVE_AND_POSITIVE_TESTS_PASS`, psql exit code 0.
+
+The first draft of the negative test incorrectly expected an RLS-filtered UPDATE to raise an error; PostgreSQL correctly returned zero affected rows. The test was corrected to assert `ROW_COUNT=0` and then passed on a fresh container. This correction is retained in the fixture.
+
+Both temporary PostgreSQL 17 containers were stopped and auto-removed after replay. No persistent sandbox container remains. No live role, grant, RLS policy, database credential, task row, batch evidence, dispatch lease, bucket, object, application container or PROD state changed.
+
+**What this proves:** the illustrative target policy pattern can be exercised on PostgreSQL 17 and rejects the tested out-of-scope operations.
+
+**What it does not prove:** production schema parity, completeness of the final role matrix, cryptographic verification of evidence, migration correctness, service compatibility, or authorization to cut over. The next implementation step must derive exact policies and grants from current schema/source consumers, add full disposable tests for failure receipt, nonce/event validation, outbox lease/evidence validation, TLS CA verification and private Storage, then obtain independent review before any CST-DEV mutation.
+
+Current Draft PR #1948 CI Verify for head `79aa28831f4b5888b178f48669b2034f5b7b6b7f` was still IN_PROGRESS at the time this note was written; no CI PASS claim is made.
