@@ -80,7 +80,22 @@ The signed-URL deletion test observed HTTP 200 immediately after object and temp
 - OpenClaw review of the earlier target-architecture v1 plus reviewer-correction addendum: run `5014e815-1ea4-4c4a-b82c-b9eda051952a`, verdict **REVISE**. It used only the OpenClaw read tool on the two exact pinned local files. The output stated `reviewerSigningIdentityVerified=false`, `superAdminApprovalRecorded=false`, `implementationAuthorized=false`, `releaseDecision=NO_GO`.
 - The current target architecture v2 is a subsequent design-only correction and must receive a fresh read-only technical review against the exact digests in Section 2. That review still cannot substitute for a cryptographically verified reviewer identity or the authenticated Super Admin decision.
 
-## 7. Required human decision and explicit non-authorization
+## 7. PR change classification and runtime wiring
+
+At pre-classification PR head `cdfdce80a092b72a55c2ea2a8ddb08348a1c888f`, GitHub reported 46 changed files: **all 46 were additions; zero existing files were modified or deleted**. File types: 19 Markdown, 15 TypeScript, 5 SQL, 3 shell, 2 CommonJS, 1 MJS and 1 Python.
+
+This PR is therefore **not documentation-only**. It adds standalone draft TypeScript service/adapters, test suites, disposable PostgreSQL/Storage QA scripts and design/audit documents. The new draft source is not an authorized application cutover.
+
+Read-only wiring check at the same head:
+- Existing `src/app.ts`, `src/index.ts`, `src/routes/index.ts`, `package.json`, `tsconfig.json` and `build.mjs` are not changed by this PR.
+- No references to the new `engineeringReviewOwner*` draft modules were found in `app.ts`, `index.ts`, `routes/index.ts` or `repositoryAnalyzerWorker.ts`.
+- Existing `build.mjs` declares only `src/index.ts` and `src/workers/repositoryAnalyzerWorker.ts` as application/worker entrypoints. The worker entrypoint does not import the draft modules.
+- The SQL additions are under `scripts/security` and `src/services/__tests__/fixtures`; they are QA/sandbox artifacts, not application migration files.
+- These draft files may participate in static/type checks and CI, but they are not registered as API routes or wired into the current runtime entrypoints. This check does not replace exact deployed-image provenance or runtime verification.
+
+Exact-head CI at the time of this classification: CI Verify run `47432326147` was still in progress; `CST DEV One-Job QA Image Provenance` was skipped. No final-head CI PASS is claimed. Deployment remains skipped.
+
+## 8. Required human decision and explicit non-authorization
 
 A future authenticated Super Admin review must bind its decision to:
 - exact `develop` source SHA;
@@ -93,4 +108,4 @@ A human design decision, if later recorded, is not automatically permission to m
 
 **Current gate:** `TECHNICAL_DESIGN_REVIEW_PENDING` / `REVIEWER_SIGNING_IDENTITY_NOT_VERIFIED` / `SUPERADMIN_APPROVAL_NOT_RECORDED` / `IMPLEMENTATION_NO_GO` / `MERGE_NO_GO` / `DEPLOY_NO_GO`.
 
-No code implementation, database migration, role/grant/RLS change, credential reset/rotation, Storage bucket/object change, container restart, worker dispatch, protected B001/GPT02 change or PROD operation is authorized by this manifest.
+No production runtime cutover or deployment is authorized. The PR contains draft source/test artifacts as classified in §7, but none is wired into the existing application runtime entrypoints. No database migration, role/grant/RLS change, credential reset/rotation, Storage bucket/object change, container restart, worker dispatch, protected B001/GPT02 change or PROD operation is authorized by this manifest.
