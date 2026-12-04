@@ -30,6 +30,8 @@ const REVIEW = /^issue1947-[a-z0-9][a-z0-9-]{2,60}$/;
 
 /**
  * Verify the SAME checked-out session is used for the eventual operation.
+ * Both session_user (actual LOGIN principal) and current_user (effective role)
+ * must match. An elevated postgres session using SET ROLE must be denied.
  * inet_server_addr() IS NULL means the PostgreSQL connection is a Unix
  * domain socket, not that Docker isolation itself has been audited.
  */
@@ -40,13 +42,14 @@ async function withLocalFixture<T>(
   const client = await pool.connect();
   try {
     const r = await client.query(
-      "SELECT current_database() AS db_name, inet_server_addr() IS NULL AS socket_only, current_user AS actor",
+      "SELECT current_database() AS db_name, inet_server_addr() IS NULL AS socket_only, current_user AS actor, session_user AS login_actor",
     );
     const row = r.rows[0];
     if (r.rows.length !== 1 ||
         row?.["db_name"] !== DATABASE ||
         row?.["socket_only"] !== true ||
-        row?.["actor"] !== ROLE) {
+        row?.["actor"] !== ROLE ||
+        row?.["login_actor"] !== ROLE) {
       throw new Error("ISSUE1947_DISPOSABLE_DATABASE_IDENTITY_DENIED");
     }
     return await work(client);
