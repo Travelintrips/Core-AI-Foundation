@@ -122,7 +122,7 @@ function inspectHeaders(raw: readonly string[]): Map<string, string> | null {
     const name = raw[i], value = raw[i + 1];
     if (typeof name !== "string" || typeof value !== "string" ||
         !/^[a-zA-Z0-9-]+$/.test(name) ||
-        /[\r\n\0]/.test(value)) return null;
+        /[\u0000-\u001F\u007F]/.test(value)) return null;
     const normalized = name.toLowerCase();
     if (BLOCKED_HEADERS.has(normalized) || found.has(normalized)) return null;
     found.set(normalized, value);
