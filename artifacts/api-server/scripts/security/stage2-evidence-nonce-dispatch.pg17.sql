@@ -31,7 +31,7 @@ CREATE TABLE public.ei_evidence_receipts(
 CREATE TABLE public.ei_bridge_jobs(
   id uuid PRIMARY KEY, batch_id text NOT NULL, job_key text NOT NULL,
   status text NOT NULL, callback_received_at timestamptz,
-  result_verified_at timestamptz, manifest_sha256 text NOT NULL
+  result_verified_at timestamptz, callback_receipt_id uuid, manifest_sha256 text NOT NULL
 );
 CREATE TABLE public.ei_dispatch_outbox(
   batch_id text NOT NULL, job_key text NOT NULL,
@@ -106,6 +106,7 @@ WITH CHECK(batch_id='B001-06' AND job_key='FAIL-06' AND status='FAILED'
    WHERE r.batch_id='B001-06' AND r.job_key='FAIL-06'
    AND r.evidence_kind='WORKER_RESULT' AND r.result='FAIL'
    AND r.manifest_sha256=ei_jobs.manifest_sha256
+   AND evidence @> jsonb_build_array('receipt:'||r.receipt_id::text)
    AND r.signature_verified IS TRUE));
 CREATE POLICY failure_read_evidence ON public.ei_evidence_receipts
 FOR SELECT TO ei_failure_writer USING(batch_id='B001-06' AND job_key='FAIL-06');
@@ -119,6 +120,7 @@ WITH CHECK(id='978fd789-c82f-487a-8a6c-ba5039f0bf5c' AND status='COMPLETED'
    WHERE r.batch_id=ei_bridge_jobs.batch_id AND r.job_key=ei_bridge_jobs.job_key
    AND r.evidence_kind='CALLBACK_ACK' AND r.result='PASS'
    AND r.manifest_sha256=ei_bridge_jobs.manifest_sha256
+   AND r.receipt_id=ei_bridge_jobs.callback_receipt_id
    AND r.signature_verified IS TRUE));
 CREATE POLICY ack_read_evidence ON public.ei_evidence_receipts FOR SELECT TO ei_ack_writer
 USING(batch_id='B001-06' AND job_key='ACK-06');
@@ -134,6 +136,9 @@ WITH CHECK(batch_id='B001-06' AND job_key='PASS-06' AND status='CLAIMED'
  AND lease_token IS NOT NULL AND lease_until>now());
 CREATE POLICY dispatch_read_callbacks ON public.ei_verified_callbacks FOR SELECT TO ei_dispatch_broker
 USING(batch_id='B001-06' AND job_key='PASS-06');
+CREATE POLICY callback_verifier_insert ON public.ei_verified_callbacks FOR INSERT TO ei_evidence_verifier
+WITH CHECK(batch_id='B001-06' AND job_key='PASS-06' AND verified IS TRUE);
+GRANT INSERT ON public.ei_verified_callbacks TO ei_evidence_verifier;
 
 -- A bounded, atomic one-time nonce consumer. SECURITY DEFINER uses a fixed search_path.
 CREATE FUNCTION public.ei_consume_nonce(p_nonce_hash text,p_request_id uuid,p_manifest text,p_scope text)
@@ -216,6 +221,10 @@ INSERT INTO public.ei_evidence_receipts VALUES
 ('33333333-3333-4333-8333-333333333333','B001-06','ACK-06','CALLBACK_ACK','PASS',repeat('d',64),'qa-pinned-verifier-v1',repeat('3',64),true,now());
 RESET ROLE;
 SET ROLE ei_failure_writer;
+DO $ DECLARE n int; BEGIN
+ UPDATE public.ei_jobs SET status='FAILED',checkpoint='{"reason":"forged"}',evidence='["forged"]' WHERE batch_id='B001-06' AND job_key='FAIL-06';
+ GET DIAGNOSTICS n=ROW_COUNT; IF n<>0 THEN RAISE EXCEPTION 'failure writer accepted unbound evidence'; END IF;
+END $;
 UPDATE public.ei_jobs SET status='FAILED',checkpoint='{"reason":"verified"}',evidence='["receipt:11111111-1111-4111-8111-111111111111"]'
 WHERE batch_id='B001-06' AND job_key='FAIL-06';
 DO $$ DECLARE n int; BEGIN
@@ -233,7 +242,7 @@ RESET ROLE;
 
 -- Tests: ACK update must have independent callback receipt; no direct evidence insertion.
 SET ROLE ei_ack_writer;
-UPDATE public.ei_bridge_jobs SET status='COMPLETED',callback_received_at=now(),result_verified_at=now()
+UPDATE public.ei_bridge_jobs SET status='COMPLETED',callback_received_at=now(),result_verified_at=now(),callback_receipt_id='33333333-3333-4333-8333-333333333333'
 WHERE id='978fd789-c82f-487a-8a6c-ba5039f0bf5c';
 RESET ROLE;
 
@@ -247,7 +256,18 @@ DO $$ BEGIN
  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
 END $$;
 SELECT public.ei_claim_dispatch('OTHER','JOB-X') IS NULL AS wrong_scope_denied;
-SELECT public.ei_claim_dispatch('B001-06','PASS-06') IS NOT NULL AS pass_evidence_claim_allowed;
+SELECT public.ei_claim_dispatch('B001-06','PASS-06') AS lease_token \\gset
+\\echo PASS_EVIDENCE_CLAIM_TOKEN=:lease_token
+DO $ DECLARE n int; BEGIN
+ IF public.ei_confirm_dispatch('B001-06','PASS-06','00000000-0000-4000-8000-000000000000','55555555-5555-4555-8555-555555555555') THEN RAISE EXCEPTION 'wrong lease token accepted'; END IF;
+END $;
+RESET ROLE;
+SET ROLE ei_evidence_verifier;
+INSERT INTO public.ei_verified_callbacks VALUES ('55555555-5555-4555-8555-555555555555','B001-06','PASS-06', :'lease_token',true,now());
+RESET ROLE;
+SET ROLE ei_dispatch_broker;
+SELECT public.ei_confirm_dispatch('B001-06','PASS-06', :'lease_token','55555555-5555-4555-8555-555555555555') AS callback_confirmed \\gset
+\\echo VERIFIED_CALLBACK_CONFIRMED=:callback_confirmed
 RESET ROLE;
 
 -- Nonce concurrency is exercised by the runner with two concurrent psql sessions.
