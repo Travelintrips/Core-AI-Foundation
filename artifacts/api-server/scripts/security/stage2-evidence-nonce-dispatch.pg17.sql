@@ -228,9 +228,7 @@ END $$;
 RESET ROLE;
 SET ROLE ei_evidence_verifier;
 INSERT INTO public.ei_evidence_receipts VALUES
-('11111111-1111-4111-8111-111111111111','B001-06','FAIL-06','WORKER_RESULT','FAIL',repeat('a',64),'qa-pinned-verifier-v1',repeat('1',64),true,now()),
-('22222222-2222-4222-8222-222222222222','B001-06','PASS-06','WORKER_RESULT','PASS',repeat('b',64),'qa-pinned-verifier-v1',repeat('2',64),true,now()),
-('33333333-3333-4333-8333-333333333333','B001-06','ACK-06','CALLBACK_ACK','PASS',repeat('d',64),'qa-pinned-verifier-v1',repeat('3',64),true,now());
+('11111111-1111-4111-8111-111111111111','B001-06','FAIL-06','WORKER_RESULT','FAIL',repeat('a',64),'qa-pinned-verifier-v1',repeat('1',64),true,now());
 RESET ROLE;
 SET ROLE ei_failure_writer;
 DO $$ BEGIN
@@ -252,6 +250,29 @@ DO $$ BEGIN
    RAISE EXCEPTION 'failure writer forged evidence receipt';
  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
 END $$;
+RESET ROLE;
+
+-- Negative: ACK and dispatch remain blocked before their independent receipts exist.
+SET ROLE ei_ack_writer;
+DO $ BEGIN
+ BEGIN
+  UPDATE public.ei_bridge_jobs SET status='COMPLETED',callback_received_at=now(),result_verified_at=now(),callback_receipt_id='33333333-3333-4333-8333-333333333333'
+  WHERE id='978fd789-c82f-487a-8a6c-ba5039f0bf5c';
+  RAISE EXCEPTION 'ACK without receipt unexpectedly succeeded';
+ EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+END $;
+RESET ROLE;
+SET ROLE ei_dispatch_broker;
+DO $ BEGIN
+ IF public.ei_claim_dispatch('B001-06','PASS-06') IS NOT NULL THEN
+   RAISE EXCEPTION 'dispatch without PASS evidence unexpectedly succeeded';
+ END IF;
+END $;
+RESET ROLE;
+SET ROLE ei_evidence_verifier;
+INSERT INTO public.ei_evidence_receipts VALUES
+('22222222-2222-4222-8222-222222222222','B001-06','PASS-06','WORKER_RESULT','PASS',repeat('b',64),'qa-pinned-verifier-v1',repeat('2',64),true,now()),
+('33333333-3333-4333-8333-333333333333','B001-06','ACK-06','CALLBACK_ACK','PASS',repeat('d',64),'qa-pinned-verifier-v1',repeat('3',64),true,now());
 RESET ROLE;
 
 -- Tests: ACK update must have independent callback receipt; no direct evidence insertion.
