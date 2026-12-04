@@ -38,3 +38,22 @@ This test never contacts DEV/PROD infrastructure, creates sessions, or writes an
 - No Codex, new AI provider, rebuild, PROD or database mutation
 
 This PR should remain **DRAFT**, with no automatic merge and no deployment. Review source and tests independently before requesting additional scope.
+
+## Follow-on: challenge/intent QA module (still unmounted)
+
+Two additional test-only files are part of this same draft branch:
+
+- src/services/engineeringReviewOwnerChallengeDraft.ts: isolated, bounded 90-second nonce store using node:crypto and the read-only Owner preflight, a trusted CSRF callback, source/design-evidence bindings, session fingerprint matching and one-time consumption. State is single-process memory only; restart discards it and cross-replica uniqueness is not claimed.
+- src/services/__tests__/engineeringReviewOwnerChallengeDraft.test.ts: 19 synthetic tests for issue/consume, expiry, replay, altered session or digest, wrong intent, replacement challenge, untrusted origin, manager/non-owner, failed CSRF/reviewer, protected job conflict and parallel confirmation.
+
+The positive synthetic result is DRAFT_OWNER_INTENT_CAPTURED with state TEST_ONLY, not an authenticated or signed Super Admin approval. Both issue and consume always return ownerApprovalRecorded=false, implementationAuthorized=false, mergePermitted=false, dispatchPermitted=false and releaseDecision=NO_GO.
+
+The current actual v4.1 technical reviewer recommendation is REVISE, so no real challenge can be issued under that review. Synthetic positive fixtures mock APPROVED solely to exercise draft-only logic.
+
+No app router imports the challenge module; it is not wired to actual Owner cookies/CSRF services, external state, or a durable DB. Do NOT treat this as production-ready, and never reuse OneJob or GPT02 relock approval receipts. A real engineering approval requires a separately authorized new decision endpoint.
+
+To run both tests with existing dependencies:
+
+    pnpm --filter @workspace/api-server exec vitest run src/services/__tests__/engineeringReviewOwnerDraftPreflight.test.ts src/services/__tests__/engineeringReviewOwnerChallengeDraft.test.ts
+
+No new model provider, Codex, database grant/migration, worker, runtime deployment or PROD changes are authorized.
