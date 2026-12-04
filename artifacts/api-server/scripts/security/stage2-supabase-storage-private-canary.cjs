@@ -64,8 +64,8 @@ const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     const removed = await storage.from(bucket).remove([objectPath]);
     if (removed.error) throw removed.error;
     uploaded = false;
-    const afterDelete = await fetch(signedUrl);
-    checks.deletedObjectInvalidatesSignedUrl = !afterDelete.ok;
+    // A previously issued signed URL may remain usable until expiry/cache TTL.
+    // Immediate token revocation is intentionally not asserted by this canary.
 
     console.log(JSON.stringify({
       test: 'SUPABASE_STORAGE_PRIVATE_CANARY',
@@ -74,7 +74,7 @@ const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
       signedDownloadStatus: signedResponse.status,
       publicUrlStatus: publicResponse.status,
       expiredStatus: expiredResponse.status,
-      deletedSignedStatus: afterDelete.status,
+      immediateSignedUrlRevocationTested: false,
       secretValuesPrinted: false,
       objectContentsPrinted: false,
     }));
