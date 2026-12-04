@@ -30,10 +30,11 @@ Git blob SHA-1 pins exact Git file content. SHA-256 is the independently compute
 | `engineeringIntelligenceStage2.REVIEW_GATE_CHECKLIST.md` | `08e46462638893ce79a555612aa7f74cf7262a1d` | `4212b22cefd24fd27e0915227adc3f3c0a9e232366ab0586265ad611bc5c62da` |
 | `engineeringIntelligenceStage2.REMEDIATION_CONTRACTS.md` | `a271c7a7e647913e67f584b1924eb2a084103e43` | `55cafbba93b8d6dbcee9e7513f202a28211d632580f79fa2a61383e7c90aa495` |
 | `engineeringIntelligenceStage2.TERMINAL_WRITER_INVENTORY.md` | `686800168ca25bf6c6a396cff2343bb9915e2a02` | `375c50cf1041b1e9d8ca581dc57d574212c8ade43a4d1f5d64de883dfb3d2681` |
-| `engineeringIntelligenceStage2.LEAST_PRIVILEGE_TARGET_ARCHITECTURE.md` (v2, with §§8.7–8.8) | `fced5fb82184e25994c715ececddd7a245595870` | `D4B894F03A2AA66FC0FDB0854CFAFEB9A2AFA6E51097DCB1613F2505A86DCC43` |
+| `engineeringIntelligenceStage2.LEAST_PRIVILEGE_TARGET_ARCHITECTURE.md` (v3, with §§8.7–8.9 and 8.1.1) | `2e58cb0f396784110808891e6c4bd380eaaed161` | `A550D1EC64D7E3DDA6979AD7B9BF992AC59677B6B92F7D2FF3500E18D1D593B2` |
+| `engineeringIntelligenceStage2.OWNER_REVIEWER_ATTESTATION_PROTOCOL.md` | `81458103afce198d8a0a954805b4ccfb44202eef` | `8897A4B184BC26087C4EC0BE2FBC08CBB050BEB1C1A1024B5451C1C49248A348` |
 | `engineeringIntelligenceStage2.REVIEW_REVISIONS_20261205.md` | `5ecfa73ec14f918713867da375b3cc4be9de82b2` | `7DD3C2B649DE43DBD7406D4FA98AA6F9BE61E179C6E52A4464CA75EBEEE07590` |
 
-The four original Stage-2 review files retain their original digests. The target architecture v2 explicitly separates TLS transport from role privilege; distinguishes redirect residual lifetime from per-request revocation; records the URL-deletion mechanism as UNKNOWN; adds test provenance and cache/revocation acceptance tests; and includes a configuration-level DEV consumer-to-role candidate map, payment-proof compatibility migration sequence and per-cutover rollback cut-offs.
+The four original Stage-2 review files retain their original digests. The target architecture v3 preserves the TLS/least-privilege and Storage revocation boundaries, adds the DEV consumer-to-role candidate map and payment-proof cutover/rollback plan, and corrects the Owner identity assumption against the inspected internal-auth source. The new Owner/reviewer protocol defines email OTP step-up, reviewer attestation, separate signing keys, receipt binding, durable nonce consumption and adversarial tests. These are design contracts only.
 
 ## 3. Supporting evidence documents
 
@@ -82,11 +83,15 @@ The signed-URL deletion test observed HTTP 200 immediately after object and temp
 - The final review classified remaining work as implementation/evidence/provenance gates: exact source-image SQL/RPC/Storage call graph and Supavisor session attribution; existing public payment-proof URL consumer inventory and approved 301-object compatibility migration; live least-privilege DSN cutover; unresolved `ai_task_hostinger` consumer; persistent CA integration; and future integration of standalone draft TypeScript modules only after separate authorization.
 - The review also repeated that reviewer signing identity/key custody is not cryptographically verified. It returned `reviewerSigningIdentityVerified=false`, `superAdminApprovalRecorded=false`, `implementationAuthorized=false`, `releaseDecision=NO_GO`.
 - One phrase in the reviewer narrative, “role provenance not mapped in PROD,” is out of scope and unsupported: this packet is CST-DEV only, PROD was not accessed, and no PROD role audit is claimed. Treat the actual gap as DEV consumer-to-role/session attribution.
-- The reviewer result supports **human design review only**. It does not authorize source wiring, role/credential changes, database writes, Storage migration, merge or deployment.
+- The prior exact-packet review supports **human design review only** for the prior v2 packet. It did not read the new Owner/reviewer protocol addendum; that new document requires a separate independent read-only review before it is considered ready for a Super Admin decision.
+
+### 6.1 New Owner/reviewer protocol — pending review
+
+The new protocol file is pinned in Section 2. It corrects a concrete gap: existing `internal_session` claims are identical for password, email magic-link, device and local DEV login, so session age alone cannot prove an interactive Owner email action. The proposed design requires an email OTP step-up bound to the exact review decision/digest, a separate reviewer signature and a separate server-signed Owner-authenticated decision receipt. It does not claim the Owner personally signs with a private key. No OTP, key, signer, route, DB table or receipt has been created. The `dell-verifier` and `cst-engineering-reviewer` agents are distinct logical agents, but neither agent name alone proves signing-key independence.
 
 ## 7. PR change classification and runtime wiring
 
-At pre-classification PR head `cdfdce80a092b72a55c2ea2a8ddb08348a1c888f`, GitHub reported 46 changed files: **all 46 were additions; zero existing files were modified or deleted**. File types: 19 Markdown, 15 TypeScript, 5 SQL, 3 shell, 2 CommonJS, 1 MJS and 1 Python.
+At pre-classification PR head `cdfdce80a092b72a55c2ea2a8ddb08348a1c888f`, GitHub reported 46 changed files: **all 46 were additions; zero existing files were modified or deleted**. A later design-only protocol document was added; the current PR count is 47 files, all still additions relative to the base branch. The architecture document is an added file in the PR, not an edit to a base-branch runtime file. File types: 19 Markdown, 15 TypeScript, 5 SQL, 3 shell, 2 CommonJS, 1 MJS and 1 Python.
 
 This PR is therefore **not documentation-only**. It adds standalone draft TypeScript service/adapters, test suites, disposable PostgreSQL/Storage QA scripts and design/audit documents. The new draft source is not an authorized application cutover.
 
@@ -117,13 +122,13 @@ This is a record of the user's conversational instruction. The existing authenti
 
 A future authenticated Super Admin review must bind its decision to:
 - exact `develop` source SHA;
-- all six core review-file digests above;
+- all seven core review-file digests above;
 - the requested decision purpose and CST-DEV scope;
 - the independent technical evidence and any remaining caveats;
 - a timestamp, one-time nonce/replay protection and durable receipt with readback.
 
 A human design decision, if later recorded, is not automatically permission to merge, mount, run workers, alter database DDL/GRANT/RLS, change credentials, change Storage, restart containers or deploy. Those actions require their own explicit scope and implementation gates.
 
-**Current gate:** `DESIGN_READY_FOR_SUPERADMIN_REVIEW_WITH_CAVEATS` / `CHAT_DESIGN_ASSENT_RECEIVED_NON_AUTHENTICATED` / `REVIEWER_SIGNING_IDENTITY_NOT_VERIFIED` / `SUPERADMIN_CRYPTOGRAPHIC_RECEIPT_NOT_RECORDED` / `IMPLEMENTATION_NO_GO` / `MERGE_NO_GO` / `DEPLOY_NO_GO`.
+**Current gate:** `OWNER_REVIEWER_PROTOCOL_REVIEW_PENDING` / `OWNER_EMAIL_STEPUP_DESIGN_DEFINED_NOT_IMPLEMENTED` / `CHAT_DESIGN_ASSENT_RECEIVED_NON_AUTHENTICATED` / `REVIEWER_SIGNING_IDENTITY_NOT_VERIFIED` / `SUPERADMIN_CRYPTOGRAPHIC_RECEIPT_NOT_RECORDED` / `IMPLEMENTATION_NO_GO` / `MERGE_NO_GO` / `DEPLOY_NO_GO`.
 
 No production runtime cutover or deployment is authorized. The PR contains draft source/test artifacts as classified in §7, but none is wired into the existing application runtime entrypoints. No database migration, role/grant/RLS change, credential reset/rotation, Storage bucket/object change, container restart, worker dispatch, protected B001/GPT02 change or PROD operation is authorized by this manifest.
