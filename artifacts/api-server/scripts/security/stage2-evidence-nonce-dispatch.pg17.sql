@@ -209,12 +209,12 @@ GRANT EXECUTE ON FUNCTION public.ei_confirm_dispatch(text,text,uuid,uuid) TO ei_
 
 -- Tests: nonce is bound to request, manifest, scope, environment and expiry.
 SET ROLE ei_owner_approval_verifier;
-DO $ DECLARE v boolean; BEGIN
+DO $$ DECLARE v boolean; BEGIN
  v:=public.ei_consume_nonce(repeat('e',64),'00000000-0000-4000-8000-000000000101',repeat('f',64),'WRONG_SCOPE');
  IF v THEN RAISE EXCEPTION 'wrong scope nonce accepted'; END IF;
  v:=public.ei_consume_nonce(repeat('9',64),'00000000-0000-4000-8000-000000000102',repeat('f',64),'ENGINEERING_INTELLIGENCE_STAGE2');
  IF v THEN RAISE EXCEPTION 'expired nonce accepted'; END IF;
-END $;
+END $$;
 RESET ROLE;
 
 -- Tests: failure transition must be blocked until the verifier inserts an exact signed receipt.
