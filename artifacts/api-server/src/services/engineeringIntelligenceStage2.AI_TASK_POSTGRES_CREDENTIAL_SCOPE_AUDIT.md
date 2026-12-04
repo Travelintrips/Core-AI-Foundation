@@ -104,7 +104,7 @@ This is distinct from the direct PostgreSQL DSN username postgres.<project-ref>:
 4. Preserve current bucket state and task evidence; use a disposable DEV test project or isolated credentials for negative tests, then owner-approved parallel cutover and rollback.
 5. Keep the order sync disabled in CST-DEV unless separately authorized; no sync was triggered during this audit.
 
-No key value was read, copied, emitted, or changed. No Storage bucket was listed or modified during this review.
+No key value was read, copied, emitted, or changed. No Storage API listBuckets call was made; bucket metadata and aggregate object counts were read through SELECT-only catalog queries. No bucket setting or object was modified.
 
 ## G. Storage privilege and payment-proof bucket privacy mismatch (CST-DEV)
 
