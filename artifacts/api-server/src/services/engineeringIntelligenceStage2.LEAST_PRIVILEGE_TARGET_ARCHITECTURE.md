@@ -192,7 +192,7 @@ This is a target contract only. No Google token, key, session, nonce or approval
 
 ### 8.4 ai_task_hostinger role resolution gate
 
-- Live catalog shows LOGIN=true, BYPASSRLS=true, CREATEDB=false, CREATEROLE=false, connection limit 10, public schema USAGE+CREATE and SELECT/INSERT/UPDATE/DELETE on 842 public tables.
+- Live catalog shows LOGIN=true, BYPASSRLS=true, CREATEDB=false, CREATEROLE=false, connection limit 10, no expiry (rolvaliduntil=NULL), public schema USAGE+CREATE and SELECT/INSERT/UPDATE/DELETE on 842 public tables. PostgreSQL default ACLs also grant this role future public-table SELECT/INSERT/UPDATE/DELETE and future sequence SELECT/UPDATE/USAGE. No active session was observed at the snapshot, and no running container in the audited VPS inventory was configured with this username; an external Hostinger consumer remains possible.
 - No active session was observed at the catalog snapshot and no running container in the audited VPS inventory used this username. An external Hostinger consumer is still possible.
 - Before disabling or rotating it, the database owner must identify the Hostinger app/worker, connection host, deploy secret source, last successful use window and rollback route. If no legitimate consumer is confirmed after a bounded observation window, propose NOLOGIN/revocation in a separate Owner-approved change with a tested rollback. Never assume the role is unused from a single zero-session snapshot.
 
