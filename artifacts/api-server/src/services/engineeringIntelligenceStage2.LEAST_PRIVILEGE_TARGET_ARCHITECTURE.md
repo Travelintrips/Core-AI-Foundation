@@ -115,7 +115,7 @@ No phase is PASS until all relevant checks are evidenced:
 - payment proofs private, with signed URLs and explicit authorization; generic storage routes hard-authenticated;
 - TLS server certificate validation enabled and proven;
 - B001/GPT02 and PROD state unchanged throughout DEV cutover; rollback path verified;
-- independent reviewer signing identity verified and Super Admin approval explicitly recorded.
+- reviewer evidence available for Owner inspection, fresh Owner email OTP step-up and an append-only decision receipt with a verifiable SHA-256 integrity digest.
 
 ## 6. Current decision
 
@@ -132,16 +132,17 @@ This plan intentionally stops before any production-like mutation. It requires a
 - If a specific operation cannot be expressed with RLS, require a separate threat-model and Owner exception: a short-lived isolated function with a fixed operation allowlist, one object path bound to a verified user/task, strict size/MIME checks, no arbitrary bucket/object list, no caller-supplied storage bucket, audit receipt and automatic expiry. This exception is not an open-ended service-role API.
 - Validate that the app's custom internal JWT is not treated as a Supabase Auth JWT. If a Supabase JWT is needed, issue it through an approved identity exchange or use a server-side short-lived broker; never fabricate trusted auth.uid claims.
 
-### Cryptographic Owner approval contract
-Before an Engineering Intelligence approval is implemented, specify and test a signed assertion with at least:
-- issuer and audience identifying the approved Owner identity provider and the Engineering Intelligence verifier;
-- immutable Owner subject and Supabase/internal-user identity binding;
-- exact project ID, environment, scope, request ID, manifest SHA-256, decision, nonce, issued-at and expiry;
-- an approved asymmetric signature algorithm and key ID; the verifier uses a pinned public key and rejects unknown/rotated keys until explicitly trusted;
-- atomic one-time nonce consumption and replay rejection;
-- independent reviewer evidence bound to the same manifest and scope, with a separately verified reviewer signing identity;
-- immutable receipt/readback proving the exact bytes verified, verifier version, key ID and decision.
-The private signing key must not be held by the worker, task runtime, database role or the same process that executes the approved change. A SHA-256 field, a 64-hex format check, a literal approval_method string or a valid internal JWT alone is not proof of a fresh Google Owner signature. No specific cryptographic implementation is selected or authorized by this design document.
+### Simple Owner approval contract
+
+Use the existing internal Owner account and existing login. Treat `internal_session` only as a locator; because password, email magic-link, DEV device-login and local DEV-login can issue the same cookie shape, require a fresh email OTP for every approval method. Send only to the email re-read from the current internal-user row.
+
+Bind the OTP challenge to the current Owner ID, DB-derived email fingerprint, server-computed session fingerprint, exact review/source/manifest digest, project, environment, decision and one-time nonce. Use DB-time expiry, attempt limits, rate limits and atomic single-use consumption. Email send failure is fail-closed. No password reset, TOTP, new Owner account or new identity provider.
+
+The reviewer supplies read-only evidence only: exact source and file digests, run/session reference, tool/method, verdict, findings, timestamp and report SHA-256. The reviewer does not sign, issue authority or hold a dedicated signing key. Its identity/run metadata is not cryptographic proof and is not represented as OS-level isolation. The Owner must inspect the actual report and evidence; the executor cannot approve its own work.
+
+After valid OTP confirmation, store an append-only decision receipt containing Owner identity reference, OTP step-up metadata, exact decision scope, source/manifest hashes, reviewer evidence digest, nonce hash, DB timestamp and verifier version. Canonicalize the payload and calculate SHA-256 over its exact bytes. This digest is an integrity check, **not a digital signature** and not cryptographic non-repudiation. No separate Owner approval signer or reviewer signer is required. The dedicated receipt ledger—not best-effort `ai_audit_logs`—is authoritative. Its writer has INSERT-only access; no UPDATE/DELETE. A database superuser can still rewrite both payload and digest, which must remain an explicit limitation.
+
+Detailed flow, OTP controls, evidence format, receipt fields and synthetic acceptance tests are specified in `engineeringIntelligenceStage2.OWNER_REVIEWER_ATTESTATION_PROTOCOL.md`. The protocol is design-only and has not been implemented.
 
 ### B001 role administration and safe use
 - The current postgres ADMIN OPTION membership edges on the three B001 roles must be included in the admin threat model. The B001 roles are not safe merely because some are NOLOGIN.
@@ -152,34 +153,33 @@ The private signing key must not be held by the worker, task runtime, database r
 
 ## 8. Concrete verification and migration contracts (still design-only)
 
-### 8.1 Owner approval trust chain
+### 8.1 Owner approval and reviewer-evidence flow
 
-The proposed verifier has two separate signatures/trust boundaries:
+**A. Owner identity and email step-up**
+- Reuse the existing authenticated internal session and exact current Owner/Super Admin account. Re-read the user row and verify current status, account type and role on every request.
+- Do not assume Google OIDC is the deployed Owner login. The inspected `internal-auth.ts` supports password, email magic-link, DEV mTLS device and local DEV login; all can issue the same `internal_session` shape.
+- Treat every session as a locator only. Require a fresh one-time email OTP for every session method, sent only to the email re-read from the internal-user row. The Owner ID, email, role, project, environment and requested digests are derived server-side.
+- Bind OTP to Owner ID, current email fingerprint, server-computed session fingerprint, exact source SHA, manifest/report digest, CST-DEV project/environment, selected decision and one-time nonce.
+- Require CSRF, exact HTTPS Origin, DB-time expiry, attempt/rate limits, same-session confirmation and atomic one-time consumption. Email send failure returns fail-closed. No TOTP, password reset, new account or new identity provider.
 
-**A. Identity proof**
-- Do not assume Google OIDC is the deployed Owner login. The inspected `internal-auth.ts` source provides password login, email magic-link login, DEV mTLS device login and local DEV login; all can issue the same `internal_session` cookie. No Google OIDC verifier was established in that route.
-- The existing `internal_session` is a signed HS256 locator, not a proof of which login method was used. A 20-minute session-age check and a fresh user-row lookup do not distinguish an interactive email login from a device/local login.
-- Proposed Owner approval flow: reuse the existing authenticated internal session and current Owner account, then require a fresh, one-time email OTP step-up sent only to the email address re-read from the current internal-user row. This is an approval challenge, not a new login or Owner account. Do not add TOTP, reset credentials or introduce a new identity provider.
-- The verifier must bind the OTP to Owner ID, current email fingerprint, exact source SHA, manifest digest, CST-DEV project/environment, decision purpose and one-time nonce. Require DB-time expiry, attempt limits, replay protection, current role/status/accountType and same-session confirmation.
-- If a separately approved Google OIDC route is later proven to exist, it may be used only after validating its exact issuer, audience/client ID, authorized immutable subject, email verification, token expiry, issued-at, nonce and authentication freshness. Do not claim it is available based on the MCP OAuth pairing route.
-- A user-row lookup must independently confirm the exact existing Owner/Super Admin mapping. Email text alone, a GitHub identity, device certificate or logical agent name is not an identity key.
-- Reject stale sessions, wrong subject, changed email, revoked/demoted user, OTP replay, wrong project/environment, mismatched digest and clock-skew outside the approved tolerance.
+**B. Reviewer evidence**
+- The reviewer supplies the exact reviewed source/document digests, read-only tool/method, run reference, verdict, findings, timestamp and report digest.
+- Reviewer output is advisory evidence, not a signature or authorization. Do not require or provision reviewer signing keys. Do not claim cryptographic or OS-level reviewer/executor isolation.
+- The Owner inspects the actual review report and supporting evidence before approving. A reviewer verdict by itself never authorizes a change.
 
-**B. Operation approval proof**
-- After identity validation, a separate approval issuer creates a canonical payload containing issuer, audience, Owner subject, internal user ID, request ID, decision, scope, project ID, environment, manifest SHA-256, one-time nonce, issued-at, expiry, key ID and schema version.
-- The issuer signs the canonical payload using an approved asymmetric algorithm (proposed Ed25519; algorithm must be security-reviewed) with a private key held outside the worker, application DB and executor host (for example a managed KMS/HSM).
-- The executor/verifier validates the signature using a pinned public key set, checks key ID and revocation status, verifies every bound field against the exact pending request, and atomically consumes the nonce.
-- The DB stores the immutable payload/hash and verifier receipt; it does not infer signature validity from a 64-character hash or a literal approval_method string.
-- Independent reviewer evidence is a separate signature over the same manifest/scope and must come from a separately verified reviewer identity. Owner and reviewer keys cannot be the same principal.
-- Key rotation requires a versioned public-key registry, overlap window, explicit revocation record and proof that old keys cannot approve new requests after revocation.
+**C. Owner decision receipt**
+- On valid Owner OTP, write an append-only receipt bound to the exact decision, source/manifest hashes, reviewer evidence digest, project/environment, Owner ID, nonce hash, DB timestamp and verifier version.
+- Canonicalize the exact payload and store its SHA-256 digest. This is an integrity digest, not a digital signature or non-repudiation proof. No separate approval-issuer key is required.
+- The dedicated receipt ledger is authoritative; generic best-effort `ai_audit_logs` is not. The receipt writer must have INSERT-only access, with no UPDATE/DELETE. A database superuser can still rewrite both payload and digest; retain this limitation in the threat model.
+- `APPROVED_DESIGN_ONLY` never means implementation, merge or deploy approval. Each later implementation scope needs a separate explicit Owner decision and fresh nonce.
 
-This is a target contract only. No Google token, key, session, nonce or approval was accessed or issued during the audit.
+This is a target contract only. No OTP was sent, no receipt was created, no table/route/key was provisioned and no database or application configuration was changed.
 
-### 8.1.1 Owner/reviewer protocol addendum
+### 8.1.1 Simple Owner/reviewer protocol addendum
 
-The detailed source findings, email OTP step-up contract, reviewer signature payload, key custody, signed decision receipt, persistence constraints and adversarial test matrix are specified in `engineeringIntelligenceStage2.OWNER_REVIEWER_ATTESTATION_PROTOCOL.md`.
+The complete simplified protocol is specified in `engineeringIntelligenceStage2.OWNER_REVIEWER_ATTESTATION_PROTOCOL.md`. It replaces the previous two-signer design. No reviewer signer, approval signer, new Windows account, separate signer process, KMS/HSM or new infrastructure is required by this design.
 
-The current draft modules remain unmounted. Their string-based reviewer identity and injected verifier callbacks are not cryptographic reviewer proof; the Owner atomic-intent draft records only a draft intent, not a decision receipt. Do not wire or activate them until the new protocol has independent review, signer-key custody is proven and a separate implementation authorization is recorded.
+The draft modules remain unmounted. Do not wire them into the runtime until the simple OTP and append-only receipt design has been independently reviewed and a separate implementation authorization is recorded.
 
 ### 8.2 Service-role removal sequence
 
