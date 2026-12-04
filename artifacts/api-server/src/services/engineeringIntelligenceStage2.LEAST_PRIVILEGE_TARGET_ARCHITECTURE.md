@@ -157,10 +157,13 @@ The private signing key must not be held by the worker, task runtime, database r
 The proposed verifier has two separate signatures/trust boundaries:
 
 **A. Identity proof**
-- The Owner signs in through the approved Google OIDC flow.
-- The server validates the ID token against Google's published JWKS and an exact allowlist of issuer, audience/client ID, authorized Owner subject, email_verified=true, token expiry, issued-at, nonce and authentication freshness.
-- A user row lookup must independently confirm the internal account is active and has the required Owner/Super Admin status. Email string alone is not an identity key.
-- Reject stale sessions, wrong audience, unknown subject, revoked user, nonce replay and clock-skew outside the approved tolerance.
+- Do not assume Google OIDC is the deployed Owner login. The inspected `internal-auth.ts` source provides password login, email magic-link login, DEV mTLS device login and local DEV login; all can issue the same `internal_session` cookie. No Google OIDC verifier was established in that route.
+- The existing `internal_session` is a signed HS256 locator, not a proof of which login method was used. A 20-minute session-age check and a fresh user-row lookup do not distinguish an interactive email login from a device/local login.
+- Proposed Owner approval flow: reuse the existing authenticated internal session and current Owner account, then require a fresh, one-time email OTP step-up sent only to the email address re-read from the current internal-user row. This is an approval challenge, not a new login or Owner account. Do not add TOTP, reset credentials or introduce a new identity provider.
+- The verifier must bind the OTP to Owner ID, current email fingerprint, exact source SHA, manifest digest, CST-DEV project/environment, decision purpose and one-time nonce. Require DB-time expiry, attempt limits, replay protection, current role/status/accountType and same-session confirmation.
+- If a separately approved Google OIDC route is later proven to exist, it may be used only after validating its exact issuer, audience/client ID, authorized immutable subject, email verification, token expiry, issued-at, nonce and authentication freshness. Do not claim it is available based on the MCP OAuth pairing route.
+- A user-row lookup must independently confirm the exact existing Owner/Super Admin mapping. Email text alone, a GitHub identity, device certificate or logical agent name is not an identity key.
+- Reject stale sessions, wrong subject, changed email, revoked/demoted user, OTP replay, wrong project/environment, mismatched digest and clock-skew outside the approved tolerance.
 
 **B. Operation approval proof**
 - After identity validation, a separate approval issuer creates a canonical payload containing issuer, audience, Owner subject, internal user ID, request ID, decision, scope, project ID, environment, manifest SHA-256, one-time nonce, issued-at, expiry, key ID and schema version.
@@ -171,6 +174,12 @@ The proposed verifier has two separate signatures/trust boundaries:
 - Key rotation requires a versioned public-key registry, overlap window, explicit revocation record and proof that old keys cannot approve new requests after revocation.
 
 This is a target contract only. No Google token, key, session, nonce or approval was accessed or issued during the audit.
+
+### 8.1.1 Owner/reviewer protocol addendum
+
+The detailed source findings, email OTP step-up contract, reviewer signature payload, key custody, signed decision receipt, persistence constraints and adversarial test matrix are specified in `engineeringIntelligenceStage2.OWNER_REVIEWER_ATTESTATION_PROTOCOL.md`.
+
+The current draft modules remain unmounted. Their string-based reviewer identity and injected verifier callbacks are not cryptographic reviewer proof; the Owner atomic-intent draft records only a draft intent, not a decision receipt. Do not wire or activate them until the new protocol has independent review, signer-key custody is proven and a separate implementation authorization is recorded.
 
 ### 8.2 Service-role removal sequence
 
