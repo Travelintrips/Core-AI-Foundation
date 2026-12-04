@@ -219,11 +219,12 @@ RESET ROLE;
 
 -- Tests: failure transition must be blocked until the verifier inserts an exact signed receipt.
 SET ROLE ei_failure_writer;
-DO $$ DECLARE n int; BEGIN
- UPDATE public.ei_jobs SET status='FAILED' WHERE batch_id='B001-06' AND job_key='FAIL-06';
- GET DIAGNOSTICS n=ROW_COUNT;
- IF n<>0 THEN RAISE EXCEPTION 'failure without receipt unexpectedly succeeded'; END IF;
-END $$;
+DO $ BEGIN
+ BEGIN
+  UPDATE public.ei_jobs SET status='FAILED' WHERE batch_id='B001-06' AND job_key='FAIL-06';
+  RAISE EXCEPTION 'failure without receipt unexpectedly succeeded';
+ EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+END $;
 RESET ROLE;
 SET ROLE ei_evidence_verifier;
 INSERT INTO public.ei_evidence_receipts VALUES
@@ -232,10 +233,12 @@ INSERT INTO public.ei_evidence_receipts VALUES
 ('33333333-3333-4333-8333-333333333333','B001-06','ACK-06','CALLBACK_ACK','PASS',repeat('d',64),'qa-pinned-verifier-v1',repeat('3',64),true,now());
 RESET ROLE;
 SET ROLE ei_failure_writer;
-DO $$ DECLARE n int; BEGIN
- UPDATE public.ei_jobs SET status='FAILED',checkpoint='{"reason":"forged"}',evidence='["forged"]' WHERE batch_id='B001-06' AND job_key='FAIL-06';
- GET DIAGNOSTICS n=ROW_COUNT; IF n<>0 THEN RAISE EXCEPTION 'failure writer accepted unbound evidence'; END IF;
-END $$;
+DO $ BEGIN
+ BEGIN
+  UPDATE public.ei_jobs SET status='FAILED',checkpoint='{"reason":"forged"}',evidence='["forged"]' WHERE batch_id='B001-06' AND job_key='FAIL-06';
+  RAISE EXCEPTION 'failure writer accepted unbound evidence';
+ EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+END $;
 UPDATE public.ei_jobs SET status='FAILED',checkpoint='{"reason":"verified"}',evidence='["receipt:11111111-1111-4111-8111-111111111111"]'
 WHERE batch_id='B001-06' AND job_key='FAIL-06';
 DO $$ DECLARE n int; BEGIN
