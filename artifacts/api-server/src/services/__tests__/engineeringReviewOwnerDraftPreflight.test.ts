@@ -206,4 +206,24 @@ describe("CST-DEV #1947 Owner bootstrap preflight (draft ONLY, no app route)", (
     expect(Object.values(output)).not.toContain("GO");
     expect(output.implementationAuthorized).toBe(false);
   });
+
+  it("rejects a trusted hostname if an attacker adds any URL path to Origin", async () => {
+    const input = fixture();
+    input.request.origin = "https://dev.cstlogistic.co.id/unexpected-path";
+    expect((await evaluateEngineeringOwnerDraftPreflight(input, verifier(), NOW_MS)).code)
+      .toBe("ORIGIN_NOT_TRUSTED");
+  });
+
+  it("requires exactly 40 source SHA characters and 64 evidence digest characters", async () => {
+    const wrongSource = fixture();
+    wrongSource.server.expectedSourceSha = "a".repeat(39);
+    expect((await evaluateEngineeringOwnerDraftPreflight(wrongSource, verifier(), NOW_MS)).code)
+      .toBe("SOURCE_OR_DESIGN_SHA_MISMATCH");
+
+    const wrongEvidence = fixture();
+    wrongEvidence.review.evidenceDigest = "a".repeat(63);
+    expect((await evaluateEngineeringOwnerDraftPreflight(wrongEvidence, verifier(), NOW_MS)).code)
+      .toBe("SOURCE_OR_DESIGN_SHA_MISMATCH");
+  });
+
 });
