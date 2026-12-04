@@ -65,3 +65,24 @@ Host root/Docker-socket administrators are outside the protection boundary of a 
 A tree-only scan of the exact baseline found 163 SQL and 432 Python/shell/ES-module script file paths; a content-wide lazy-blob grep on a temporary shallow clone stalled and was **cancelled** without results. The clone and audit process were removed. Those counts are **path inventory only**; neither SQL nor external-writer coverage is certified exhaustive. No statement of '0 other writers' is supported.
 
 **Final:** documentation ready for independent review **of this addendum only**; human authorization `NOT_RECORDED`; overall Stage-2 `REVISE/NO_GO`.
+
+## F. Real Docker Engine Unix API lost-ACK tests, 2026-12-05 (bounded operator QA)
+
+Docker Engine API v1.56 was addressed **only** through VPS local Unix socket `/var/run/docker.sock`. Every test container used an unpredictable `i1947-*` name and exact `issue1947.qa` label, cached `python:3.13-slim`, network `none`, no exposed ports, read-only root filesystem, non-root user, dropped capabilities and resource caps. **No test container was started.** Exact matching names/labels were required for cleanup; final `docker inspect` confirmed no observed test-container residue. No application worker, cloud VM, production database or protected batch job was used.
+
+### Case A — normal authenticated API response and deliberate response loss (10/10 checks PASS)
+
+- Local HTTP `POST /v1.56/containers/create` produced HTTP `201` and an exact 64-character container ID, matching a daemon `inspect` response for the expected name/label. Scoped cleanup removed it; subsequent inspect was absent.
+- A separate synthetic **client disconnect after submitting create request, before reading any response** returned `CREATE_OUTCOME_UNKNOWN` by policy. No matching container was observed during bounded polling. This absence **does not** prove daemon-side terminality; the client must keep an unresolved outcome and must never claim `CLOSED_VERIFIED` from the absent observation.
+
+### Case B — HTTP 201 status observed, container ID deliberately discarded (9/9 checks PASS)
+
+- A distinct local Unix socket HTTP create request reached the Docker daemon and yielded a `201 Created` response header. The test application **deliberately discarded the body**, without parsing or persisting the container ID.
+- Docker `inspect` then located an exact matching, non-running container by its scoped name and label. Cleanup removed precisely that container and readback confirmed its absence.
+- The test's application-level state remained `CREATE_OUTCOME_UNKNOWN`, **not** `CLOSED_VERIFIED`, even after the observable container was removed. This demonstrates a real successful create with missing caller-side ID—not a test of internal daemon latency.
+
+**Result boundary:** `REAL_ENGINE_UNIX_API_19_OF_19_BOUNDED_CHECKS_PASS` = normal ACK, deliberate client response loss, and missing-ID cleanup within observed states. These were operator-run, not CI. They **do not** prove that an in-flight server-side request will never complete later, or that arbitrary daemon disconnects/reboots have an authoritative terminal receipt. Maintain `CLEANUP_UNCERTAIN / NO_GO` for unacknowledged creation until separately verified terminal operation evidence exists. A single absent `inspect` is never such evidence.
+
+### Additional independent review requirement
+
+OpenClaw must verify the exact new document blob after this addition, not automatically inherit prior review from earlier bytes. The existing unsigned technical reviewer `REVISE` status, Super Admin approval `NOT_RECORDED`, and `IMPLEMENTATION_NO_GO` remain unchanged. This is **not** a patch to the active Docker runner.
