@@ -7,7 +7,7 @@
 **PR:** #1948 — DRAFT, open, unmerged  
 **Branch:** `review/issue1947-owner-preflight-draft-dev-20261204`  
 **Develop baseline:** `6581745a9149ef5d6998b9f8ece11c697f5dba9c`  
-**Branch head immediately before this manifest commit:** `d4723d01fb19341908f91a3d30af15d38fe95cc4`
+**Initial v2 packet baseline before subsequent design addenda:** `d4723d01fb19341908f91a3d30af15d38fe95cc4`. Later design-only commits update the target architecture and manifest; always read back the current branch head before review.
 
 This v2 manifest extends the original Stage-2 packet with the least-privilege target architecture and the 2026-12-05 reviewer-correction addendum. It does not alter or supersede the original v1 manifest's four content digests; it pins them again alongside the new files. A branch ref is mutable: always read back the exact current branch head and every file digest before a future decision or action.
 
@@ -30,10 +30,10 @@ Git blob SHA-1 pins exact Git file content. SHA-256 is the independently compute
 | `engineeringIntelligenceStage2.REVIEW_GATE_CHECKLIST.md` | `08e46462638893ce79a555612aa7f74cf7262a1d` | `4212b22cefd24fd27e0915227adc3f3c0a9e232366ab0586265ad611bc5c62da` |
 | `engineeringIntelligenceStage2.REMEDIATION_CONTRACTS.md` | `a271c7a7e647913e67f584b1924eb2a084103e43` | `55cafbba93b8d6dbcee9e7513f202a28211d632580f79fa2a61383e7c90aa495` |
 | `engineeringIntelligenceStage2.TERMINAL_WRITER_INVENTORY.md` | `686800168ca25bf6c6a396cff2343bb9915e2a02` | `375c50cf1041b1e9d8ca581dc57d574212c8ade43a4d1f5d64de883dfb3d2681` |
-| `engineeringIntelligenceStage2.LEAST_PRIVILEGE_TARGET_ARCHITECTURE.md` (v2) | `992927c11b102f97b7667fbafdbdcbb5c80f43bb` | `BECD5C5E9F98AF43AD33EE0BD3553D12E882C04CA4BD20690002D2B1C077EF5A` |
+| `engineeringIntelligenceStage2.LEAST_PRIVILEGE_TARGET_ARCHITECTURE.md` (v2, with §§8.7–8.8) | `fced5fb82184e25994c715ececddd7a245595870` | `D4B894F03A2AA66FC0FDB0854CFAFEB9A2AFA6E51097DCB1613F2505A86DCC43` |
 | `engineeringIntelligenceStage2.REVIEW_REVISIONS_20261205.md` | `5ecfa73ec14f918713867da375b3cc4be9de82b2` | `7DD3C2B649DE43DBD7406D4FA98AA6F9BE61E179C6E52A4464CA75EBEEE07590` |
 
-The four original Stage-2 review files retain their original digests. The target architecture v2 explicitly separates TLS transport from role privilege, distinguishes redirect residual lifetime from per-request revocation, removes an unsupported CDN/cache causal inference, and adds test provenance, cache/revocation acceptance tests and rollback requirements.
+The four original Stage-2 review files retain their original digests. The target architecture v2 explicitly separates TLS transport from role privilege; distinguishes redirect residual lifetime from per-request revocation; records the URL-deletion mechanism as UNKNOWN; adds test provenance and cache/revocation acceptance tests; and includes a configuration-level DEV consumer-to-role candidate map, payment-proof compatibility migration sequence and per-cutover rollback cut-offs.
 
 ## 3. Supporting evidence documents
 
@@ -65,10 +65,10 @@ The signed-URL deletion test observed HTTP 200 immediately after object and temp
 ## 5. Current design and implementation blockers
 
 1. `aicore_dev_runtime` has broad batch/job permissions and permissive `USING(true) WITH CHECK(true)` RLS policies on the protected batch tables; direct DML on the no-RLS dispatch outbox bypasses the intended lease/evidence functions. No rows were modified.
-2. Multiple DEV AI Task Node containers are configured with the privileged `postgres` DSN. Actual pooled-session attribution to each container is partial. No password reset/rotation or container restart is authorized.
+2. Multiple DEV AI Task Node containers are configured with the privileged `postgres` DSN. A candidate consumer-to-role map is now documented in target architecture §8.7, but the exact source-image SQL/RPC/Storage call graph and per-container pooled-session attribution remain unverified. No password reset/rotation or container restart is authorized.
 3. Six DEV services need consumer-to-role mapping and a parallel, rollback-tested least-privilege cutover. The legacy `ai_task_hostinger` role consumer is unresolved; do not disable it based on one zero-session snapshot.
 4. Cross-domain inherited/function privileges require purpose-by-purpose dependency mapping before any revoke.
-5. Existing `payment-proofs` bucket remains public with 301 objects; application source/ingress authentication and all consumers need a compatibility inventory. No live object or bucket was changed.
+5. Existing `payment-proofs` bucket remains public with 301 objects. A route/consumer compatibility inventory and migration/rollback sequence are documented in target architecture §8.8, but actual ingress matching, object-copy hash verification and consumer cutover remain future approved implementation work. No live object or bucket was changed.
 6. Application image/source still lacks persistent CA packaging and TLS verification; the one-off TLS canary did not cut over a running service.
 7. Terminal-writer inventory is preliminary, not exhaustive. Dynamic writers, all SQL/migrations/triggers/external services and protected-work overlap must be certified before implementation.
 8. Knowledge indexing remains simulated in the inspected source; tenant/company authorization, provenance and retrieval acceptance remain unimplemented.
