@@ -14,11 +14,11 @@ This v2 manifest extends the original Stage-2 packet with the least-privilege ta
 ## 1. Decision authority and separation of duties
 
 - **Human design decision authority:** existing authenticated CST-DEV Super Admin, designated in Issue #1947. Role designation is not an authenticated decision; no Super Admin engineering decision has been recorded.
-- **Independent technical reviewer:** OpenClaw `cst-engineering-reviewer`, separate from implementation agent `gpt02-dev`. Technical read-only reviews have been performed, but reviewer signing identity/key custody is **not cryptographically verified**. A JSON verdict is not a signed attestation.
+- **Technical reviewer:** OpenClaw `cst-engineering-reviewer`, logically separate from implementation agent `gpt02-dev`. Its read-only report is advisory evidence, not a cryptographic identity or approval authority. The Owner independently inspects the evidence and is the sole decision-maker.
 - **Architect:** ChatGPT.
 - **Engineering controller:** existing AI Core GPT02.
 - **Executor:** existing approved OpenClaw path only after separately authorized implementation gates.
-- The executor cannot approve its own patch. GitHub CI, PR comments, a model response, or an agent profile cannot substitute for authenticated Super Admin approval or cryptographic reviewer attestation.
+- The executor cannot approve its own patch. Reviewer output, GitHub CI, PR comments, model responses or agent profiles cannot substitute for the Owner's fresh email-OTP decision.
 
 ## 2. Immutable source and design files
 
@@ -30,11 +30,11 @@ Git blob SHA-1 pins exact Git file content. SHA-256 is the independently compute
 | `engineeringIntelligenceStage2.REVIEW_GATE_CHECKLIST.md` | `08e46462638893ce79a555612aa7f74cf7262a1d` | `4212b22cefd24fd27e0915227adc3f3c0a9e232366ab0586265ad611bc5c62da` |
 | `engineeringIntelligenceStage2.REMEDIATION_CONTRACTS.md` | `a271c7a7e647913e67f584b1924eb2a084103e43` | `55cafbba93b8d6dbcee9e7513f202a28211d632580f79fa2a61383e7c90aa495` |
 | `engineeringIntelligenceStage2.TERMINAL_WRITER_INVENTORY.md` | `686800168ca25bf6c6a396cff2343bb9915e2a02` | `375c50cf1041b1e9d8ca581dc57d574212c8ade43a4d1f5d64de883dfb3d2681` |
-| `engineeringIntelligenceStage2.LEAST_PRIVILEGE_TARGET_ARCHITECTURE.md` (v3, with §§8.7–8.9 and 8.1.1) | `2e58cb0f396784110808891e6c4bd380eaaed161` | `A550D1EC64D7E3DDA6979AD7B9BF992AC59677B6B92F7D2FF3500E18D1D593B2` |
-| `engineeringIntelligenceStage2.OWNER_REVIEWER_ATTESTATION_PROTOCOL.md` (OTP-bound + fail-closed email/audit boundary) | `ec231088708255c3e42d9c140a5e01c58661649f` | `9E39D2478361A6E7B0DFD499F67E13B69DF593BFCAF4A108912F5BD49A1ABD10` |
+| `engineeringIntelligenceStage2.LEAST_PRIVILEGE_TARGET_ARCHITECTURE.md` (simplified Owner/reviewer flow) | `54e7f0dd76938a83872d0d9f414af314adba9fc2` | `4BF0CFF9CD2454FF26217358C6A7DD47EC29E42F0670F5C4495A925B25AAB3BC` |
+| `engineeringIntelligenceStage2.OWNER_REVIEWER_ATTESTATION_PROTOCOL.md` (simple Owner OTP + reviewer evidence) | `49c9fe516526e9bce671ce0b033f0799649db656` | `1A50E10E5B4643A57D94B1222B1D6D3A8895906B0F30B59E0A09BCB8B6236974` |
 | `engineeringIntelligenceStage2.REVIEW_REVISIONS_20261205.md` | `5ecfa73ec14f918713867da375b3cc4be9de82b2` | `7DD3C2B649DE43DBD7406D4FA98AA6F9BE61E179C6E52A4464CA75EBEEE07590` |
 
-The four original Stage-2 review files retain their original digests. The target architecture v3 preserves the TLS/least-privilege and Storage revocation boundaries, adds the DEV consumer-to-role candidate map and payment-proof cutover/rollback plan, and corrects the Owner identity assumption against the inspected internal-auth source. The new Owner/reviewer protocol defines email OTP step-up, reviewer attestation, separate signing keys, receipt binding, durable nonce consumption and adversarial tests. These are design contracts only.
+The four original Stage-2 review files retain their original digests. The simplified target architecture preserves the TLS/least-privilege and Storage revocation boundaries, DEV consumer-to-role candidate map and payment-proof cutover/rollback plan. The simplified Owner/reviewer protocol uses the existing Owner account and email OTP step-up, treats the reviewer report as advisory evidence, and records an append-only decision receipt with a SHA-256 integrity digest. It deliberately removes separate reviewer and Owner signing keys, signer accounts and signer infrastructure. These are design contracts only.
 
 ## 3. Supporting evidence documents
 
@@ -73,15 +73,15 @@ The signed-URL deletion test observed HTTP 200 immediately after object and temp
 6. Application image/source still lacks persistent CA packaging and TLS verification; the one-off TLS canary did not cut over a running service.
 7. Terminal-writer inventory is preliminary, not exhaustive. Dynamic writers, all SQL/migrations/triggers/external services and protected-work overlap must be certified before implementation.
 8. Knowledge indexing remains simulated in the inspected source; tenant/company authorization, provenance and retrieval acceptance remain unimplemented.
-9. Independent reviewer signing identity and revocation are not cryptographically verified.
-10. Authenticated Super Admin engineering-specific design decision is not recorded.
+9. Reviewer evidence is advisory and is not cryptographically signed; the Owner must inspect the underlying report before the OTP decision. The DELL process-principal check found no OS-level reviewer/executor isolation, an acknowledged evidence limitation rather than a signer-provisioning requirement in the simplified model.
+10. Authenticated Super Admin engineering-specific decision receipt is not implemented; chat design assent is not an authenticated decision.
 
 ## 6. Technical review history
 
 - OpenClaw review of the earlier target-architecture v1 plus reviewer-correction addendum: run `5014e815-1ea4-4c4a-b82c-b9eda051952a`, verdict **REVISE**. It used only the OpenClaw read tool on the two exact pinned local files.
 - Final exact-packet read-only review: run `fd635081-6350-4fee-b423-610497563a39`. It read only the exact target architecture v2, reviewer-correction addendum and this manifest version, using the OpenClaw `read` tool (3 calls, 0 failures). Verdict: **READY_FOR_SUPERADMIN_REVIEW_WITH_CAVEATS**; `designBlockers=[]`.
 - The final review classified remaining work as implementation/evidence/provenance gates: exact source-image SQL/RPC/Storage call graph and Supavisor session attribution; existing public payment-proof URL consumer inventory and approved 301-object compatibility migration; live least-privilege DSN cutover; unresolved `ai_task_hostinger` consumer; persistent CA integration; and future integration of standalone draft TypeScript modules only after separate authorization.
-- The review also repeated that reviewer signing identity/key custody is not cryptographically verified. It returned `reviewerSigningIdentityVerified=false`, `superAdminApprovalRecorded=false`, `implementationAuthorized=false`, `releaseDecision=NO_GO`.
+- Those prior reviews covered the superseded two-signer protocol. They do not constitute a review of the simplified replacement. The simplified protocol removes the reviewer signature/key requirement; no cryptographic reviewer identity is claimed or required. It returned `reviewerSigningIdentityVerified=false`, `superAdminApprovalRecorded=false`, `implementationAuthorized=false`, `releaseDecision=NO_GO`.
 - One phrase in the reviewer narrative, “role provenance not mapped in PROD,” is out of scope and unsupported: this packet is CST-DEV only, PROD was not accessed, and no PROD role audit is claimed. Treat the actual gap as DEV consumer-to-role/session attribution.
 - The prior exact-packet review supports **human design review only** for the prior v2 packet. It did not read the new Owner/reviewer protocol addendum.
 
@@ -91,9 +91,9 @@ The signed-URL deletion test observed HTTP 200 immediately after object and temp
 - Focused follow-up after clarifying that email OTP is mandatory for every session method and bound to the exact session fingerprint, Owner ID, DB-derived email, review revision, source/manifest digests, project, environment and decision: run `c9e928f3-0b7d-4450-ae42-a04b01f4c48c`. It read only the exact revised protocol file and returned `priorBlockerResolved=true`, `READY_FOR_OWNER_REVIEW_WITH_CAVEATS`, `remainingDesignBlockers=[]`.
 - Source-level email transport inspection: `emailService.ts` blob `3a0b1074c6ceb77618612a0f265c4839062658c4` returns an explicit `ok` result and audits recipient/subject/message ID metadata, not the body. `aiAuditService.ts` blob `e8e063354973f200cf55f3b3a2d61749592f5fda` catches audit insert failures, so the generic audit table is best-effort, not the authoritative challenge/decision ledger. The protocol requires send failure to invalidate the challenge. This is source inspection only; no email was sent and actual mailbox delivery remains unverified.
 - Final full-packet read-only review by `dell-verifier`: run `890a9b69-05ea-4a9d-93dc-95c838315e07`. It read the exact architecture v3, OTP-bound protocol revision and updated manifest using only the OpenClaw read tool (3 reads, 0 failures). Verdict: `READY_FOR_OWNER_REVIEW_WITH_CAVEATS`; `designBlockers=[]`; `reviewerSigningIdentityVerified=false`; `ownerApprovalRecorded=false`; `implementationAuthorized=false`; `releaseDecision=NO_GO`.
-- Remaining evidence gates: verify the actual CST-DEV Owner mapping/email; verify live SMTP delivery without exposing OTP/bearer values; establish and pin an independent reviewer signing key; establish a separate approval-issuer key inaccessible to worker/API/executor/reviewer; and independently review canonicalization, signer process and PostgreSQL transaction design.
+- Remaining evidence gates for the simplified model: verify the actual CST-DEV Owner mapping/email; verify live SMTP delivery without exposing OTP/bearer values; review dedicated OTP pepper storage; test the append-only receipt transaction and digest verification on disposable PostgreSQL; and ensure the Owner can inspect the full reviewer report and supporting evidence.
 - This was a second-agent design review, not a cryptographic signature. `reviewerSigningIdentityVerified=false`, `ownerApprovalRecorded=false`, `implementationAuthorized=false`, `releaseDecision=NO_GO` remain the truthful states.
-- The OTP step-up is a design proposal only. No OTP was sent, no key/signer was provisioned, and no approval route/table/receipt was created.
+- The OTP step-up and append-only hash receipt are design proposals only. No OTP was sent, no OTP pepper was provisioned, no approval route/table/receipt was created. No reviewer or approval signing key is required by the simplified design.
 
 ### 6.2 Read-only DELL signer metadata check
 
@@ -113,9 +113,9 @@ A further read-only metadata check on DELL found:
 - A metadata-only Microsoft Software Key Storage Provider enumeration returned no container names matching CST/reviewer/engineering/Owner/approval search terms. Microsoft Platform Crypto Provider key enumeration did not complete. The Windows `Get-Tpm` cmdlet exists but returned null for `TpmPresent`, `TpmReady`, `TpmEnabled` and `TpmActivated`; the `Win32_Tpm` CIM class and TBS service lookup were unavailable. Therefore TPM-backed signing support is **not established**; do not assume the DELL can provide a TPM-protected key.
 - No private-key bytes were read/exported, no signing operation was performed, and no account was enabled.
 
-**Conclusion:** reviewer/executor separation is established only at the logical agent-name level. A separate Windows principal, isolated signer process, key ACL and non-exportable signing key have **not** been demonstrated. Do not use the disabled staging accounts as substitutes. The signer custody gate remains blocked until a separately authorized design/implementation step establishes the principal, isolated signer boundary, key fingerprint, ACL and revocation path, then verifies them independently.
+**Conclusion for the superseded two-signer design:** reviewer/executor separation was established only at the logical agent-name level; a separate Windows principal, isolated signer process, key ACL and non-exportable key were not demonstrated. The simplified design no longer requires a reviewer signer, approval signer, isolated signer process or signer key. Keep the previously inspected `cstdev_sign_reviewer` and `cstdev_sign_security` accounts disabled; do not enable or reuse them. The shared Windows principal remains a limitation on reviewer-evidence provenance, so the report is advisory and the Owner must inspect it directly.
 
-A manifest-only follow-up review request was attempted against this updated manifest, but the `dell-verifier` run failed before reading the file because the AI Core provider returned HTTP 429 (billing/usage limit). No review verdict was issued for this exact manifest revision. The preceding independent review applies to the earlier packet revision only.
+A manifest-only follow-up review of the earlier complex signer packet failed before reading the file because the AI Core provider returned HTTP 429. No independent reviewer verdict is claimed for the current simplified manifest or replacement protocol. The user's design assent is recorded below.
 
 ## 7. PR change classification and runtime wiring
 
@@ -165,6 +165,40 @@ For commit `282f49b06b2725d745b5ec7400612dfa018f55d4` (manifest containing the O
 
 Links: [CI Verify](https://github.com/Travelintrips/Core-AI-Foundation/actions/runs/47438524007) · [DEV image/provenance](https://github.com/Travelintrips/Core-AI-Foundation/actions/runs/47438524143) · [PR #1948](https://github.com/Travelintrips/Core-AI-Foundation/pull/1948).
 
+### 7.2 Latest CI for simplified architecture baseline
+
+For commit `26452f293cc14c1b26d8b2af11f29da1ae7a5e63`:
+- CI Verify run `47440818996`: **SUCCESS**.
+- Test suite: **SUCCESS** — 9,461 passed, 2 skipped, 13 TODO; 514 test files passed and 2 skipped.
+- Static checks/typecheck: **SUCCESS**.
+- Build artifacts: **SUCCESS**.
+- Finalize CI: **SUCCESS**.
+- DEV image/provenance workflow `47440818970`: **SKIPPED**.
+- Deployment dispatch: **SKIPPED**.
+
+This CI result applies to the pre-simplification architecture/protocol commit. The simplified documentation changes are subsequent and require their own CI run. No runtime deployment is implied.
+
+Links: [CI Verify](https://github.com/Travelintrips/Core-AI-Foundation/actions/runs/47440818996) · [DEV image/provenance](https://github.com/Travelintrips/Core-AI-Foundation/actions/runs/47440818970) · [PR #1948](https://github.com/Travelintrips/Core-AI-Foundation/pull/1948).
+
+## 8.3 Simplified Owner approval model — chat design assent
+
+On 2026-12-05, the user explicitly agreed to the simpler model: retain one DELL and the existing Owner account; keep GPT02 as executor; use OpenClaw reviewer output as advisory read-only evidence; require the existing Owner session plus a fresh email OTP for the Owner's decision; and record an append-only decision receipt with a SHA-256 integrity digest.
+
+Record this design decision as:
+- `SIMPLE_OWNER_EMAIL_OTP_DESIGN_ACCEPTED=true`
+- `REVIEWER_SIGNATURE_REQUIRED=false`
+- `SEPARATE_REVIEWER_SIGNER_REQUIRED=false`
+- `SEPARATE_OWNER_APPROVAL_SIGNER_REQUIRED=false`
+- `NEW_WINDOWS_ACCOUNT_REQUIRED=false`
+- `NEW_COMPUTER_OR_VPS_REQUIRED=false`
+- `OWNER_AUTHENTICATED_DECISION_RECORDED=false`
+- `IMPLEMENTATION_AUTHORIZED=false`
+- `MERGE_AUTHORIZED=false`
+- `DEPLOY_AUTHORIZED=false`
+- `PROD_ACCESS_AUTHORIZED=false`
+
+This is design assent only. The email OTP flow, dedicated OTP pepper, append-only receipt ledger and digest verification have not been implemented or tested against a live Owner account. No OTP was sent. No signer key, service account, route, database table or grant was created. The reviewer remains an evidence provider, not an authority. The Owner is the sole approver.
+
 ## 8. Required human decision and explicit non-authorization
 
 ## 8.1 Owner chat assent — limited to design review
@@ -190,6 +224,6 @@ A future authenticated Super Admin review must bind its decision to:
 
 A human design decision, if later recorded, is not automatically permission to merge, mount, run workers, alter database DDL/GRANT/RLS, change credentials, change Storage, restart containers or deploy. Those actions require their own explicit scope and implementation gates.
 
-**Current gate:** `OWNER_REVIEWER_PROTOCOL_READY_FOR_OWNER_REVIEW_WITH_CAVEATS` / `OWNER_EMAIL_STEPUP_DESIGN_DEFINED_NOT_IMPLEMENTED` / `CHAT_DESIGN_ASSENT_RECEIVED_NON_AUTHENTICATED` / `REVIEWER_SIGNING_IDENTITY_NOT_VERIFIED` / `SUPERADMIN_CRYPTOGRAPHIC_RECEIPT_NOT_RECORDED` / `SIGNER_KEY_CUSTODY_NOT_VERIFIED` / `IMPLEMENTATION_NO_GO` / `MERGE_NO_GO` / `DEPLOY_NO_GO`.
+**Current gate:** `SIMPLE_OWNER_EMAIL_OTP_DESIGN_ACCEPTED` / `REVIEWER_EVIDENCE_ADVISORY_ONLY` / `NO_REVIEWER_SIGNER_REQUIRED` / `NO_APPROVAL_SIGNER_REQUIRED` / `OWNER_AUTHENTICATED_RECEIPT_NOT_IMPLEMENTED` / `CHAT_DESIGN_ASSENT_NON_AUTHENTICATED` / `IMPLEMENTATION_NO_GO` / `MERGE_NO_GO` / `DEPLOY_NO_GO`.
 
 No production runtime cutover or deployment is authorized. The PR contains draft source/test artifacts as classified in §7, but none is wired into the existing application runtime entrypoints. No database migration, role/grant/RLS change, credential reset/rotation, Storage bucket/object change, container restart, worker dispatch, protected B001/GPT02 change or PROD operation is authorized by this manifest.
