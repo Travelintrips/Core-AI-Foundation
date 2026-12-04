@@ -59,6 +59,11 @@ Proposed flow:
 
 A valid `internal_session` without the matching email OTP must never create an Owner decision. This specifically prevents device-login or local DEV sessions from being sufficient on their own. The OTP is tied to the authenticated internal user and current email from the database, not to an email address supplied by the browser.
 
+**Why the login-method claim is not required for this design:** the system deliberately does not trust any `internal_session` method as the approval factor. Password, magic-link, mTLS device and local DEV sessions are all treated only as a session locator. Every method must pass the same fresh, separately delivered email OTP before a decision can be recorded. The OTP is bound to the exact session-cookie fingerprint, Owner ID, current DB-derived email, review revision, manifest/source digests, project, environment and selected decision. A device/local session without mailbox access therefore cannot approve; a mailbox OTP without the matching authenticated Owner session also cannot approve. This is the selected control, not an assumption that the session method is distinguishable.
+
+Do not add an `auth_method` JWT claim merely to label the session unless a separate policy explicitly requires that only an interactive email-login session may initiate the challenge. Such a requirement would need a compatible change to the existing session issuer and a migration plan; it is not necessary for the email-OTP step-up contract above and is not authorized here.
+
+
 ### 2.3 Correct terminology for the Owner receipt
 
 The proposed email OTP proves fresh control of the Owner account's registered email channel, while the existing session and fresh internal-user lookup bind that action to the internal Owner identity. A separate approval-issuer key then signs the server's immutable decision receipt.
