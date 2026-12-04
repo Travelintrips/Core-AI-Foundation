@@ -6,7 +6,7 @@ This document proposes the target state after the read-only findings in the comp
 
 ## 1. Security objectives
 
-1. No long-running API, worker, reader or canary process uses PostgreSQL `postgres`, `service_role`, or another `BYPASSRLS` identity.
+1. No general API, worker, reader or canary process uses PostgreSQL `postgres`, `service_role`, or another `BYPASSRLS` identity. Storage operations should prefer authenticated Supabase JWTs plus object-scoped Storage RLS. Any unavoidable privileged admin operation must be a short-lived, separately invoked migration/broker task with an exact allowlist—not a persistent general API process.
 2. No generic AI Core runtime has broad `public` default privileges, schema CREATE outside its own controlled namespace, or inherited access to QRIS/Gmail, Sport Center or Finance functions.
 3. B001 batch/job state and dispatch outbox can be changed only by a purpose-specific writer through narrowly constrained state transitions. General runtime cannot directly modify protected evidence, lease or delivery state.
 4. Owner approvals are cryptographically verified at the application trust boundary and independently evidenced; a database text marker/hash-format check is not treated as signature verification.
@@ -26,14 +26,14 @@ Names below are **proposed logical roles**, not live roles and not instructions 
 | `ai_task_b00106_failure_writer_dev` | Failure receipt only | Exact B001-06 PENDING→FAILED transition and allowed evidence fields only if separately approved | Other batch IDs/job keys, ACK issuance, dispatch, DELETE, batch metadata writes |
 | `ai_task_b00106_ack_writer_dev` | ACK receipt only | Exact B001-06 ACK write path after its intended contract is proven | General task writes, other batch IDs, direct dispatch/outbox mutation |
 | `ai_task_dispatch_broker_dev` | Dispatch claim/confirm/enqueue | EXECUTE only on a narrow verified broker; no direct outbox table DML | Arbitrary status/lease edits, successor creation without PASS evidence |
-| `ai_task_storage_broker_dev` | Payment-proof/document Storage | Narrow signed upload/download/delete operations for explicitly authorized object paths | General service-role key in API containers; bucket administration; public list/read of private objects |
+| `ai_task_storage_broker_dev` | Exceptional Storage operation only if RLS-scoped JWTs cannot satisfy a proven use case | Prefer authenticated Supabase JWTs plus object-scoped Storage RLS; otherwise a separately invoked, short-lived broker limited to one authorized object/path and audited | Persistent service-role key in general API containers; bucket administration at app startup; list/read across private objects |
 | `ai_task_migration_dba_dev` | Approved schema migrations | Short-lived migration-only access, opened only for a reviewed change window | Long-running app environment; worker/reader use; routine application requests |
 | `aicore_dev_runtime` | AI Core service only | Only AI Core-specific tables/functions after consumer map | QRIS/Gmail inheritance, Sport Center check-in, Customer Portal Finance, general public schema grants |
 | `qris_gmail_dev_runtime` | QRIS/Gmail integration | Only the integration's own approved objects | Membership inherited by unrelated AI Core runtime |
 | `ai_task_hostinger` | Legacy Hostinger connector | To be identified; no use until purpose and live consumer are verified | BYPASSRLS runtime use, broad batch/outbox DML |
 | `postgres` / `service_role` | Platform administration | Supabase/platform maintenance and isolated privileged broker only | Any persistent task API, reader, worker, canary or browser-facing service |
 
-The existing B001-06 NOLOGIN roles are useful building blocks, but their exact write contract must be proven. Do not assume a role is safe solely because it is NOLOGIN; membership, SECURITY DEFINER functions, grants and connection identity all matter.
+The existing B001-06 NOLOGIN roles are useful building blocks, but their exact write contract must be proven. Live catalog shows `postgres` has membership edges to the ACK writer, failure writer and observer roles with `ADMIN OPTION=true` (but `SET OPTION=false` and `INHERIT OPTION=false`). This is an administrative grant-management path, not proof that `postgres` can `SET ROLE` to those identities. Do not assume a role is safe solely because it is NOLOGIN; membership, admin option, SECURITY DEFINER functions, grants and connection identity all matter. The observer role itself is LOGIN and needs a separate consumer inventory.
 
 ## 3. Findings that must be addressed
 
@@ -50,7 +50,7 @@ Two task API containers have `SUPABASE_SERVICE_ROLE_KEY_DEV` present. The key is
 The runtime has broad permissive `USING(true) WITH CHECK(true)` policies on `autonomous_batches` and `autonomous_batch_jobs`, plus direct DML on the no-RLS dispatch outbox. A direct DML path bypasses the evidence/lease checks in SECURITY INVOKER functions. The role `ai_task_hostinger` is another LOGIN/BYPASSRLS identity with broad batch/outbox DML; it had no session observed at the catalog snapshot, so its external consumer remains unresolved.
 
 ### E. Owner approval
-The GPT02 Owner ledger is purpose-bound and has RLS/trigger protections, but its DB trigger does not cryptographically verify a Google Owner signature. The application route source uses signed-session verification and active internal-user lookup, but deployed image identity and independent signer verification still need proof. Do not reuse this ledger for Engineering Intelligence.
+The GPT02 Owner ledger is purpose-bound and has RLS/trigger protections, but its DB trigger does not cryptographically verify a Google Owner signature. No route-level verification for this exact GPT02 approval ledger was established in this audit. The separately inspected AI Core MCP OAuth pairing route is a different feature and is not evidence for GPT02 Owner approval. Do not reuse this ledger for Engineering Intelligence.
 
 ### F. Storage privacy
 Live CST-DEV `payment-proofs` bucket is public with 301 objects, although application source requests `public:false` when creating it. The existing bucket is not reconciled. Storage router source has no `requireAuth` on upload/signed-download endpoints and parent `extractUser` is soft/non-blocking; current external Nginx ingress for these endpoints is not established. Preserve existing payment proof URLs until a private-bucket compatibility plan is tested.
