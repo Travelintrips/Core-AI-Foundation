@@ -75,7 +75,8 @@ INSERT INTO public.ei_dispatch_outbox VALUES
 ('B001-06','PASS-06','PENDING',NULL,NULL,NULL),
 ('OTHER','JOB-X','PENDING',NULL,NULL,NULL);
 INSERT INTO public.ei_approval_nonces VALUES
-(repeat('e',64),'00000000-0000-4000-8000-000000000101',repeat('f',64),'ENGINEERING_INTELLIGENCE_STAGE2','CST-DEV',now()+interval '5 minutes',NULL);
+(repeat('e',64),'00000000-0000-4000-8000-000000000101',repeat('f',64),'ENGINEERING_INTELLIGENCE_STAGE2','CST-DEV',now()+interval '5 minutes',NULL),
+(repeat('9',64),'00000000-0000-4000-8000-000000000102',repeat('f',64),'ENGINEERING_INTELLIGENCE_STAGE2','CST-DEV',now()-interval '1 minute',NULL);
 
 GRANT USAGE ON SCHEMA public TO ei_generic_api,ei_evidence_verifier,ei_failure_writer,ei_ack_writer,ei_dispatch_broker,ei_owner_approval_verifier;
 GRANT SELECT ON public.ei_jobs TO ei_generic_api;
@@ -205,6 +206,16 @@ END $$;
 ALTER FUNCTION public.ei_confirm_dispatch(text,text,uuid,uuid) OWNER TO postgres;
 REVOKE ALL ON FUNCTION public.ei_confirm_dispatch(text,text,uuid,uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.ei_confirm_dispatch(text,text,uuid,uuid) TO ei_dispatch_broker;
+
+-- Tests: nonce is bound to request, manifest, scope, environment and expiry.
+SET ROLE ei_owner_approval_verifier;
+DO $ DECLARE v boolean; BEGIN
+ v:=public.ei_consume_nonce(repeat('e',64),'00000000-0000-4000-8000-000000000101',repeat('f',64),'WRONG_SCOPE');
+ IF v THEN RAISE EXCEPTION 'wrong scope nonce accepted'; END IF;
+ v:=public.ei_consume_nonce(repeat('9',64),'00000000-0000-4000-8000-000000000102',repeat('f',64),'ENGINEERING_INTELLIGENCE_STAGE2');
+ IF v THEN RAISE EXCEPTION 'expired nonce accepted'; END IF;
+END $;
+RESET ROLE;
 
 -- Tests: failure transition must be blocked until the verifier inserts an exact signed receipt.
 SET ROLE ei_failure_writer;
