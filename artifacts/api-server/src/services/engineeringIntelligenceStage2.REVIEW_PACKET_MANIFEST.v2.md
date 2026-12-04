@@ -108,12 +108,14 @@ The existing email transport source was also inspected read-only: `emailService.
 
 A further read-only metadata check on DELL found:
 - Twelve observed `node.exe` processes were all owned by the same Windows principal `DELL\\user`. The check did not read command lines, environment variables, credentials or private-key material, and it did not map every process ID to a particular agent session.
-- The `cst-engineering-reviewer` and `dell-verifier` OpenClaw run metadata both reported `sandbox.mode=off` and `sandboxed=false`. They are distinct logical agent IDs, but this is not OS-level or sandbox isolation evidence.
+- The `dell-verifier` follow-up run metadata explicitly reported `sandbox.mode=off` and `sandboxed=false`. The earlier `cst-engineering-reviewer` review was executed on the same DELL device, but this check did not map that agent session to a specific Windows process or independently verify its sandbox mode. Distinct logical agent IDs therefore do not prove OS-level reviewer/executor isolation.
 - `cstdev_sign_reviewer` and `cstdev_sign_security` local accounts remain disabled. No matching certificates were found in the searched `CurrentUser\\My` and `LocalMachine\\My` stores.
 - A metadata-only Microsoft Software Key Storage Provider enumeration returned no container names matching CST/reviewer/engineering/Owner/approval search terms. Microsoft Platform Crypto Provider enumeration did not complete; TPM readiness metadata was unavailable in this check.
 - No private-key bytes were read/exported, no signing operation was performed, and no account was enabled.
 
 **Conclusion:** reviewer/executor separation is established only at the logical agent-name level. A separate Windows principal, isolated signer process, key ACL and non-exportable signing key have **not** been demonstrated. Do not use the disabled staging accounts as substitutes. The signer custody gate remains blocked until a separately authorized design/implementation step establishes the principal, isolated signer boundary, key fingerprint, ACL and revocation path, then verifies them independently.
+
+A manifest-only follow-up review request was attempted against this updated manifest, but the `dell-verifier` run failed before reading the file because the AI Core provider returned HTTP 429 (billing/usage limit). No review verdict was issued for this exact manifest revision. The preceding independent review applies to the earlier packet revision only.
 
 ## 7. PR change classification and runtime wiring
 
