@@ -1,6 +1,6 @@
 -- Illustrative private Storage object RLS contract. Run only in a disposable PostgreSQL 17 DB.
 -- This is NOT a Supabase Storage migration and does not create/modify live storage objects.
-\\set ON_ERROR_STOP on
+\set ON_ERROR_STOP on
 CREATE ROLE storage_user_a NOLOGIN NOBYPASSRLS;
 CREATE ROLE storage_user_b NOLOGIN NOBYPASSRLS;
 CREATE ROLE storage_admin_test NOLOGIN NOBYPASSRLS;
