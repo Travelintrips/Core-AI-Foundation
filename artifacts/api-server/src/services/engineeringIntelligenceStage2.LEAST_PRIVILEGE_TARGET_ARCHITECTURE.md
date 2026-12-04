@@ -1,0 +1,124 @@
+# Issue #1947 — CST-DEV least-privilege target architecture and safe migration plan
+
+**Date:** 2026-12-05 | **Target:** CST-DEV only (`xssrfshdrtdfupgqwfdw`) | **Type:** design-only | **Decision:** PROPOSED / NOT AUTHORIZED
+
+This document proposes the target state after the read-only findings in the companion audit documents. It is not executable SQL, a deployment instruction, a database migration, a credential rotation request, or permission to change any live role, grant, bucket, container, worker, batch, GPT02 record or PROD system.
+
+## 1. Security objectives
+
+1. No long-running API, worker, reader or canary process uses PostgreSQL `postgres`, `service_role`, or another `BYPASSRLS` identity.
+2. No generic AI Core runtime has broad `public` default privileges, schema CREATE outside its own controlled namespace, or inherited access to QRIS/Gmail, Sport Center or Finance functions.
+3. B001 batch/job state and dispatch outbox can be changed only by a purpose-specific writer through narrowly constrained state transitions. General runtime cannot directly modify protected evidence, lease or delivery state.
+4. Owner approvals are cryptographically verified at the application trust boundary and independently evidenced; a database text marker/hash-format check is not treated as signature verification.
+5. Supabase service-role credentials are isolated to a narrow server-side broker for the operations that truly require them. They are not placed in general task API/reader containers or browser bundles.
+6. Payment proofs are private by default. Public access is available only through an explicit, time-limited bearer link that resolves to a signed URL.
+7. Database TLS validates the server certificate chain.
+8. Every migration has a parallel cutover, rollback and no-effect verification plan.
+
+## 2. Proposed identity and permission matrix
+
+Names below are **proposed logical roles**, not live roles and not instructions to create them. Final names, owners and grants must be validated against actual source consumers first.
+
+| Identity | Purpose | Target capability | Explicitly prohibited |
+|---|---|---|---|
+| `ai_task_api_dev_login` | Main AI Task API | Login, read/write only to approved task tables and columns under company/task RLS | BYPASSRLS, CREATEDB, CREATEROLE, schema CREATE, direct batch/outbox DML, cross-domain function execution |
+| `ai_task_batch_observer_dev` | Batch/reader canary | SELECT on explicitly scoped batch/job rows only | Login to general API, DML, BYPASSRLS, outbox access |
+| `ai_task_b00106_failure_writer_dev` | Failure receipt only | Exact B001-06 PENDING→FAILED transition and allowed evidence fields only if separately approved | Other batch IDs/job keys, ACK issuance, dispatch, DELETE, batch metadata writes |
+| `ai_task_b00106_ack_writer_dev` | ACK receipt only | Exact B001-06 ACK write path after its intended contract is proven | General task writes, other batch IDs, direct dispatch/outbox mutation |
+| `ai_task_dispatch_broker_dev` | Dispatch claim/confirm/enqueue | EXECUTE only on a narrow verified broker; no direct outbox table DML | Arbitrary status/lease edits, successor creation without PASS evidence |
+| `ai_task_storage_broker_dev` | Payment-proof/document Storage | Narrow signed upload/download/delete operations for explicitly authorized object paths | General service-role key in API containers; bucket administration; public list/read of private objects |
+| `ai_task_migration_dba_dev` | Approved schema migrations | Short-lived migration-only access, opened only for a reviewed change window | Long-running app environment; worker/reader use; routine application requests |
+| `aicore_dev_runtime` | AI Core service only | Only AI Core-specific tables/functions after consumer map | QRIS/Gmail inheritance, Sport Center check-in, Customer Portal Finance, general public schema grants |
+| `qris_gmail_dev_runtime` | QRIS/Gmail integration | Only the integration's own approved objects | Membership inherited by unrelated AI Core runtime |
+| `ai_task_hostinger` | Legacy Hostinger connector | To be identified; no use until purpose and live consumer are verified | BYPASSRLS runtime use, broad batch/outbox DML |
+| `postgres` / `service_role` | Platform administration | Supabase/platform maintenance and isolated privileged broker only | Any persistent task API, reader, worker, canary or browser-facing service |
+
+The existing B001-06 NOLOGIN roles are useful building blocks, but their exact write contract must be proven. Do not assume a role is safe solely because it is NOLOGIN; membership, SECURITY DEFINER functions, grants and connection identity all matter.
+
+## 3. Findings that must be addressed
+
+### A. Privileged DEV task containers
+Six running Node API containers are configured with `postgres` / `postgres.<project-ref>` DB usernames. The role is LOGIN, BYPASSRLS, CREATEDB and CREATEROLE (not PostgreSQL SUPERUSER). Five use the CST-DEV pooler and one uses the direct CST-DEV database hostname. Their DB client source selects the DEV DSN and disables TLS certificate verification by default. Do not reset credentials or stop containers as an exploratory action.
+
+### B. Service-role API credential
+Two task API containers have `SUPABASE_SERVICE_ROLE_KEY_DEV` present. The key is used server-side by the Supabase client and bucket helpers; the service_role DB role has BYPASSRLS. Keep any remaining service-role use in a dedicated broker and remove it from generic API images only after all Storage/PostgREST call sites and upload/payment flows are mapped.
+
+### C. Broad AI Core runtime
+`aicore_dev_runtime` inherits `qris_gmail_dev_runtime`, has CREATE on `public` and `ai_platform`, broad direct DML ACLs and default ACL grants for future public tables, sequences and functions. It can execute the Customer Portal finance resolver and PUBLIC Sport Center X904 check-in function. Remove unrelated inheritance and grants only after independent service consumers have moved.
+
+### D. Batch state and dispatch
+The runtime has broad permissive `USING(true) WITH CHECK(true)` policies on `autonomous_batches` and `autonomous_batch_jobs`, plus direct DML on the no-RLS dispatch outbox. A direct DML path bypasses the evidence/lease checks in SECURITY INVOKER functions. The role `ai_task_hostinger` is another LOGIN/BYPASSRLS identity with broad batch/outbox DML; it had no session observed at the catalog snapshot, so its external consumer remains unresolved.
+
+### E. Owner approval
+The GPT02 Owner ledger is purpose-bound and has RLS/trigger protections, but its DB trigger does not cryptographically verify a Google Owner signature. The application route source uses signed-session verification and active internal-user lookup, but deployed image identity and independent signer verification still need proof. Do not reuse this ledger for Engineering Intelligence.
+
+### F. Storage privacy
+Live CST-DEV `payment-proofs` bucket is public with 301 objects, although application source requests `public:false` when creating it. The existing bucket is not reconciled. Storage router source has no `requireAuth` on upload/signed-download endpoints and parent `extractUser` is soft/non-blocking; current external Nginx ingress for these endpoints is not established. Preserve existing payment proof URLs until a private-bucket compatibility plan is tested.
+
+## 4. Migration sequence — design gates only
+
+### Phase 0 — freeze and preserve
+- Keep all current containers, credentials, database rows and bucket settings unchanged.
+- No password reset, role revoke, grant mutation, RLS change, bucket privacy toggle, deploy, restart or batch dispatch.
+- Capture current service health, image IDs, container labels, DB role catalog and protected B001/GPT02 no-effect baseline without reading sensitive row payloads.
+
+### Phase 1 — consumer and provenance inventory
+- For every running task/Core AI container, map image digest, source hash, DB username, Supabase API key presence, pool name, startup migration flag, feature flags, port/ingress and owner.
+- Trace all SQL statements and Supabase client calls by service identity. Distinguish the main API, Google auth-only candidate, Task183 reconciliation, Task189/190 candidates, reader canary, OpenClaw and Hostinger connector.
+- Locate the authoritative source/migration for broad B001 RLS policies and the outbox grants. Current source checkout did not contain the live policy names.
+- Map every service-role Storage/PostgREST call, all upload/download/delete flows, and all consumers of public payment-proof URLs.
+- Confirm the actual running image matches the reviewed source before relying on route-level controls.
+
+### Phase 2 — disposable-role and cloned-schema tests
+- Create proposed roles only in a disposable clone/project first, not in shared CST-DEV.
+- Test role inheritance, default ACLs, RLS, column grants, function EXECUTE and effective privileges.
+- Negative tests: general API cannot write B001 batch/job rows, alter evidence/checkpoints/status, directly edit outbox, execute X904 check-in, or call unrelated finance resolver.
+- Positive tests: the exact authorized task writer can perform only its intended scoped transition; dispatch broker rejects missing evidence, expired lease and mismatched bridge callback.
+- Validate Owner signature using a separate public-key verifier and tamper/replay tests; never accept a text marker or hash shape alone.
+
+### Phase 3 — parallel service cutover
+- Provision new purpose-specific credentials in parallel with existing services.
+- Deploy one service at a time to DEV, with read-only observation and exact DB username readback.
+- Verify no privileged `postgres` or `service_role` identity remains in persistent task/reader containers.
+- Verify each API health endpoint, pool startup/reconnect, storage upload, payment-proof OCR, WhatsApp signed-link flow, batch read and authorized receipt path.
+- Keep previous service configuration available for immediate rollback; do not revoke old identities until all consumer checks pass.
+
+### Phase 4 — privilege tightening
+- Remove broad public default ACLs and generic public schema CREATE only after the service inventory proves no dependency.
+- Remove `aicore_dev_runtime` membership in `qris_gmail_dev_runtime`; give each service its own role and schema/function scope.
+- Remove direct outbox DML from generic runtime and enforce a single broker/policy boundary.
+- Replace broad FOR ALL true batch policies with purpose-specific SELECT/UPDATE/INSERT rules tied to exact job identity and allowed transitions.
+- Keep RLS enabled and test under the actual non-owner/non-BYPASSRLS runtime identity.
+
+### Phase 5 — Storage privacy and route controls
+- Build a new disposable private payment-proof bucket; validate upload, OCR, short-link generation, WhatsApp, revocation and expiry with signed URLs.
+- Migrate object references in a controlled dual-read window; do not mass-change the existing bucket before the compatibility test and Owner approval.
+- Require hard authentication or one-time scoped upload tokens for generic storage upload and signed-download routes; preserve intentional public short-link semantics.
+- Only then set the live payment-proofs bucket private under an approved migration with rollback and verification that no public URL flow is relied on.
+
+### Phase 6 — TLS and final verification
+- Validate Supabase pooler and direct DB CA chain from the exact runtime image; enable certificate verification only after disposable connection/reconnect tests.
+- Re-run effective role membership, schema/table/function privileges, default ACL, RLS and BYPASSRLS checks.
+- Re-run no-effect checks for B001-06 and all prior protected PASS/ACK evidence. Do not inspect or rewrite those records unnecessarily.
+- Record CI, image digest, source commit, reviewer provenance, Owner approval and DB readback in the final release receipt.
+
+## 5. Acceptance criteria
+
+No phase is PASS until all relevant checks are evidenced:
+- zero long-running task API/worker/reader containers configured as `postgres` or `service_role`;
+- no task runtime role has BYPASSRLS, CREATEDB, CREATEROLE or broad schema CREATE;
+- no broad public default ACL grants to generic AI runtime;
+- no generic runtime inheritance into QRIS/Gmail, Sport Center or Finance roles;
+- no generic runtime direct DML on batch/job/outbox tables;
+- batch transitions enforce exact task/job identity, state machine, evidence and lease checks;
+- Owner approval signature verified cryptographically and bound to nonce + manifest + environment + purpose;
+- payment proofs private, with signed URLs and explicit authorization; generic storage routes hard-authenticated;
+- TLS server certificate validation enabled and proven;
+- B001/GPT02 and PROD state unchanged throughout DEV cutover; rollback path verified;
+- independent reviewer signing identity verified and Super Admin approval explicitly recorded.
+
+## 6. Current decision
+
+`DESIGN_ONLY` / `NO_LIVE_PRIVILEGE_CHANGES` / `NO_CREDENTIAL_ROTATION` / `NO_BUCKET_MUTATION` / `NO_CONTAINER_RESTART` / `B001_GPT02_PRESERVED` / `SUPERADMIN_APPROVAL_NOT_RECORDED` / `REVIEWER_SIGNATURE_NOT_VERIFIED` / `IMPLEMENTATION_NO_GO` / `MERGE_NO_GO` / `DEPLOY_NO_GO`.
+
+This plan intentionally stops before any production-like mutation. It requires an explicit Owner decision on payment-proof privacy and a separate authorization for each DEV cutover.
