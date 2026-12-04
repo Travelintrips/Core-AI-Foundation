@@ -3,14 +3,20 @@
 # NEVER run on active databases. Only disposable network-none Docker DB.
 # ALLOW_ISSUE1947_HTTP_PG17_QA=1 bash issue1947-http-pg17-23cases.sh
 set -euo pipefail
+if [[ ! -v ALLOW_ISSUE1947_HTTP_PG17_QA ]]; then
+  echo "BLOCKED: explicit ALLOW_ISSUE1947_HTTP_PG17_QA=1 required"
+  exit 2
+fi
 if [[ "$ALLOW_ISSUE1947_HTTP_PG17_QA" != "1" ]]; then
   echo "BLOCKED: explicit ALLOW_ISSUE1947_HTTP_PG17_QA=1 required"
   exit 2
 fi
 HERE="$(cd "$(dirname "$0")" && pwd)"
 SERVICES="$(cd "$HERE/../.." && pwd)"
-if [[ -n "$ISSUE1947_QA_SERVICES_DIR" ]]; then
-  SERVICES="$ISSUE1947_QA_SERVICES_DIR"
+if [[ -v ISSUE1947_QA_SERVICES_DIR ]]; then
+  if [[ -n "$ISSUE1947_QA_SERVICES_DIR" ]]; then
+    SERVICES="$ISSUE1947_QA_SERVICES_DIR"
+  fi
 fi
 IMAGE="mirror.gcr.io/library/postgres:17-alpine"
 NODE_MODULE="/opt/cst-vps-dev-release/source/node_modules/.pnpm/jsonwebtoken@9.0.3/node_modules/jsonwebtoken"
