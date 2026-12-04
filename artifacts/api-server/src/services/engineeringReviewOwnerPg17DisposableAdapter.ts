@@ -24,7 +24,7 @@ export interface DisposablePgPool {
 }
 
 const DATABASE = "qa_issue1947";
-const ROLE = "qa_issue1947_writer";
+const ROLE = "qa_issue1947_caller";
 const HEX_SHA64 = /^[a-f0-9]{64}$/;
 const REVIEW = /^issue1947-[a-z0-9][a-z0-9-]{2,60}$/;
 
