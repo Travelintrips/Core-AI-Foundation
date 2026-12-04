@@ -119,6 +119,25 @@ Read-only wiring check at the same head:
 
 Exact-head CI at the time of this classification: CI Verify run `47432326147` was still in progress; `CST DEV One-Job QA Image Provenance` was skipped. No final-head CI PASS is claimed. Deployment remains skipped.
 
+## 8.2 Owner/Reviewer protocol design assent — limited to design
+
+On 2026-12-05, after the exact Owner/Reviewer protocol was independently reviewed by `dell-verifier` and returned `READY_FOR_OWNER_REVIEW_WITH_CAVEATS`, the user replied **“setju”**, interpreted in context as **“setuju”**, to the explicit question asking approval of the Stage-2 Owner email OTP and independent reviewer-signature protocol as a design only.
+
+Record this exact scope as:
+- `OWNER_REVIEWER_PROTOCOL_CHAT_DESIGN_ASSENT=true`
+- `ASSENTED_PROTOCOL_BLOB=ec231088708255c3e42d9c140a5e01c58661649f`
+- `ASSENTED_PROTOCOL_SHA256=9E39D2478361A6E7B0DFD499F67E13B69DF593BFCAF4A108912F5BD49A1ABD10`
+- `ASSENT_SCOPE=OWNER_EMAIL_OTP_AND_INDEPENDENT_REVIEWER_ATTESTATION_DESIGN_ONLY`
+- `OWNER_AUTHENTICATED_DECISION_RECORDED=false`
+- `REVIEWER_SIGNING_IDENTITY_VERIFIED=false`
+- `SIGNER_KEY_CUSTODY_VERIFIED=false`
+- `IMPLEMENTATION_AUTHORIZED=false`
+- `MERGE_AUTHORIZED=false`
+- `DEPLOY_AUTHORIZED=false`
+- `PROD_ACCESS_AUTHORIZED=false`
+
+This is the user's explicit approval of the **design proposal**, not proof of an authenticated engineering-specific Super Admin action. No OTP was sent, no private key was provisioned or used, no signature or durable Owner decision receipt was created, and no implementation/merge/deployment permission was granted. The PR must remain DRAFT and all implementation/release gates remain NO_GO.
+
 ## 8. Required human decision and explicit non-authorization
 
 ## 8.1 Owner chat assent — limited to design review
