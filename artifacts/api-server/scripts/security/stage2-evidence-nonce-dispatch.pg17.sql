@@ -94,7 +94,7 @@ GRANT SELECT ON public.ei_approval_nonces TO ei_owner_approval_verifier;
 CREATE POLICY generic_jobs_read_none ON public.ei_jobs FOR SELECT TO ei_generic_api USING(false);
 CREATE POLICY verifier_insert_receipt ON public.ei_evidence_receipts
 FOR INSERT TO ei_evidence_verifier
-WITH CHECK (batch_id='B001-06' AND job_key IN ('FAIL-06','PASS-06')
+WITH CHECK (batch_id='B001-06' AND job_key IN ('FAIL-06','PASS-06','ACK-06')
  AND verifier_key_id='qa-pinned-verifier-v1' AND signature_verified IS TRUE);
 CREATE POLICY verifier_read_receipt ON public.ei_evidence_receipts
 FOR SELECT TO ei_evidence_verifier USING(batch_id='B001-06');
