@@ -31,7 +31,7 @@ Git blob SHA-1 pins exact Git file content. SHA-256 is the independently compute
 | `engineeringIntelligenceStage2.REMEDIATION_CONTRACTS.md` | `a271c7a7e647913e67f584b1924eb2a084103e43` | `55cafbba93b8d6dbcee9e7513f202a28211d632580f79fa2a61383e7c90aa495` |
 | `engineeringIntelligenceStage2.TERMINAL_WRITER_INVENTORY.md` | `686800168ca25bf6c6a396cff2343bb9915e2a02` | `375c50cf1041b1e9d8ca581dc57d574212c8ade43a4d1f5d64de883dfb3d2681` |
 | `engineeringIntelligenceStage2.LEAST_PRIVILEGE_TARGET_ARCHITECTURE.md` (v3, with §§8.7–8.9 and 8.1.1) | `2e58cb0f396784110808891e6c4bd380eaaed161` | `A550D1EC64D7E3DDA6979AD7B9BF992AC59677B6B92F7D2FF3500E18D1D593B2` |
-| `engineeringIntelligenceStage2.OWNER_REVIEWER_ATTESTATION_PROTOCOL.md` (OTP-bound revision) | `27274aa5e4902b9101a741e40b6b17bdcaadfdb6` | `62C4D911A813AF1144A42DDCA074696E27FE507BD789800B837AD1C9740F008A` |
+| `engineeringIntelligenceStage2.OWNER_REVIEWER_ATTESTATION_PROTOCOL.md` (OTP-bound + fail-closed email/audit boundary) | `ec231088708255c3e42d9c140a5e01c58661649f` | `9E39D2478361A6E7B0DFD499F67E13B69DF593BFCAF4A108912F5BD49A1ABD10` |
 | `engineeringIntelligenceStage2.REVIEW_REVISIONS_20261205.md` | `5ecfa73ec14f918713867da375b3cc4be9de82b2` | `7DD3C2B649DE43DBD7406D4FA98AA6F9BE61E179C6E52A4464CA75EBEEE07590` |
 
 The four original Stage-2 review files retain their original digests. The target architecture v3 preserves the TLS/least-privilege and Storage revocation boundaries, adds the DEV consumer-to-role candidate map and payment-proof cutover/rollback plan, and corrects the Owner identity assumption against the inspected internal-auth source. The new Owner/reviewer protocol defines email OTP step-up, reviewer attestation, separate signing keys, receipt binding, durable nonce consumption and adversarial tests. These are design contracts only.
@@ -92,6 +92,9 @@ The signed-URL deletion test observed HTTP 200 immediately after object and temp
 - The follow-up still lists evidence gates: verify the actual CST-DEV Owner mapping/email, verify existing email transport/audit behavior, establish and pin an independent reviewer key, establish a separate approval-issuer key, and independently review canonicalization/signer/transaction design.
 - This was a second-agent design review, not a cryptographic signature. `reviewerSigningIdentityVerified=false`, `ownerApprovalRecorded=false`, `implementationAuthorized=false`, `releaseDecision=NO_GO` remain the truthful states.
 - The OTP step-up is a design proposal only. No OTP was sent, no key/signer was provisioned, and no approval route/table/receipt was created.
+
+The existing email transport source was also inspected read-only: `emailService.ts` blob `3a0b1074c6ceb77618612a0f265c4839062658c4` returns an explicit `ok` result and logs recipient/subject/message ID metadata, not the email body; `aiAuditService.ts` blob `e8e063354973f200cf55f3b3a2d61749592f5fda` catches audit insert failures, so it is best-effort rather than the authoritative approval ledger. The protocol now requires `sendEmail.ok=false` to invalidate the pending challenge and keeps the dedicated transactional decision ledger authoritative. Actual SMTP delivery into the Owner mailbox remains unverified.
+
 
 ## 7. PR change classification and runtime wiring
 
