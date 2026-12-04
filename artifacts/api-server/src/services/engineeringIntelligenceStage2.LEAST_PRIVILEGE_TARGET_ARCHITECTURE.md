@@ -233,6 +233,37 @@ Both temporary PostgreSQL 17 containers were stopped and auto-removed after repl
 
 **What this proves:** the illustrative target policy pattern can be exercised on PostgreSQL 17 and rejects the tested out-of-scope operations.
 
-**What it does not prove:** production schema parity, completeness of the final role matrix, cryptographic verification of evidence, migration correctness, service compatibility, or authorization to cut over. The next implementation step must derive exact policies and grants from current schema/source consumers, add full disposable tests for failure receipt, nonce/event validation, outbox lease/evidence validation, TLS CA verification and private Storage, then obtain independent review before any CST-DEV mutation.
+**What it does not prove:** production schema parity, completeness of the final role matrix, cryptographic verification of evidence, migration correctness, service compatibility, or authorization to cut over. The next implementation step must derive exact policies and grants from current schema/source consumers, add disposable TLS CA-verification and private-Storage compatibility tests, then obtain independent review before any CST-DEV mutation.
 
 Current Draft PR #1948 CI Verify for head `79aa28831f4b5888b178f48669b2034f5b7b6b7f` was still IN_PROGRESS at the time this note was written; no CI PASS claim is made.
+
+## 11. Second disposable PostgreSQL 17 contract suite — evidence, ACK, nonce and dispatch
+
+A second reproducible fixture was added:
+- `scripts/security/stage2-evidence-nonce-dispatch.pg17.sql`
+- Current Git blob before this architecture update: `ad4792d64e4f2be25ca5925a06dbd5f06ab5b8cd`.
+- Fresh PostgreSQL **17.12** container, `--network none`, synthetic roles/tables only; no Supabase credentials, no production data, no live project DB.
+
+Verified in a clean replay:
+1. Failure writer cannot move the fixed B001-06 job to FAILED without a matching failure receipt.
+2. Failure writer cannot submit a forged/unbound evidence JSON reference, cannot insert its own verifier receipt, and cannot modify a different job.
+3. With a synthetic receipt from the separately scoped verifier role matching the exact job + manifest, the failure transition succeeds.
+4. ACK writer cannot complete the bridge job without the matching callback receipt; with the exact receipt bound by ID + job + manifest, the one scoped ACK transition succeeds.
+5. Generic dispatch broker cannot directly UPDATE the outbox table, cannot dispatch an out-of-scope job, and cannot claim a job without PASS evidence.
+6. With matching PASS receipt, the narrow broker function creates a lease; a wrong lease token is rejected; a callback receipt bound to that lease permits confirmation and the outbox becomes DELIVERED.
+7. Owner nonce consumer rejects wrong scope and expired nonce.
+8. Two concurrent PostgreSQL sessions consuming the same nonce produced exactly one `true` and one `false`; a third replay was rejected; exactly one durable consumed row remained.
+
+Result:
+- Fixture setup and policy/evidence/ACK/dispatch assertions completed with psql exit code 0.
+- Atomic nonce race: `ATOMIC_NONCE_CONCURRENCY_PASS winner_count=1 loser_count=1 replay_denied=true durable_consumed_rows=1`.
+- Temporary container `ei-stage2-evidence-pg17-r9-20261205` was stopped and auto-removed; follow-up inventory found no remaining `ei-stage2-*` sandbox container.
+- Live `core-ai-dev` and `ai-task-development` containers remained healthy. No live database role, grant, RLS policy, task, batch, evidence, lease, bucket, object, credential, application container or PROD state changed.
+
+**Cryptographic boundary:** this is a database authorization/receipt-binding test only. The fixture's `ei_evidence_verifier` role is a synthetic trusted principal and the `signature_verified` boolean is a test assertion. PostgreSQL does **not** cryptographically verify the worker signature in this fixture. Production must implement and independently verify the external signature verifier, key custody, manifest binding and reviewer/Owner signatures before any evidence can be trusted.
+
+**Fixture correction history:** iterative runs caught and corrected synthetic fixture-only issues (bridge receipt NULL arity, RLS WITH CHECK rejection behavior, ACK receipt column grant, verifier policy scope, and PL/pgSQL dollar quoting). The final clean replay on a fresh container passed; earlier failed runs are not counted as passing tests.
+
+**Current CI:** latest Draft PR head at the time of this update is `702817574acbf2c65c71b378e946ef4cec9cfe8c`; exact-head CI Verify run `47421712436` was IN_PROGRESS. No PASS claim is made for this latest head. Deployment remains skipped.
+
+**Next sandbox gates:** TLS root-CA and hostname verification for the exact Supabase pooler host; Storage private-bucket policy and signed upload/download compatibility; then independent review of exact fixture/source bytes. No shared CST-DEV privilege, TLS or Storage change is authorized by these sandbox results.
