@@ -60,7 +60,12 @@ export function createEngineeringOwnerSessionVerifierDraft(
       return null;
     }
 
-    const secret = options.getServerSessionSecret();
+    let secret: string | undefined;
+    try {
+      secret = options.getServerSessionSecret();
+    } catch {
+      return null;
+    }
     if (typeof secret !== "string" || secret.length < 32) return null;
 
     let claims: Record<string, unknown>;
