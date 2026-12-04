@@ -70,7 +70,7 @@ INSERT INTO public.ei_jobs VALUES
 ('B001-06','PASS-06','PASS',repeat('b',64),'{}','["verified"]'),
 ('OTHER','JOB-X','PENDING',repeat('c',64),'{}','[]');
 INSERT INTO public.ei_bridge_jobs VALUES
-('978fd789-c82f-487a-8a6c-ba5039f0bf5c','B001-06','ACK-06','WAITING_FOR_ACK',NULL,NULL,repeat('d',64));
+('978fd789-c82f-487a-8a6c-ba5039f0bf5c','B001-06','ACK-06','WAITING_FOR_ACK',NULL,NULL,NULL,repeat('d',64));
 INSERT INTO public.ei_dispatch_outbox VALUES
 ('B001-06','PASS-06','PENDING',NULL,NULL,NULL),
 ('OTHER','JOB-X','PENDING',NULL,NULL,NULL);
