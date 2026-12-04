@@ -77,8 +77,12 @@ The signed-URL deletion test observed HTTP 200 immediately after object and temp
 
 ## 6. Technical review history
 
-- OpenClaw review of the earlier target-architecture v1 plus reviewer-correction addendum: run `5014e815-1ea4-4c4a-b82c-b9eda051952a`, verdict **REVISE**. It used only the OpenClaw read tool on the two exact pinned local files. The output stated `reviewerSigningIdentityVerified=false`, `superAdminApprovalRecorded=false`, `implementationAuthorized=false`, `releaseDecision=NO_GO`.
-- The current target architecture v2 is a subsequent design-only correction and must receive a fresh read-only technical review against the exact digests in Section 2. That review still cannot substitute for a cryptographically verified reviewer identity or the authenticated Super Admin decision.
+- OpenClaw review of the earlier target-architecture v1 plus reviewer-correction addendum: run `5014e815-1ea4-4c4a-b82c-b9eda051952a`, verdict **REVISE**. It used only the OpenClaw read tool on the two exact pinned local files.
+- Final exact-packet read-only review: run `fd635081-6350-4fee-b423-610497563a39`. It read only the exact target architecture v2, reviewer-correction addendum and this manifest version, using the OpenClaw `read` tool (3 calls, 0 failures). Verdict: **READY_FOR_SUPERADMIN_REVIEW_WITH_CAVEATS**; `designBlockers=[]`.
+- The final review classified remaining work as implementation/evidence/provenance gates: exact source-image SQL/RPC/Storage call graph and Supavisor session attribution; existing public payment-proof URL consumer inventory and approved 301-object compatibility migration; live least-privilege DSN cutover; unresolved `ai_task_hostinger` consumer; persistent CA integration; and future integration of standalone draft TypeScript modules only after separate authorization.
+- The review also repeated that reviewer signing identity/key custody is not cryptographically verified. It returned `reviewerSigningIdentityVerified=false`, `superAdminApprovalRecorded=false`, `implementationAuthorized=false`, `releaseDecision=NO_GO`.
+- One phrase in the reviewer narrative, “role provenance not mapped in PROD,” is out of scope and unsupported: this packet is CST-DEV only, PROD was not accessed, and no PROD role audit is claimed. Treat the actual gap as DEV consumer-to-role/session attribution.
+- The reviewer result supports **human design review only**. It does not authorize source wiring, role/credential changes, database writes, Storage migration, merge or deployment.
 
 ## 7. PR change classification and runtime wiring
 
