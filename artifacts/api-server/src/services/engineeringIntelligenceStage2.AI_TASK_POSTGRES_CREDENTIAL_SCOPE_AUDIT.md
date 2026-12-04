@@ -1,0 +1,61 @@
+# Issue #1947 — AI Task DEV database credential scope audit
+
+**Date:** 2026-12-05 | **Host:** srv1792369 | **Supabase target:** CST-DEV xssrfshdrtdfupgqwfdw | **Scope:** read-only container configuration / PostgreSQL role metadata | **Decision:** HIGH SECURITY GATE / NO_GO
+
+This is a read-only security review. No credential values were read or printed. No container was stopped/restarted, no database connection was changed, no password reset/rotation, no role/GRANT/RLS mutation, no task/batch rows read or written, and no protected GPT02/B001 or PROD operation.
+
+## A. Running DEV application containers configured with the postgres DB username
+
+A metadata-only inventory of running AI Task / Core AI containers on srv1792369 found the following containers. The script parsed **only** the configured DB environment variable name, username and hostname from docker inspect; password, URL path, query parameters and all other values were withheld. docker top confirmed each listed task container runs the Node API server process.
+
+| Container | State at snapshot | DB env name | Configured DB username | Host |
+|---|---|---|---|---|
+| ai-task-development | running / healthy | SUPABASE_DATABASE_URL_DEV | postgres.xssrfshdrtdfupgqwfdw | aws-1-ap-southeast-2.pooler.supabase.com |
+| ai-task-dev-google-direct-authonly-20261121 | running / healthy | SUPABASE_DATABASE_URL_DEV | postgres.xssrfshdrtdfupgqwfdw | aws-1-ap-southeast-2.pooler.supabase.com |
+| ai-task190-scoped-dev | running / healthy | SUPABASE_DATABASE_URL_DEV | postgres.xssrfshdrtdfupgqwfdw | aws-1-ap-southeast-2.pooler.supabase.com |
+| ai-task189-scoped-dev-2e2c774a-direct | running / healthy | SUPABASE_DATABASE_URL_DEV | postgres.xssrfshdrtdfupgqwfdw | aws-1-ap-southeast-2.pooler.supabase.com |
+| ai-task-dev-task183-reconciliation-7a4442b | running / healthy | SUPABASE_DATABASE_URL_DEV | postgres | db.xssrfshdrtdfupgqwfdw.supabase.co |
+| oc-task183-reader-canary | running / healthy | SUPABASE_DATABASE_URL_DEV | postgres.xssrfshdrtdfupgqwfdw | aws-1-ap-southeast-2.pooler.supabase.com |
+
+The core-ai-dev container is configured differently: SUPABASE_DEV_DATABASE_URL and SUPABASE_DATABASE_URL_DEV usernames are both aicore_dev_runtime.xssrfshdrtdfupgqwfdw. Its Node API process is running/healthy.
+
+These are **configured credential identities**, not a per-container authentication handshake. PostgreSQL pg_stat_activity readback showed idle postgres sessions via Supavisor, but connection/application attribution is not conclusive because the pooler aggregates connections and application_name is not unique to each container. No query text was read.
+
+## B. Effective database role capabilities
+
+Live PostgreSQL catalog for role postgres in CST-DEV:
+- rolcanlogin=true
+- rolsuper=false
+- rolbypassrls=true
+- rolcreatedb=true
+- rolcreaterole=true
+- rolinherit=true
+
+Thus the role is **not PostgreSQL SUPERUSER**, but it is still a high-privilege owner/admin role that bypasses RLS and can create databases and roles. It can bypass the task and batch RLS policies discussed in the prior Stage-2 audit. It owns the public batch tables autonomous_batches, autonomous_batch_jobs and autonomous_batch_dispatch_outbox; the role therefore has full control over those rows.
+
+This is materially broader than the intended identity of a task-specific worker or reader canary. A container named “scoped-dev” or “reader-canary” does not become scoped/read-only when its configured database login is postgres.
+
+## C. Impact to protected task and batch evidence
+
+If these Node API processes use their configured DSN as intended, they have a database path capable of:
+- bypassing RLS on all tables accessible to postgres;
+- modifying/deleting protected autonomous_batch_jobs and autonomous_batches rows, including status/checkpoint/evidence/bridge fields;
+- modifying/deleting dispatch outbox records and bypassing the lease/evidence checks of the invoker functions;
+- writing other protected GPT02/AI Core records regardless of application-specific RLS policies.
+
+This is a **credential-capability risk**, not proof that any container has modified B001-06 or another protected row. No task, batch, evidence or lease contents were read.
+
+The ai-task-production container was observed separately with username ai_task_runtime_login.nzdweipzckfszczzqtuw on the **different PROD project**; it is out of scope and was not touched.
+
+## D. Required remediation plan (not applied)
+
+1. For each of the six DEV containers, establish the minimum required operations and actual query call graph; distinguish persistent API, recovery executor, reader canary, migration-only and temporary QA roles.
+2. Replace runtime postgres credentials with purpose-specific NOLOGIN role memberships or dedicated least-privilege login identities. Reader canaries must have SELECT-only, row/task-scoped permissions and no BYPASSRLS. Task-specific writers receive only the exact column/table transition needed.
+3. Use a separate short-lived migration/DBA credential only for explicitly approved migrations; do not place it in the long-running API worker environment.
+4. Preserve current container and task state during design. Use a parallel disposable role + cloned schema for negative tests before any cutover; prove rollback and deployed role readback.
+5. Rotate/revoke the old privileged connection only after all consumers have migrated, owner approves exact scope, and service health plus protected B001/GPT02 no-effect readback pass. **Do not reset or rotate passwords as an exploratory step.**
+6. Re-run exact effective privilege catalog checks and container DSN-username inventory after cutover. No role with BYPASSRLS or CREATEROLE may remain in a task worker/reader runtime unless separately justified and approved.
+
+**Gate:** MULTIPLE_DEV_NODE_SERVICES_CONFIGURED_AS_POSTGRES / POSTGRES_ROLE_BYPASSRLS_AND_CREATEROLE_CONFIRMED / CONNECTION_TO_CONTAINER_ATTRIBUTION_PARTIAL / NO_TASK_OR_BATCH_ROWS_READ_OR_MUTATED / SUPERADMIN_APPROVAL_NOT_RECORDED / IMPLEMENTATION_NO_GO / MERGE_NO_GO / DEPLOY_NO_GO.
+
+No database, credentials, container, batch, GPT02, B001 or PROD state changed.
