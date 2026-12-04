@@ -71,3 +71,21 @@ No source code or database security constraints were weakened to make tests pass
 Independent reviewer should inspect the exact draft SQL semantic contract and this QA evidence; preserve `NO_GO` while assessing the missing least-privilege signer, purpose-specific Owner bootstrap, real Postgres adapter and DB migrations. Any implementation touching CST-DEV database needs separate Owner/DBA approval.
 
 **Invariants:** `superAdminApproval=NOT_RECORDED`, `implementationAuthorized=false`, `mergePermitted=false`, `deploymentPermitted=false`, `releaseDecision=NO_GO`. Preserve GPT02-1782, B001-06, B001-01..05 historical PASS and PROD.
+
+## Reproduction from the exact committed SQL fixture
+
+After the original 25/25 disposable PostgreSQL run, the reference SQL definitions were committed to a separate QA-only file:
+
+- `src/services/__tests__/fixtures/issue1947-postgres17-disposable.sql`
+- Verified Git blob SHA-1 `a5836214132f0d356bd8d2d3b23c6f89d83dbfeb` using both GitHub file lookup and `git hash-object` against the copied file
+- SQL includes explicit `current_database() = 'qa_issue1947'` and `inet_server_addr() IS NULL` guard; it rejects use outside its temporary QA database and Unix socket
+- A fresh disposable PostgreSQL 17 container using the same `--network none`, no host ports, read-only image root and tmpfs storage executed **that exact Git blob** successfully
+- An independent **11/11 PASS**, exit 0, tested successful issue/capture/replay, exactly one intent audit, two concurrent psql sessions with one winner, rollback on injected audit failure, and RLS enforcement
+
+**Exact reproduction marker:** `SOURCE_FILE_GIT_BLOB=a5836214132f0d356bd8d2d3b23c6f89d83dbfeb TEST_SUMMARY_PASS=11 FAIL=0 REVIEW_ONLY_NO_GO=true`.
+
+The exact-file reproduction is narrower (11 checks) than the original broader 25-case run, and must not be misreported as the 25-case sequence being rerun from a committed harness. The committed file is an **SQL fixture only**, not a migration or automatic CI job. It was never executed in Supabase CST-DEV or PROD.
+
+The second disposable container auto-removed successfully and its host-side SQL copy was deleted. `core-ai-dev` and `ai-task-development` remained healthy and disk usage approximately 70% (60 GB free).
+
+**Security limitation remains:** this is not proof of an Owner identity/session verification adapter, least-privilege PostgreSQL signer role, RLS privileges against the live app role, production-grade PostgreSQL failover, or authorized final design approval. It cannot be merged, mounted, or deployed under the current `NO_GO` decision.
