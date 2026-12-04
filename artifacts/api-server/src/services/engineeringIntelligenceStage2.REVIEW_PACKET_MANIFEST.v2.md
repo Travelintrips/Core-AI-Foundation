@@ -104,6 +104,17 @@ A metadata-only read on DELL found local accounts `cstdev_sign_reviewer` and `cs
 The existing email transport source was also inspected read-only: `emailService.ts` blob `3a0b1074c6ceb77618612a0f265c4839062658c4` returns an explicit `ok` result and logs recipient/subject/message ID metadata, not the email body; `aiAuditService.ts` blob `e8e063354973f200cf55f3b3a2d61749592f5fda` catches audit insert failures, so it is best-effort rather than the authoritative approval ledger. The protocol now requires `sendEmail.ok=false` to invalidate the pending challenge and keeps the dedicated transactional decision ledger authoritative. Actual SMTP delivery into the Owner mailbox remains unverified.
 
 
+### 6.3 DELL process-principal and CNG metadata check
+
+A further read-only metadata check on DELL found:
+- Twelve observed `node.exe` processes were all owned by the same Windows principal `DELL\\user`. The check did not read command lines, environment variables, credentials or private-key material, and it did not map every process ID to a particular agent session.
+- The `cst-engineering-reviewer` and `dell-verifier` OpenClaw run metadata both reported `sandbox.mode=off` and `sandboxed=false`. They are distinct logical agent IDs, but this is not OS-level or sandbox isolation evidence.
+- `cstdev_sign_reviewer` and `cstdev_sign_security` local accounts remain disabled. No matching certificates were found in the searched `CurrentUser\\My` and `LocalMachine\\My` stores.
+- A metadata-only Microsoft Software Key Storage Provider enumeration returned no container names matching CST/reviewer/engineering/Owner/approval search terms. Microsoft Platform Crypto Provider enumeration did not complete; TPM readiness metadata was unavailable in this check.
+- No private-key bytes were read/exported, no signing operation was performed, and no account was enabled.
+
+**Conclusion:** reviewer/executor separation is established only at the logical agent-name level. A separate Windows principal, isolated signer process, key ACL and non-exportable signing key have **not** been demonstrated. Do not use the disabled staging accounts as substitutes. The signer custody gate remains blocked until a separately authorized design/implementation step establishes the principal, isolated signer boundary, key fingerprint, ACL and revocation path, then verifies them independently.
+
 ## 7. PR change classification and runtime wiring
 
 At pre-classification PR head `cdfdce80a092b72a55c2ea2a8ddb08348a1c888f`, GitHub reported 46 changed files: **all 46 were additions; zero existing files were modified or deleted**. A later design-only protocol document was added; the current PR count is 47 files, all still additions relative to the base branch. The architecture document is an added file in the PR, not an edit to a base-branch runtime file. File types at the current 47-file snapshot: 20 Markdown, 15 TypeScript, 5 SQL, 3 shell, 2 CommonJS, 1 MJS and 1 Python.
@@ -137,6 +148,20 @@ Record this exact scope as:
 - `PROD_ACCESS_AUTHORIZED=false`
 
 This is the user's explicit approval of the **design proposal**, not proof of an authenticated engineering-specific Super Admin action. No OTP was sent, no private key was provisioned or used, no signature or durable Owner decision receipt was created, and no implementation/merge/deployment permission was granted. The PR must remain DRAFT and all implementation/release gates remain NO_GO.
+
+### 7.1 Latest CI result for the recorded chat-assent manifest commit
+
+For commit `282f49b06b2725d745b5ec7400612dfa018f55d4` (manifest containing the Owner/Reviewer protocol chat-design assent):
+- CI Verify run `47438524007`: **SUCCESS**.
+- Test suite: **SUCCESS**.
+- Static checks and typecheck: **SUCCESS**.
+- Build artifacts: **SUCCESS**.
+- Finalize CI Verify: **SUCCESS**.
+- DEV image build/provenance workflow `47438524143`: **SKIPPED**.
+- Deployment dispatch: **SKIPPED**.
+- PR #1948 remains open, DRAFT, unmerged; all 47 changed files are additions. No runtime deployment is implied by CI success.
+
+Links: [CI Verify](https://github.com/Travelintrips/Core-AI-Foundation/actions/runs/47438524007) · [DEV image/provenance](https://github.com/Travelintrips/Core-AI-Foundation/actions/runs/47438524143) · [PR #1948](https://github.com/Travelintrips/Core-AI-Foundation/pull/1948).
 
 ## 8. Required human decision and explicit non-authorization
 
