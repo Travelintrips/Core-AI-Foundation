@@ -254,20 +254,20 @@ RESET ROLE;
 
 -- Negative: ACK and dispatch remain blocked before their independent receipts exist.
 SET ROLE ei_ack_writer;
-DO $ BEGIN
+DO $$ BEGIN
  BEGIN
   UPDATE public.ei_bridge_jobs SET status='COMPLETED',callback_received_at=now(),result_verified_at=now(),callback_receipt_id='33333333-3333-4333-8333-333333333333'
   WHERE id='978fd789-c82f-487a-8a6c-ba5039f0bf5c';
   RAISE EXCEPTION 'ACK without receipt unexpectedly succeeded';
  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
-END $;
+END $$;
 RESET ROLE;
 SET ROLE ei_dispatch_broker;
-DO $ BEGIN
+DO $$ BEGIN
  IF public.ei_claim_dispatch('B001-06','PASS-06') IS NOT NULL THEN
    RAISE EXCEPTION 'dispatch without PASS evidence unexpectedly succeeded';
  END IF;
-END $;
+END $$;
 RESET ROLE;
 SET ROLE ei_evidence_verifier;
 INSERT INTO public.ei_evidence_receipts VALUES
