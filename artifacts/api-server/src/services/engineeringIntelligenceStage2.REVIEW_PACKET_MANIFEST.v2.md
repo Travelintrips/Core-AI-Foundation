@@ -101,6 +101,20 @@ Exact-head CI at the time of this classification: CI Verify run `47432326147` wa
 
 ## 8. Required human decision and explicit non-authorization
 
+## 8.1 Owner chat assent — limited to design review
+
+On 2026-12-05, the user explicitly replied **“setuju”** to the question asking whether the Stage-2 CST-DEV security design was accepted **as a design decision only**.
+
+Record this accurately as:
+- `CHAT_DESIGN_ASSENT_RECEIVED=true`
+- `ASSENT_SCOPE=STAGE_2_CST_DEV_DESIGN_ONLY`
+- `IMPLEMENTATION_AUTHORIZED=false`
+- `MERGE_AUTHORIZED=false`
+- `DEPLOY_AUTHORIZED=false`
+- `PROD_ACCESS_AUTHORIZED=false`
+
+This is a record of the user's conversational instruction. The existing authenticated CST-DEV Super Admin principal/session was not re-verified by the engineering-specific approval path in this turn; no cryptographic Owner signature, nonce-bound decision receipt, or durable approval readback was created. Therefore this chat assent **must not** be represented as `SUPERADMIN_AUTHENTICATED_DECISION_RECORDED` or as an implementation permit. The reviewer signing identity also remains unverified.
+
 A future authenticated Super Admin review must bind its decision to:
 - exact `develop` source SHA;
 - all six core review-file digests above;
@@ -110,6 +124,6 @@ A future authenticated Super Admin review must bind its decision to:
 
 A human design decision, if later recorded, is not automatically permission to merge, mount, run workers, alter database DDL/GRANT/RLS, change credentials, change Storage, restart containers or deploy. Those actions require their own explicit scope and implementation gates.
 
-**Current gate:** `TECHNICAL_DESIGN_REVIEW_PENDING` / `REVIEWER_SIGNING_IDENTITY_NOT_VERIFIED` / `SUPERADMIN_APPROVAL_NOT_RECORDED` / `IMPLEMENTATION_NO_GO` / `MERGE_NO_GO` / `DEPLOY_NO_GO`.
+**Current gate:** `DESIGN_READY_FOR_SUPERADMIN_REVIEW_WITH_CAVEATS` / `CHAT_DESIGN_ASSENT_RECEIVED_NON_AUTHENTICATED` / `REVIEWER_SIGNING_IDENTITY_NOT_VERIFIED` / `SUPERADMIN_CRYPTOGRAPHIC_RECEIPT_NOT_RECORDED` / `IMPLEMENTATION_NO_GO` / `MERGE_NO_GO` / `DEPLOY_NO_GO`.
 
 No production runtime cutover or deployment is authorized. The PR contains draft source/test artifacts as classified in §7, but none is wired into the existing application runtime entrypoints. No database migration, role/grant/RLS change, credential reset/rotation, Storage bucket/object change, container restart, worker dispatch, protected B001/GPT02 change or PROD operation is authorized by this manifest.
