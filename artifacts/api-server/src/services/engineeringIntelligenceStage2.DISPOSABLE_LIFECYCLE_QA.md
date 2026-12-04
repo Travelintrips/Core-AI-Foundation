@@ -59,3 +59,27 @@ Previous operator-run exact-source function mock tests: **26/26 PASS**; Docker s
 Independent reviewer must read exact source and this pinned design; check container ID provenance, missing-CID races, timeout uncertainty, cleanup collateral, path/argv limits, GCP necessity, cost guard, task-class policy and Issue159 purpose isolation. Reviewer JSON alone is not a cryptographically verified attestation.
 
 Until full Stage-2 architecture approval by authenticated CST-DEV Super Admin, reviewer signer provenance, complete writer inventory, appropriate DBA signer/approval path and target E2E: `DESIGN_IN_REVIEW`, `SUPERADMIN_DECISION_NOT_RECORDED`, `IMPLEMENTATION_NO_GO`, `MERGE_NO_GO`, `DEPLOY_NO_GO`, `PROD_UNCHANGED`.
+
+## F. Independent OpenClaw bounded document review and response
+
+On 2026-12-05, separate reviewer `cst-engineering-reviewer` (run `5ddc4bca-b060-4cc3-901c-5b267e550a07`) used read-only `read` on a DELL reviewer-workspace copy matching this document's **pre-addendum** Git blob `e431465e2cad9885321cccdd09e971c995018af4`, raw SHA256 `349891caaf76564aa26ccc22a5725d415c9d9e81378a6020fe07f0df4caac059`. Technical verdict **REVISE**: missing CID/late creation/concurrent cleanup race cases, insufficient operational GPU necessity evidence and no authenticated Owner authorization. Reviewer identity/signing custody is **not cryptographically attested**. Review applies to prior bytes and does not pre-approve this revised addendum.
+
+## G. Follow-up disposable Docker QA, additional 12/12 PASS (not CI)
+
+A **second** controlled Docker Engine 29.9.3 test used only the existing cached `python:3.13-slim` image. Each test container was uniquely named and uniquely labelled under an unpredictable Issue1947 run prefix, with `--network none`, no published ports, read-only rootfs, dropped capabilities, non-root UID/GID, no-new-privileges, capped CPU/memory and Python `sleep` only. There was no contact with an application worker or target DB.
+
+A two-phase **`docker create` → verify ID/label/name → `docker start --attach`** protocol was tested. After a 2-second attach timeout, the exact created container was still running, and bounded ID+label/name-verified cleanup removed it. Two additional containers were started concurrently; wrong-label and wrong-CID cleanup attempts were rejected without removing the target; fallback with no CID was permitted only after exact name+label inspection; stopping one did **not** stop the peer. Both were then removed by their own identities.
+
+| ID | Check | Result |
+|---|---|---|
+| C01–C05 | Two-phase create receipt, attach timeout, same-ID running state, scoped cleanup and no residue | **5/5 PASS** |
+| C06–C12 | Two independent containers, wrong-label deny, wrong-CID deny, missing-CID exact-name fallback, peer unaffected, scoped peer cleanup, both absent | **7/7 PASS** |
+| Disposal | Three QA containers verified absent after final `finally` cleanup | **PASS** |
+
+**Important limitation:** this does not prove that an arbitrarily delayed **Docker daemon create** can never complete *after* the CLI-side verification has declared absence. The final implementation must account for that uncertainty with bounded rechecks and a janitor/reconciliation receipt; an unresolved create/cleanup race remains `CLEANUP_UNCERTAIN / NO_GO`. It also does not test loss of the daemon itself or actual GCP API IAM/billing. Any subsequently changed document digest requires independent re-review.
+
+## H. Revised rollout and evidence restrictions
+
+The minimal future implementation may adopt the two-phase identity-fenced protocol **only after separate approval and negative tests** for delayed daemon creation, missing CID, process kill, concurrent jobs, mismatched label/ID, daemon disconnect and unknown cleanup. No unchecked global prune. The GCP CPU-only no-wake guard remains **design-only**, not installed. No existing login, reviewer key, approval DB role, OneJob/Issue159 custody or runtime service may be reused or modified without scope-specific authorization.
+
+**Stage-2 decision unchanged:** `DOCUMENT_ADDENDUM_QA_ONLY` / `REVIEWER_REVISE` / `SUPERADMIN_APPROVAL_NOT_RECORDED` / `IMPLEMENTATION_NO_GO` / `MERGE_NO_GO` / `DEPLOY_NO_GO` / `PROD_UNCHANGED`.
