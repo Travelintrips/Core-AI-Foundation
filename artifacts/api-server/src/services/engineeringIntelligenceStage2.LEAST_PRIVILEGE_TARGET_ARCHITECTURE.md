@@ -298,3 +298,47 @@ The first replay exposed a fixture-only psql directive escaping issue; it was co
 
 ### Exact PR state at time of this note
 Draft PR #1948 remains open and unmerged at head `53dde4105ce3b8070ce224a922ce2207eabf790b`. Exact-head CI Verify run `47427236101` was QUEUED; no PASS claim is made. Deployment remains skipped.
+
+## 13. Node pg TLS canary and real Supabase Storage private-bucket canary — 2026-12-05
+
+### Node pg TLS verification in the running CST-DEV API image
+
+A repeatable read-only script was added:
+- `scripts/security/stage2-node-pg-tls-canary.cjs`
+- Git blob `2ce9cc16192becd1047c6ee0fa36e4b93de33cdf`.
+
+It was run inside the existing `ai-task-development` container using its installed Node.js v24.23.0 and node-postgres **pg 8.20.0**. The trusted CST-DEV Supabase root PEM was streamed from the VPS host to the canary process over stdin; no certificate file was written into the container, and no DSN/password/CA bytes were printed.
+
+Results:
+- `SUPABASE_DATABASE_URL_DEV` was guarded to the CST-DEV project ref.
+- `Pool({ ssl: { rejectUnauthorized: true, ca } })` successfully executed only `SELECT 1`; result role was postgres (the existing configured DEV DSN, used read-only for this canary).
+- A separate Node TLS PostgreSQL STARTTLS negative control with `servername=wrong.invalid` was rejected as `ERR_TLS_CERT_ALTNAME_INVALID`.
+- Result: `NODE_PG_TLS_CA_AND_HOSTNAME_CANARY`, `positiveReadOnlyQuery=true`, `wrongHostnameRejected=true`, `databaseWrites=false`.
+
+The first Node attempt with built-in roots alone failed `SELF_SIGNED_CERT_IN_CHAIN`; the application image has no system CA bundle. The trusted CST-DEV Supabase root certificate is installed on the VPS host at `/etc/ssl/certs/cst-dev-supabase-root.crt` (1367 bytes), which allowed the explicit-CA Node test to pass.
+
+**Remaining implementation detail:** the production image currently lacks this CA file and its source defaults to `rejectUnauthorized:false`. A reviewed image build must package/mount the approved root CA at a stable read-only path, configure pg with `rejectUnauthorized:true` and that CA, then canary/restart one non-critical DEV instance with rollback. Do not change all six task containers until the new image is verified and a least-privilege DB login is used; this successful read-only test still used the existing privileged postgres DEV DSN.
+
+### Real Supabase Storage private-bucket API canary
+
+A reproducible guarded script was added:
+- `scripts/security/stage2-supabase-storage-private-canary.cjs`
+- Git blob `bc36843e9a1313e5f0fa2799e6928245cb20fc7f`.
+- It refuses non-development NODE_ENV, missing DEV credentials, or a Supabase URL outside CST-DEV. It prints no service-role key or object contents and creates only the exact dedicated canary bucket `ei-stage2-private-canary-20261205`.
+
+Executed against the actual CST-DEV Supabase Storage API from the running DEV API container:
+- private bucket creation verified (`public=false`);
+- signed upload URL issued and synthetic text object uploaded;
+- signed download returned HTTP 200 with exact synthetic test content;
+- public object URL was denied (HTTP 400);
+- a 2-second signed URL expired and was denied (HTTP 400);
+- cleanup removed the object and bucket successfully.
+
+Final independent catalog readback: **0 canary bucket rows, 0 canary object rows**. The canary script was removed from the application container. `ai-task-development` and `core-ai-dev` remained healthy; VPS disk usage 71%. No payment-proof bucket or existing object was touched.
+
+**Important revocation discovery:** in the first run, a previously issued 60-second signed URL still returned HTTP 200 immediately after its object was deleted and the canary bucket was deleted. Therefore deletion does **not** provide immediate revocation of an already-issued signed URL (CDN/cache/token behavior may preserve access until expiry). The repeatable script intentionally does not assert immediate revocation. Production design must use short signed URL lifetimes, token revalidation on every short-link request, and a documented residual validity window; do not claim immediate revoke. A proxy that revalidates revocation on each request is required if instant revocation is a hard requirement.
+
+No changes were made to `payment-proofs`, its 301 existing objects, live app routes, database roles/grants/RLS, task containers, protected B001/GPT02 evidence or PROD.
+
+### Exact-head status
+The two canary scripts are test-only; no application source or deployment workflow was changed. Current Draft PR #1948 remains open/draft/unmerged. CI for the next documentation head must be checked separately; no live cutover is authorized by these canary results.
