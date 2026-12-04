@@ -1,0 +1,96 @@
+# CST-DEV Issue #1947 — Stage-2 Owner review packet manifest v2
+
+**Date:** 2026-12-05  
+**Environment:** CST-DEV only — Supabase project `xssrfshdrtdfupgqwfdw`  
+**State:** DESIGN PACKET / NOT APPROVED / IMPLEMENTATION NO_GO  
+**Repository:** `Travelintrips/Core-AI-Foundation`  
+**PR:** #1948 — DRAFT, open, unmerged  
+**Branch:** `review/issue1947-owner-preflight-draft-dev-20261204`  
+**Develop baseline:** `6581745a9149ef5d6998b9f8ece11c697f5dba9c`  
+**Branch head immediately before this manifest commit:** `d4723d01fb19341908f91a3d30af15d38fe95cc4`
+
+This v2 manifest extends the original Stage-2 packet with the least-privilege target architecture and the 2026-12-05 reviewer-correction addendum. It does not alter or supersede the original v1 manifest's four content digests; it pins them again alongside the new files. A branch ref is mutable: always read back the exact current branch head and every file digest before a future decision or action.
+
+## 1. Decision authority and separation of duties
+
+- **Human design decision authority:** existing authenticated CST-DEV Super Admin, designated in Issue #1947. Role designation is not an authenticated decision; no Super Admin engineering decision has been recorded.
+- **Independent technical reviewer:** OpenClaw `cst-engineering-reviewer`, separate from implementation agent `gpt02-dev`. Technical read-only reviews have been performed, but reviewer signing identity/key custody is **not cryptographically verified**. A JSON verdict is not a signed attestation.
+- **Architect:** ChatGPT.
+- **Engineering controller:** existing AI Core GPT02.
+- **Executor:** existing approved OpenClaw path only after separately authorized implementation gates.
+- The executor cannot approve its own patch. GitHub CI, PR comments, a model response, or an agent profile cannot substitute for authenticated Super Admin approval or cryptographic reviewer attestation.
+
+## 2. Immutable source and design files
+
+Git blob SHA-1 pins exact Git file content. SHA-256 is the independently computed raw-file digest.
+
+| Review file | Git blob SHA-1 | Raw SHA-256 |
+|---|---|---|
+| `engineeringIntelligenceStage2.ARCHITECTURE_SECURITY_REVIEW.md` | `2586fd4aaf663cc933802c6571c83ddd9b4a928b` | `ad48f514dded87b4986cf93e091bc342861ec9b775c33a4dad4be4c6fb90e0f0` |
+| `engineeringIntelligenceStage2.REVIEW_GATE_CHECKLIST.md` | `08e46462638893ce79a555612aa7f74cf7262a1d` | `4212b22cefd24fd27e0915227adc3f3c0a9e232366ab0586265ad611bc5c62da` |
+| `engineeringIntelligenceStage2.REMEDIATION_CONTRACTS.md` | `a271c7a7e647913e67f584b1924eb2a084103e43` | `55cafbba93b8d6dbcee9e7513f202a28211d632580f79fa2a61383e7c90aa495` |
+| `engineeringIntelligenceStage2.TERMINAL_WRITER_INVENTORY.md` | `686800168ca25bf6c6a396cff2343bb9915e2a02` | `375c50cf1041b1e9d8ca581dc57d574212c8ade43a4d1f5d64de883dfb3d2681` |
+| `engineeringIntelligenceStage2.LEAST_PRIVILEGE_TARGET_ARCHITECTURE.md` (v2) | `992927c11b102f97b7667fbafdbdcbb5c80f43bb` | `BECD5C5E9F98AF43AD33EE0BD3553D12E882C04CA4BD20690002D2B1C077EF5A` |
+| `engineeringIntelligenceStage2.REVIEW_REVISIONS_20261205.md` | `5ecfa73ec14f918713867da375b3cc4be9de82b2` | `7DD3C2B649DE43DBD7406D4FA98AA6F9BE61E179C6E52A4464CA75EBEEE07590` |
+
+The four original Stage-2 review files retain their original digests. The target architecture v2 explicitly separates TLS transport from role privilege, distinguishes redirect residual lifetime from per-request revocation, removes an unsupported CDN/cache causal inference, and adds test provenance, cache/revocation acceptance tests and rollback requirements.
+
+## 3. Supporting evidence documents
+
+These Git blob IDs pin the supporting evidence documents in the same PR branch:
+
+- Runtime privilege boundary audit: `588810a3c73daa50f5c3c6fab3b415990b54261b`
+- B001 dispatch privilege review: `ec9919d568145b7e53f1a813924f7a5dfec7e46a`
+- AI Task PostgreSQL credential-scope audit: `91c4703166e90e1fa38713e4fe569e76f33dbd76`
+- Disposable lifecycle QA: `0f7af31fcd73c64b49d95d9623a37a60e7736bf8`
+- Fail-closed create/ACK review: `b02e57b24cb46590c582dcacc3f09b0a3dedcf32`
+- Batch dispatch and RLS review: `ec9919d568145b7e53f1a813924f7a5dfec7e46a`
+
+These are audit records and proposals, not proof that live remediation has been applied.
+
+## 4. Test and evidence classification
+
+| Evidence | Environment | Result / limit |
+|---|---|---|
+| HTTP → PostgreSQL 17 23-case harness | Disposable TEST, isolated network | 23/23 PASS in three fresh runs; historic earlier 5 PASS / 18 FAIL remains unexplained |
+| PostgreSQL 17 role/RLS fixtures | Disposable TEST | Synthetic role/RLS behavior only; not live Supabase schema equivalence |
+| Node `pg` TLS canary | LIVE CST-DEV | CA/hostname validation PASS for one read-only `SELECT 1` using existing privileged `postgres` DSN; not a least-privilege test or persistent app cutover |
+| Private Storage canary | LIVE CST-DEV temporary bucket/object | 4/4 PASS for private upload/download/public denial/expiry/cleanup; temporary bucket deleted; not migration of the existing `payment-proofs` bucket or its 301 objects |
+| Existing payment-proof bucket audit | LIVE CST-DEV metadata only | Bucket was public with 301 objects; object names and content were not read |
+| PostgreSQL role/RLS audit | LIVE CST-DEV catalog/aggregate only | Broad privileges and policies observed; protected batch/job row payloads were not read or changed |
+| PROD | NOT ACCESSED | No PROD result or authorization claim |
+
+The signed-URL deletion test observed HTTP 200 immediately after object and temporary-bucket deletion for an already-issued 60-second URL. The mechanism is **unknown**; CDN/cache causality was not established. A signed URL is treated as a bearer capability until expiry or storage-layer rejection. A redirect cannot provide instant revocation; an authenticated proxy that rechecks on every request is required if immediate revocation is mandatory.
+
+## 5. Current design and implementation blockers
+
+1. `aicore_dev_runtime` has broad batch/job permissions and permissive `USING(true) WITH CHECK(true)` RLS policies on the protected batch tables; direct DML on the no-RLS dispatch outbox bypasses the intended lease/evidence functions. No rows were modified.
+2. Multiple DEV AI Task Node containers are configured with the privileged `postgres` DSN. Actual pooled-session attribution to each container is partial. No password reset/rotation or container restart is authorized.
+3. Six DEV services need consumer-to-role mapping and a parallel, rollback-tested least-privilege cutover. The legacy `ai_task_hostinger` role consumer is unresolved; do not disable it based on one zero-session snapshot.
+4. Cross-domain inherited/function privileges require purpose-by-purpose dependency mapping before any revoke.
+5. Existing `payment-proofs` bucket remains public with 301 objects; application source/ingress authentication and all consumers need a compatibility inventory. No live object or bucket was changed.
+6. Application image/source still lacks persistent CA packaging and TLS verification; the one-off TLS canary did not cut over a running service.
+7. Terminal-writer inventory is preliminary, not exhaustive. Dynamic writers, all SQL/migrations/triggers/external services and protected-work overlap must be certified before implementation.
+8. Knowledge indexing remains simulated in the inspected source; tenant/company authorization, provenance and retrieval acceptance remain unimplemented.
+9. Independent reviewer signing identity and revocation are not cryptographically verified.
+10. Authenticated Super Admin engineering-specific design decision is not recorded.
+
+## 6. Technical review history
+
+- OpenClaw review of the earlier target-architecture v1 plus reviewer-correction addendum: run `5014e815-1ea4-4c4a-b82c-b9eda051952a`, verdict **REVISE**. It used only the OpenClaw read tool on the two exact pinned local files. The output stated `reviewerSigningIdentityVerified=false`, `superAdminApprovalRecorded=false`, `implementationAuthorized=false`, `releaseDecision=NO_GO`.
+- The current target architecture v2 is a subsequent design-only correction and must receive a fresh read-only technical review against the exact digests in Section 2. That review still cannot substitute for a cryptographically verified reviewer identity or the authenticated Super Admin decision.
+
+## 7. Required human decision and explicit non-authorization
+
+A future authenticated Super Admin review must bind its decision to:
+- exact `develop` source SHA;
+- all six core review-file digests above;
+- the requested decision purpose and CST-DEV scope;
+- the independent technical evidence and any remaining caveats;
+- a timestamp, one-time nonce/replay protection and durable receipt with readback.
+
+A human design decision, if later recorded, is not automatically permission to merge, mount, run workers, alter database DDL/GRANT/RLS, change credentials, change Storage, restart containers or deploy. Those actions require their own explicit scope and implementation gates.
+
+**Current gate:** `TECHNICAL_DESIGN_REVIEW_PENDING` / `REVIEWER_SIGNING_IDENTITY_NOT_VERIFIED` / `SUPERADMIN_APPROVAL_NOT_RECORDED` / `IMPLEMENTATION_NO_GO` / `MERGE_NO_GO` / `DEPLOY_NO_GO`.
+
+No code implementation, database migration, role/grant/RLS change, credential reset/rotation, Storage bucket/object change, container restart, worker dispatch, protected B001/GPT02 change or PROD operation is authorized by this manifest.
