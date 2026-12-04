@@ -45,7 +45,7 @@ function fakePool(options: {
         rows: [{
           db_name: options.database ?? "qa_issue1947",
           socket_only: options.socket ?? true,
-          actor: options.actor ?? "qa_issue1947_writer",
+          actor: options.actor ?? "qa_issue1947_caller",
         }],
       };
       if (sql.includes("issue_nonce(")) return {
@@ -80,8 +80,8 @@ describe("Issue #1947 PostgreSQL 17 disposable adapter — UNMOUNTED TEST ONLY",
   });
 
   it.each([
-    { database: "postgres", socket: true, actor: "qa_issue1947_writer" },
-    { database: "qa_issue1947", socket: false, actor: "qa_issue1947_writer" },
+    { database: "postgres", socket: true, actor: "qa_issue1947_caller" },
+    { database: "qa_issue1947", socket: false, actor: "qa_issue1947_caller" },
     { database: "qa_issue1947", socket: true, actor: "postgres" },
     { database: "qa_issue1947", socket: true, actor: "aicore_dev_runtime" },
   ])("denies wrong database, network or role BEFORE any mutation", async (cfg) => {
