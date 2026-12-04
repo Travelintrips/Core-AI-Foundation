@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import jwt from "jsonwebtoken";
 import {
+  ENGINEERING_REVIEW_DRAFT_SCOPE,
+  evaluateEngineeringOwnerDraftPreflight,
+  type PreflightInput,
+} from "../engineeringReviewOwnerDraftPreflight.js";
+import {
   createEngineeringOwnerSessionVerifierDraft,
   type EngineeringOwnerSessionDraftOptions,
 } from "../engineeringReviewOwnerSessionVerifierDraft.js";
@@ -187,4 +192,68 @@ describe("CST-DEV Issue #1947 strict session purpose for Owner engineering — u
     expect(Object.keys(createEngineeringOwnerSessionVerifierDraft(options())).sort())
       .toEqual(["loadCurrentInternalUser","verifySignedSession"]);
   });
+
+  it("fails closed if server-side secret provider throws", async () => {
+    const o=options();
+    o.getServerSessionSecret=()=>{throw Error("synthetic_secret_store_offline")};
+    expect(await createEngineeringOwnerSessionVerifierDraft(o).verifySignedSession(goodCookie()))
+      .toBeNull();
+  });
+
+  it("integrates with existing draft preflight; purpose tokens cannot open a challenge", async () => {
+    const cfg=options();
+    const ownerVerifier=createEngineeringOwnerSessionVerifierDraft(cfg);
+    function input(cookie: string): PreflightInput {
+      return {
+        server: {
+          nodeEnv:"development",appEnv:"development",
+          featureEnabled:"true",
+          allowedOrigin:"https://dev.cstlogistic.co.id",
+          expectedOwnerId:1001,
+          expectedSourceSha:"6581745a9149ef5d6998b9f8ece11c697f5dba9c",
+          expectedDesignSha256:"aa89221bcecf25eef5a40a4fe1f964583cc159df3f0650cfb950d555d5cab741",
+          protectedJobConflict:false,
+        },
+        request:{
+          method:"POST",origin:"https://dev.cstlogistic.co.id",
+          sessionCookie:cookie,scope:ENGINEERING_REVIEW_DRAFT_SCOPE,
+        },
+        review:{
+          reviewerAgent:"cst-engineering-reviewer",
+          executorAgent:"gpt02-dev",
+          sourceSha:"6581745a9149ef5d6998b9f8ece11c697f5dba9c",
+          designSha256:"aa89221bcecf25eef5a40a4fe1f964583cc159df3f0650cfb950d555d5cab741",
+          evidenceDigest:"b".repeat(64),
+          recommendation:"APPROVED",
+        },
+      };
+    }
+    const ports={
+      ...ownerVerifier,
+      verifyIndependentTechnicalReview:vi.fn(async()=>true),
+    };
+    const normal=await evaluateEngineeringOwnerDraftPreflight(
+      input(goodCookie()),ports,Date.now()
+    );
+    expect(normal.code).toBe("DRAFT_PREFLIGHT_ELIGIBLE");
+    expect(normal.ownerApprovalRecorded).toBe(false);
+    expect(normal.implementationAuthorized).toBe(false);
+    expect(normal.releaseDecision).toBe("NO_GO");
+
+    for(const special of [
+      jwt.sign({sub:1001,purpose:"magic_login"},SECRET,{algorithm:"HS256",expiresIn:"10m"}),
+      jwt.sign({sub:1001,purpose:"password_reset",passwordChangedAt:null},SECRET,{
+        algorithm:"HS256",expiresIn:"15m",
+      }),
+    ]){
+      const denied=await evaluateEngineeringOwnerDraftPreflight(
+        input(special),ports,Date.now()
+      );
+      expect(denied.code).toBe("OWNER_IDENTITY_NOT_VERIFIED");
+      expect(denied.ownerApprovalRecorded).toBe(false);
+      expect(denied.implementationAuthorized).toBe(false);
+      expect(denied.releaseDecision).toBe("NO_GO");
+    }
+  });
+
 });
