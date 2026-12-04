@@ -202,6 +202,16 @@ describe("Issue #1947 UNMOUNTED Owner HTTP adapter — synthetic input boundary"
     expect((await a.handle(setHeader(request(),"Host",HOST+"\r\nx-admin-key:evil"))).statusCode).toBe(400);
   });
 
+  it("rejects every ASCII HTTP control character, not only CR/LF/NUL", async () => {
+    const b = mockBoundary(), adapter = createEngineeringReviewOwnerHttpAdapterDraft(ORIGIN,b);
+    for (const injected of ["\u0001", "\u000b", "\t", "\u001f", "\u007f"]) {
+      const r = await adapter.handle(setHeader(request(),"Host",HOST+injected));
+      expect(r.statusCode).toBe(400);
+      expect(r.body.ownerApprovalRecorded).toBe(false);
+    }
+    expect(b.issue).not.toHaveBeenCalled();
+  });
+
   it("rejects prototype-bearing and array bodies in issue requests", async () => {
     const b=mockBoundary(),a=createEngineeringReviewOwnerHttpAdapterDraft(ORIGIN,b);
     for(const body of [[1,2],null,42,new Date()]){
