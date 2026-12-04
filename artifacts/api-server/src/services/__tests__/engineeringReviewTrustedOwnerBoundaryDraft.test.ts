@@ -34,7 +34,8 @@ function cfg(): TrustedReviewDraftConfig {
     },
   };
 }
-function providers(): TrustedOwnerDraftProviders {
+type Mutable<T> = { -readonly [K in keyof T]: T[K] };
+function providers(): Mutable<TrustedOwnerDraftProviders> {
   return {
     getServerSessionSecret: vi.fn(() => SECRET),
     loadFreshInternalUser: vi.fn(async () => ({
@@ -44,7 +45,7 @@ function providers(): TrustedOwnerDraftProviders {
     loadVerifiedTechnicalReview: vi.fn(async () => ({
       reviewerAgent: "cst-engineering-reviewer",
       executorAgent: "gpt02-dev",
-      recommendation: "APPROVED",
+      recommendation: "APPROVED" as const,
       sourceSha: SOURCE, designSha256: DESIGN, evidenceDigest: "b".repeat(64),
     })),
     verifyIndependentTechnicalReview: vi.fn(async () => true),
@@ -118,7 +119,7 @@ describe("CST-DEV #1947 trusted Owner intent boundary — UNMOUNTED, synthetic o
     const d=providers();
     d.loadVerifiedTechnicalReview=vi.fn(async () => ({
       reviewerAgent:"cst-engineering-reviewer",executorAgent:"gpt02-dev",
-      recommendation:"REVISE",sourceSha:SOURCE,designSha256:DESIGN,evidenceDigest:"b".repeat(64),
+      recommendation:"REVISE" as const,sourceSha:SOURCE,designSha256:DESIGN,evidenceDigest:"b".repeat(64),
     }));
     const boundary=createTrustedOwnerIntentBoundaryDraft(cfg(),d);
     const r=await boundary.issue(browser());
@@ -224,7 +225,8 @@ describe("CST-DEV #1947 trusted Owner intent boundary — UNMOUNTED, synthetic o
   it("refuses a client-supplied fake APPROVED intent and extra body fields", async () => {
     const d=providers(),b=createTrustedOwnerIntentBoundaryDraft(cfg(),d);
     expect((await b.consume({...confirm(),intent:"APPROVE"})).code).toBe("NOT_ELIGIBLE");
-    expect((await b.consume({...confirm(),ownerId:1001})).code).toBe("NOT_ELIGIBLE");
+    const injected={...confirm(),ownerId:1001};
+    expect((await b.consume(injected)).code).toBe("NOT_ELIGIBLE");
     expect(d.store.consumeAndAppendIntentOnce).not.toHaveBeenCalled();
   });
 
