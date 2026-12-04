@@ -49,7 +49,7 @@ function fakePool(options: {
         }],
       };
       if (sql.includes("issue_nonce(")) return {
-        rows: [{ outcome: options.issueOutcome ?? "ISSUED" }],
+        rows: [{ outcome: Object.hasOwn(options, "issueOutcome") ? options.issueOutcome : "ISSUED" }],
       };
       if (sql.includes("consume_nonce(")) return {
         rows: [{ outcome: options.consumeOutcome ?? "DRAFT_INTENT_CAPTURED" }],
