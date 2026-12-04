@@ -267,6 +267,13 @@ INSERT INTO public.ei_verified_callbacks VALUES ('55555555-5555-4555-8555-555555
 RESET ROLE;
 SET ROLE ei_dispatch_broker;
 SELECT public.ei_confirm_dispatch('B001-06','PASS-06', :'lease_token','55555555-5555-4555-8555-555555555555') AS callback_confirmed \gset
+\if :callback_confirmed
+  \echo VERIFIED_CALLBACK_CONFIRMED_PASS
+\else
+  \echo VERIFIED_CALLBACK_CONFIRMED_FAIL
+  \quit 1
+\endif
+SELECT status='DELIVERED' AS outbox_delivered FROM public.ei_dispatch_outbox WHERE batch_id='B001-06' AND job_key='PASS-06';
 
 RESET ROLE;
 
