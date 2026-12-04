@@ -144,3 +144,11 @@ The payment-proof public router is distinct: its short-link handler validates to
 5. Verify Nginx ingress and API routing in a controlled test; do not run unauthenticated upload/download requests against live storage during this read-only audit.
 
 No storage bucket setting, object, public URL, payment proof, API route, container or credential was changed. No object file was read.
+
+## H. Bounded browser-bundle exposure check for DEV service-role key
+
+A read-only scan inside ai-task-development checked:
+- environment variable **names only** for VITE_* service/role/Supabase key variables: none found;
+- built client asset paths under the known dist/assets, client/dist and public/assets patterns for the literal variable name SUPABASE_SERVICE_ROLE_KEY_DEV: no match returned.
+
+This is a limited negative check only. It does **not** prove that no equivalent key value was ever copied into another artifact, source map, log, external static bundle, browser cache or historical build. No secret value was searched, read, copied or printed. Do not treat this as a verified key non-disclosure attestation.
