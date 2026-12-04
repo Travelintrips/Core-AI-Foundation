@@ -91,7 +91,7 @@ Live CST-DEV `payment-proofs` bucket is public with 301 objects, although applic
 - Keep RLS enabled and test under the actual non-owner/non-BYPASSRLS runtime identity.
 
 ### Phase 5 — Storage privacy and route controls
-- Build a new disposable private payment-proof bucket; validate upload, OCR, short-link generation, WhatsApp, revocation and expiry with signed URLs.
+- Build a new disposable private payment-proof bucket; validate upload, OCR, short-link generation, WhatsApp, revocation and expiry with synthetic objects. Select Option A (bounded residual access, short-lived signed URL) or Option B (per-request proxy revocation) and pass the Section 8.6 cache/revocation tests before migration.
 - Migrate object references in a controlled dual-read window; do not mass-change the existing bucket before the compatibility test and Owner approval.
 - Require hard authentication or one-time scoped upload tokens for generic storage upload and signed-download routes; preserve intentional public short-link semantics.
 - Only then set the live payment-proofs bucket private under an approved migration with rollback and verification that no public URL flow is relied on.
@@ -203,6 +203,45 @@ This is a target contract only. No Google token, key, session, nonce or approval
 - Update only the canonical database references/short-link rows in a transactionally controlled batch. Preserve existing opaque short-link tokens where possible, but point them to the private bucket and issue short-lived signed URLs after token validation.
 - Run compatibility tests for intake upload, payment-proof OCR, Customer Portal, WhatsApp/Fonnte, payment reconciliation and revocation/expiry. Confirm no API or browser flow depends on permanent public object URLs.
 - After every reference is verified, set the old bucket private and verify public retrieval is denied for a known test object while the signed short-link flow still succeeds. Keep a time-bounded rollback plan; do not restore public access as an automatic fallback without Owner approval.
+- Before migration, choose and document the signed-link guarantee: bounded residual access via short-lived signed URL, or per-request revocation via authenticated proxy. A redirect flow must never be described as instant revocation.
+
+### 8.6 Signed-link, cache and test-provenance acceptance contract
+
+**Choose the guarantee before any live payment-proof cutover:**
+
+**Option A — redirect to a short-lived signed URL (bounded residual access):**
+- Keep the bucket private and bind each opaque token to company/tenant, exact object, purpose, expiry and revocation state; store only a token hash.
+- Revalidate the opaque token at every link-resolution request before issuing a signed URL.
+- Proposed signed-URL lifetime: no more than 60 seconds, targeting 30 seconds where the Storage service accepts it; never exceed the opaque token's remaining lifetime. If the service cannot enforce the required maximum, do not use this option.
+- Set `Cache-Control: private, no-store` on the link-resolution response and ensure the Storage object response cannot be shared-cached. Verify actual response headers and CDN behavior rather than assuming them.
+- State explicitly that revoking the opaque token prevents **new** signed URLs, but does not revoke a URL already issued. Residual access can continue until that signed URL expires or the Storage authorization layer rejects it.
+
+**Option B — authenticated proxy/streaming (per-request revocation):**
+- Do not return a Storage signed URL to the browser.
+- On every download request, revalidate the opaque token hash, revoked/expiry state, company/tenant, purpose and exact object before streaming bytes.
+- Use `Cache-Control: private, no-store`; bypass shared caches.
+- If immediate revocation is a hard requirement, this is the required design. The next request after revocation must be denied.
+
+**Environment and evidence provenance:**
+
+| Test or evidence | Environment | What it proves | What it does not prove |
+|---|---|---|---|
+| PostgreSQL 17 role/RLS fixtures | Disposable TEST container, isolated/no network | Synthetic grants, RLS and state-transition behavior | Live Supabase schema equivalence, live application role safety, cryptographic reviewer identity |
+| Node `pg` TLS canary | LIVE CST-DEV; one read-only `SELECT 1` using the existing configured `postgres` DSN | CA chain and hostname validation for that connection | Least-privilege access, app-image CA installation, persistent runtime TLS cutover |
+| Private Storage canary | LIVE CST-DEV; temporary bucket and synthetic object, privileged DEV Storage API operation | Private-bucket signed upload/download, public denial, short-URL expiry and cleanup for that canary | Migration of the existing `payment-proofs` bucket, its 301 objects, application-route authentication, or persistent service-role isolation |
+| Bucket/role catalog audit | LIVE CST-DEV; metadata/aggregate read only | Catalog settings, grants and aggregate counts at the observed snapshot | Object contents, unauthorized reads, exploitation or complete service-session attribution |
+| PROD | NOT ACCESSED | Nothing | No PROD health, authorization or acceptance claim |
+
+**Required cache and revocation tests on synthetic objects only:**
+1. Record status, `Cache-Control`, `Expires`, `Age`, `ETag`, `Via` and available CDN-specific headers for the same URL from a fresh client before and after object deletion. Compare the direct Storage response with any public ingress/CDN route. If the cache layer cannot be isolated, record the cause as UNKNOWN.
+2. For Option A, prove expired/revoked/wrong-tenant/wrong-purpose/wrong-object opaque tokens cannot obtain a **new** signed URL; verify signed-URL TTL is within the approved maximum and the documented residual access window is no longer than the URL's remaining lifetime.
+3. For Option A, test a previously issued URL after token revocation and object deletion. Do not expect instant revocation; assert only the measured residual lifetime and expiry behavior.
+4. For Option B, prove the next request after token revocation returns 403 (or the approved denial status), no signed URL is exposed, and no shared cache returns prior content.
+5. In both modes, public bucket/object access is denied; upload/download authorization is company/tenant and object scoped; token and signed URL values never appear in logs.
+6. Keep the existing 301 payment-proof objects and references unchanged during tests. Any migration requires exact byte/hash verification, dual-read compatibility, a rollback plan, a separate approved window and post-cutover no-effect readback for B001/GPT02.
+
+**Operational controls:** audit token issuance/expiry/revocation without recording bearer values; alert on public bucket configuration, unexpected long URL TTL, cacheable payment-proof responses, and cross-tenant denial failures. Document the chosen guarantee and its residual-risk statement in the API contract and operator runbook.
+
 - Do not access or copy live payment proof objects until a separate Owner-authorized migration window is approved.
 
 ## 9. Explicit non-authorization
@@ -336,7 +375,7 @@ Executed against the actual CST-DEV Supabase Storage API from the running DEV AP
 
 Final independent catalog readback: **0 canary bucket rows, 0 canary object rows**. The canary script was removed from the application container. `ai-task-development` and `core-ai-dev` remained healthy; VPS disk usage 71%. No payment-proof bucket or existing object was touched.
 
-**Important revocation discovery:** in the first run, a previously issued 60-second signed URL still returned HTTP 200 immediately after its object was deleted and the canary bucket was deleted. Therefore deletion does **not** provide immediate revocation of an already-issued signed URL (CDN/cache/token behavior may preserve access until expiry). The repeatable script intentionally does not assert immediate revocation. Production design must use short signed URL lifetimes, token revalidation on every short-link request, and a documented residual validity window; do not claim immediate revoke. A proxy that revalidates revocation on each request is required if instant revocation is a hard requirement.
+**Important revocation discovery:** in the first run, a previously issued 60-second signed URL still returned HTTP 200 immediately after its object was deleted and the canary bucket was deleted. Therefore deletion did **not** immediately revoke that already-issued signed URL in the observed test. The mechanism responsible is **unknown**; this test did not isolate CDN, cache, token, or storage-authorization behavior. The repeatable script intentionally does not assert immediate revocation. A short-link request can revalidate an opaque token before issuing a signed URL, but this does not revalidate the storage request after redirect. If the browser receives a signed URL, treat it as a bearer capability valid until its own expiry or until the storage authorization layer rejects it. A short TTL bounds residual exposure but is not immediate revocation. For immediate revocation, use an authenticated proxy/streaming endpoint that checks token expiry and revocation on every request and never returns the storage signed URL.
 
 No changes were made to `payment-proofs`, its 301 existing objects, live app routes, database roles/grants/RLS, task containers, protected B001/GPT02 evidence or PROD.
 
