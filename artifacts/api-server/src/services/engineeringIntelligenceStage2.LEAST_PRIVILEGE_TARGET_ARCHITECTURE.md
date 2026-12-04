@@ -119,7 +119,7 @@ No phase is PASS until all relevant checks are evidenced:
 
 ## 6. Current decision
 
-`DESIGN_ONLY` / `NO_LIVE_PRIVILEGE_CHANGES` / `NO_CREDENTIAL_ROTATION` / `NO_BUCKET_MUTATION` / `NO_CONTAINER_RESTART` / `B001_GPT02_PRESERVED` / `SUPERADMIN_APPROVAL_NOT_RECORDED` / `REVIEWER_SIGNATURE_NOT_VERIFIED` / `IMPLEMENTATION_NO_GO` / `MERGE_NO_GO` / `DEPLOY_NO_GO`.
+`SIMPLE_OWNER_EMAIL_OTP_DESIGN_ACCEPTED` / `REVIEWER_EVIDENCE_ADVISORY_ONLY` / `NO_REVIEWER_SIGNER_REQUIRED` / `NO_APPROVAL_SIGNER_REQUIRED` / `OWNER_AUTHENTICATED_RECEIPT_NOT_IMPLEMENTED` / `NO_LIVE_PRIVILEGE_CHANGES` / `NO_CREDENTIAL_ROTATION` / `NO_BUCKET_MUTATION` / `NO_CONTAINER_RESTART` / `B001_GPT02_PRESERVED` / `IMPLEMENTATION_NO_GO` / `MERGE_NO_GO` / `DEPLOY_NO_GO`.
 
 This plan intentionally stops before any production-like mutation. It requires an explicit Owner decision on payment-proof privacy and a separate authorization for each DEV cutover.
 
@@ -235,7 +235,7 @@ The draft modules remain unmounted. Do not wire them into the runtime until the 
 
 | Test or evidence | Environment | What it proves | What it does not prove |
 |---|---|---|---|
-| PostgreSQL 17 role/RLS fixtures | Disposable TEST container, isolated/no network | Synthetic grants, RLS and state-transition behavior | Live Supabase schema equivalence, live application role safety, cryptographic reviewer identity |
+| PostgreSQL 17 role/RLS fixtures | Disposable TEST container, isolated/no network | Synthetic grants, RLS and state-transition behavior | Live Supabase schema equivalence and live application role safety; reviewer cryptographic identity is not required by the simplified model |
 | Node `pg` TLS canary | LIVE CST-DEV; one read-only `SELECT 1` using the existing configured `postgres` DSN | CA chain and hostname validation for that connection | Least-privilege access, app-image CA installation, persistent runtime TLS cutover |
 | Private Storage canary | LIVE CST-DEV; temporary bucket and synthetic object, privileged DEV Storage API operation | Private-bucket signed upload/download, public denial, short-URL expiry and cleanup for that canary | Migration of the existing `payment-proofs` bucket, its 301 objects, application-route authentication, or persistent service-role isolation |
 | Bucket/role catalog audit | LIVE CST-DEV; metadata/aggregate read only | Catalog settings, grants and aggregate counts at the observed snapshot | Object contents, unauthorized reads, exploitation or complete service-session attribution |
