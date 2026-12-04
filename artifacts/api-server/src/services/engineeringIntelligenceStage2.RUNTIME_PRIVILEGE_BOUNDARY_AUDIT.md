@@ -76,3 +76,16 @@ The live task table `ai_platform.ai_coding_tasks`:
 **Gate:** `CST_DEV_EFFECTIVE_PRIVILEGE_SCOPE_EXPANDED` / `UNPROTECTED_OUTBOX_DIRECT_DML_CONFIRMED` / `CROSS_DOMAIN_FUNCTION_EXECUTION_CONFIRMED` / `OWNER_APPROVAL_DB_TRIGGER_NOT_CRYPTO_VERIFIER` / `APP_ROUTE_VERIFICATION_PENDING` / `SUPERADMIN_APPROVAL_NOT_RECORDED` / `IMPLEMENTATION_NO_GO` / `MERGE_NO_GO` / `DEPLOY_NO_GO`.
 
 No database, application, Docker, dispatch, approval, PROD or protected GPT02/B001 state changed.
+
+## G. MCP OAuth service-consumer trace and source/live-schema mismatch (bounded)
+
+A **VPS repository checkout** at `/opt/core-ai-dev` HEAD `695a787eb911944a0839fc220c5be681c6d047fe` was inspected; this is **not proven byte-identical to the running `core-ai-dev` container image**. The following source identities were fetched at that checkout:
+- `aiCoreMcpPairingService.ts`, blob `8ecc4976f76076145c3c8960de100ed98334bf4c`: uses the backend `pool` to SELECT/INSERT/UPDATE/DELETE `ai_platform.mcp_oauth_pairings` (expired-row cleanup, new pairing, approval update and retrieval).
+- `ai-core-mcp-oauth.ts`, blob `01069397326c5aec4794bb81a9b0789b81fd59d8`: its pair-approval POST calls `resolveSessionUser(req)`; that helper calls `verifySessionToken`, looks up the internal user, and requires `status='active'` and `accountType='internal'` before calling `approveMcpOauthPairing`. This is source-level route authorization evidence, **not proof that the deployed container is running this exact route**.
+- `aiCoreMcpEventWebhookService.ts`, blob `a168784ebbb12f2a23e7e598e6790264fadf9d7d`, and `aiCoreChatInboxService.ts`, blob `5ebe53bbd5823019d3a76078c590c9a0b05b9364`, also use the shared DB client to perform DML on the MCP event subscription/delivery and chat inbox tables.
+
+Live catalog readback confirms `anon` and `authenticated` have **no direct SELECT or INSERT** on the four internal tables (`mcp_oauth_pairings`, MCP event subscriptions, MCP event deliveries, chat inbox). The no-RLS state is therefore not proof of direct anonymous Data API exposure. It does mean the privileged backend role is the main enforcement boundary for those server-side tables.
+
+**Migration drift / compatibility issue:** source migration `20261007_ai_core_internal_rls.sql` (blob `4675dabd6ea5d8c233edb7785943699d0f474739`) says ENABLE RLS and creates `service_role_only` policies for those tables, whereas live catalog shows RLS disabled and no policies on the four tables. The same source service uses the `aicore_dev_runtime` pool, not a confirmed `service_role` connection. Blindly replaying that migration could break the current backend service, while leaving the current state preserves broad direct runtime DML. The correct action is a **separately reviewed least-privilege migration plan**, not a blind migration replay.
+
+No pairing rows, OAuth codes, user records or inbox/event payloads were read. No OAuth endpoint or service was called.
