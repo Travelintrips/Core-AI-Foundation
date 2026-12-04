@@ -132,24 +132,15 @@ Read-only wiring check at the same head:
 
 Exact-head CI at the time of this classification: CI Verify run `47432326147` was still in progress; `CST DEV One-Job QA Image Provenance` was skipped. No final-head CI PASS is claimed. Deployment remains skipped.
 
-## 8.2 Owner/Reviewer protocol design assent — limited to design
+## 8.2 Superseded two-signer design assent — historical record
 
-On 2026-12-05, after the exact Owner/Reviewer protocol was independently reviewed by `dell-verifier` and returned `READY_FOR_OWNER_REVIEW_WITH_CAVEATS`, the user replied **“setju”**, interpreted in context as **“setuju”**, to the explicit question asking approval of the Stage-2 Owner email OTP and independent reviewer-signature protocol as a design only.
+The user previously agreed to an earlier design that proposed a separate cryptographic reviewer signature and approval-issuer key. That design is **superseded** by the simpler model recorded in §8.3. Its prior approval must not be interpreted as a requirement to provision signer keys.
 
-Record this exact scope as:
-- `OWNER_REVIEWER_PROTOCOL_CHAT_DESIGN_ASSENT=true`
-- `ASSENTED_PROTOCOL_BLOB=ec231088708255c3e42d9c140a5e01c58661649f`
-- `ASSENTED_PROTOCOL_SHA256=9E39D2478361A6E7B0DFD499F67E13B69DF593BFCAF4A108912F5BD49A1ABD10`
-- `ASSENT_SCOPE=OWNER_EMAIL_OTP_AND_INDEPENDENT_REVIEWER_ATTESTATION_DESIGN_ONLY`
-- `OWNER_AUTHENTICATED_DECISION_RECORDED=false`
-- `REVIEWER_SIGNING_IDENTITY_VERIFIED=false`
-- `SIGNER_KEY_CUSTODY_VERIFIED=false`
-- `IMPLEMENTATION_AUTHORIZED=false`
-- `MERGE_AUTHORIZED=false`
-- `DEPLOY_AUTHORIZED=false`
-- `PROD_ACCESS_AUTHORIZED=false`
+Historical protocol reference:
+- superseded protocol blob: `ec231088708255c3e42d9c140a5e01c58661649f`
+- superseded protocol SHA-256: `9E39D2478361A6E7B0DFD499F67E13B69DF593BFCAF4A108912F5BD49A1ABD10`
 
-This is the user's explicit approval of the **design proposal**, not proof of an authenticated engineering-specific Super Admin action. No OTP was sent, no private key was provisioned or used, no signature or durable Owner decision receipt was created, and no implementation/merge/deployment permission was granted. The PR must remain DRAFT and all implementation/release gates remain NO_GO.
+No reviewer or Owner signer key was created, no OTP was sent, and no cryptographic receipt was issued under that earlier design. The simplified protocol and architecture now pinned in Section 2 are the current design of record.
 
 ### 7.1 Latest CI result for the recorded chat-assent manifest commit
 
@@ -213,7 +204,7 @@ Record this accurately as:
 - `DEPLOY_AUTHORIZED=false`
 - `PROD_ACCESS_AUTHORIZED=false`
 
-This is a record of the user's conversational instruction. The existing authenticated CST-DEV Super Admin principal/session was not re-verified by the engineering-specific approval path in this turn; no cryptographic Owner signature, nonce-bound decision receipt, or durable approval readback was created. Therefore this chat assent **must not** be represented as `SUPERADMIN_AUTHENTICATED_DECISION_RECORDED` or as an implementation permit. The reviewer signing identity also remains unverified.
+This is a record of the user's conversational instruction. The existing authenticated CST-DEV Super Admin principal/session was not re-verified by the engineering-specific approval path in this turn; no email OTP was sent and no Owner decision receipt was created. Therefore this chat assent **must not** be represented as `SUPERADMIN_AUTHENTICATED_DECISION_RECORDED` or as an implementation permit. Reviewer output remains advisory evidence, not a cryptographic signature.
 
 A future authenticated Super Admin review must bind its decision to:
 - exact `develop` source SHA;
