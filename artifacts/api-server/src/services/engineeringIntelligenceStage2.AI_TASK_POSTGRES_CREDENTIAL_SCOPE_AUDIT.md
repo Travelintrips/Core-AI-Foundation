@@ -59,3 +59,23 @@ The ai-task-production container was observed separately with username ai_task_r
 **Gate:** MULTIPLE_DEV_NODE_SERVICES_CONFIGURED_AS_POSTGRES / POSTGRES_ROLE_BYPASSRLS_AND_CREATEROLE_CONFIRMED / CONNECTION_TO_CONTAINER_ATTRIBUTION_PARTIAL / NO_TASK_OR_BATCH_ROWS_READ_OR_MUTATED / SUPERADMIN_APPROVAL_NOT_RECORDED / IMPLEMENTATION_NO_GO / MERGE_NO_GO / DEPLOY_NO_GO.
 
 No database, credentials, container, batch, GPT02, B001 or PROD state changed.
+
+## E. Exact in-container DB client behavior and TLS certificate validation
+
+The actual running image for all six DEV task containers was inspected read-only. Each has the same exact SHA-256 for the DB client source file:
+- /app/artifacts/api-server/node_modules/.pnpm/node_modules/@workspace/db/src/index.ts: SHA-256 6a08928595f31f2dd008b950dbf75ab23361a061810432436ff3bed7acb0e7f1.
+
+The source:
+1. selects SUPABASE_DATABASE_URL when NODE_ENV=production, otherwise SUPABASE_DATABASE_URL_DEV;
+2. passes that configured connection string to node-postgres Pool, then Drizzle;
+3. configures ssl as DB_SSL === "false" ? false : { rejectUnauthorized: false }.
+
+All six container metadata snapshots show NODE_ENV=development, APP_ENV=development, and **DB_SSL is absent**. Therefore the running client configuration defaults to TLS encryption with certificate-chain/hostname verification disabled. This is a real source/configuration fact for the inspected image, not proof of a successful man-in-the-middle attack. It weakens protection of the privileged postgres credentials in transit if DNS/network trust is compromised.
+
+The same Node DB-client source hash across all six containers makes this more than an inference from container names. It does not establish every connection's current live session attribution, but the running containers are Node API processes and their environment selects the DEV postgres DSN.
+
+**Required future remediation (not applied):**
+- Verify the Supabase pooler/direct DB certificate chain from the exact VPS runtime and supported Node CA store.
+- Set certificate verification to true (or pin an approved CA) only after disposable connectivity tests, pool startup, reconnect and rollback tests pass.
+- Do not set DB_SSL=false as a workaround.
+- Cut over the privileged DB identity to least-privilege roles before considering the TLS finding closed; never rotate passwords without a tested service cutover.
