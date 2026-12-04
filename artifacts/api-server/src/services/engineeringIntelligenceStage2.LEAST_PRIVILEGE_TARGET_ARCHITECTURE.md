@@ -149,3 +149,62 @@ The private signing key must not be held by the worker, task runtime, database r
 - The ACK writer currently has no direct INSERT/UPDATE privilege on the checked batch/job/outbox tables; do not label it an effective ACK writer until its actual write path is identified.
 - The failure writer has a narrow RLS transition for B001-06 PENDING→FAILED and column UPDATE privileges on status/checkpoint/evidence/updated_at; verify actual consumer, column contract and proof validation before use.
 - No generic runtime or application role may hold ADMIN OPTION on these roles. Role-admin operations belong to the isolated migration authority and must be logged/reviewed.
+
+## 8. Concrete verification and migration contracts (still design-only)
+
+### 8.1 Owner approval trust chain
+
+The proposed verifier has two separate signatures/trust boundaries:
+
+**A. Identity proof**
+- The Owner signs in through the approved Google OIDC flow.
+- The server validates the ID token against Google's published JWKS and an exact allowlist of issuer, audience/client ID, authorized Owner subject, email_verified=true, token expiry, issued-at, nonce and authentication freshness.
+- A user row lookup must independently confirm the internal account is active and has the required Owner/Super Admin status. Email string alone is not an identity key.
+- Reject stale sessions, wrong audience, unknown subject, revoked user, nonce replay and clock-skew outside the approved tolerance.
+
+**B. Operation approval proof**
+- After identity validation, a separate approval issuer creates a canonical payload containing issuer, audience, Owner subject, internal user ID, request ID, decision, scope, project ID, environment, manifest SHA-256, one-time nonce, issued-at, expiry, key ID and schema version.
+- The issuer signs the canonical payload using an approved asymmetric algorithm (proposed Ed25519; algorithm must be security-reviewed) with a private key held outside the worker, application DB and executor host (for example a managed KMS/HSM).
+- The executor/verifier validates the signature using a pinned public key set, checks key ID and revocation status, verifies every bound field against the exact pending request, and atomically consumes the nonce.
+- The DB stores the immutable payload/hash and verifier receipt; it does not infer signature validity from a 64-character hash or a literal approval_method string.
+- Independent reviewer evidence is a separate signature over the same manifest/scope and must come from a separately verified reviewer identity. Owner and reviewer keys cannot be the same principal.
+- Key rotation requires a versioned public-key registry, overlap window, explicit revocation record and proof that old keys cannot approve new requests after revocation.
+
+This is a target contract only. No Google token, key, session, nonce or approval was accessed or issued during the audit.
+
+### 8.2 Service-role removal sequence
+
+1. Remove bucket provisioning from API startup. A deployment migration provisions bucket names, privacy flags, size limits and MIME policies.
+2. For browser/user uploads, issue short-lived signed upload URLs under an authenticated Supabase JWT and a Storage RLS policy bound to user/company + one object path. The JWT must be a genuine Supabase Auth token; the AI Task custom session JWT is not interchangeable.
+3. For downloads, require a verified owner/tenant relationship and generate a short-lived signed URL only for that exact object. Do not expose generic arbitrary-path signing.
+4. For deletes, require the same object ownership check and a one-object DELETE policy. Payment-proof short-link token remains opaque, hashed at rest, single-purpose, expiring and revocable.
+5. If any flow cannot be expressed with Supabase Auth + Storage RLS, document the exact operation and use a separately invoked, short-lived KMS-backed broker. It must accept only a pre-authorized object ID/path resolved server-side; callers cannot supply arbitrary bucket/path. It must not expose listBuckets/createBucket or generic Storage admin methods.
+6. Remove SUPABASE_SERVICE_ROLE_KEY_DEV from both task API containers only after all old routes have migrated and tests prove no upload/OCR/WhatsApp/portal dependency remains. Verify no browser bundles, source maps, logs or API responses contain the key. Do not rotate the key until a parallel cutover and rollback are proven.
+
+### 8.3 B001 role membership and authority
+
+- The catalog snapshot shows postgres is a member of ai_task_b00106_ack_writer_dev, ai_task_b00106_failure_writer_dev and ai_task_b00106_observer_dev with ADMIN OPTION=true, SET OPTION=false, INHERIT OPTION=false. This is a role-administration relationship; it is not an observed application session or proof that postgres executed a B001 role.
+- The design does not require granting any B001 role to a general runtime. The privileged migration administrator remains separate and must not be present in an API/worker environment. No application runtime gets ADMIN OPTION.
+- The ACK writer currently has no direct DML privilege on the inspected batch/job/outbox tables. Its actual ACK write path is unresolved; do not grant it privileges until the canonical ACK contract and writer consumer are identified.
+- The failure writer has a row-scoped PENDING→FAILED policy and column UPDATE privileges for status/checkpoint/evidence/updated_at on autonomous_batch_jobs. It must be tested with an exact B001-06 fixture in a disposable schema and an independent evidence verifier before it can be considered safe.
+- The observer is LOGIN but SELECT-only on the inspected batch/job rows. It needs a verified consumer, endpoint, credential owner, rotation/expiry and row-scope proof.
+- The current broad aicore_dev_runtime FOR ALL policies are not an acceptable compatibility fallback. If a cutover needs a temporary bridge, it must be row- and column-scoped, time-limited, logged, Owner-approved and removed automatically at the end of the window.
+
+### 8.4 ai_task_hostinger role resolution gate
+
+- Live catalog shows LOGIN=true, BYPASSRLS=true, CREATEDB=false, CREATEROLE=false, connection limit 10, public schema USAGE+CREATE and SELECT/INSERT/UPDATE/DELETE on 842 public tables.
+- No active session was observed at the catalog snapshot and no running container in the audited VPS inventory used this username. An external Hostinger consumer is still possible.
+- Before disabling or rotating it, the database owner must identify the Hostinger app/worker, connection host, deploy secret source, last successful use window and rollback route. If no legitimate consumer is confirmed after a bounded observation window, propose NOLOGIN/revocation in a separate Owner-approved change with a tested rollback. Never assume the role is unused from a single zero-session snapshot.
+
+### 8.5 Payment-proof private-bucket migration contract
+
+- Provision a new private bucket in a disposable DEV project first; verify Storage RLS and object-level signed upload/download/delete behavior.
+- For the 301 existing payment-proof objects, migration must preserve exact bytes and metadata; compute source and destination SHA-256 in a controlled job without displaying object names or content in the audit report.
+- Update only the canonical database references/short-link rows in a transactionally controlled batch. Preserve existing opaque short-link tokens where possible, but point them to the private bucket and issue short-lived signed URLs after token validation.
+- Run compatibility tests for intake upload, payment-proof OCR, Customer Portal, WhatsApp/Fonnte, payment reconciliation and revocation/expiry. Confirm no API or browser flow depends on permanent public object URLs.
+- After every reference is verified, set the old bucket private and verify public retrieval is denied for a known test object while the signed short-link flow still succeeds. Keep a time-bounded rollback plan; do not restore public access as an automatic fallback without Owner approval.
+- Do not access or copy live payment proof objects until a separate Owner-authorized migration window is approved.
+
+## 9. Explicit non-authorization
+
+The architecture is not a claim that any role has been migrated or any issue fixed. It does not authorize role DDL, grants, bucket privacy changes, credential removal/rotation, service restart, deployment, B001 worker execution, Owner approval or PROD change. The current security findings remain open until a separate approved implementation and independent readback pass.
