@@ -221,10 +221,10 @@ INSERT INTO public.ei_evidence_receipts VALUES
 ('33333333-3333-4333-8333-333333333333','B001-06','ACK-06','CALLBACK_ACK','PASS',repeat('d',64),'qa-pinned-verifier-v1',repeat('3',64),true,now());
 RESET ROLE;
 SET ROLE ei_failure_writer;
-DO $ DECLARE n int; BEGIN
+DO $$ DECLARE n int; BEGIN
  UPDATE public.ei_jobs SET status='FAILED',checkpoint='{"reason":"forged"}',evidence='["forged"]' WHERE batch_id='B001-06' AND job_key='FAIL-06';
  GET DIAGNOSTICS n=ROW_COUNT; IF n<>0 THEN RAISE EXCEPTION 'failure writer accepted unbound evidence'; END IF;
-END $;
+END $$;
 UPDATE public.ei_jobs SET status='FAILED',checkpoint='{"reason":"verified"}',evidence='["receipt:11111111-1111-4111-8111-111111111111"]'
 WHERE batch_id='B001-06' AND job_key='FAIL-06';
 DO $$ DECLARE n int; BEGIN
@@ -256,18 +256,18 @@ DO $$ BEGIN
  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
 END $$;
 SELECT public.ei_claim_dispatch('OTHER','JOB-X') IS NULL AS wrong_scope_denied;
-SELECT public.ei_claim_dispatch('B001-06','PASS-06') AS lease_token \\gset
-\\echo PASS_EVIDENCE_CLAIM_TOKEN=:lease_token
-DO $ DECLARE n int; BEGIN
+SELECT public.ei_claim_dispatch('B001-06','PASS-06') AS lease_token \gset
+
+DO $$ DECLARE n int; BEGIN
  IF public.ei_confirm_dispatch('B001-06','PASS-06','00000000-0000-4000-8000-000000000000','55555555-5555-4555-8555-555555555555') THEN RAISE EXCEPTION 'wrong lease token accepted'; END IF;
-END $;
+END $$;
 RESET ROLE;
 SET ROLE ei_evidence_verifier;
 INSERT INTO public.ei_verified_callbacks VALUES ('55555555-5555-4555-8555-555555555555','B001-06','PASS-06', :'lease_token',true,now());
 RESET ROLE;
 SET ROLE ei_dispatch_broker;
-SELECT public.ei_confirm_dispatch('B001-06','PASS-06', :'lease_token','55555555-5555-4555-8555-555555555555') AS callback_confirmed \\gset
-\\echo VERIFIED_CALLBACK_CONFIRMED=:callback_confirmed
+SELECT public.ei_confirm_dispatch('B001-06','PASS-06', :'lease_token','55555555-5555-4555-8555-555555555555') AS callback_confirmed \gset
+
 RESET ROLE;
 
 -- Nonce concurrency is exercised by the runner with two concurrent psql sessions.
