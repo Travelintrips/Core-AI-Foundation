@@ -267,3 +267,34 @@ Result:
 **Current CI:** latest Draft PR head at the time of this update is `702817574acbf2c65c71b378e946ef4cec9cfe8c`; exact-head CI Verify run `47421712436` was IN_PROGRESS. No PASS claim is made for this latest head. Deployment remains skipped.
 
 **Next sandbox gates:** TLS root-CA and hostname verification for the exact Supabase pooler host; Storage private-bucket policy and signed upload/download compatibility; then independent review of exact fixture/source bytes. No shared CST-DEV privilege, TLS or Storage change is authorized by these sandbox results.
+
+## 12. TLS verification and private Storage RLS sandbox — 2026-12-05
+
+### PostgreSQL pooler TLS
+A repeatable read-only probe was added at `scripts/security/stage2-pooler-tls-verify.sh`, Git blob `bc4f951497084dc2ab1b43f0787ba2b68d416894`.
+
+Executed from VPS `srv1792369` against the exact configured DEV pooler host `aws-1-ap-southeast-2.pooler.supabase.com:5432`:
+- CA-chain verification with system CA store: `Verification: OK`, `Verify return code: 0 (ok)`.
+- Correct hostname verification: PASS.
+- Deliberately incorrect hostname `wrong.invalid`: rejected with `Verify return code: 62 (hostname mismatch)`.
+- Final result: `TLS_CA_AND_HOSTNAME_VERIFICATION_PASS`.
+
+This proves the current VPS can validate the pooler's certificate chain and hostname using OpenSSL. It does **not** prove the Node pg pool in the six task containers is configured to do so; their source still sets `rejectUnauthorized:false`. A separate app-image canary with the actual Node pg version, CA bundle and pooler configuration is required before any runtime setting change.
+
+### Private Storage RLS contract
+A disposable PostgreSQL 17 fixture was added at `scripts/security/stage2-private-storage-rls.pg17.sql`, Git blob `a6f4788b3e335f0d2ba6fe458bd26ad7c2d9c908`.
+
+Fresh replay in isolated PostgreSQL 17.12 container with `--network none`:
+- user A sees only its own synthetic payment-proof object;
+- user A cannot update user B's object;
+- user A cannot insert an object under user B's owner/path;
+- user A can insert within its own bucket/path;
+- user B sees only its own synthetic object.
+- Result: `PRIVATE_STORAGE_RLS_NEGATIVE_AND_POSITIVE_TESTS_PASS`, psql exit code 0.
+
+The first replay exposed a fixture-only psql directive escaping issue; it was corrected, then the clean final replay passed with `ON_ERROR_STOP` enabled. The temporary container was stopped and removed; final inventory found no `ei-stage2-*` sandbox containers. Live `core-ai-dev` and `ai-task-development` remained healthy; VPS disk usage was 71%.
+
+**Limits:** this fixture models object-level RLS using synthetic tables; it is not a live Supabase Storage service test. It does not prove Storage API signed upload/download behavior, CDN caching, token expiry/revocation, or compatibility with payment-proof OCR/WhatsApp/Customer Portal. No live Storage bucket/object, 301 existing payment proofs, credential, DB role, application container, batch, GPT02 or PROD state was changed.
+
+### Exact PR state at time of this note
+Draft PR #1948 remains open and unmerged at head `53dde4105ce3b8070ce224a922ce2207eabf790b`. Exact-head CI Verify run `47427236101` was QUEUED; no PASS claim is made. Deployment remains skipped.
