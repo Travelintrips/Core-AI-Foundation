@@ -105,3 +105,42 @@ This is distinct from the direct PostgreSQL DSN username postgres.<project-ref>:
 5. Keep the order sync disabled in CST-DEV unless separately authorized; no sync was triggered during this audit.
 
 No key value was read, copied, emitted, or changed. No Storage bucket was listed or modified during this review.
+
+## G. Storage privilege and payment-proof bucket privacy mismatch (CST-DEV)
+
+A read-only catalog query of storage bucket metadata found:
+- payment-proofs: public=true; 301 stored objects; bucket created 2026-06-11; objects dated 2026-06-13 through 2026-10-28.
+- ai-task-center-documents: public=true; 1 stored object.
+- exportimport: public=true; no object-count row was returned.
+
+No object names, paths, owners, metadata, file bytes or payment proof contents were read. Only bucket metadata and aggregate counts were queried.
+
+The running API source /app/artifacts/api-server/src/lib/supabase.ts defines ensurePaymentProofBucket() to create payment-proofs with public:false, 10 MB limit and explicit MIME allowlist **only if the bucket is absent**. The live bucket already exists and is public=true, so the startup check does not reconcile this mismatch or make the existing bucket private. The same source's uploadPaymentProofBuffer() returns a getPublicUrl() URL. The payment-proof public short-link route separately creates a 7-day signed URL after looking up a token hash and active/non-revoked link. Because the bucket is currently public, anyone who obtains an object's path can potentially retrieve it directly through the public object URL without the short-link token. This is a privacy exposure capability, not proof that a particular object's URL was leaked or accessed by an unauthorized person.
+
+**HIGH severity / privacy gate:** payment proofs can contain bank-account details, customer identities, transaction references and receipts. The public bucket setting defeats the intended short-link access boundary for any object path that becomes known. Do not assume random UUID filenames alone are a complete access control.
+
+### Unauthenticated Storage API route code path (reachability caveat)
+
+Running API source hashes:
+- routes/storage.ts SHA-256 dae6385edaffa02dffaf7af7dfb08a332ff1661f444f6d4c88e53968e8b47a7e
+- routes/index.ts SHA-256 8ed311d2a2dc4d92e3ae748657c2ae7ff46fb5dbc947e37c627951e03a3f1b6f
+- middleware/auth.ts SHA-256 296f08550260c90493e6ed9ddbf74ce3c7e03a803e09d36da91ee1a9f7d736be
+
+The storage router is mounted under /api. It exposes:
+- POST /storage/uploads/request-url: validates MIME and size (up to 50 MB), then returns a Supabase signed upload URL. It has no explicit requireAuth middleware.
+- GET /storage/objects/*path: generates a one-hour signed URL for the supplied object path. It has no explicit requireAuth middleware.
+- GET /storage/public-objects/*filePath: returns a public object URL. It has no explicit requireAuth middleware.
+
+The parent router applies extractUser, whose source explicitly says it is soft/non-blocking and does not reject unauthenticated requests. Therefore the source route path has **no hard authentication gate**. However, the Nginx vhost inspected in this review contains specific /api proxy locations and no generic /api route to 127.0.0.1:18181 was identified in the inspected active config. External reachability of these storage endpoints through the current public DEV hostname is therefore **not established**. Do not claim the endpoints were publicly exploited or even externally reachable. They remain a high-priority route-auth regression candidate before any future ingress change or direct internal access.
+
+The payment-proof public router is distinct: its short-link handler validates token format, resolves an active non-revoked token hash and generates a signed URL. Its intended bearer-link behavior does not make the bucket's public flag private.
+
+### Required next proof (not performed)
+
+1. Obtain Owner decision on whether payment-proofs must be private. The application source already indicates private intent; do not silently change live bucket state because 301 existing objects and downstream flows may rely on public URLs.
+2. Build a compatibility plan: private bucket + signed short links, audit all stored public URLs and consumers, and prove the existing upload/WhatsApp/Customer Portal flows still work using a disposable bucket first.
+3. Check public-bucket exposure without retrieving files: confirm policy, object-path leakage channels and whether any public URLs were distributed; never list object paths or download payment proof files for this audit.
+4. Add explicit requireAuth or scoped one-time upload/download tokens to the storage router before routing these endpoints through public ingress. Keep the intentional payment-proof short-link route separately scoped and rate-limited.
+5. Verify Nginx ingress and API routing in a controlled test; do not run unauthenticated upload/download requests against live storage during this read-only audit.
+
+No storage bucket setting, object, public URL, payment proof, API route, container or credential was changed. No object file was read.
