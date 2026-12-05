@@ -29,6 +29,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          corepack enable
+          corepack prepare pnpm@10.26.1 --activate
           pnpm install --frozen-lockfile
           pnpm exec esbuild artifacts/api-server/src/engineering-owner-otp-standalone.ts \
             --bundle --platform=node --format=esm --packages=external \
