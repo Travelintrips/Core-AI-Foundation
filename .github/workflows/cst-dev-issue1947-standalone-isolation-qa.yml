@@ -40,7 +40,7 @@ jobs:
           ./artifacts/api-server/node_modules/.bin/esbuild artifacts/api-server/src/engineering-owner-otp-runtime.ts \
             --bundle --platform=node --format=esm --packages=external \
             --alias:@workspace/db=./lib/db/src/index.ts \
-            --outfile=artifacts/api-server/dist/engineering-owner-otp-runtime-qa.mjs \
+            --outfile=artifacts/api-server/dist/engineering-owner-otp-runtime.js \
             --metafile=/tmp/issue1947-runtime-meta.json
           node - <<'NODE'
           const fs=require('node:fs');
@@ -100,5 +100,27 @@ jobs:
             tail -n 12 /tmp/otp-standalone-bind.log
             exit 1
           fi
+          # Positive flags must reach the runtime, but absent server-side secrets
+          # must stop before listening, authenticating or sending email.
+          set +e
+          APP_ENV=development NODE_ENV=development \
+            ENGINEERING_OWNER_OTP_ENABLED=true ENGINEERING_OWNER_OTP_STANDALONE_ENABLED=true \
+            ENGINEERING_OWNER_OTP_PROJECT=xssrfshdrtdfupgqwfdw \
+            ENGINEERING_OWNER_OTP_BIND_HOST=127.0.0.1 \
+            ENGINEERING_OWNER_OTP_STANDALONE_PORT=34567 \
+            node "$entry" > /tmp/otp-standalone-config.log 2>&1
+          rc=$?
+          set -e
+          if [ "$rc" -ne 1 ]; then
+            echo "::error::Missing secrets did not fail closed (exit=$rc)"
+            exit 1
+          fi
+          if grep -Eq 'ERR_MODULE_NOT_FOUND|ERR_UNSUPPORTED_DIR_IMPORT' /tmp/otp-standalone-config.log; then
+            echo "::error::Standalone packaging/import failed before config guard"
+            tail -n 10 /tmp/otp-standalone-config.log
+            exit 1
+          fi
+          grep -q 'ENGINEERING_OWNER_OTP_OWNER_ID_NOT_PINNED' /tmp/otp-standalone-config.log
+          echo 'CONFIG_WITHOUT_SECRETS_DENIED=PASS'
           echo 'DEFAULT_OFF_DENIED=PASS PUBLIC_BIND_DENIED=PASS'
           echo 'NO_LIVE_DB_NO_SMTP_NO_OWNER_ACTION_NO_PROD_NO_DEPLOY'
