@@ -35,8 +35,13 @@ jobs:
           test -f artifacts/api-server/scripts/security/engineering-owner-otp-dev.sql
           test -f artifacts/api-server/scripts/security/engineering-owner-otp-qa/fixture.sql
           test -f artifacts/api-server/scripts/security/engineering-owner-otp-qa/regression.sql
-          # No exposed host port or network. UNIX socket inside disposable container only.
+          # Isolated Unix socket is shared with CI's local Node test only.
+          # No TCP port on host, no Docker network and no Supabase URL.
+          socket_dir="$(mktemp -d /tmp/cst-issue1947-otp-e2e-XXXXXX)"
+          chmod 0777 "$socket_dir"
+          echo "OTP_PG17_SOCKET_DIR=$socket_dir" >> "$GITHUB_ENV"
           docker run --rm -d --network none --name cst-dev-owner-otp-pg17-qa \
+            --volume "$socket_dir:/var/run/postgresql" \
             -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17
           for i in $(seq 1 45); do
             if docker exec cst-dev-owner-otp-pg17-qa pg_isready -q -U postgres -d postgres; then
@@ -108,11 +113,39 @@ jobs:
             < "$base/engineering-owner-otp-qa/live-v2v3-readonly-preflight.sql" \
             | tee /tmp/otp-structural-after.log
           grep -q 'BLOCKED__INVESTIGATE_SCHEMA_OR_PRIVILEGE_DRIFT' /tmp/otp-structural-after.log
+      - name: Prepare local TypeScript QA without live network clients
+        uses: pnpm/action-setup@v6
+        with:
+          run_install: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Install pinned workspace dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Run actual PG17 transaction + fake Owner mail + HMAC receipt E2E
+        shell: bash
+        env:
+          OTP_PG17_SYNTHETIC_ONLY: "true"
+        run: |
+          set -euo pipefail
+          test -n "$OTP_PG17_SOCKET_DIR"
+          [[ "$OTP_PG17_SOCKET_DIR" == /tmp/cst-issue1947-otp-e2e-* ]]
+          pnpm --filter @workspace/api-server exec tsx \
+            scripts/security/engineering-owner-otp-qa/pg17-transaction-e2e.ts \
+            | tee /tmp/issue1947-e2e-messages.log
+          grep -qx 'CST_DEV_OTP_SYNTHETIC_PG17_ISSUE_CONSUME_READBACK_PASS' /tmp/issue1947-e2e-messages.log
+          grep -qx 'CST_DEV_OTP_SYNTHETIC_PG17_REPLAY_CONCURRENCY_PASS' /tmp/issue1947-e2e-messages.log
+          grep -qx 'CST_DEV_OTP_SYNTHETIC_PG17_RECEIPT_HMAC_BINDING_PASS' /tmp/issue1947-e2e-messages.log
+          grep -qx 'NO_LIVE_DB_NO_OWNER_EMAIL_NO_PROD_NO_AUTHORIZATION' /tmp/issue1947-e2e-messages.log
       - name: Remove disposable PostgreSQL
         if: always()
         shell: bash
         run: |
-          docker rm -f cst-dev-owner-otp-pg17-qa >/dev/null 2>&1 || true
+          docker rm -fv cst-dev-owner-otp-pg17-qa >/dev/null 2>&1 || true
+          if [[ "${OTP_PG17_SOCKET_DIR:-}" == /tmp/cst-issue1947-otp-e2e-* ]]; then
+            sudo rm -rf -- "$OTP_PG17_SOCKET_DIR"
+          fi
 
   synthetic-scram-tls:
     name: Disposable PG17 SCRAM + verify-full TLS (synthetic secrets only)
