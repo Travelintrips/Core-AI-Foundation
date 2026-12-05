@@ -120,7 +120,11 @@ jobs:
             tail -n 10 /tmp/otp-standalone-config.log
             exit 1
           fi
-          grep -q 'ENGINEERING_OWNER_OTP_OWNER_ID_NOT_PINNED' /tmp/otp-standalone-config.log
+          if ! grep -q 'ENGINEERING_OWNER_OTP_OWNER_ID_NOT_PINNED' /tmp/otp-standalone-config.log; then
+            echo "::error::Runtime did not reach pinned Owner configuration guard"
+            tail -n 16 /tmp/otp-standalone-config.log
+            exit 1
+          fi
           echo 'CONFIG_WITHOUT_SECRETS_DENIED=PASS'
           echo 'DEFAULT_OFF_DENIED=PASS PUBLIC_BIND_DENIED=PASS'
           echo 'NO_LIVE_DB_NO_SMTP_NO_OWNER_ACTION_NO_PROD_NO_DEPLOY'
