@@ -34,6 +34,7 @@ jobs:
           pnpm install --frozen-lockfile
           ./artifacts/api-server/node_modules/.bin/esbuild artifacts/api-server/src/engineering-owner-otp-standalone.ts \
             --bundle --platform=node --format=esm --packages=external \
+            --alias:@workspace/db=./lib/db/src/index.ts \
             --outfile=artifacts/api-server/dist/engineering-owner-otp-standalone-qa.mjs \
             --metafile=/tmp/issue1947-standalone-meta.json
           node - <<'NODE'
