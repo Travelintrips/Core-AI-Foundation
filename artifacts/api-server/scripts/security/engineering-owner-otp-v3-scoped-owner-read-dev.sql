@@ -66,6 +66,8 @@ BEGIN
      OR has_table_privilege('engineering_owner_otp_dev_login',
        'ai_platform.internal_users','UPDATE')
      OR has_table_privilege('engineering_owner_otp_dev_login',
+       'ai_platform.internal_users','TRUNCATE')
+     OR has_table_privilege('engineering_owner_otp_dev_login',
        'ai_platform.internal_users','DELETE')
   THEN RAISE EXCEPTION 'CST_DEV_OTP_V3_LEGACY_OWNER_PRIVILEGE'; END IF;
 
