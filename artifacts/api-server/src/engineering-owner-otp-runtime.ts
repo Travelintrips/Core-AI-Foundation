@@ -4,10 +4,20 @@
  */
 import express from "express";
 import cookieParser from "cookie-parser";
-import { createEngineeringOwnerOtpRouter } from "./routes/engineering-owner-otp.js";
+import { createEngineeringOwnerOtpHttpRouter } from "./routes/engineering-owner-otp-http.js";
+import { loadScopedOtpOwner } from "./services/engineeringOwnerOtpScopedOwnerRead.js";
+import { verifyEngineeringOwnerCookie } from "./services/engineeringOwnerOtpStrictCookie.js";
+import { createEngineeringOwnerOtpStandaloneDelivery } from "./services/engineeringOwnerOtpStandaloneMail.js";
 
 export function serveEngineeringOwnerOtp(port: number): void {
-  const router=createEngineeringOwnerOtpRouter();
+  // Standalone shares exactly ONE restricted OTP pool (max=1), never the
+  // global @workspace/db writer pool or app-wide sendEmail audit writer.
+  const router=createEngineeringOwnerOtpHttpRouter({
+    verifyInternalCookie:verifyEngineeringOwnerCookie,
+    lookupOwnerById:(pool,id)=>loadScopedOtpOwner(pool,{id}),
+    lookupOwnerByEmail:(pool,email)=>loadScopedOtpOwner(pool,{email}),
+    deliverOtp:createEngineeringOwnerOtpStandaloneDelivery(),
+  });
   const app=express();
   app.disable("x-powered-by");
   app.set("trust proxy","loopback");

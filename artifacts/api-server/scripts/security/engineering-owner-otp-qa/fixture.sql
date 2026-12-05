@@ -16,6 +16,13 @@ CREATE TABLE ai_platform.internal_users (
   id integer PRIMARY KEY,
   role text NOT NULL,
   status text NOT NULL,
-  account_type text NOT NULL
+  account_type text NOT NULL,
+  email text NOT NULL,
+  must_change_password boolean NOT NULL DEFAULT false,
+  password_hash text NOT NULL DEFAULT 'synthetic-placeholder'
 );
-INSERT INTO ai_platform.internal_users VALUES (1,'owner','active','internal');
+INSERT INTO ai_platform.internal_users
+  (id,role,status,account_type,email,must_change_password)
+VALUES (1,'owner','active','internal','owner@example.test',false),
+       (2,'manager','active','internal','manager@example.test',false);
+ALTER TABLE ai_platform.internal_users ENABLE ROW LEVEL SECURITY;
