@@ -33,6 +33,11 @@ export function assertOwnerOtpStandaloneGate(env: NodeJS.ProcessEnv = process.en
 async function main(): Promise<void> {
   // Fail BEFORE loading any DB, email or session authentication modules.
   const port = assertOwnerOtpStandaloneGate();
+  // Verify Owner identity is pinned BEFORE the lazy import resolves any
+  // database, email or main-auth dependencies. No secret is read or printed.
+  if (!/^[1-9][0-9]{0,8}$/.test(process.env["ENGINEERING_OWNER_OTP_INTERNAL_OWNER_ID"] ?? "")) {
+    throw new Error("ENGINEERING_OWNER_OTP_OWNER_ID_NOT_PINNED");
+  }
   const { serveEngineeringOwnerOtp } =
     await import("./engineering-owner-otp-runtime.js");
   serveEngineeringOwnerOtp(port);
