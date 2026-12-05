@@ -115,7 +115,7 @@ export function createEngineeringOwnerOtpRouter():Router {
     application_name:"cst-dev-engineering-owner-otp",
   });
   const core=createEngineeringOwnerOtp(cfg.evidence,ORIGIN,cfg.secret,{
-    store:createEngineeringOwnerOtpPgStore(pool),
+    store:createEngineeringOwnerOtpPgStore(pool,cfg.secret),
     sendOtp:async(email,otp)=>{
       const result=await sendEmail({
         to:email,
