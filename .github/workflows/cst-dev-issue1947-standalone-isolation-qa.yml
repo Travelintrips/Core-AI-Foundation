@@ -5,6 +5,8 @@ on:
     paths:
       - ".github/workflows/cst-dev-issue1947-standalone-isolation-qa.yml"
       - "artifacts/api-server/src/engineering-owner-otp-standalone.ts"
+      - "artifacts/api-server/src/engineering-owner-otp-runtime.ts"
+      - "artifacts/api-server/src/routes/engineering-owner-otp-http.ts"
       - "artifacts/api-server/src/routes/engineering-owner-otp.ts"
       - "artifacts/api-server/src/services/engineeringOwnerOtp*.ts"
 
@@ -17,7 +19,8 @@ jobs:
     if: >-
       github.repository == 'Travelintrips/Core-AI-Foundation' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
-      github.head_ref == 'review/issue1947-owner-preflight-draft-dev-20261204'
+      (github.head_ref == 'review/issue1947-owner-preflight-draft-dev-20261204' ||
+       github.head_ref == 'review/issue1947-otp-isolation-followup-dev-20261205')
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
@@ -39,7 +42,7 @@ jobs:
             --metafile=/tmp/issue1947-bootstrap-meta.json
           ./artifacts/api-server/node_modules/.bin/esbuild artifacts/api-server/src/engineering-owner-otp-runtime.ts \
             --bundle --platform=node --format=esm --packages=external \
-            --alias:@workspace/db=./lib/db/src/index.ts \
+            --alias:@workspace/db/pg=./lib/db/src/pg.ts \
             --alias:pg=./lib/db/node_modules/pg \
             --outfile=artifacts/api-server/dist/engineering-owner-otp-runtime.js \
             --metafile=/tmp/issue1947-runtime-meta.json
@@ -57,6 +60,12 @@ jobs:
             /\/incidentWatcherService\.ts$/,
             /\/localCodingAutonomousRepairService\.ts$/,
             /\/repositoryAnalyzerWorker\.ts$/,
+            /\/internalAuthService\.ts$/,
+            /\/emailService\.ts$/,
+            /\/aiAuditService\.ts$/,
+            /lib\/db\/src\/index\.ts$/,
+            /lib\/db\/src\/env\.ts$/,
+            /lib\/db\/src\/schema\//,
           ];
           const offending=inputs.filter(file=>forbidden.some(rx=>rx.test(file)));
           if(offending.length){console.error('FORBIDDEN_IMPORTS',offending);process.exit(1)}
@@ -65,7 +74,7 @@ jobs:
             throw new Error('BOOTSTRAP_DEPENDENCY_LEAK');
           }
           if(!inputs.some(file=>file.endsWith('engineering-owner-otp-runtime.ts'))||
-             !inputs.some(file=>file.endsWith('engineering-owner-otp.ts'))){
+             !inputs.some(file=>file.endsWith('engineering-owner-otp-http.ts'))){
             throw new Error('STANDALONE_ROUTER_NOT_BUNDLED');
           }
           console.log('STANDALONE_BOOTSTRAP_ISOLATED_PASS');
@@ -126,6 +135,26 @@ jobs:
             tail -n 16 /tmp/otp-standalone-config.log
             exit 1
           fi
+          # With an Owner ID but NO SMTP credentials, loading the full
+          # standalone runtime must fail closed before any DB/email/HTTP action.
+          set +e
+          env -u SMTP_PASS -u SMTP_USER -u SMTP_FROM \
+            APP_ENV=development NODE_ENV=development \
+            ENGINEERING_OWNER_OTP_ENABLED=true ENGINEERING_OWNER_OTP_STANDALONE_ENABLED=true \
+            ENGINEERING_OWNER_OTP_PROJECT=xssrfshdrtdfupgqwfdw \
+            ENGINEERING_OWNER_OTP_BIND_HOST=127.0.0.1 \
+            ENGINEERING_OWNER_OTP_STANDALONE_PORT=34567 \
+            ENGINEERING_OWNER_OTP_INTERNAL_OWNER_ID=27 \
+            node "$entry" > /tmp/otp-standalone-no-smtp.log 2>&1
+          rc=$?
+          set -e
+          if [ "$rc" -ne 1 ] ||
+             ! grep -q 'CST_DEV_OWNER_OTP_SMTP_CONFIGURATION_DENIED' /tmp/otp-standalone-no-smtp.log; then
+            echo "::error::Full runtime did not reach isolated SMTP config gate"
+            tail -n 14 /tmp/otp-standalone-no-smtp.log
+            exit 1
+          fi
+          echo 'STANDALONE_SCOPED_RUNTIME_NO_SMTP_DENIED=PASS'
           echo 'CONFIG_WITHOUT_SECRETS_DENIED=PASS'
           echo 'DEFAULT_OFF_DENIED=PASS PUBLIC_BIND_DENIED=PASS'
           echo 'NO_LIVE_DB_NO_SMTP_NO_OWNER_ACTION_NO_PROD_NO_DEPLOY'
