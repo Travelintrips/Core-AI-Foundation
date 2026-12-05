@@ -23,6 +23,14 @@ jobs:
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact PR source commit before PostgreSQL fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
       - name: Test offline SCRAM/TLS canary guard with no credentials or network
         shell: bash
         run: |
@@ -113,10 +121,20 @@ jobs:
           corepack enable
           corepack prepare pnpm@10.26.1 --activate
           pnpm install --frozen-lockfile
-          # The test code pins host to THIS filesystem UNIX socket. It never
-          # reads DB_URL, real secrets or contacts CST-DEV/PROD.
-          env -u DATABASE_URL -u PGPASSWORD -u PGHOST -u ENGINEERING_OWNER_OTP_DB_URL \
-            CST_OWNER_OTP_PG17_SOCKET="$RUNNER_TEMP/cst-otp-pg17-socket" \
+          # Node joins the existing PG container's network namespace
+          # (--network none). No GitHub runner internet, no remote DB,
+          # no environment credentials passed, no host port published.
+          # The test pins the same temporary UNIX socket path inside Node.
+          docker run --rm \
+            --network container:cst-dev-owner-otp-pg17-qa \
+            --mount type=bind,source="$PWD",target=/workspace,readonly \
+            --mount type=bind,source="$RUNNER_TEMP/cst-otp-pg17-socket",target=/tmp/cst-otp-pg17-socket,readonly \
+            --workdir /workspace \
+            --env GITHUB_ACTIONS=true \
+            --env CST_OWNER_OTP_SYNTHETIC_QA=true \
+            --env RUNNER_TEMP=/tmp \
+            --env CST_OWNER_OTP_PG17_SOCKET=/tmp/cst-otp-pg17-socket \
+            node:22 \
             ./artifacts/api-server/node_modules/.bin/tsx \
             artifacts/api-server/scripts/security/engineering-owner-otp-qa/core-pg17-e2e.mts
       - name: Confirm pre-migration-only guard does not claim readiness after V3
