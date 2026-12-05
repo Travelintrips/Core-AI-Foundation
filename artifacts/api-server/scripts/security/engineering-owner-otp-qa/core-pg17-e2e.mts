@@ -93,7 +93,11 @@ async function main(): Promise<void> {
   const session: SessionContext = {
     owner, sessionToken: token, origin, csrf: otp.csrfForSession(token),
   };
-  checkNoReleasePermit(otp.summary() as ReturnType<typeof otp.issue> extends Promise<infer R> ? R : never);
+  const summary=otp.summary();
+  assert.equal(summary.implementationAuthorized,false);
+  assert.equal(summary.mergePermitted,false);
+  assert.equal(summary.deployPermitted,false);
+  assert.equal(summary.dispatchPermitted,false);
   const issued = await otp.issue(session,"APPROVED_DESIGN_ONLY");
   assert.equal(issued.code,"OTP_SENT");
   assert.ok(issued.challengeId);
