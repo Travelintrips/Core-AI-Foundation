@@ -57,6 +57,7 @@ const expected = {
   canReferenceReceipt: false, canTriggerReceipt: false,
   canMaintainReceipt: false, forceRlsTables: 2,
   allPolicies: 5, exactPolicies: 5,
+  receiptMacColumn: 1, v2EnforcementTriggers: 1,
 };
 const allowed = row => Object.keys(row).sort().join(",") ===
   Object.keys(expected).sort().join(",") &&
@@ -77,6 +78,17 @@ assert.equal(allowed(column), false);
 run("REVOKE UPDATE(decision) ON ai_platform.engineering_owner_otp_decisions " +
   "FROM engineering_owner_otp_dev_login;");
 console.log("QA_COLUMN_UPDATE_DRIFT_DENIED");
+
+// Verify runtime guard detects missing/disabled V2 transition enforcement.
+run("ALTER TABLE ai_platform.engineering_owner_otp_challenges " +
+  "DISABLE TRIGGER engineering_owner_otp_transition_guard_v2;");
+const disabled = probe();
+assert.equal(disabled.v2EnforcementTriggers, 0);
+assert.equal(allowed(disabled), false);
+run("ALTER TABLE ai_platform.engineering_owner_otp_challenges " +
+  "ENABLE TRIGGER engineering_owner_otp_transition_guard_v2;");
+assert.ok(allowed(probe()), "V2 trigger restoration must reinstate baseline");
+console.log("QA_V2_TRIGGER_DISABLED_DENIED");
 
 run("GRANT UPDATE(decision) ON ai_platform.engineering_owner_otp_challenges " +
   "TO engineering_owner_otp_dev_login;");
