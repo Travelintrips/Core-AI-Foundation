@@ -3,7 +3,7 @@
  * transactional one-time OTP consumption + append-only decision receipt.
  * No singleton pool: dedicated least-privilege PG pool is injected by router.
  */
-import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import type { PostgresPoolClient } from "@workspace/db";
 import { engineeringReviewContextDigest } from "./engineeringOwnerOtpCore.js";
 import type {
@@ -138,7 +138,14 @@ async function transact<T>(
     }
   }finally{client.release();}
 }
-export function createEngineeringOwnerOtpPgStore(pool:PoolLike):OwnerOtpStore {
+export function createEngineeringOwnerOtpPgStore(pool:PoolLike, secretBase64url:string):OwnerOtpStore {
+  const receiptKey=Buffer.from(secretBase64url,"base64url");
+  if(receiptKey.length!==32 || receiptKey.toString("base64url")!==secretBase64url)
+    throw new Error("CST_DEV_OTP_RECEIPT_KEY_INVALID");
+  const signReceipt=(payload:string,challengeId:string,ownerId:number):string =>
+    createHmac("sha256",receiptKey).update(
+      "CST_DEV_OWNER_RECEIPT_AUTH_V2:"+challengeId+":"+ownerId+":"+payload,"utf8",
+    ).digest("hex");
   return {
     async issue(r:IssueRow){
       return transact(pool,async c=>{
@@ -240,15 +247,17 @@ export function createEngineeringOwnerOtpPgStore(pool:PoolLike):OwnerOtpStore {
           purpose:"DESIGN_ONLY",verifierVersion:1,
         });
         const digest=sha(payload);
+        // The database login has no access to this application-only key.
+        const receiptMac=signReceipt(payload,row.challengeId,row.ownerId);
         await c.query(
           "UPDATE "+PREFIX+".engineering_owner_otp_challenges SET status='CONSUMED',consumed_at=$2 "+
           "WHERE challenge_id=$1 AND status='PENDING'",[row.challengeId,dbTime],
         );
         await c.query(
           "INSERT INTO "+PREFIX+".engineering_owner_otp_decisions "+
-          "(receipt_id,challenge_id,owner_id,decision,payload_text,payload_sha256,recorded_at) "+
-          "VALUES ($1,$2,$3,$4,$5,$6,$7)",
-          [receiptId,row.challengeId,row.ownerId,row.decision,payload,digest,dbTime],
+          "(receipt_id,challenge_id,owner_id,decision,payload_text,payload_sha256,receipt_mac,recorded_at) "+
+          "VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
+          [receiptId,row.challengeId,row.ownerId,row.decision,payload,digest,receiptMac,dbTime],
         );
         return {code:"RECORDED",receiptId,receiptSha256:digest,
           decision:row.decision as ReviewDecision};
@@ -260,7 +269,7 @@ export function createEngineeringOwnerOtpPgStore(pool:PoolLike):OwnerOtpStore {
         await guard(client);
         const q=await client.query(
           "SELECT d.receipt_id,d.challenge_id,d.owner_id,d.decision,d.payload_text,"+
-          "d.payload_sha256,d.recorded_at,c.review_id,c.project,c.source_sha,"+
+          "d.payload_sha256,d.receipt_mac,d.recorded_at,c.review_id,c.project,c.source_sha,"+
           "c.decision AS challenge_decision,c.status AS challenge_status,"+
           "c.consumed_at AS challenge_consumed_at,"+
           "c.nonce_sha256 AS challenge_nonce_sha256,"+
@@ -274,7 +283,11 @@ export function createEngineeringOwnerOtpPgStore(pool:PoolLike):OwnerOtpStore {
         const row=q.rows[0] as Record<string,unknown>|undefined;
         if(!row)return {code:"EXPIRED_OR_REPLAYED"};
         if(typeof row["payload_text"]!=="string" ||
-          !equalDigest(sha(row["payload_text"]),String(row["payload_sha256"]??"")))
+          !equalDigest(sha(row["payload_text"]),String(row["payload_sha256"]??"")) ||
+          !equalDigest(
+            signReceipt(row["payload_text"],String(row["challenge_id"]??""),Number(row["owner_id"])),
+            String(row["receipt_mac"]??"")
+          ))
           return {code:"STORE_UNAVAILABLE"};
         let payload:Record<string,unknown>;
         try{
