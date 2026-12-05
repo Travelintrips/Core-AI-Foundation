@@ -17,6 +17,22 @@ BEGIN
     'synthetic-v2','APPROVED',repeat('d',64),repeat('e',64),repeat('f',64),
     repeat('1',64),repeat('2',64),'PENDING',0,clock_timestamp()+interval '5 minutes');
 
+  blocked:=false;
+  BEGIN
+    INSERT INTO ai_platform.engineering_owner_otp_challenges
+      (challenge_id,owner_id,review_id,project,decision,source_sha,
+       manifest_sha256,reviewer_report_sha256,reviewer_run_id,reviewer_verdict,
+       session_sha256,email_hmac,context_sha256,otp_hmac,nonce_sha256,
+       status,attempts,expires_at,consumed_at)
+    SELECT gen_random_uuid(),owner_id,review_id,project,decision,source_sha,
+       manifest_sha256,reviewer_report_sha256,reviewer_run_id,reviewer_verdict,
+       session_sha256,email_hmac,context_sha256,otp_hmac,repeat('9',64),
+       'CONSUMED',1,expires_at,clock_timestamp()
+      FROM ai_platform.engineering_owner_otp_challenges WHERE challenge_id=cid;
+  EXCEPTION WHEN raise_exception THEN blocked:=true;
+  END;
+  IF NOT blocked THEN RAISE EXCEPTION 'V2_QA_CONSUMED_INSERT_ALLOWED'; END IF;
+
   UPDATE ai_platform.engineering_owner_otp_challenges
     SET otp_sent_at=clock_timestamp() WHERE challenge_id=cid;
   UPDATE ai_platform.engineering_owner_otp_challenges
