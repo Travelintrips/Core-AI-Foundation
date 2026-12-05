@@ -68,8 +68,11 @@ jobs:
             node "$entry" > /tmp/otp-standalone-off.log 2>&1
           rc=$?
           set -e
-          test "$rc" -eq 1
-          grep -q 'CST_DEV_OWNER_OTP_STANDALONE_DISABLED' /tmp/otp-standalone-off.log
+          if [ "$rc" -ne 1 ] || ! grep -q 'CST_DEV_OWNER_OTP_STANDALONE_DISABLED' /tmp/otp-standalone-off.log; then
+            echo "::error::Default OFF failed (exit=$rc)"
+            tail -n 12 /tmp/otp-standalone-off.log
+            exit 1
+          fi
           set +e
           APP_ENV=development NODE_ENV=development \
             ENGINEERING_OWNER_OTP_ENABLED=true ENGINEERING_OWNER_OTP_STANDALONE_ENABLED=true \
@@ -79,7 +82,10 @@ jobs:
             node "$entry" > /tmp/otp-standalone-bind.log 2>&1
           rc=$?
           set -e
-          test "$rc" -eq 1
-          grep -q 'CST_DEV_OWNER_OTP_STANDALONE_DISABLED' /tmp/otp-standalone-bind.log
+          if [ "$rc" -ne 1 ] || ! grep -q 'CST_DEV_OWNER_OTP_STANDALONE_DISABLED' /tmp/otp-standalone-bind.log; then
+            echo "::error::Public bind rejection failed (exit=$rc)"
+            tail -n 12 /tmp/otp-standalone-bind.log
+            exit 1
+          fi
           echo 'DEFAULT_OFF_DENIED=PASS PUBLIC_BIND_DENIED=PASS'
           echo 'NO_LIVE_DB_NO_SMTP_NO_OWNER_ACTION_NO_PROD_NO_DEPLOY'
