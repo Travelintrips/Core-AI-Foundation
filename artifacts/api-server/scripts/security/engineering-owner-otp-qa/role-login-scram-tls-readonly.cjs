@@ -12,7 +12,22 @@ const { createHash } = require("node:crypto");
 
 const PROJECT="xssrfshdrtdfupgqwfdw";
 const HOST="aws-1-ap-southeast-2.pooler.supabase.com";
-const USER="engineering_owner_otp_dev_login."+PROJECT;
+// Supavisor's pooler login identity includes project suffix, but the real
+// PostgreSQL backend role has no tenant suffix. Never compare current_user
+// or session_user against the pooler login string.
+const BACKEND_ROLE="engineering_owner_otp_dev_login";
+const USER=BACKEND_ROLE+"."+PROJECT;
+
+function roleIdentityMatches(rows){
+  if(!Array.isArray(rows) || rows.length!==1) return false;
+  const x=rows[0];
+  return !!x && x.db==="postgres" &&
+    x.actor===BACKEND_ROLE && x.login===BACKEND_ROLE &&
+    x.can_login===true && Number(x.connection_limit)===1 &&
+    x.superuser===false && x.bypassrls===false &&
+    x.createrole===false && x.createdb===false &&
+    x.inherited===false && Number(x.memberships)===0;
+}
 function emit(code,status) {
   process.stdout.write("CST_DEV_OWNER_OTP_ROLE_CANARY="+code+"\n");
   process.exitCode=status;
@@ -74,13 +89,7 @@ async function main(){
       "(SELECT count(*)::integer FROM pg_auth_members m WHERE m.member=r.oid) AS memberships "+
       "FROM pg_roles r WHERE r.rolname=current_user"
     );
-    const x=q.rows[0];
-    const ok=q.rows.length===1 && x.db==="postgres" && x.actor===USER &&
-      x.login===USER && x.can_login===true &&
-      Number(x.connection_limit)===1 && x.superuser===false &&
-      x.bypassrls===false && x.createrole===false &&
-      x.createdb===false && x.inherited===false &&
-      Number(x.memberships)===0;
+    const ok=roleIdentityMatches(q.rows);
     await client.query("ROLLBACK");
     emit(ok?"PASS_AUTHENTICATED_SCRAM_TLS_ROLE_READONLY":"FAIL_ROLE_SCOPE_MISMATCH",ok?0:1);
   }catch {
@@ -91,4 +100,10 @@ async function main(){
     await pool.end().catch(()=>undefined);
   }
 }
-main().catch(()=>emit("BLOCKED_UNEXPECTED_CANARY_FAILURE",2));
+// Offline tests may import the pure assertion without starting any connection.
+// Runtime execution still requires the pinned, pre-provisioned DEV-only scope.
+if(require.main===module){
+  main().catch(()=>emit("BLOCKED_UNEXPECTED_CANARY_FAILURE",2));
+}
+module.exports={BACKEND_ROLE,POOLER_USERNAME:USER,roleIdentityMatches};
+
