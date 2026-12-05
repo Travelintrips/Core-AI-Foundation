@@ -44,7 +44,24 @@ $password = [Convert]::ToBase64String($bytes)
 if ($LASTEXITCODE -ne 0) { throw 'LOCAL_SECRET_FILE_ACL_FAILED' }
 $started = $false
 $passed = $false
+# A psql -h argument does not immunize libpq against every inherited PG*
+# setting (notably PGHOSTADDR). Neutralize all connection-target overrides
+# before the first local SQL call. Restore prior process values in finally.
+$pgEnvNames = @(
+  'PGHOST','PGHOSTADDR','PGPORT','PGDATABASE','PGUSER','PGSERVICE',
+  'PGSERVICEFILE','PGPASSFILE','PGOPTIONS','PGSSLMODE','PGSSLROOTCERT',
+  'PGSSLCERT','PGSSLKEY','PGSSLPASSWORD','PGGSSENCMODE',
+  'PGCHANNELBINDING','PGTARGETSESSIONATTRS','PGCONNECT_TIMEOUT',
+  'PGREQUIREAUTH','PGPASSWORD'
+)
+$pgEnvOriginal = @{}
+foreach ($name in $pgEnvNames) {
+  $pgEnvOriginal[$name] = [Environment]::GetEnvironmentVariable($name,'Process')
+  [Environment]::SetEnvironmentVariable($name,$null,'Process')
+}
 $env:PGPASSWORD = $password
+$env:PGSSLMODE = 'disable'
+Write-Output 'LOCAL_LIBPQ_CONNECTION_ENV_CLEARED'
 $env:APP_ENV = 'development'
 $env:ENGINEERING_OWNER_OTP_PROJECT = 'xssrfshdrtdfupgqwfdw'
 $env:NODE_ENV = 'development'
@@ -56,7 +73,7 @@ $env:CST_OWNER_OTP_NATIVE_PG17_QA = 'true'
 $env:CST_OWNER_OTP_NATIVE_PG_PORT = [string]$port
 $env:CST_OWNER_OTP_NATIVE_PG_TOKEN = $token
 function Run-Sql([string]$name, [string]$filename, [string]$needle = '') {
-  $out = & $psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -p $port -U postgres -d postgres -f $filename 2>&1 | Out-String
+  $out = & $psql -X -w -v ON_ERROR_STOP=1 -h 127.0.0.1 -p $port -U postgres -d postgres -f $filename 2>&1 | Out-String
   $code = $LASTEXITCODE
   if ($code -ne 0) {
     $tail = if ($out.Length -gt 2500) { $out.Substring($out.Length-2500) } else { $out }
@@ -89,12 +106,20 @@ try {
   & $ctl -D $data -l $log -o $opts -t 20 -w start
   if ($LASTEXITCODE -ne 0) { throw "LOCAL_PG_START_FAILED; inspect local postgres.log" }
   $started = $true
+  # Verify the actual TCP peer, private random cluster marker and privileged
+  # synthetic identity BEFORE running even the first fixture DDL statement.
+  $probe = & $psql -X -w -t -A -v ON_ERROR_STOP=1 -h 127.0.0.1 -p $port -U postgres -d postgres -c "SELECT current_setting('cluster_name') || '|' || host(inet_server_addr()) || '|' || inet_server_port() || '|' || current_user || '|' || current_database();"
+  $expect = "$token|127.0.0.1|$port|postgres|postgres"
+  if ($LASTEXITCODE -ne 0 -or ($probe | Out-String).Trim() -ne $expect) {
+    throw 'LOCAL_NATIVE_PG17_PRE_SQL_IDENTITY_BLOCKED'
+  }
+  Write-Output 'LOCAL_NATIVE_PG17_PRE_SQL_IDENTITY_PASS'
   Set-Location $repo
   Run-Sql 'FIXTURE' (Join-Path $qa 'fixture.sql')
   Run-Sql 'INITIAL_SCHEMA' (Join-Path $security 'engineering-owner-otp-dev.sql')
   Run-Sql 'BASELINE_RLS_RECEIPT_ROLLBACK' (Join-Path $qa 'regression.sql') 'CST_DEV_OWNER_OTP_PG17_SYNTHETIC_8_8_PASS'
   $alter = "ALTER ROLE engineering_owner_otp_dev_login LOGIN CONNECTION LIMIT 1 VALID UNTIL '2027-01-31 00:00:00+00' PASSWORD '$password';"
-  $alterOut = $alter | & $psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -p $port -U postgres -d postgres 2>&1 | Out-String
+  $alterOut = $alter | & $psql -X -w -v ON_ERROR_STOP=1 -h 127.0.0.1 -p $port -U postgres -d postgres 2>&1 | Out-String
   if ($LASTEXITCODE -ne 0) { throw "LOCAL_SYNTHETIC_LOGIN_FAILED: $alterOut" }
   Run-Sql 'V2V3_PREFLIGHT' (Join-Path $qa 'live-v2v3-readonly-preflight.sql') 'STRUCTURAL_PREFLIGHT_PASS__AUTH_AND_RELEASE_PENDING'
   Run-Sql 'V2_MIGRATION' (Join-Path $security 'engineering-owner-otp-v2-dev-guard.sql')
@@ -116,12 +141,20 @@ try {
   Write-Output 'LOCAL_PG17_FULL_SYNTHETIC_QA_PASS'
   $passed = $true
 } finally {
+  $stopVerified = $true
   if (Test-Path (Join-Path $data 'postmaster.pid')) {
-    & $ctl -D $data -m fast -w -t 20 stop
-    if ($LASTEXITCODE -eq 0) { Write-Output 'LOCAL_NATIVE_PG17_STOPPED' }
-    else { Write-Output 'LOCAL_NATIVE_PG17_STOP_FAILED' }
+    try {
+      & $ctl -D $data -m fast -w -t 20 stop
+      $stopVerified = ($LASTEXITCODE -eq 0) -and
+        (-not (Test-Path (Join-Path $data 'postmaster.pid')))
+    } catch { $stopVerified = $false }
+    if ($stopVerified) { Write-Output 'LOCAL_NATIVE_PG17_STOPPED' }
+    else { Write-Output 'LOCAL_NATIVE_PG17_STOP_FAILED_PRESERVING_EVIDENCE' }
   }
-  Remove-Item Env:\PGPASSWORD -ErrorAction SilentlyContinue
+  foreach ($name in $pgEnvNames) {
+    [Environment]::SetEnvironmentVariable($name,$pgEnvOriginal[$name],'Process')
+  }
+  Write-Output 'LOCAL_LIBPQ_CONNECTION_ENV_RESTORED'
   Remove-Item Env:\CST_OWNER_OTP_NATIVE_PG17_QA -ErrorAction SilentlyContinue
   Remove-Item Env:\CST_OWNER_OTP_NATIVE_PG_PORT -ErrorAction SilentlyContinue
   Remove-Item Env:\CST_OWNER_OTP_NATIVE_PG_TOKEN -ErrorAction SilentlyContinue
@@ -130,10 +163,11 @@ try {
   Remove-Item Env:\CST_OWNER_OTP_LOCAL_BUNDLE -ErrorAction SilentlyContinue
   Remove-Item Env:\ESBUILD_BINARY_PATH -ErrorAction SilentlyContinue
   if (Test-Path $passFile) { Remove-Item $passFile -Force }
-  if ($passed) {
+  if ($passed -and $stopVerified) {
     Remove-Item $runRoot -Recurse -Force
     Write-Output 'LOCAL_TEST_CLUSTER_REMOVED'
   } else {
     Write-Output "LOCAL_FAILURE_EVIDENCE_DIR=$runRoot"
+    if (-not $stopVerified) { throw 'LOCAL_TEST_CLUSTER_STOP_NOT_VERIFIED' }
   }
 }
