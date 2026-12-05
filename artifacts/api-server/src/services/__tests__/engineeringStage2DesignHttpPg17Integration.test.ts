@@ -16,6 +16,20 @@ const enabled=process.env["CST_STAGE2_PG17_DISPOSABLE"]==="true";
 const port=Number(process.env["CST_STAGE2_PG17_PORT"]??"");
 const suite=enabled && Number.isInteger(port) && port>=1024 && port<=65535
   ? describe : describe.skip;
+// Disposable synthetic trust anchor. The production code's source-pinned trust
+// anchor remains unprovisioned and cannot be changed by environment variables.
+const reviewerTestTrust=vi.hoisted(()=>({spkiPin:""}));
+vi.mock("../engineeringStage2ReviewAttestation.js",async importOriginal=>{
+  const original=await importOriginal<
+    typeof import("../engineeringStage2ReviewAttestation.js")>();
+  return {...original,
+    verifyStage2ReviewerAttestation:(
+      evidence:Parameters<typeof original.verifyStage2ReviewerAttestation>[0],
+      attestation:Parameters<typeof original.verifyStage2ReviewerAttestation>[1],
+    )=>original.verifyStage2ReviewerAttestationAgainstTrustedPin(
+      evidence,attestation,reviewerTestTrust.spkiPin),
+  };
+});
 const ORIGIN="https://dev-ai-task.cstlogistic.co.id";
 const HOST="dev-ai-task.cstlogistic.co.id";
 const ROUTE="/api/engineering-stage2-p1-review";
@@ -80,6 +94,7 @@ suite("Stage2 P1 signed reviewer + Owner authenticated synthetic HTTP on real di
     const spki=publicKey.export({type:"spki",format:"der"});
     const pem=publicKey.export({type:"spki",format:"pem"}).toString();
     const signature=sign(null,stage2ReviewerSigningBytes(evidence),privateKey).toString("base64url");
+    reviewerTestTrust.spkiPin=createHash("sha256").update(spki).digest("hex");
     Object.assign(process.env,{
       APP_ENV:"development",NODE_ENV:"development",
       ENGINEERING_STAGE2_DESIGN_ENABLED:"true",
@@ -130,6 +145,7 @@ suite("Stage2 P1 signed reviewer + Owner authenticated synthetic HTTP on real di
     url="http://127.0.0.1:"+bound.port+ROUTE;
   },15000);
   afterAll(async()=>{
+    reviewerTestTrust.spkiPin="";
     if(server)await new Promise<void>((resolve,reject)=>
       server.close(err=>err?reject(err):resolve()));
     for(const k of envKeys){
@@ -175,6 +191,22 @@ suite("Stage2 P1 signed reviewer + Owner authenticated synthetic HTTP on real di
       req.end();
     });
   }
+  it("rejects the HTTP reviewer identity if the trusted anchor is missing",async()=>{
+    const saved=reviewerTestTrust.spkiPin;
+    reviewerTestTrust.spkiPin="";
+    try {
+      const {createEngineeringStage2DesignHttpRouter} =
+        await import("../../routes/engineering-stage2-design-http.js");
+      expect(()=>createEngineeringStage2DesignHttpRouter({
+        verifyInternalCookie:()=>null,
+        lookupOwnerById:async()=>null,
+        lookupOwnerByEmail:async()=>null,
+        deliverOtp:async()=>({ok:false}),
+      })).toThrow("CST_DEV_STAGE2_REVIEWER_SIGNATURE_NOT_VERIFIED");
+    } finally {
+      reviewerTestTrust.spkiPin=saved;
+    }
+  });
   it("refuses anonymous/mismatched Owner cookie, never treats it as approval",async()=>{
     const denied=await request("/summary",undefined,{cookie:"q".repeat(30)+"."+"a".repeat(30)+"."+"b".repeat(30)});
     expect(denied.status).toBe(403);

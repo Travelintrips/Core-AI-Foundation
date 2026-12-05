@@ -4,6 +4,8 @@ import type { ReviewEvidence } from "../engineeringStage2DesignOtpCore.js";
 import {
   STAGE2_P1_PACKET_SHA256, STAGE2_P1_SOURCE_SHA,
   stage2ReviewerSigningBytes, verifyStage2ReviewerAttestation,
+  verifyStage2ReviewerAttestationAgainstTrustedPin,
+  STAGE2_P1_TRUSTED_REVIEWER_SPKI_SHA256,
 } from "../engineeringStage2ReviewAttestation.js";
 
 const evidence:ReviewEvidence = {
@@ -23,18 +25,42 @@ function fixture(e:ReviewEvidence = evidence) {
   const signatureBase64url=sign(null,stage2ReviewerSigningBytes(e),privateKey).toString("base64url");
   return {publicKeyPem,pinnedPublicKeySha256,signatureBase64url};
 }
+/** Explicit pin from the synthetic TEST trust authority, distinct from the
+ * attestation input. Live service never calls this override.
+ */
+function verifySynthetic(
+  e:ReviewEvidence,
+  a:ReturnType<typeof fixture>,
+  trustedPin:string = a.pinnedPublicKeySha256,
+):boolean {
+  return verifyStage2ReviewerAttestationAgainstTrustedPin(e,a,trustedPin);
+}
 describe("CST-DEV Stage2 P1 independent reviewer signature gate (SYNTHETIC ONLY)",()=>{
+  it("never allows an unprovisioned production trust anchor to approve a signature",()=>{
+    const attestation=fixture();
+    expect(STAGE2_P1_TRUSTED_REVIEWER_SPKI_SHA256).toBe("");
+    expect(verifyStage2ReviewerAttestation(evidence,attestation)).toBe(false);
+  });
+  it("rejects a self-signed alternative when separate trusted identity differs",()=>{
+    const approvedSigner=fixture(),arbitrarySigner=fixture();
+    expect(arbitrarySigner.pinnedPublicKeySha256).not.toBe(approvedSigner.pinnedPublicKeySha256);
+    // The attacker's signature and self-provided key fingerprint agree.
+    // Only the trusted out-of-band pin may authorize a reviewer identity.
+    expect(verifySynthetic(evidence,arbitrarySigner,approvedSigner.pinnedPublicKeySha256))
+      .toBe(false);
+    expect(verifySynthetic(evidence,arbitrarySigner,"")).toBe(false);
+  });
   it("accepts a correctly signed exact P1 design packet",()=>{
-    expect(verifyStage2ReviewerAttestation(evidence,fixture())).toBe(true);
+    expect(verifySynthetic(evidence,fixture())).toBe(true);
   });
   it("rejects missing signature and wrong pinned key fingerprint",()=>{
     const f=fixture();
-    expect(verifyStage2ReviewerAttestation(evidence,{...f,signatureBase64url:""})).toBe(false);
-    expect(verifyStage2ReviewerAttestation(evidence,{...f,pinnedPublicKeySha256:"0".repeat(64)})).toBe(false);
+    expect(verifySynthetic(evidence,{...f,signatureBase64url:""})).toBe(false);
+    expect(verifySynthetic(evidence,{...f,pinnedPublicKeySha256:"0".repeat(64)})).toBe(false);
   });
   it("rejects a signature by a different signer",()=>{
     const a=fixture(),b=fixture();
-    expect(verifyStage2ReviewerAttestation(evidence,{
+    expect(verifySynthetic(evidence,{
       ...a,signatureBase64url:b.signatureBase64url,
     })).toBe(false);
   });
@@ -51,19 +77,19 @@ describe("CST-DEV Stage2 P1 independent reviewer signature gate (SYNTHETIC ONLY)
       {...evidence,reviewerVerdict:"REVISE"},
     ];
     for(const item of changed) {
-      expect(verifyStage2ReviewerAttestation(item,attestation)).toBe(false);
+      expect(verifySynthetic(item,attestation)).toBe(false);
     }
   });
   it("rejects a valid signature for a REVISE technical verdict",()=>{
     const revised:ReviewEvidence={...evidence,reviewerVerdict:"REVISE"};
-    expect(verifyStage2ReviewerAttestation(revised,fixture(revised))).toBe(false);
+    expect(verifySynthetic(revised,fixture(revised))).toBe(false);
   });
   it("rejects malformed and noncanonical base64url signatures",()=>{
     const f=fixture();
-    expect(verifyStage2ReviewerAttestation(evidence,{
+    expect(verifySynthetic(evidence,{
       ...f,signatureBase64url:"_".repeat(86),
     })).toBe(false);
-    expect(verifyStage2ReviewerAttestation(evidence,{
+    expect(verifySynthetic(evidence,{
       ...f,signatureBase64url:f.signatureBase64url+"=",
     })).toBe(false);
   });
@@ -71,7 +97,7 @@ describe("CST-DEV Stage2 P1 independent reviewer signature gate (SYNTHETIC ONLY)
     const rsa=generateKeyPairSync("rsa",{modulusLength:2048});
     const keyPem=rsa.publicKey.export({type:"spki",format:"pem"}).toString();
     const der=rsa.publicKey.export({type:"spki",format:"der"});
-    expect(verifyStage2ReviewerAttestation(evidence,{
+    expect(verifySynthetic(evidence,{
       publicKeyPem:keyPem,
       pinnedPublicKeySha256:createHash("sha256").update(der).digest("hex"),
       signatureBase64url:fixture().signatureBase64url,
@@ -79,6 +105,6 @@ describe("CST-DEV Stage2 P1 independent reviewer signature gate (SYNTHETIC ONLY)
   });
   it("never accepts a prior Owner OTP design-only review as this signed P1 evidence",()=>{
     const old:ReviewEvidence={...evidence,reviewId:"issue1947-stage2-owner-review" as ReviewEvidence["reviewId"]};
-    expect(verifyStage2ReviewerAttestation(old,fixture(old))).toBe(false);
+    expect(verifySynthetic(old,fixture(old))).toBe(false);
   });
 });
