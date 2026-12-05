@@ -1,0 +1,83 @@
+name: CST DEV Owner OTP Standalone Isolation QA
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/cst-dev-issue1947-standalone-isolation-qa.yml"
+      - "artifacts/api-server/src/engineering-owner-otp-standalone.ts"
+      - "artifacts/api-server/src/routes/engineering-owner-otp.ts"
+      - "artifacts/api-server/src/services/engineeringOwnerOtp*.ts"
+
+permissions:
+  contents: read
+
+jobs:
+  standalone-isolation:
+    name: DEV localhost-only OTP default-OFF isolated bundle
+    if: >-
+      github.repository == 'Travelintrips/Core-AI-Foundation' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.head_ref == 'review/issue1947-owner-preflight-draft-dev-20261204'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Compile standalone bundle from pinned source without deploy
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm install --frozen-lockfile
+          pnpm exec esbuild artifacts/api-server/src/engineering-owner-otp-standalone.ts \
+            --bundle --platform=node --format=esm --packages=external \
+            --outfile=artifacts/api-server/dist/engineering-owner-otp-standalone-qa.mjs \
+            --metafile=/tmp/issue1947-standalone-meta.json
+          node - <<'NODE'
+          const fs=require('node:fs');
+          const meta=JSON.parse(fs.readFileSync('/tmp/issue1947-standalone-meta.json','utf8'));
+          const inputs=Object.keys(meta.inputs);
+          const forbidden=[
+            /artifacts\/api-server\/src\/index\.ts$/,
+            /artifacts\/api-server\/src\/app\.ts$/,
+            /\/jobDispatcherService\.ts$/,
+            /\/aiSchedulerService\.ts$/,
+            /\/incidentWatcherService\.ts$/,
+            /\/localCodingAutonomousRepairService\.ts$/,
+            /\/repositoryAnalyzerWorker\.ts$/,
+          ];
+          const offending=inputs.filter(file=>forbidden.some(rx=>rx.test(file)));
+          if(offending.length){console.error('FORBIDDEN_IMPORTS',offending);process.exit(1)}
+          if(!inputs.some(file=>file.endsWith('engineering-owner-otp-standalone.ts'))||
+             !inputs.some(file=>file.endsWith('engineering-owner-otp.ts'))){
+            throw new Error('STANDALONE_ROUTER_NOT_BUNDLED');
+          }
+          console.log('STANDALONE_IMPORT_GRAPH_NO_PLATFORM_WORKERS_PASS inputs='+inputs.length);
+          NODE
+      - name: Default-OFF and invalid-binding negative startup tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd artifacts/api-server
+          entry=dist/engineering-owner-otp-standalone-qa.mjs
+          set +e
+          env -u ENGINEERING_OWNER_OTP_ENABLED -u ENGINEERING_OWNER_OTP_STANDALONE_ENABLED \
+            node "$entry" > /tmp/otp-standalone-off.log 2>&1
+          rc=$?
+          set -e
+          test "$rc" -eq 1
+          grep -q 'CST_DEV_OWNER_OTP_STANDALONE_DISABLED' /tmp/otp-standalone-off.log
+          set +e
+          APP_ENV=development NODE_ENV=development \
+            ENGINEERING_OWNER_OTP_ENABLED=true ENGINEERING_OWNER_OTP_STANDALONE_ENABLED=true \
+            ENGINEERING_OWNER_OTP_PROJECT=xssrfshdrtdfupgqwfdw \
+            ENGINEERING_OWNER_OTP_BIND_HOST=0.0.0.0 \
+            ENGINEERING_OWNER_OTP_STANDALONE_PORT=34567 \
+            node "$entry" > /tmp/otp-standalone-bind.log 2>&1
+          rc=$?
+          set -e
+          test "$rc" -eq 1
+          grep -q 'CST_DEV_OWNER_OTP_STANDALONE_DISABLED' /tmp/otp-standalone-bind.log
+          echo 'DEFAULT_OFF_DENIED=PASS PUBLIC_BIND_DENIED=PASS'
+          echo 'NO_LIVE_DB_NO_SMTP_NO_OWNER_ACTION_NO_PROD_NO_DEPLOY'
