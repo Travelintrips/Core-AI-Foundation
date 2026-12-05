@@ -34,13 +34,20 @@ jobs:
           pnpm install --frozen-lockfile
           ./artifacts/api-server/node_modules/.bin/esbuild artifacts/api-server/src/engineering-owner-otp-standalone.ts \
             --bundle --platform=node --format=esm --packages=external \
-            --alias:@workspace/db=./lib/db/src/index.ts \
+            --external:./engineering-owner-otp-runtime.js \
             --outfile=artifacts/api-server/dist/engineering-owner-otp-standalone-qa.mjs \
-            --metafile=/tmp/issue1947-standalone-meta.json
+            --metafile=/tmp/issue1947-bootstrap-meta.json
+          ./artifacts/api-server/node_modules/.bin/esbuild artifacts/api-server/src/engineering-owner-otp-runtime.ts \
+            --bundle --platform=node --format=esm --packages=external \
+            --alias:@workspace/db=./lib/db/src/index.ts \
+            --outfile=artifacts/api-server/dist/engineering-owner-otp-runtime-qa.mjs \
+            --metafile=/tmp/issue1947-runtime-meta.json
           node - <<'NODE'
           const fs=require('node:fs');
-          const meta=JSON.parse(fs.readFileSync('/tmp/issue1947-standalone-meta.json','utf8'));
-          const inputs=Object.keys(meta.inputs);
+          const bootstrap=JSON.parse(fs.readFileSync('/tmp/issue1947-bootstrap-meta.json','utf8'));
+          const runtime=JSON.parse(fs.readFileSync('/tmp/issue1947-runtime-meta.json','utf8'));
+          const bootInputs=Object.keys(bootstrap.inputs);
+          const inputs=Object.keys(runtime.inputs);
           const forbidden=[
             /artifacts\/api-server\/src\/index\.ts$/,
             /artifacts\/api-server\/src\/app\.ts$/,
@@ -52,10 +59,15 @@ jobs:
           ];
           const offending=inputs.filter(file=>forbidden.some(rx=>rx.test(file)));
           if(offending.length){console.error('FORBIDDEN_IMPORTS',offending);process.exit(1)}
-          if(!inputs.some(file=>file.endsWith('engineering-owner-otp-standalone.ts'))||
+          if(bootInputs.length!==1 ||
+             !bootInputs[0].endsWith('engineering-owner-otp-standalone.ts')){
+            throw new Error('BOOTSTRAP_DEPENDENCY_LEAK');
+          }
+          if(!inputs.some(file=>file.endsWith('engineering-owner-otp-runtime.ts'))||
              !inputs.some(file=>file.endsWith('engineering-owner-otp.ts'))){
             throw new Error('STANDALONE_ROUTER_NOT_BUNDLED');
           }
+          console.log('STANDALONE_BOOTSTRAP_ISOLATED_PASS');
           console.log('STANDALONE_IMPORT_GRAPH_NO_PLATFORM_WORKERS_PASS inputs='+inputs.length);
           NODE
       - name: Default-OFF and invalid-binding negative startup tests
