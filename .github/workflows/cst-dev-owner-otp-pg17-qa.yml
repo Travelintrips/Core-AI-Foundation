@@ -54,6 +54,20 @@ jobs:
           base=artifacts/api-server/scripts/security
           docker exec -i cst-dev-owner-otp-pg17-qa psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres < "$base/engineering-owner-otp-qa/regression.sql" | tee /tmp/otp-qa-result.log
           grep -q 'CST_DEV_OWNER_OTP_PG17_SYNTHETIC_8_8_PASS' /tmp/otp-qa-result.log
+      - name: Verify structural preflight before V2, with no role credential
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=artifacts/api-server/scripts/security
+          # Synthetic role is created NOLOGIN by the inert initial migration.
+          # Match the previously verified CST-DEV metadata in this disposable
+          # network-none QA container only; there is NO password/remote login.
+          docker exec cst-dev-owner-otp-pg17-qa psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres \
+            -c "ALTER ROLE engineering_owner_otp_dev_login LOGIN CONNECTION LIMIT 1 VALID UNTIL '2027-01-31 00:00:00+00'"
+          docker exec -i cst-dev-owner-otp-pg17-qa psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres \
+            < "$base/engineering-owner-otp-qa/live-v2v3-readonly-preflight.sql" \
+            | tee /tmp/otp-structural-before.log
+          grep -q 'STRUCTURAL_PREFLIGHT_PASS__AUTH_AND_RELEASE_PENDING' /tmp/otp-structural-before.log
       - name: Apply V2 upgrade and test irreversible lifecycle in isolated PG17
         shell: bash
         run: |
@@ -80,6 +94,15 @@ jobs:
         run: |
           set -euo pipefail
           node artifacts/api-server/scripts/security/engineering-owner-otp-qa/v3-owner-guard-negative-qa.mjs
+      - name: Confirm pre-migration-only guard does not claim readiness after V3
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=artifacts/api-server/scripts/security
+          docker exec -i cst-dev-owner-otp-pg17-qa psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres \
+            < "$base/engineering-owner-otp-qa/live-v2v3-readonly-preflight.sql" \
+            | tee /tmp/otp-structural-after.log
+          grep -q 'BLOCKED__INVESTIGATE_SCHEMA_OR_PRIVILEGE_DRIFT' /tmp/otp-structural-after.log
       - name: Remove disposable PostgreSQL
         if: always()
         shell: bash
