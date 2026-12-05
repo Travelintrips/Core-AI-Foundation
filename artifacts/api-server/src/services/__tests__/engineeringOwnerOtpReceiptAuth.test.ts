@@ -1,0 +1,95 @@
+import { describe, expect, it } from "vitest";
+import { createHash, createHmac } from "node:crypto";
+import { createEngineeringOwnerOtpPgStore } from "../engineeringOwnerOtpPg.js";
+import type { ReadbackCheck } from "../engineeringOwnerOtpCore.js";
+
+// A strict fake PG connection: no network, migration, real OTP or Owner action.
+const secret=Buffer.alloc(32,29).toString("base64url");
+const sha=(s:string)=>createHash("sha256").update(s,"utf8").digest("hex");
+const challengeId="11111111-1111-4111-8111-111111111111";
+const receiptId="22222222-2222-4222-8222-222222222222";
+const recordedAt=new Date("2026-12-05T10:00:00.000Z");
+const expected:ReadbackCheck={
+  challengeId,ownerId:27,reviewId:"issue1947-stage2-owner-review",
+  project:"xssrfshdrtdfupgqwfdw",sourceSha:"a".repeat(40),
+  manifestSha256:"b".repeat(64),reviewerReportSha256:"c".repeat(64),
+  reviewerRunId:"review-run-20261205",reviewerVerdict:"APPROVED",
+  sessionSha256:"d".repeat(64),emailHmac:"e".repeat(64),
+};
+function scenario(receiptMac:"valid"|"missing"|"fabricated"|"cross-challenge"){
+  const decision="APPROVED_DESIGN_ONLY";
+  const payload=JSON.stringify({
+    protocol:"CST_DEV_ENGINEERING_OWNER_OTP_V1",
+    purpose:"DESIGN_ONLY",environment:"development",verifierVersion:1,
+    receiptId,challengeId,ownerId:expected.ownerId,decision,
+    ...Object.fromEntries(Object.entries(expected).filter(([key])=>
+      key!=="challengeId" && key!=="ownerId"
+    )),
+    nonceSha256:"f".repeat(64),verifiedAt:recordedAt.toISOString(),
+  });
+  const validMac=createHmac("sha256",Buffer.from(secret,"base64url"))
+    .update("CST_DEV_OWNER_RECEIPT_AUTH_V2:"+challengeId+":27:"+payload,"utf8")
+    .digest("hex");
+  const row={
+    receipt_id:receiptId,challenge_id:challengeId,owner_id:27,decision,
+    payload_text:payload,payload_sha256:sha(payload),
+    receipt_mac:receiptMac==="valid"?validMac:
+      receiptMac==="missing"?null:
+      receiptMac==="fabricated"?sha(payload):
+      createHmac("sha256",Buffer.from(secret,"base64url"))
+        .update("CST_DEV_OWNER_RECEIPT_AUTH_V2:other:27:"+payload,"utf8")
+        .digest("hex"),
+    recorded_at:recordedAt,challenge_decision:decision,
+    challenge_status:"CONSUMED",challenge_consumed_at:recordedAt,
+    challenge_nonce_sha256:"f".repeat(64),
+    review_id:expected.reviewId,project:expected.project,
+    source_sha:expected.sourceSha,manifest_sha256:expected.manifestSha256,
+    reviewer_report_sha256:expected.reviewerReportSha256,
+    reviewer_run_id:expected.reviewerRunId,reviewer_verdict:expected.reviewerVerdict,
+    session_sha256:expected.sessionSha256,email_hmac:expected.emailHmac,
+  };
+  const guard={
+    name:"engineering_owner_otp_dev_login",canLogin:true,canInherit:false,
+    connectionLimit:1,notExpired:true,bypassRls:false,createRole:false,
+    createDb:false,superuser:false,parentMemberships:0,ownedSchemas:0,
+    ownedDatabases:0,canCreateInSchema:false,canCreateInDatabase:false,
+    canSelectChallenge:true,canInsertChallenge:true,canUpdateChallenge:false,
+    canUpdateAnyChallengeColumn:true,canUpdateStatus:true,canUpdateAttempts:true,
+    canUpdateOtpSent:true,canUpdateConsumed:true,
+    canUpdateImmutableChallengeColumn:false,canDeleteChallenge:false,
+    canTruncateChallenge:false,canReferenceChallenge:false,
+    canTriggerChallenge:false,canMaintainChallenge:false,
+    canSelectReceipt:true,canInsertReceipt:true,canUpdateReceipt:false,
+    canUpdateAnyReceiptColumn:false,canDeleteReceipt:false,
+    canTruncateReceipt:false,canReferenceReceipt:false,canTriggerReceipt:false,
+    canMaintainReceipt:false,forceRlsTables:2,allPolicies:5,exactPolicies:5,
+  };
+  const client={
+    async query(sql:string){
+      if(sql.includes("FROM pg_roles r WHERE r.rolname=current_user"))
+        return {rows:[guard]};
+      if(sql.includes("engineering_owner_otp_decisions d JOIN"))
+        return {rows:[row]};
+      throw new Error("UNEXPECTED_SQL");
+    },
+    release(){},
+  };
+  return createEngineeringOwnerOtpPgStore({connect:async()=>client} as
+    Parameters<typeof createEngineeringOwnerOtpPgStore>[0],secret);
+}
+describe("CST-DEV Owner receipt application-key authentication",()=>{
+  it("accepts a correctly signed immutable receipt only",async()=>{
+    expect((await scenario("valid").receiptReadback(expected)).code).toBe("RECORDED");
+  });
+  it.each(["missing","fabricated","cross-challenge"] as const)(
+    "refuses %s receipt MAC even with self-consistent SHA256 and DB columns",async kind=>{
+      const result=await scenario(kind).receiptReadback(expected);
+      expect(result.code).toBe("STORE_UNAVAILABLE");
+      expect(result.receiptId).toBeUndefined();
+    },
+  );
+  it("fails closed on invalid signer key before connecting",()=>{
+    expect(()=>createEngineeringOwnerOtpPgStore({connect:async()=>{throw Error("unused")}},
+      "not-a-valid-key")).toThrow("CST_DEV_OTP_RECEIPT_KEY_INVALID");
+  });
+});
