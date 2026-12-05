@@ -23,6 +23,14 @@ jobs:
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact immutable PR head before any synthetic database operation
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
       - name: Test offline SCRAM/TLS canary guard with no credentials or network
         shell: bash
         run: |
@@ -135,7 +143,7 @@ jobs:
             scripts/security/engineering-owner-otp-qa/pg17-transaction-e2e.ts \
             | tee /tmp/issue1947-e2e-messages.log
           grep -qx 'CST_DEV_OTP_SYNTHETIC_PG17_ISSUE_CONSUME_READBACK_PASS' /tmp/issue1947-e2e-messages.log
-          grep -qx 'CST_DEV_OTP_SYNTHETIC_PG17_REPLAY_CONCURRENCY_PASS' /tmp/issue1947-e2e-messages.log
+          grep -qx 'CST_DEV_OTP_SYNTHETIC_PG17_SERIALIZED_DUPLICATE_DENIAL_PASS' /tmp/issue1947-e2e-messages.log
           grep -qx 'CST_DEV_OTP_SYNTHETIC_PG17_RECEIPT_HMAC_BINDING_PASS' /tmp/issue1947-e2e-messages.log
           grep -qx 'NO_LIVE_DB_NO_OWNER_EMAIL_NO_PROD_NO_AUTHORIZATION' /tmp/issue1947-e2e-messages.log
       - name: Remove disposable PostgreSQL
