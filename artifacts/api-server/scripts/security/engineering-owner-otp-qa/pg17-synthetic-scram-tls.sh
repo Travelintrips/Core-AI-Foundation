@@ -11,7 +11,7 @@ command -v openssl >/dev/null
 directory="$(mktemp -d)"
 container="cst-issue1947-synthetic-scram-tls-pg17"
 clean() {
-  docker rm -f "$container" >/dev/null 2>&1 || true
+  docker rm -fv "$container" >/dev/null 2>&1 || true
   sudo rm -rf -- "$directory"
 }
 trap clean EXIT
@@ -39,7 +39,7 @@ docker run --detach --network none --name "$container" \
   -c ssl_key_file=/certs/server.key >/dev/null
 
 for attempt in $(seq 1 30); do
-  if docker exec "$container" pg_isready -q -U postgres -d postgres 2>/dev/null; then
+  if docker exec "$container" pg_isready -h 127.0.0.1 -p 5432 -q -U postgres -d postgres 2>/dev/null; then
     break
   fi
   if [[ "$(docker inspect --format '{{.State.Running}}' "$container" 2>/dev/null || true)" == "false" ]]; then
@@ -49,7 +49,7 @@ for attempt in $(seq 1 30); do
   fi
   sleep 2
 done
-docker exec "$container" pg_isready -U postgres -d postgres >/dev/null
+docker exec "$container" pg_isready -h 127.0.0.1 -p 5432 -U postgres -d postgres >/dev/null
 
 # Privileged setup only inside the disposable, network-none container.
 docker exec -i "$container" psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres \
@@ -105,29 +105,56 @@ answer="$(docker exec \
    ROLLBACK;")"
 grep -qx "PG17_SYNTHETIC_SCRAM_TLS_ROLE_PASS" <<< "$answer"
 
-if docker exec -e PGPASSWORD=INCORRECT_SYNTHETIC \
-  -e PGSSLMODE=verify-full -e PGSSLROOTCERT=/certs/server.crt \
-  "$container" psql -X -w -A -t -d "$dsn" -c "SELECT 1" \
-  >/dev/null 2>&1; then
-  echo "PG17_SYNTHETIC_BAD_PASSWORD_UNEXPECTEDLY_ACCEPTED"; exit 1
-fi
+# Negative tests must fail for the EXPECTED reason, not just any exit code.
+expect_denial() {
+  local label="$1"
+  local expected="$2"
+  shift 2
+  local error=""
+  if error="$("$@" 2>&1)"; then
+    printf 'PG17_SYNTHETIC_%s_UNEXPECTEDLY_ACCEPTED\n' "$label"
+    exit 1
+  fi
+  if ! grep -Eqi "$expected" <<< "$error"; then
+    printf 'PG17_SYNTHETIC_%s_UNEXPECTED_FAILURE_REASON\n' "$label"
+    exit 1
+  fi
+}
 
-if docker exec -e PGPASSWORD="$synthetic_password" -e PGSSLMODE=disable \
-  "$container" psql -X -w -A -t -d "$dsn" -c "SELECT 1" \
-  >/dev/null 2>&1; then
-  echo "PG17_SYNTHETIC_PLAINTEXT_UNEXPECTEDLY_ACCEPTED"; exit 1
-fi
+expect_denial WRONG_PASSWORD "password authentication failed for user" \
+  docker exec -e PGPASSWORD=INCORRECT_SYNTHETIC \
+    -e PGSSLMODE=verify-full -e PGSSLROOTCERT=/certs/server.crt \
+    -e PGCONNECT_TIMEOUT=4 \
+    "$container" psql -X -w -A -t -d "$dsn" -c "SELECT 1"
+
+expect_denial NON_TLS "pg_hba.conf rejects connection.*no encryption" \
+  docker exec -e PGPASSWORD="$synthetic_password" -e PGSSLMODE=disable \
+    -e PGCONNECT_TIMEOUT=4 \
+    "$container" psql -X -w -A -t -d "$dsn" -c "SELECT 1"
 
 wrong_host="host=wrong.example.invalid hostaddr=127.0.0.1 port=5432 dbname=postgres user=$role"
-if docker exec -e PGPASSWORD="$synthetic_password" \
+expect_denial WRONG_HOSTNAME "certificate.*does not match host name" \
+  docker exec -e PGPASSWORD="$synthetic_password" \
+    -e PGSSLMODE=verify-full -e PGSSLROOTCERT=/certs/server.crt \
+    -e PGCONNECT_TIMEOUT=4 \
+    "$container" psql -X -w -A -t -d "$wrong_host" -c "SELECT 1"
+
+# Prove the backend remains up and the restricted role still authenticates
+# with hostname-verified TLS after all deliberately rejected attempts.
+final="$(docker exec -e PGPASSWORD="$synthetic_password" \
   -e PGSSLMODE=verify-full -e PGSSLROOTCERT=/certs/server.crt \
-  "$container" psql -X -w -A -t -d "$wrong_host" -c "SELECT 1" \
-  >/dev/null 2>&1; then
-  echo "PG17_SYNTHETIC_HOSTNAME_MISMATCH_ACCEPTED"; exit 1
-fi
+  -e PGCONNECT_TIMEOUT=4 \
+  "$container" psql -X -w -A -t -v ON_ERROR_STOP=1 -d "$dsn" -c "
+    SELECT CASE WHEN current_user='engineering_owner_otp_dev_login'
+      AND session_user='engineering_owner_otp_dev_login'
+      AND EXISTS (SELECT 1 FROM pg_stat_ssl
+        WHERE pid=pg_backend_pid() AND ssl)
+    THEN 'PG17_SYNTHETIC_FINAL_SESSION_PASS' ELSE 'FAIL' END;")"
+test "$final" = "PG17_SYNTHETIC_FINAL_SESSION_PASS"
 
 echo "PG17_SYNTHETIC_SCRAM_TLS_ROLE_PASS"
 echo "PG17_SYNTHETIC_WRONG_PASSWORD_DENIED_PASS"
 echo "PG17_SYNTHETIC_NON_TLS_DENIED_PASS"
 echo "PG17_SYNTHETIC_WRONG_HOSTNAME_DENIED_PASS"
+echo "PG17_SYNTHETIC_FINAL_SESSION_PASS"
 echo "NO_SUPABASE_NO_REAL_CREDENTIALS_NO_DEPLOY_NO_PROD"
