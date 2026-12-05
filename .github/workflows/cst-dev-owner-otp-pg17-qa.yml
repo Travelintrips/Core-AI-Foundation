@@ -75,6 +75,11 @@ jobs:
         run: |
           set -euo pipefail
           node artifacts/api-server/scripts/security/engineering-owner-otp-qa/role-guard-negative-qa.mjs
+      - name: Verify V3 real role-login guard and negative permission drift
+        shell: bash
+        run: |
+          set -euo pipefail
+          node artifacts/api-server/scripts/security/engineering-owner-otp-qa/v3-owner-guard-negative-qa.mjs
       - name: Remove disposable PostgreSQL
         if: always()
         shell: bash
