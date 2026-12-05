@@ -6,8 +6,9 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { Router, type Request, type Response } from "express";
 import { PostgresPool } from "@workspace/db";
-import { requireAuth, requireInternalRole } from "../middleware/internalAuth.js";
-import { SESSION_COOKIE_NAME } from "../services/internalAuthService.js";
+import { getInternalUserById, getInternalUserByEmail, verifySessionToken, SESSION_COOKIE_NAME } from "../services/internalAuthService.js";
+import { verifyCstHubGpt02OwnerSession, verifyCstHubGpt02OwnerLink } from "../services/cstHubGpt02OwnerIdentityVerifier.js";
+import { resolveEngineeringOwnerSession } from "../services/engineeringOwnerSession.js";
 import { sendEmail } from "../services/emailService.js";
 import { loginLimiter } from "../middleware/rateLimiter.js";
 import {
@@ -94,10 +95,10 @@ function config(){
   };
   return {url,ca,secret,evidence,reportUrl};
 }
-function session(req:Request,csrf:string):SessionContext {
-  const user=req.internalUser as OwnerIdentity;
-  const token=(req.cookies as Record<string,string>|undefined)?.[SESSION_COOKIE_NAME]??"";
-  return {owner:user,sessionToken:token,origin:ORIGIN,csrf};
+function session(res:Response,csrf:string):SessionContext {
+  const owner = res.locals.engineeringOwner as OwnerIdentity;
+  const sessionToken = res.locals.engineeringOwnerToken as string;
+  return {owner,sessionToken,origin:ORIGIN,csrf};
 }
 export function createEngineeringOwnerOtpRouter():Router {
   const cfg=config();
@@ -126,12 +127,36 @@ export function createEngineeringOwnerOtpRouter():Router {
   });
   const r=Router();
   r.use((_req,res,next)=>{res.set("Cache-Control","private, no-store");next();});
-  r.use(requireAuth);
-  r.use(requireInternalRole("owner"));
-  r.get("/summary",(req,res)=>{
+  // Reuse the existing internal cookie OR the existing verified CST Hub
+  // Google Super Admin bearer session; never accept both simultaneously.
+  // An API key, client-supplied user ID, or raw unverified JWT is not authority.
+  r.use(async(req,res,next)=>{
     if(!validHost(req)){reply(res,404,{error:"NOT_FOUND"});return;}
-    const token=(req.cookies as Record<string,string>|undefined)?.[SESSION_COOKIE_NAME]??"";
-    if(!token){reply(res,401,{error:"OWNER_SESSION_REQUIRED"});return;}
+    const authCount=countHeader(req,"authorization");
+    if(authCount>1){reply(res,401,{error:"OWNER_SESSION_AMBIGUOUS"});return;}
+    const value=authCount===1?req.get("authorization"):undefined;
+    if(value && !/^Bearer [A-Za-z0-9._-]{48,4096}$/.test(value)){
+      reply(res,401,{error:"OWNER_SESSION_INVALID"});return;
+    }
+    const bearer=value?.slice(7);
+    const cookie=(req.cookies as Record<string,string>|undefined)?.[SESSION_COOKIE_NAME];
+    const owner=await resolveEngineeringOwnerSession(cookie,bearer,{
+      verifyInternalCookie:async(token)=>{
+        const claims=verifySessionToken(token);
+        if(!claims)return null;
+        return getInternalUserById(claims.sub);
+      },
+      verifyHubGoogleSession:(token)=>verifyCstHubGpt02OwnerSession({bearerToken:token}),
+      verifyHubOwnerLink:(actor,token)=>verifyCstHubGpt02OwnerLink(actor,token),
+      findInternalUserByEmail:getInternalUserByEmail,
+    });
+    if(!owner){reply(res,403,{error:"VERIFIED_OWNER_REQUIRED"});return;}
+    res.locals.engineeringOwner=owner.owner;
+    res.locals.engineeringOwnerToken=owner.sessionToken;
+    next();
+  });
+  r.get("/summary",(_req,res)=>{
+    const token=res.locals.engineeringOwnerToken as string;
     reply(res,200,{...core.summary(),reviewerReportUrl:cfg.reportUrl,
       csrf:core.csrfForSession(token)});
   });
@@ -146,7 +171,7 @@ export function createEngineeringOwnerOtpRouter():Router {
     if(!onlyKeys(req.body,["decision"])||typeof req.body.decision!=="string"){
       reply(res,400,{error:"INPUT_INVALID"});return;
     }
-    const result=await core.issue(session(req,String(res.locals.ownerCsrf)),req.body.decision);
+    const result=await core.issue(session(res,String(res.locals.ownerCsrf)),req.body.decision);
     reply(res,resultStatus(result),result);
   });
   r.post("/confirm", loginLimiter, async(req,res)=>{
@@ -155,7 +180,7 @@ export function createEngineeringOwnerOtpRouter():Router {
       typeof req.body.otp!=="string"){
       reply(res,400,{error:"INPUT_INVALID"});return;
     }
-    const result=await core.confirm(session(req,String(res.locals.ownerCsrf)),
+    const result=await core.confirm(session(res,String(res.locals.ownerCsrf)),
       req.body.challengeId,req.body.decision,req.body.otp);
     reply(res,resultStatus(result),result);
   });
@@ -163,7 +188,7 @@ export function createEngineeringOwnerOtpRouter():Router {
     if(!onlyKeys(req.body,["challengeId"])||typeof req.body.challengeId!=="string"){
       reply(res,400,{error:"INPUT_INVALID"});return;
     }
-    const result=await core.readback(session(req,String(res.locals.ownerCsrf)),req.body.challengeId);
+    const result=await core.readback(session(res,String(res.locals.ownerCsrf)),req.body.challengeId);
     reply(res,resultStatus(result),result);
   });
   return r;
