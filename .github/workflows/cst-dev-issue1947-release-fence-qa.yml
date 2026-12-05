@@ -1,0 +1,63 @@
+name: CST DEV Issue1947 Release NO-GO Fence QA
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/cst-dev-issue1947-release-fence-qa.yml"
+      - "scripts/vps/dev_source_only_release_gate.py"
+      - "scripts/vps/test_dev_source_only_release_gate.py"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cst-dev-issue1947-release-fence-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  no-go-fence:
+    name: Verify exact changed-path release hold without deployment
+    if: >-
+      github.repository == 'Travelintrips/Core-AI-Foundation' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.head_ref == 'review/issue1947-dev-deploy-no-go-fence-20261205'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact head and all offline negative regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          python3 scripts/vps/test_dev_source_only_release_gate.py -v
+          echo "CST_DEV_OTP_RELEASE_FENCE_OFFLINE_QA_PASS"
+      - name: Verify actual old-image-to-merged-source release is BLOCKED
+        shell: bash
+        env:
+          GITHUB_COMPARE_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # Immutable, observed running VPS DEV image source + merged PR #1949.
+          # Pure GitHub read-only Compare; no VPS, DB, secret, or deploy action.
+          set +e
+          GITHUB_ACTIONS=true python3 scripts/vps/dev_source_only_release_gate.py \
+            --baseline-sha 387c802f8b2d6e92d6653b88ccb72496fec16510 \
+            --target-sha bdde732dc21842ea4688b42e566f4ed6a4adbaa8 \
+            > /tmp/cst-dev-otp-release-fence-verdict.json
+          rc=$?
+          set -e
+          test "$rc" -eq 2 || { echo "::error::OTP source was not blocked"; exit 1; }
+          jq -e '
+            .decision == "BLOCK_UNVERIFIED"
+            and .reason == "ISSUE1947_OWNER_OTP_RELEASE_AUTH_UNVERIFIED"
+            and .changed_file_count >= 1
+            and .prod_permitted == false
+            and .worker_dispatch_permitted == false
+            and .changes_made == false
+          ' /tmp/cst-dev-otp-release-fence-verdict.json >/dev/null
+          echo "REAL_COMPARE_OWNER_OTP_RELEASE_BLOCK_PASS"
+          echo "NO_IMAGE_PROMOTION_NO_DEPLOY_NO_GPT02_B001_NO_PROD"
