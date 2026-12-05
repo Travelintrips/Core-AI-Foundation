@@ -92,6 +92,7 @@ class GateTests(unittest.TestCase):
             "artifacts/api-server/src/routes/engineering-owner-otp-http.ts",
             "artifacts/api-server/src/services/engineeringOwnerOtpPg.ts",
             "artifacts/api-server/src/services/engineeringOwnerSession.ts",
+            "artifacts/api-server/src/__tests__/engineeringOwnerOtpStandaloneMountIsolation.test.ts",
             "artifacts/api-server/scripts/security/engineering-owner-otp-v3-scoped-owner-read-dev.sql",
             ".github/workflows/cst-dev-owner-otp-pg17-qa.yml",
             ".github/workflows/cst-dev-issue1947-standalone-isolation-qa.yml",
@@ -104,6 +105,22 @@ class GateTests(unittest.TestCase):
                                  "ISSUE1947_OWNER_OTP_RELEASE_AUTH_UNVERIFIED")
                 self.assertFalse(result["prod_permitted"])
                 self.assertFalse(result["worker_dispatch_permitted"])
+
+    def test_standalone_only_security_fix_cannot_restart_shared_dev_image(self):
+        # app.ts alone is an ordinary application change, but this exact
+        # security patch also carries the Owner OTP mount-isolation regression.
+        # Its combined GitHub compare MUST remain blocked until explicit release.
+        result = classify_compare(make_compare([
+            "artifacts/api-server/src/app.ts",
+            "artifacts/api-server/src/__tests__/engineeringOwnerOtpStandaloneMountIsolation.test.ts",
+            "scripts/vps/dev_source_only_release_gate.py",
+        ]), BASE, HEAD)
+        self.assertEqual(result["decision"], DECISION_BLOCK)
+        self.assertEqual(result["reason"],
+                         "ISSUE1947_OWNER_OTP_RELEASE_AUTH_UNVERIFIED")
+        self.assertEqual(result["changed_file_count"], 3)
+        self.assertFalse(result["prod_permitted"])
+        self.assertFalse(result["worker_dispatch_permitted"])
 
     def test_mixed_otp_and_windows_source_also_blocked(self):
         result = classify_compare(make_compare([

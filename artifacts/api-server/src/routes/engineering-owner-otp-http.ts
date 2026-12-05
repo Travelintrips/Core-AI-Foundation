@@ -3,6 +3,7 @@
  * No new Owner account, signer, reviewer signature, worker or PROD authority.
  */
 import { createHash } from "node:crypto";
+import type { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
 import { Router, type Request, type Response } from "express";
 import { Pool as PostgresPool } from "@workspace/db/pg";
@@ -117,6 +118,16 @@ function session(res:Response,csrf:string):SessionContext {
   const sessionToken = res.locals.engineeringOwnerToken as string;
   return {owner,sessionToken,origin:ORIGIN,csrf};
 }
+/** pg.Pool emits idle-client errors outside query promises. Never log error details. */
+export function attachOwnerOtpPgIdleErrorHandler(
+  pool:Pick<EventEmitter,"on">,
+  report:(...labels:string[])=>void=(...labels)=>console.warn(...labels),
+):void {
+  pool.on("error",()=>{
+    try{report("[owner-otp-failclosed]","DB_IDLE_POOL_ERROR")}catch{}
+  });
+}
+
 export function createEngineeringOwnerOtpHttpRouter(ports:EngineeringOwnerOtpHttpPorts):Router {
   const cfg=config();
   const pool=new PostgresPool({
@@ -126,8 +137,11 @@ export function createEngineeringOwnerOtpHttpRouter(ports:EngineeringOwnerOtpHtt
     max:1,idleTimeoutMillis:5000,connectionTimeoutMillis:3000,
     application_name:"cst-dev-engineering-owner-otp",
   });
+  attachOwnerOtpPgIdleErrorHandler(pool);
   const core=createEngineeringOwnerOtp(cfg.evidence,ORIGIN,cfg.secret,{
     store:createEngineeringOwnerOtpPgStore(pool,cfg.secret),
+    // Fixed stage labels only; never log exception messages, email, OTP or credentials.
+    reportOperationalFailure:(stage)=>console.warn("[owner-otp-failclosed]",stage),
     sendOtp:async(email,otp)=>{
       const result=await ports.deliverOtp({
         to:email,

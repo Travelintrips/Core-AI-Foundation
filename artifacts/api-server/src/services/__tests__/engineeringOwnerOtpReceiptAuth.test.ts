@@ -16,7 +16,12 @@ const expected:ReadbackCheck={
   reviewerRunId:"review-run-20261205",reviewerVerdict:"APPROVED",
   sessionSha256:"d".repeat(64),emailHmac:"e".repeat(64),
 };
-function scenario(receiptMac:"valid"|"missing"|"fabricated"|"cross-challenge",triggerEnabled=true){
+function scenario(
+  receiptMac:"valid"|"missing"|"fabricated"|"cross-challenge",
+  triggerEnabled=true,
+  sqlTrace:string[]=[],
+  failReceiptSelect=false,
+){
   const decision="APPROVED_DESIGN_ONLY";
   const payload=JSON.stringify({
     protocol:"CST_DEV_ENGINEERING_OWNER_OTP_V1",
@@ -67,18 +72,60 @@ function scenario(receiptMac:"valid"|"missing"|"fabricated"|"cross-challenge",tr
   };
   const client={
     async query(sql:string){
+      sqlTrace.push(sql);
+      if(sql==="BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY" ||
+         sql==="COMMIT" || sql==="ROLLBACK")return {rows:[]};
       if(sql.includes("FROM pg_roles r WHERE r.rolname=current_user"))
         return {rows:[guard]};
-      if(sql.includes("engineering_owner_otp_decisions d JOIN"))
+      if(sql.includes("engineering_owner_otp_decisions d JOIN")){
+        if(failReceiptSelect)throw new Error("SYNTHETIC_PG_READBACK_FAILED");
         return {rows:[row]};
+      }
       throw new Error("UNEXPECTED_SQL");
     },
-    release(){},
+    release(){sqlTrace.push("RELEASE")},
+
   };
   return createEngineeringOwnerOtpPgStore({connect:async()=>client} as
     Parameters<typeof createEngineeringOwnerOtpPgStore>[0],secret);
 }
 describe("CST-DEV Owner receipt application-key authentication",()=>{
+  it("keeps role guard and receipt SELECT in one read-only repeatable-read snapshot",async()=>{
+    const queries:string[]=[];
+    const result=await scenario("valid",true,queries).receiptReadback(expected);
+    expect(result.code).toBe("RECORDED");
+    expect(queries[0]).toBe("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY");
+    expect(queries[1]).toContain("FROM pg_roles r WHERE r.rolname=current_user");
+    expect(queries[2]).toContain("engineering_owner_otp_decisions d JOIN");
+    expect(queries[3]).toBe("COMMIT");
+    expect(queries[4]).toBe("RELEASE");
+    expect(queries).toHaveLength(5);
+    expect(queries).not.toContain("BEGIN");
+  });
+  it("rolls back before pool release when a role/RLS guard fails",async()=>{
+    const queries:string[]=[];
+    await expect(scenario("valid",false,queries).receiptReadback(expected)).rejects.toThrow(
+      "CST_DEV_OWNER_OTP_DB_ROLE_OR_RLS_DRIFT"
+    );
+    expect(queries[0]).toBe("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY");
+    expect(queries[1]).toContain("FROM pg_roles r WHERE r.rolname=current_user");
+    expect(queries).not.toContainEqual(expect.stringContaining("engineering_owner_otp_decisions d JOIN"));
+    expect(queries[2]).toBe("ROLLBACK");
+    expect(queries[3]).toBe("RELEASE");
+    expect(queries).toHaveLength(4);
+  });
+  it("rolls back a failed receipt SELECT before returning the connection",async()=>{
+    const queries:string[]=[];
+    await expect(scenario("valid",true,queries,true).receiptReadback(expected)).rejects.toThrow(
+      "SYNTHETIC_PG_READBACK_FAILED"
+    );
+    expect(queries[0]).toBe("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY");
+    expect(queries[1]).toContain("FROM pg_roles r WHERE r.rolname=current_user");
+    expect(queries[2]).toContain("engineering_owner_otp_decisions d JOIN");
+    expect(queries[3]).toBe("ROLLBACK");
+    expect(queries[4]).toBe("RELEASE");
+    expect(queries).not.toContain("COMMIT");
+  });
   it("accepts a correctly signed immutable receipt only",async()=>{
     expect((await scenario("valid").receiptReadback(expected)).code).toBe("RECORDED");
   });

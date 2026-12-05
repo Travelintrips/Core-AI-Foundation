@@ -138,20 +138,37 @@ async function guard(client:PostgresPoolClient):Promise<void>{
 
 async function transact<T>(
   pool:PoolLike,fn:(c:PostgresPoolClient)=>Promise<T>,
+  mode:"write"|"readOnly"="write",
 ):Promise<T>{
   const client=await pool.connect();
+  let started=false,discard=false;
   try{
-    await guard(client);
-    await client.query("BEGIN");
+    // Guard and operation MUST observe one transactional snapshot.
+    // In particular, receipt readback must not check privileges outside
+    // the transaction that subsequently reads the immutable receipt.
     try{
-      const result=await fn(client);
-      await client.query("COMMIT");
-      return result;
-    }catch(e){
-      try{await client.query("ROLLBACK")}catch{}
-      throw e;
+      await client.query(mode==="readOnly"
+        ? "BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY" : "BEGIN");
+      started=true;
+    }catch{
+      discard=true;
+      throw new Error("CST_DEV_OWNER_OTP_TRANSACTION_BEGIN_FAILED");
     }
-  }finally{client.release();}
+    await guard(client);
+    const result=await fn(client);
+    await client.query("COMMIT");
+    started=false;
+    return result;
+  }catch(e){
+    if(started){
+      try{await client.query("ROLLBACK")}catch{discard=true}
+    }
+    throw e;
+  }finally{
+    // A connection with an unverified transaction reset must not be
+    // handed back to the singleton least-privilege PostgreSQL pool.
+    client.release(discard?new Error("CST_DEV_OWNER_OTP_TRANSACTION_RESET_FAILED"):undefined);
+  }
 }
 export function createEngineeringOwnerOtpPgStore(pool:PoolLike, secretBase64url:string):OwnerOtpStore {
   const receiptKey=Buffer.from(secretBase64url,"base64url");
@@ -279,9 +296,9 @@ export function createEngineeringOwnerOtpPgStore(pool:PoolLike, secretBase64url:
       });
     },
     async receiptReadback(expected:ReadbackCheck):Promise<ConsumeResult>{
-      const client=await pool.connect();
-      try{
-        await guard(client);
+      // Verified role/RLS guard and receipt SELECT share one read-only
+      // REPEATABLE READ snapshot. A readback cannot mutate the ledger.
+      return transact(pool,async client=>{
         const q=await client.query(
           "SELECT d.receipt_id,d.challenge_id,d.owner_id,d.decision,d.payload_text,"+
           "d.payload_sha256,d.receipt_mac,d.recorded_at,c.review_id,c.project,c.source_sha,"+
@@ -352,7 +369,7 @@ export function createEngineeringOwnerOtpPgStore(pool:PoolLike, secretBase64url:
           return {code:"CONTEXT_MISMATCH"};
         return {code:"RECORDED",receiptId:String(row["receipt_id"]),
           receiptSha256:String(row["payload_sha256"]),decision:row["decision"] as ReviewDecision};
-      }finally{client.release();}
+      },"readOnly");
 
     },
   };

@@ -30,7 +30,6 @@ import temporalCodingWorkerRouter from "./routes/temporal-coding-worker.js";
 import aiCoreMcpOauthRouter from "./routes/ai-core-mcp-oauth.js";
 import { oauthNavigationCors } from "./middleware/oauthNavigationCors.js";
 import { createGpt02RelockOwnerApprovalRouter } from "./routes/gpt02-relock-owner-approval.js";
-import { createEngineeringOwnerOtpRouter } from "./routes/engineering-owner-otp.js";
 import { createGpt02OwnerLedgerReadRouter } from "./routes/gpt02-owner-ledger-read.js";
 import { readGpt02SuperAdminLedgerReceipt } from "./services/gpt02SuperAdminLedgerReader.js";
 import { verifyCstHubGpt02OwnerSession, verifyCstHubGpt02OwnerLink } from "./services/cstHubGpt02OwnerIdentityVerifier.js";
@@ -255,15 +254,11 @@ if (
   }));
 }
 
-// CST-DEV issue #1947. Default-off Owner email OTP; no signer or worker authority.
-// Separate least-privilege DB pool and pinned CA, no PROD mount.
-if (
-  process.env.NODE_ENV !== "production" &&
-  process.env.APP_ENV === "development" &&
-  process.env.ENGINEERING_OWNER_OTP_ENABLED === "true"
-) {
-  app.use("/api/engineering-owner-review", createEngineeringOwnerOtpRouter());
-}
+// CST-DEV issue #1947: Owner OTP is exclusively hosted by the standalone,
+// localhost-only entrypoint. NEVER mount it on this shared AI Core app, even if
+// ENGINEERING_OWNER_OTP_ENABLED is set: the legacy adapter imports the global
+// application identity writer, which must not acquire Owner OTP authority.
+// See engineering-owner-otp-standalone.ts and its independent release gate.
 
 // ── Auth + routing ────────────────────────────────────────────────────────────
 // adminAuthWithExceptions enforces the key/session guard for non-public routes,

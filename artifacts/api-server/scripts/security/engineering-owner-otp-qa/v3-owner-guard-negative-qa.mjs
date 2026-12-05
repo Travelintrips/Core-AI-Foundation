@@ -2,7 +2,7 @@
 // Uses actual source guard SQL with a direct synthetic LOGIN (not SET ROLE).
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { spawnSync } from "node:child_process";
+import { qaSql } from "./pg17-qa-query.mjs";
 
 const source=readFileSync(
   "artifacts/api-server/src/services/engineeringOwnerOtpScopedOwnerRead.ts","utf8",
@@ -17,16 +17,8 @@ const guardSql=tail.slice(0,end).trim();
 assert.match(guardSql,/^SELECT\b/i);
 assert.ok(!guardSql.includes(";")&&!guardSql.includes("$"+"{"),"Guard must be static single SELECT");
 
-const container="cst-dev-owner-otp-pg17-qa";
 const role="engineering_owner_otp_dev_login";
-function query(sql,user="postgres"){
-  const r=spawnSync("docker",["exec","-i",container,"psql",
-    "-X","-v","ON_ERROR_STOP=1","-U",user,"-d","postgres","-t","-A"],{
-    input:sql+"\n",encoding:"utf8",timeout:15000,
-  });
-  assert.equal(r.status,0,"PG17 SQL error: "+(r.stderr??"").slice(-300));
-  return r.stdout.trim();
-}
+function query(sql,user="postgres"){ return qaSql(sql,user); }
 function probe(){
   const out=query("SELECT row_to_json(q) FROM ("+guardSql+") q;",role);
   const line=out.split(/\r?\n/).find(x=>x.startsWith("{"));

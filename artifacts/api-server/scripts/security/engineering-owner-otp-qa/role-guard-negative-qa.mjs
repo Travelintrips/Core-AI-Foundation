@@ -3,9 +3,7 @@
 // Does not read credentials or connect to live DEV/PROD.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { spawnSync } from "node:child_process";
-
-const container = "cst-dev-owner-otp-pg17-qa";
+import { qaSql } from "./pg17-qa-query.mjs";
 const source = readFileSync(
   "artifacts/api-server/src/services/engineeringOwnerOtpPg.ts", "utf8");
 const delim = String.fromCharCode(96);
@@ -20,16 +18,7 @@ assert.match(guardSql, /^SELECT\b/i);
 assert.ok(!guardSql.includes(";"), "Role guard must be a single SELECT");
 assert.ok(!guardSql.includes("$" + "{"), "No interpolated SQL permitted");
 
-function run(sql) {
-  const args = ["exec", "-i", container, "psql", "-X", "-v", "ON_ERROR_STOP=1",
-    "-U", "postgres", "-d", "postgres", "-t", "-A"];
-  const result = spawnSync("docker", args, {
-    input: sql + "\n", encoding: "utf8", timeout: 15000,
-  });
-  assert.equal(result.status, 0, "Disposable PG SQL failed: " +
-    (result.stderr || "").slice(-300));
-  return result.stdout.trim();
-}
+function run(sql) { return qaSql(sql); }
 function probe() {
   const output = run("BEGIN;\nSET LOCAL ROLE engineering_owner_otp_dev_login;\n" +
     "SELECT row_to_json(t) FROM (" + guardSql + ") AS t;\nROLLBACK;");

@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { qaSql } from "./pg17-qa-query.mjs";
 import express from "express";
 import cookieParser from "cookie-parser";
 import jwt from "jsonwebtoken";
@@ -27,7 +28,13 @@ let fakeOtp:string|null=null;
 let fakeDeliveryCount=0;
 
 function gate(){
-  if(process.env.GITHUB_ACTIONS!=="true" ||
+  const native=process.env.CST_OWNER_OTP_NATIVE_PG17_QA==="true";
+  if(native) {
+    if(process.env.CST_OWNER_OTP_SYNTHETIC_HTTP_QA!=="true") {
+      throw new Error("CST_OTP_HTTP_LOCAL_SYNTHETIC_SCOPE_REQUIRED");
+    }
+    qaSql("SELECT 1;"); // Verify native disposable PG17 token, loopback and port.
+  } else if(process.env.GITHUB_ACTIONS!=="true" ||
      process.env.CST_OWNER_OTP_SYNTHETIC_HTTP_QA!=="true" ||
      process.env.CST_OWNER_OTP_PG17_SOCKET!==ROOT ||
      !existsSync(join(ROOT,".s.PGSQL.5432"))){

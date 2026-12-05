@@ -114,6 +114,20 @@ describe("CST-DEV engineering Owner email OTP, design only",()=>{
     expect(done.deployPermitted).toBe(false);
     expect(done.releaseDecision).toBe("NO_GO");
   });
+  it("normalizes mixed-case challenge UUID for OTP HMAC and receipt readback",async()=>{
+    const f=fixture(),s=f.ctx();
+    const issued=await f.core.issue(s,"APPROVED_DESIGN_ONLY");
+    expect(issued.code).toBe("OTP_SENT");
+    const mixed=issued.challengeId!.replace(/[a-f]/g,c=>c.toUpperCase());
+    const done=await f.core.confirm(s,mixed,"APPROVED_DESIGN_ONLY",f.otp());
+    expect(done.code).toBe("RECEIPT_RECORDED");
+    expect(done.implementationAuthorized).toBe(false);
+    expect(f.store.staged.get(issued.challengeId!)?.attempts).toBe(1);
+    const receipt=await f.core.readback(s,mixed);
+    expect(receipt.code).toBe("RECEIPT_FOUND");
+    expect(receipt.receiptId).toBe(done.receiptId);
+    expect(f.store.receipts.size).toBe(1);
+  });
   it("never lets reviewer verdict grant authority without Owner OTP",async()=>{
     const f=fixture(),s=f.ctx();
     const issued=await f.core.issue(s,"APPROVED_DESIGN_ONLY");
