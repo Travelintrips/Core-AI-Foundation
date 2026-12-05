@@ -9,6 +9,9 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 
 const SOCK="/tmp/cst-otp-pg17-socket";
+let activeQaPool: Pool | null = null;
+/** Reuse the router's ONE restricted connection pool (limit=1). */
+export function qaRouterPool(): Pool | null { return activeQaPool; }
 export class Pool extends RealPool {
   constructor(_unused: unknown) {
     if(process.env.GITHUB_ACTIONS!=="true" ||
@@ -23,5 +26,9 @@ export class Pool extends RealPool {
       connectionTimeoutMillis:5000,idleTimeoutMillis:1000,
       application_name:"cst-issue1947-http-pg17-network-none-test",
     });
+    if(activeQaPool!==null) {
+      throw new Error("CST_DEV_OWNER_OTP_QA_SECOND_POOL_FORBIDDEN");
+    }
+    activeQaPool=this;
   }
 }
