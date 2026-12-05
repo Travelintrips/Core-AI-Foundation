@@ -33,17 +33,18 @@ function probe(){
   assert.ok(line,"No guard JSON");
   return JSON.parse(line);
 }
-const expectedQual="role='owner'::textANDaccount_type='internal'::textAND"+
-  "status='active'::textANDmust_change_passwordISFALSE";
+const expectedQual="((role = 'owner'::text) AND (account_type = 'internal'::text)"+
+  " AND (status = 'active'::text) AND (must_change_password IS FALSE))";
 function isBaseline(r){
   return r.db_role===role && r.login_role===role &&
     r.broad_owner_select===false && r.owner_update===false &&
-    r.owner_delete===false && r.owner_column_write===false &&
+    r.owner_delete===false && r.owner_truncate===false &&
+    r.owner_column_write===false &&
     r.required_owner_columns===true && r.extra_owner_columns===false &&
     r.owner_rls_enabled===true && r.role_restricted===true &&
     r.applicable_owner_policies===1 && r.exact_owner_policies===1 &&
     typeof r.owner_policy_qual==="string" &&
-    r.owner_policy_qual.replace(/[()\s]/g,"")===expectedQual;
+    r.owner_policy_qual===expectedQual;
 }
 function drift(modify,undo,reason){
   query(modify);
@@ -54,13 +55,19 @@ function drift(modify,undo,reason){
   console.log("V3_GUARD_DENIED_"+reason);
 }
 const before=probe();
-assert.ok(isBaseline(before),"V3 role guard must PASS with exact synthetic LOGIN");
+assert.ok(isBaseline(before),"V3 role guard must PASS with exact synthetic LOGIN, deparse="+
+  JSON.stringify(before.owner_policy_qual));
 console.log("V3_GUARD_BASELINE_PASS");
 
 drift(
   "ALTER POLICY engineering_owner_otp_owner_select_v3 ON ai_platform.internal_users USING (true);",
   "ALTER POLICY engineering_owner_otp_owner_select_v3 ON ai_platform.internal_users USING (role='owner' AND account_type='internal' AND status='active' AND must_change_password IS FALSE);",
   "POLICY_TRUE",
+);
+drift(
+  "ALTER POLICY engineering_owner_otp_owner_select_v3 ON ai_platform.internal_users USING (role='ow(ner)' AND account_type='internal' AND status='active' AND must_change_password IS FALSE);",
+  "ALTER POLICY engineering_owner_otp_owner_select_v3 ON ai_platform.internal_users USING (role='owner' AND account_type='internal' AND status='active' AND must_change_password IS FALSE);",
+  "QUOTED_LITERAL_COLLISION",
 );
 drift(
   "CREATE POLICY synthetic_otp_broad_select ON ai_platform.internal_users FOR SELECT TO engineering_owner_otp_dev_login USING (true);",
@@ -76,6 +83,11 @@ drift(
   "GRANT UPDATE(status) ON ai_platform.internal_users TO engineering_owner_otp_dev_login;",
   "REVOKE UPDATE(status) ON ai_platform.internal_users FROM engineering_owner_otp_dev_login;",
   "COLUMN_UPDATE",
+);
+drift(
+  "GRANT TRUNCATE ON ai_platform.internal_users TO engineering_owner_otp_dev_login;",
+  "REVOKE TRUNCATE ON ai_platform.internal_users FROM engineering_owner_otp_dev_login;",
+  "TRUNCATE",
 );
 drift(
   "ALTER TABLE ai_platform.internal_users DISABLE ROW LEVEL SECURITY;",
