@@ -13,7 +13,9 @@ BEGIN
     OR NOT EXISTS(SELECT 1 FROM pg_roles
         WHERE rolname='engineering_owner_otp_dev_login'
           AND NOT rolsuper AND NOT rolbypassrls AND NOT rolinherit
-          AND NOT rolcreatedb AND NOT rolcreaterole)
+          AND NOT rolcreatedb AND NOT rolcreaterole
+          AND NOT EXISTS(SELECT 1 FROM pg_auth_members m
+                         WHERE m.member=pg_roles.oid))
     OR (SELECT count(*) FROM supabase_migrations.schema_migrations
         WHERE (version='20261203052624'
           AND name='gpt02_relock_executor_inactive_stage_dev')
@@ -44,12 +46,21 @@ BEGIN
      ) OR EXISTS (
        SELECT 1 FROM pg_policies
        WHERE schemaname='ai_platform' AND tablename='internal_users'
-         AND ('public'=ANY(roles) OR policyname='engineering_owner_otp_owner_select_v3')
+         AND (policyname='engineering_owner_otp_owner_select_v3'
+           OR (cmd IN ('SELECT','ALL')
+             AND ('public'=ANY(roles)
+               OR 'engineering_owner_otp_dev_login'=ANY(roles))))
      )
   THEN RAISE EXCEPTION 'CST_DEV_OTP_V3_OWNER_RLS_DRIFT'; END IF;
 
   IF has_any_column_privilege('engineering_owner_otp_dev_login',
        'ai_platform.internal_users','SELECT')
+     OR has_any_column_privilege('engineering_owner_otp_dev_login',
+       'ai_platform.internal_users','INSERT')
+     OR has_any_column_privilege('engineering_owner_otp_dev_login',
+       'ai_platform.internal_users','UPDATE')
+     OR has_any_column_privilege('engineering_owner_otp_dev_login',
+       'ai_platform.internal_users','REFERENCES')
      OR has_table_privilege('engineering_owner_otp_dev_login',
        'ai_platform.internal_users','INSERT')
      OR has_table_privilege('engineering_owner_otp_dev_login',
