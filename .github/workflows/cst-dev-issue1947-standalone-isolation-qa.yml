@@ -32,7 +32,7 @@ jobs:
           corepack enable
           corepack prepare pnpm@10.26.1 --activate
           pnpm install --frozen-lockfile
-          pnpm exec esbuild artifacts/api-server/src/engineering-owner-otp-standalone.ts \
+          ./artifacts/api-server/node_modules/.bin/esbuild artifacts/api-server/src/engineering-owner-otp-standalone.ts \
             --bundle --platform=node --format=esm --packages=external \
             --outfile=artifacts/api-server/dist/engineering-owner-otp-standalone-qa.mjs \
             --metafile=/tmp/issue1947-standalone-meta.json
