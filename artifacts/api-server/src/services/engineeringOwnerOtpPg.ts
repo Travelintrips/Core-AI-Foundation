@@ -1,0 +1,176 @@
+/**
+ * CST-DEV Issue #1947. PostgreSQL 17 store with DB-time expiry and
+ * transactional one-time OTP consumption + append-only decision receipt.
+ * No singleton pool: dedicated least-privilege PG pool is injected by router.
+ */
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
+import type { PostgresPoolClient } from "@workspace/db";
+import type {
+  ConsumeCheck, ConsumeResult, IssueRow, OwnerOtpStore, ReviewDecision,
+} from "./engineeringOwnerOtpCore.js";
+
+type PoolLike = { connect(): Promise<PostgresPoolClient> };
+type PendingRow = IssueRow & {
+  status: string; attempts: number; otpSentAt: Date | null;
+  expiresAt: Date; nonceSha256: string;
+};
+const PREFIX = "ai_platform";
+const sha = (s: string) => createHash("sha256").update(s,"utf8").digest("hex");
+function equalDigest(a:string,b:string):boolean {
+  if(!/^[a-f0-9]{64}$/.test(a)||!/^[a-f0-9]{64}$/.test(b))return false;
+  return timingSafeEqual(Buffer.from(a,"hex"),Buffer.from(b,"hex"));
+}
+/** All fields are flat, sorted, and serialized deterministically. */
+function stableJson(v: Record<string,string|number>):string {
+  const sorted:Record<string,string|number>={};
+  for(const k of Object.keys(v).sort())sorted[k]=v[k] as string|number;
+  return JSON.stringify(sorted);
+}
+async function guard(client:PostgresPoolClient):Promise<void>{
+  const r=await client.query(
+    "SELECT current_user AS name, rolbypassrls, rolcreaterole, rolcreatedb FROM pg_roles WHERE rolname=current_user",
+  );
+  const role=r.rows[0] as {name:string,rolbypassrls:boolean,rolcreaterole:boolean,rolcreatedb:boolean}|undefined;
+  if(!role||role.name!=="engineering_owner_otp_dev_login"||
+    role.rolbypassrls||role.rolcreatedb||role.rolcreaterole)
+    throw new Error("CST_DEV_OWNER_OTP_DB_ROLE_NOT_DEDICATED");
+}
+async function transact<T>(
+  pool:PoolLike,fn:(c:PostgresPoolClient)=>Promise<T>,
+):Promise<T>{
+  const client=await pool.connect();
+  try{
+    await guard(client);
+    await client.query("BEGIN");
+    try{
+      const result=await fn(client);
+      await client.query("COMMIT");
+      return result;
+    }catch(e){
+      try{await client.query("ROLLBACK")}catch{}
+      throw e;
+    }
+  }finally{client.release();}
+}
+export function createEngineeringOwnerOtpPgStore(pool:PoolLike):OwnerOtpStore {
+  return {
+    async issue(r:IssueRow){
+      return transact(pool,async c=>{
+        // Cross-process serialization of (Owner ID, review ID).
+        await c.query("SELECT pg_advisory_xact_lock(hashtext($1),$2)",[r.reviewId,r.ownerId]);
+        await c.query(
+          "UPDATE "+PREFIX+".engineering_owner_otp_challenges SET status='REPLACED' WHERE owner_id=$1 AND review_id=$2 AND status='PENDING'",
+          [r.ownerId,r.reviewId],
+        );
+        const q=await c.query(
+          "INSERT INTO "+PREFIX+".engineering_owner_otp_challenges ("+
+          "challenge_id,owner_id,decision,review_id,project,source_sha,manifest_sha256,"+
+          "reviewer_report_sha256,reviewer_run_id,reviewer_verdict,"+
+          "session_sha256,email_hmac,context_sha256,otp_hmac,nonce_sha256,"+
+          "status,attempts,expires_at) VALUES ("+
+          "$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,'PENDING',0,clock_timestamp()+interval '5 minutes') "+
+          "RETURNING expires_at",
+          [r.challengeId,r.ownerId,r.decision,r.reviewId,r.project,r.sourceSha,
+            r.manifestSha256,r.reviewerReportSha256,r.reviewerRunId,r.reviewerVerdict,
+            r.sessionSha256,r.emailHmac,r.contextSha256,r.otpHmac,r.nonceSha256],
+        );
+        return q.rows.length===1 ? {expiresAt:new Date(q.rows[0].expires_at).toISOString()}:null;
+      });
+    },
+    async markSent(challengeId:string){
+      return transact(pool,async c=>{
+        const q=await c.query(
+          "UPDATE "+PREFIX+".engineering_owner_otp_challenges SET otp_sent_at=clock_timestamp() "+
+          "WHERE challenge_id=$1 AND status='PENDING' AND expires_at>clock_timestamp() "+
+          "AND otp_sent_at IS NULL RETURNING challenge_id",[challengeId]);
+        return q.rows.length===1;
+      });
+    },
+    async invalidate(challengeId:string){
+      await transact(pool,async c=>{
+        await c.query(
+          "UPDATE "+PREFIX+".engineering_owner_otp_challenges SET status='INVALIDATED' "+
+          "WHERE challenge_id=$1 AND status='PENDING'",[challengeId]);
+      });
+    },
+    async consumeOnce(input:ConsumeCheck):Promise<ConsumeResult>{
+      return transact(pool,async c=>{
+        const q=await c.query(
+          "SELECT challenge_id AS \"challengeId\",owner_id AS \"ownerId\",decision,"+
+          "review_id AS \"reviewId\",project,source_sha AS \"sourceSha\","+
+          "manifest_sha256 AS \"manifestSha256\",reviewer_report_sha256 AS \"reviewerReportSha256\","+
+          "reviewer_run_id AS \"reviewerRunId\",reviewer_verdict AS \"reviewerVerdict\","+
+          "session_sha256 AS \"sessionSha256\",email_hmac AS \"emailHmac\","+
+          "context_sha256 AS \"contextSha256\",otp_hmac AS \"otpHmac\","+
+          "nonce_sha256 AS \"nonceSha256\",status,attempts,"+
+          "otp_sent_at AS \"otpSentAt\",expires_at AS \"expiresAt\" "+
+          "FROM "+PREFIX+".engineering_owner_otp_challenges "+
+          "WHERE challenge_id=$1 AND owner_id=$2 FOR UPDATE",
+          [input.challengeId,input.ownerId],
+        );
+        const row=q.rows[0] as PendingRow|undefined;
+        if(!row||row.status!=="PENDING"||!row.otpSentAt||row.attempts>=5)
+          return {code:"EXPIRED_OR_REPLAYED"};
+        const t=await c.query("SELECT clock_timestamp() AS current_time");
+        const dbTime=new Date(t.rows[0].current_time);
+        if(!(row.expiresAt instanceof Date)||dbTime.getTime()>=row.expiresAt.getTime())
+          return {code:"EXPIRED_OR_REPLAYED"};
+        if(!equalDigest(row.sessionSha256,input.sessionSha256)||
+          !equalDigest(row.emailHmac,input.emailHmac)||
+          !equalDigest(row.contextSha256,input.contextSha256))
+          return {code:"CONTEXT_MISMATCH"};
+        // Increment attempts within the same row lock, even for wrong OTP.
+        await c.query(
+          "UPDATE "+PREFIX+".engineering_owner_otp_challenges SET attempts=attempts+1 WHERE challenge_id=$1",
+          [row.challengeId],
+        );
+        if(!equalDigest(row.otpHmac,input.otpHmac))return {code:"OTP_INVALID"};
+        const receiptId=randomUUID();
+        const payload=stableJson({
+          protocol:"CST_DEV_ENGINEERING_OWNER_OTP_V1",
+          receiptId,challengeId:row.challengeId,reviewId:row.reviewId,
+          ownerId:row.ownerId,decision:row.decision,project:row.project,
+          environment:"development",sourceSha:row.sourceSha,
+          manifestSha256:row.manifestSha256,
+          reviewerReportSha256:row.reviewerReportSha256,
+          reviewerRunId:row.reviewerRunId,reviewerVerdict:row.reviewerVerdict,
+          sessionSha256:row.sessionSha256,emailHmac:row.emailHmac,
+          nonceSha256:row.nonceSha256,verifiedAt:dbTime.toISOString(),
+          purpose:"DESIGN_ONLY",verifierVersion:1,
+        });
+        const digest=sha(payload);
+        await c.query(
+          "UPDATE "+PREFIX+".engineering_owner_otp_challenges SET status='CONSUMED',consumed_at=$2 "+
+          "WHERE challenge_id=$1 AND status='PENDING'",[row.challengeId,dbTime],
+        );
+        await c.query(
+          "INSERT INTO "+PREFIX+".engineering_owner_otp_decisions "+
+          "(receipt_id,challenge_id,owner_id,decision,payload_text,payload_sha256,recorded_at) "+
+          "VALUES ($1,$2,$3,$4,$5,$6,$7)",
+          [receiptId,row.challengeId,row.ownerId,row.decision,payload,digest,dbTime],
+        );
+        return {code:"RECORDED",receiptId,receiptSha256:digest,
+          decision:row.decision as ReviewDecision};
+      });
+    },
+    async receiptReadback(challengeId:string,ownerId:number):Promise<ConsumeResult>{
+      const client=await pool.connect();
+      try{
+        await guard(client);
+        const q=await client.query(
+          "SELECT receipt_id,decision,payload_text,payload_sha256 FROM "+
+          PREFIX+".engineering_owner_otp_decisions WHERE challenge_id=$1 AND owner_id=$2",
+          [challengeId,ownerId],
+        );
+        const r=q.rows[0] as {
+          receipt_id:string,decision:ReviewDecision,payload_text:string,payload_sha256:string
+        }|undefined;
+        if(!r)return {code:"EXPIRED_OR_REPLAYED"};
+        if(!equalDigest(sha(r.payload_text),r.payload_sha256))
+          return {code:"STORE_UNAVAILABLE"};
+        return {code:"RECORDED",receiptId:r.receipt_id,receiptSha256:r.payload_sha256,
+          decision:r.decision};
+      }finally{client.release();}
+    },
+  };
+}

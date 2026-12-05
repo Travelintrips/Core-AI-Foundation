@@ -1,0 +1,166 @@
+/** CST-DEV issue #1947: Owner OTP, design-only. No runtime side effects. */
+import { createHash, createHmac, randomInt, randomUUID } from "node:crypto";
+
+export const CST_DEV_PROJECT = "xssrfshdrtdfupgqwfdw" as const;
+export type ReviewDecision = "APPROVED_DESIGN_ONLY" | "REVISE" | "REJECTED";
+const decisions = new Set<string>(["APPROVED_DESIGN_ONLY", "REVISE", "REJECTED"]);
+const hex64 = /^[a-f0-9]{64}$/, sha40 = /^[a-f0-9]{40}$/;
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export interface ReviewEvidence {
+  reviewId: "issue1947-stage2-owner-review";
+  project: typeof CST_DEV_PROJECT;
+  environment: "development";
+  sourceSha: string;
+  manifestSha256: string;
+  reviewerReportSha256: string;
+  reviewerRunId: string;
+  reviewerVerdict: "APPROVED" | "REVISE" | "REJECTED";
+}
+export interface OwnerIdentity {
+  id: number; email: string; role: string; accountType: string;
+  status: string; mustChangePassword: boolean;
+}
+export interface SessionContext {
+  owner: OwnerIdentity; sessionToken: string; origin: string; csrf: string;
+}
+export interface IssueRow {
+  challengeId: string; ownerId: number; decision: ReviewDecision;
+  reviewId: string; project: string; sourceSha: string; manifestSha256: string;
+  reviewerReportSha256: string; reviewerRunId: string; reviewerVerdict: string;
+  sessionSha256: string; emailHmac: string; contextSha256: string;
+  otpHmac: string; nonceSha256: string;
+}
+export interface ConsumeCheck {
+  challengeId: string; ownerId: number; sessionSha256: string;
+  emailHmac: string; contextSha256: string; otpHmac: string;
+}
+export type StoreCode =
+  "RECORDED" | "OTP_INVALID" | "EXPIRED_OR_REPLAYED" | "CONTEXT_MISMATCH" | "STORE_UNAVAILABLE";
+export interface ConsumeResult {
+  code: StoreCode; receiptId?: string; receiptSha256?: string; decision?: ReviewDecision;
+}
+export interface OwnerOtpStore {
+  issue(row: IssueRow): Promise<{expiresAt: string} | null>;
+  markSent(challengeId: string): Promise<boolean>;
+  invalidate(challengeId: string): Promise<void>;
+  consumeOnce(row: ConsumeCheck): Promise<ConsumeResult>;
+  receiptReadback(challengeId: string, ownerId: number): Promise<ConsumeResult>;
+}
+export interface OwnerOtpPorts {
+  store: OwnerOtpStore;
+  sendOtp(email: string, code: string): Promise<{ok: boolean}>;
+}
+export type OtpCode =
+  "OTP_SENT" | "RECEIPT_RECORDED" | "RECEIPT_FOUND" |
+  "NOT_AUTHORIZED" | "CSRF_INVALID" | "REVIEW_CONTEXT_INVALID" |
+  "INPUT_INVALID" | "OTP_INVALID" | "EXPIRED_OR_REPLAYED" |
+  "CONTEXT_MISMATCH" | "MAIL_UNAVAILABLE" | "STORE_UNAVAILABLE";
+export interface OtpResult {
+  code: OtpCode; challengeId?: string; expiresAt?: string;
+  receiptId?: string; receiptSha256?: string; decision?: ReviewDecision;
+  ownerApprovalRecorded: boolean; implementationAuthorized: false;
+  mergePermitted: false; deployPermitted: false; dispatchPermitted: false;
+  releaseDecision: "NO_GO";
+}
+const sha = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
+const mac = (key: Buffer,s: string) => createHmac("sha256", key).update(s,"utf8").digest("hex");
+function out(code: OtpCode, extra: Partial<OtpResult>={}): OtpResult {
+  return {code,ownerApprovalRecorded:code==="RECEIPT_RECORDED"||code==="RECEIPT_FOUND",
+    implementationAuthorized:false,mergePermitted:false,deployPermitted:false,
+    dispatchPermitted:false,releaseDecision:"NO_GO",...extra};
+}
+function evidenceValid(e: ReviewEvidence): boolean {
+  return e.reviewId==="issue1947-stage2-owner-review" &&
+    e.project===CST_DEV_PROJECT && e.environment==="development" &&
+    sha40.test(e.sourceSha) && hex64.test(e.manifestSha256) &&
+    hex64.test(e.reviewerReportSha256) &&
+    /^[a-zA-Z0-9-]{8,128}$/.test(e.reviewerRunId) &&
+    ["APPROVED","REVISE","REJECTED"].includes(e.reviewerVerdict);
+}
+function ownerValid(s: SessionContext, origin:string): boolean {
+  return s.owner.role==="owner" && s.owner.accountType==="internal" &&
+    s.owner.status==="active" && s.owner.mustChangePassword===false &&
+    Number.isSafeInteger(s.owner.id) && s.owner.id>0 &&
+    /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s.owner.email) &&
+    s.sessionToken.length>=48 && s.sessionToken.length<=8192 && s.origin===origin;
+}
+function binding(e:ReviewEvidence,decision:ReviewDecision):string {
+  return sha(JSON.stringify(["CST_DEV_OWNER_CONTEXT_V1",e.reviewId,e.project,e.environment,
+    e.sourceSha,e.manifestSha256,e.reviewerReportSha256,e.reviewerRunId,e.reviewerVerdict,decision]));
+}
+/** All review identity/hashes are trusted server config, never browser body. */
+export function createEngineeringOwnerOtp(
+  evidence: ReviewEvidence,origin:string,secretBase64url:string,ports:OwnerOtpPorts,
+) {
+  if(!evidenceValid(evidence)||origin!=="https://dev-ai-task.cstlogistic.co.id")
+    throw new Error("CST_DEV_REVIEW_CONTEXT_NOT_PINNED");
+  const key=Buffer.from(secretBase64url,"base64url");
+  if(key.length!==32||key.toString("base64url")!==secretBase64url)
+    throw new Error("CST_DEV_OTP_SECRET_INVALID");
+  if(!ports?.store||typeof ports.sendOtp!=="function")
+    throw new Error("CST_DEV_OTP_PORTS_REQUIRED");
+  const csrfForSession=(token:string)=>sha("CST_DEV_REVIEW_CSRF_V1:"+token);
+  const auth=(s:SessionContext):OtpCode|null=>
+    !ownerValid(s,origin)?"NOT_AUTHORIZED":
+      s.csrf!==csrfForSession(s.sessionToken)?"CSRF_INVALID":null;
+  const hashes=(s:SessionContext,decision:ReviewDecision)=>({
+    sessionSha256:sha(s.sessionToken),
+    emailHmac:mac(key,s.owner.email.trim().toLowerCase()),
+    contextSha256:binding(evidence,decision),
+  });
+  async function issue(s:SessionContext,decision:string):Promise<OtpResult> {
+    const denied=auth(s);if(denied)return out(denied);
+    if(!decisions.has(decision))return out("INPUT_INVALID");
+    if(evidence.reviewerVerdict!=="APPROVED"&&decision==="APPROVED_DESIGN_ONLY")
+      return out("REVIEW_CONTEXT_INVALID");
+    const selected=decision as ReviewDecision,challengeId=randomUUID();
+    const otp=randomInt(0,100000000).toString().padStart(8,"0");
+    const row:IssueRow={challengeId,ownerId:s.owner.id,decision:selected,
+      reviewId:evidence.reviewId,project:evidence.project,sourceSha:evidence.sourceSha,
+      manifestSha256:evidence.manifestSha256,reviewerReportSha256:evidence.reviewerReportSha256,
+      reviewerRunId:evidence.reviewerRunId,reviewerVerdict:evidence.reviewerVerdict,
+      ...hashes(s,selected),otpHmac:mac(key,"CST_DEV_REVIEW_OTP_V1:"+challengeId+":"+otp),
+      nonceSha256:sha(randomUUID())};
+    let stored:{expiresAt:string}|null;
+    try{stored=await ports.store.issue(row)}catch{return out("STORE_UNAVAILABLE")}
+    if(!stored)return out("STORE_UNAVAILABLE");
+    let sent=false;try{sent=(await ports.sendOtp(s.owner.email,otp)).ok===true}catch{}
+    if(!sent){try{await ports.store.invalidate(challengeId)}catch{};return out("MAIL_UNAVAILABLE")}
+    try{if(!await ports.store.markSent(challengeId))return out("STORE_UNAVAILABLE")}
+    catch{return out("STORE_UNAVAILABLE")}
+    return out("OTP_SENT",{challengeId,expiresAt:stored.expiresAt});
+  }
+  async function confirm(s:SessionContext,challengeId:string,decision:string,otp:string):Promise<OtpResult>{
+    const denied=auth(s);if(denied)return out(denied);
+    if(!uuid.test(challengeId)||!decisions.has(decision)||!/^[0-9]{8}$/.test(otp))
+      return out("INPUT_INVALID");
+    if(evidence.reviewerVerdict!=="APPROVED"&&decision==="APPROVED_DESIGN_ONLY")
+      return out("REVIEW_CONTEXT_INVALID");
+    const input:ConsumeCheck={challengeId,ownerId:s.owner.id,...hashes(s,decision as ReviewDecision),
+      otpHmac:mac(key,"CST_DEV_REVIEW_OTP_V1:"+challengeId+":"+otp)};
+    let result:ConsumeResult;
+    try{result=await ports.store.consumeOnce(input)}catch{return out("STORE_UNAVAILABLE")}
+    if(result.code==="RECORDED"&&result.receiptId&&result.receiptSha256)
+      return out("RECEIPT_RECORDED",{receiptId:result.receiptId,
+        receiptSha256:result.receiptSha256,decision:result.decision});
+    return out(result.code==="OTP_INVALID"?"OTP_INVALID":
+      result.code==="CONTEXT_MISMATCH"?"CONTEXT_MISMATCH":
+      result.code==="STORE_UNAVAILABLE"?"STORE_UNAVAILABLE":"EXPIRED_OR_REPLAYED");
+  }
+  async function readback(s:SessionContext,challengeId:string):Promise<OtpResult>{
+    const denied=auth(s);if(denied)return out(denied);
+    if(!uuid.test(challengeId))return out("INPUT_INVALID");
+    let result:ConsumeResult;
+    try{result=await ports.store.receiptReadback(challengeId,s.owner.id)}
+    catch{return out("STORE_UNAVAILABLE")}
+    if(result.code==="RECORDED"&&result.receiptId&&result.receiptSha256)
+      return out("RECEIPT_FOUND",{receiptId:result.receiptId,receiptSha256:result.receiptSha256,
+        decision:result.decision});
+    return out("EXPIRED_OR_REPLAYED");
+  }
+  return {csrfForSession,issue,confirm,readback,summary:()=>({
+    ...evidence,otpLifetimeSeconds:300,ownerApprovalRecorded:false,
+    implementationAuthorized:false,mergePermitted:false,deployPermitted:false,
+  })};
+}
