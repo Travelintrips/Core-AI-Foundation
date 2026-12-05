@@ -97,7 +97,7 @@ export async function loadScopedOtpOwner(
   `);
   const v=g.rows[0] as Record<string,unknown>|undefined;
   const normalizedPolicy=typeof v?.["owner_policy_qual"]==="string"
-    ? v["owner_policy_qual"].replace(/[()\\s]/g,"") : "";
+    ? v["owner_policy_qual"].replace(/[()\s]/g,"") : "";
   const expectedPolicy="role='owner'::textANDaccount_type='internal'::textAND"+
     "status='active'::textANDmust_change_passwordISFALSE";
   if(!v || v["db_role"]!==PROJECT_ROLE || v["login_role"]!==PROJECT_ROLE ||
