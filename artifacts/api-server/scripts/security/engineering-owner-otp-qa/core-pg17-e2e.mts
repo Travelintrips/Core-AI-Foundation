@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
+import { qaSql } from "./pg17-qa-query.mjs";
 import { Pool } from "@workspace/db/pg";
 import {
   createEngineeringOwnerOtp, type ReviewEvidence, type SessionContext,
@@ -18,7 +19,14 @@ const ROLE = "engineering_owner_otp_dev_login";
 const EXPECTED_PROJECT = "xssrfshdrtdfupgqwfdw";
 const expectedSocket = join(process.env.RUNNER_TEMP ?? "", "cst-otp-pg17-socket");
 
-if (process.env.GITHUB_ACTIONS !== "true" ||
+const native=process.env.CST_OWNER_OTP_NATIVE_PG17_QA==="true";
+if(native) {
+  if(process.env.CST_OWNER_OTP_SYNTHETIC_QA!=="true") {
+    console.error("CST_DEV_OWNER_OTP_LOCAL_CORE_QA_SCOPE_BLOCKED");
+    process.exit(2);
+  }
+  qaSql("SELECT 1;"); // Verify ephemeral cluster marker and loopback before PG access.
+} else if (process.env.GITHUB_ACTIONS !== "true" ||
     process.env.CST_OWNER_OTP_SYNTHETIC_QA !== "true" ||
     !process.env.RUNNER_TEMP ||
     process.env.CST_OWNER_OTP_PG17_SOCKET !== expectedSocket ||
@@ -27,7 +35,12 @@ if (process.env.GITHUB_ACTIONS !== "true" ||
   process.exit(2);
 }
 
-const pool = new Pool({
+const pool = new Pool(native ? {
+  host:"127.0.0.1", port:Number(process.env.CST_OWNER_OTP_NATIVE_PG_PORT),
+  database:"postgres",user:ROLE,password:process.env.PGPASSWORD,ssl:false,
+  max:1,connectionTimeoutMillis:5000,idleTimeoutMillis:1000,
+  application_name:"issue1947-synthetic-core-native-local-only",
+} : {
   host: expectedSocket, port: 5432, database: "postgres",
   user: ROLE, max: 1, connectionTimeoutMillis: 5000,
   idleTimeoutMillis: 1000,
@@ -151,7 +164,11 @@ async function main(): Promise<void> {
   checkpoint = "TAMPERED_HMAC_DENIED";
   // Only this disposable PG17 fixture has a superuser for deliberate
   // corruption. The actual OTP service pool NEVER acquires these rights.
-  const admin = new Pool({
+  const admin = new Pool(native ? {
+    host:"127.0.0.1",port:Number(process.env.CST_OWNER_OTP_NATIVE_PG_PORT),
+    database:"postgres",user:"postgres",password:process.env.PGPASSWORD,ssl:false,
+    max:1,connectionTimeoutMillis:5000,
+  } : {
     host:expectedSocket,port:5432,database:"postgres",user:"postgres",
     max:1,connectionTimeoutMillis:5000,
   });
