@@ -11,7 +11,7 @@ import express from "express";
 import cookieParser from "cookie-parser";
 import jwt from "jsonwebtoken";
 import supertest from "supertest";
-import { Pool } from "@workspace/db/pg";
+import { qaRouterPool } from "@workspace/db/pg";
 import { createEngineeringOwnerOtpHttpRouter } from "../../../src/routes/engineering-owner-otp-http.js";
 import { verifyEngineeringOwnerCookie } from "../../../src/services/engineeringOwnerOtpStrictCookie.js";
 import { loadScopedOtpOwner } from "../../../src/services/engineeringOwnerOtpScopedOwnerRead.js";
@@ -205,7 +205,11 @@ async function main(){
   assert.equal(replay.status,409);
   assert.equal(replay.body.code,"EXPIRED_OR_REPLAYED");
   checkNoGo(replay.body);
-  const pg=new Pool({});
+  // The live role has connection_limit=1. A second PG fixture pool would
+  // be rejected even though the real HTTP route works. Reuse the actual
+  // router's single restricted pool; do NOT elevate or relax role limits.
+  const pg=qaRouterPool();
+  assert.ok(pg,"the router must expose exactly its synthetic test pool");
   try{
     const rows=await pg.query(
       "SELECT (SELECT count(*)::integer FROM ai_platform.engineering_owner_otp_challenges) AS challenges,"+
