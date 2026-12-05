@@ -50,6 +50,8 @@ export async function loadScopedOtpOwner(
         AS owner_update,
       has_table_privilege(current_user,'ai_platform.internal_users','DELETE')
         AS owner_delete,
+      has_table_privilege(current_user,'ai_platform.internal_users','TRUNCATE')
+        AS owner_truncate,
       (has_any_column_privilege(current_user,'ai_platform.internal_users','INSERT')
        OR has_any_column_privilege(current_user,'ai_platform.internal_users','UPDATE')
        OR has_any_column_privilege(current_user,'ai_platform.internal_users','REFERENCES'))
@@ -96,18 +98,19 @@ export async function loadScopedOtpOwner(
         AS owner_policy_qual
   `);
   const v=g.rows[0] as Record<string,unknown>|undefined;
-  const normalizedPolicy=typeof v?.["owner_policy_qual"]==="string"
-    ? v["owner_policy_qual"].replace(/[()\s]/g,"") : "";
-  const expectedPolicy="role='owner'::textANDaccount_type='internal'::textAND"+
-    "status='active'::textANDmust_change_passwordISFALSE";
+  // Exact PG17 deparse string: never remove punctuation/whitespace inside
+  // quoted SQL literals (for example 'ow(ner)' must NOT match 'owner').
+  const expectedPolicy="((role = 'owner'::text) AND (account_type = 'internal'::text)"+
+    " AND (status = 'active'::text) AND (must_change_password IS FALSE))";
   if(!v || v["db_role"]!==PROJECT_ROLE || v["login_role"]!==PROJECT_ROLE ||
       v["broad_owner_select"]!==false || v["owner_update"]!==false ||
-      v["owner_delete"]!==false || v["owner_column_write"]!==false ||
+      v["owner_delete"]!==false || v["owner_truncate"]!==false ||
+      v["owner_column_write"]!==false ||
       v["required_owner_columns"]!==true || v["extra_owner_columns"]!==false ||
       v["owner_rls_enabled"]!==true || v["role_restricted"]!==true ||
       Number(v["applicable_owner_policies"])!==1 ||
       Number(v["exact_owner_policies"])!==1 ||
-      normalizedPolicy!==expectedPolicy) {
+      v["owner_policy_qual"]!==expectedPolicy) {
     throw new Error("CST_DEV_OTP_OWNER_READER_SCOPE_DRIFT");
   }
 
