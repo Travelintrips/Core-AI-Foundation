@@ -2,6 +2,9 @@
 -- Run only using explicitly selected Supabase project xssrfshdrtdfupgqwfdw.
 -- Purpose: authenticated decision receipt and irreversible OTP state machine.
 BEGIN;
+-- Exclusive lock prevents preflight/DDL race with concurrent OTP writers.
+LOCK TABLE ai_platform.engineering_owner_otp_challenges,
+  ai_platform.engineering_owner_otp_decisions IN ACCESS EXCLUSIVE MODE;
 DO $identity$
 BEGIN
   IF current_database() <> 'postgres'
@@ -15,9 +18,11 @@ BEGIN
   THEN
     RAISE EXCEPTION 'CST_DEV_OWNER_OTP_V2_WRONG_TARGET';
   END IF;
-  IF (SELECT count(*) FROM ai_platform.engineering_owner_otp_decisions)<>0
+  IF (SELECT count(*) FROM ai_platform.engineering_owner_otp_decisions)<>0 OR
+     (SELECT count(*) FROM ai_platform.engineering_owner_otp_challenges)<>0
   THEN
-    RAISE EXCEPTION 'CST_DEV_OWNER_OTP_V2_EXISTING_RECEIPTS_REQUIRE_MIGRATION';
+    -- Existing challenges are not silently grandfathered as trusted.
+    RAISE EXCEPTION 'CST_DEV_OWNER_OTP_V2_EXISTING_ROWS_REQUIRE_RECONCILIATION';
   END IF;
   IF EXISTS (SELECT 1 FROM information_schema.columns
       WHERE table_schema='ai_platform'
@@ -44,6 +49,16 @@ SECURITY INVOKER
 SET search_path = pg_catalog
 AS $body$
 BEGIN
+  -- Insertion cannot pre-seed consumed/sent/attempted challenges.
+  IF TG_OP='INSERT' THEN
+    IF NEW.status <> 'PENDING' OR NEW.attempts <> 0
+       OR NEW.otp_sent_at IS NOT NULL OR NEW.consumed_at IS NOT NULL
+       OR NEW.issued_at IS NULL OR NEW.expires_at <= NEW.issued_at
+    THEN
+      RAISE EXCEPTION 'OWNER_OTP_INITIAL_STATE_INVALID';
+    END IF;
+    RETURN NEW;
+  END IF;
   -- All terminal states are permanent, including CONSUMED.
   IF OLD.status <> 'PENDING' THEN
     RAISE EXCEPTION 'OWNER_OTP_TERMINAL_STATE_IMMUTABLE';
@@ -77,7 +92,7 @@ BEGIN
 END $body$;
 
 CREATE TRIGGER engineering_owner_otp_transition_guard_v2
-  BEFORE UPDATE ON ai_platform.engineering_owner_otp_challenges
+  BEFORE INSERT OR UPDATE ON ai_platform.engineering_owner_otp_challenges
   FOR EACH ROW
   EXECUTE FUNCTION ai_platform.engineering_owner_otp_transition_guard_v2();
 
