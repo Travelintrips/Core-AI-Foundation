@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import { createHash, X509Certificate } from "node:crypto";
 import { rootCertificates } from "node:tls";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 const here=dirname(fileURLToPath(import.meta.url));
 const script=join(here,"role-login-scram-tls-readonly.cjs");
@@ -139,4 +139,38 @@ test("arbitrary trusted CA is refused even when its PEM file hash matches",()=>{
   } finally {
     rmSync(dir,{recursive:true,force:true});
   }
+});
+
+test("public Supabase root fixture is the only accepted pinned CA",()=>{
+  const root=readFileSync(join(here,"fixtures","supabase-root-2021-public.pem"));
+  const pemSha=createHash("sha256").update(root).digest("hex");
+  assert.equal(pemSha,"700723581420dd1ac98fd7e9ac529f0ef210eadcaf87fc868a3ad7d114c2f3b7");
+  const rootDerSha=createHash("sha256").update(new X509Certificate(root).raw)
+    .digest("hex");
+  assert.equal(rootDerSha,TRUSTED_SUPABASE_ROOT_2021_DER_SHA256);
+  assert.equal(pinnedCaMatches(root,pemSha),true);
+  assert.equal(pinnedCaMatches(root,"0".repeat(64)),false);
+});
+test("reject genuine pinned Supabase CA followed by any additional root even with matching bundle hash",()=>{
+  const root=readFileSync(join(here,"fixtures","supabase-root-2021-public.pem"));
+  const extra=Buffer.from(rootCertificates[0],"utf8");
+  const bundle=Buffer.concat([root,Buffer.from("\n"),extra]);
+  // First certificate really IS pinned; this would pass X509Certificate
+  // first-certificate-only parsing without a strict single-PEM guard.
+  assert.equal(createHash("sha256").update(new X509Certificate(bundle).raw)
+    .digest("hex"),TRUSTED_SUPABASE_ROOT_2021_DER_SHA256);
+  const bundleSha=createHash("sha256").update(bundle).digest("hex");
+  assert.equal(pinnedCaMatches(bundle,bundleSha),false);
+  const dir=mkdtempSync(join(tmpdir(),"cst-otp-pinned-plus-extra-"));
+  try{
+    const file=join(dir,"bundle.pem");
+    writeFileSync(file,bundle,{mode:0o600});
+    check({
+      ENGINEERING_OWNER_OTP_DB_URL:
+        "postgresql://"+role+
+        ":secret-password-for-ci-only@aws-1-ap-southeast-2.pooler.supabase.com:5432/postgres",
+      ENGINEERING_OWNER_OTP_CA_PATH:file,
+      ENGINEERING_OWNER_OTP_CA_SHA256:bundleSha,
+    },"BLOCKED_CA_PIN_MISMATCH");
+  }finally{rmSync(dir,{recursive:true,force:true});}
 });
