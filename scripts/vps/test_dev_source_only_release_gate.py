@@ -4,6 +4,7 @@ import copy
 import io
 import json
 import os
+from pathlib import Path
 import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError
@@ -65,6 +66,24 @@ class GateTests(unittest.TestCase):
             with self.subTest(name=name):
                 files = make_compare(["scripts/windows/ai-core/test_dev_chatgpt_native_transport.py", name])
                 self.assertEqual(classify_compare(files, BASE, HEAD)["decision"], DECISION_RELEASE)
+
+    def test_manual_dispatch_cannot_bypass_issue1947_source_gate(self):
+        workflow = (Path(__file__).resolve().parents[2] /
+                    ".github/workflows/hostinger-dev-deploy.yml").read_text(encoding="utf-8")
+        self.assertIn("workflow_dispatch:", workflow)
+        self.assertIn('EVENT_NAME: ${{ github.event_name }}', workflow)
+        scope = workflow.split("      - name: Inspect exact current DEV SHA and authorized Git changes", 1)[1]
+        scope = scope.split("      - name:", 1)[0]
+        before_baseline, after_baseline = scope.split(
+            "          # Fail closed if the deployed baseline", 1)
+        self.assertIn('if [[ "$EVENT_NAME" == "workflow_dispatch" ]]', before_baseline)
+        self.assertIn('SOURCE_ONLY_SCOPE=MANUAL_REQUIRES_EXACT_DEV_COMPARE', before_baseline)
+        self.assertNotIn('SOURCE_ONLY_SCOPE=MANUAL_DEPLOY_EXPLICIT', scope)
+        self.assertNotIn('echo "skip_restart=false"', before_baseline)
+        self.assertNotIn("exit 0", before_baseline)
+        self.assertIn('code="$(curl --silent', after_baseline)
+        self.assertIn('if ! python3 scripts/vps/dev_source_only_release_gate.py', after_baseline)
+        self.assertIn('--baseline-sha "$baseline" --target-sha "$EXPECTED_SHA"', after_baseline)
 
     def test_issue1947_owner_otp_live_release_blocked_before_full_image(self):
         paths = (
