@@ -8,7 +8,7 @@
 const { createRequire } = require("node:module");
 const { readFileSync } = require("node:fs");
 const { resolve } = require("node:path");
-const { createHash } = require("node:crypto");
+const { createHash, X509Certificate } = require("node:crypto");
 
 const PROJECT="xssrfshdrtdfupgqwfdw";
 const HOST="aws-1-ap-southeast-2.pooler.supabase.com";
@@ -17,6 +17,32 @@ const HOST="aws-1-ap-southeast-2.pooler.supabase.com";
 // or session_user against the pooler login string.
 const BACKEND_ROLE="engineering_owner_otp_dev_login";
 const USER=BACKEND_ROLE+"."+PROJECT;
+// Certificate DER fingerprint of verified Supabase Root 2021 CA.
+// Intentionally distinct from the hash of the PEM file's literal bytes.
+// Checked from the trusted VPS CA and by TLS1.3/hostname validation against
+// the official Supabase session-pooler endpoint, with no DB credentials.
+const TRUSTED_SUPABASE_ROOT_2021_DER_SHA256=
+  "807025ad50d4ed219d2c9c7d299c004f824eb00cf7f65afef607d07b72e6cafa";
+
+function pinnedCaMatches(pem,expectedPemSha256){
+  if(!Buffer.isBuffer(pem) ||
+     !/^[a-f0-9]{64}$/.test(expectedPemSha256)) return false;
+  // X509Certificate() inspects the FIRST cert only. node-postgres ssl.ca
+  // trusts ALL certificates in the supplied buffer. Reject a bundle, or a
+  // pinned first root followed by an attacker-provided additional root
+  // would make the DER check meaningless for TLS trust.
+  if(!/^-----BEGIN CERTIFICATE-----\r?\n(?:[A-Za-z0-9+/=]{1,76}\r?\n)+-----END CERTIFICATE-----\r?\n?$/.test(
+      pem.toString("utf8"))) return false;
+  if(createHash("sha256").update(pem).digest("hex")!==expectedPemSha256)
+    return false;
+  try{
+    const cert=new X509Certificate(pem);
+    const derHash=createHash("sha256").update(cert.raw).digest("hex");
+    return derHash===TRUSTED_SUPABASE_ROOT_2021_DER_SHA256 &&
+      Date.parse(cert.validFrom)<=Date.now() &&
+      Date.now()<=Date.parse(cert.validTo);
+  }catch{return false;}
+}
 
 function roleIdentityMatches(rows){
   if(!Array.isArray(rows) || rows.length!==1) return false;
@@ -52,12 +78,14 @@ async function main(){
      !url.password || !/^[0-9a-f]{64}$/.test(expectedFingerprint)){
     emit("BLOCKED_DB_TARGET_OR_PIN_INVALID",2);return;
   }
-  // Verify CA fingerprint and hostname before attempting any connection.
+  // Preflight validates the single CA and its hashes before connection.
+  // TLS hostname verification occurs during the subsequent TLS handshake.
   let ca;
   try {
     ca=readFileSync(resolve(caFile));
-    if(createHash("sha256").update(ca).digest("hex")!==expectedFingerprint ||
-       !ca.toString("utf8").includes("BEGIN CERTIFICATE")){
+    // An arbitrary CA plus a matching caller-supplied PEM hash is NOT
+    // sufficient: also require the independently pinned Supabase root DER.
+    if(!pinnedCaMatches(ca,expectedFingerprint)){
       emit("BLOCKED_CA_PIN_MISMATCH",2);return;
     }
   }catch{emit("BLOCKED_CA_UNAVAILABLE",2);return;}
@@ -107,5 +135,8 @@ async function main(){
 if(require.main===module){
   main().catch(()=>emit("BLOCKED_UNEXPECTED_CANARY_FAILURE",2));
 }
-module.exports={BACKEND_ROLE,POOLER_USERNAME:USER,roleIdentityMatches};
+module.exports={
+  BACKEND_ROLE,POOLER_USERNAME:USER,roleIdentityMatches,
+  TRUSTED_SUPABASE_ROOT_2021_DER_SHA256,pinnedCaMatches,
+};
 
