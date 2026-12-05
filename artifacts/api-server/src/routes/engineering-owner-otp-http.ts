@@ -16,7 +16,7 @@ import {
   type OwnerIdentity, type SessionContext, type ReviewEvidence, type OtpResult,
 } from "../services/engineeringOwnerOtpCore.js";
 import { createEngineeringOwnerOtpPgStore } from "../services/engineeringOwnerOtpPg.js";
-import type { Pool } from "pg";
+import type { Pool } from "@workspace/db/pg";
 const SESSION_COOKIE_NAME="internal_session" as const;
 
 export interface OtpDeliveryMessage {
