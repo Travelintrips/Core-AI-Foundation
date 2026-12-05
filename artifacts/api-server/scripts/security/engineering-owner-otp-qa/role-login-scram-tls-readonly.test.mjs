@@ -4,10 +4,62 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
 const here=dirname(fileURLToPath(import.meta.url));
 const script=join(here,"role-login-scram-tls-readonly.cjs");
+// Requiring the script must not initiate a network connection or OTP action.
+const {BACKEND_ROLE,POOLER_USERNAME,roleIdentityMatches} =
+  createRequire(import.meta.url)(script);
 const project="xssrfshdrtdfupgqwfdw";
 const role="engineering_owner_otp_dev_login."+project;
+const syntheticBackendRow={
+  db:"postgres",actor:"engineering_owner_otp_dev_login",
+  login:"engineering_owner_otp_dev_login",can_login:true,
+  connection_limit:1,superuser:false,bypassrls:false,
+  createrole:false,createdb:false,inherited:false,memberships:0,
+};
+test("Supavisor login suffix is NOT part of the PostgreSQL role identity",()=>{
+  assert.equal(POOLER_USERNAME,role);
+  assert.equal(BACKEND_ROLE,"engineering_owner_otp_dev_login");
+  assert.notEqual(POOLER_USERNAME,BACKEND_ROLE);
+  // Positive offline assertion only; this is NOT real credential auth.
+  assert.equal(roleIdentityMatches([syntheticBackendRow]),true);
+});
+test("fail closed when pooler username is mistaken for either backend identity",()=>{
+  assert.equal(roleIdentityMatches([{...syntheticBackendRow,actor:role}]),false);
+  assert.equal(roleIdentityMatches([{...syntheticBackendRow,login:role}]),false);
+  assert.equal(roleIdentityMatches([{...syntheticBackendRow,actor:role,login:role}]),false);
+});
+test("reject elevated login/session role, multiple rows or missing identity",()=>{
+  const other="postgres";
+  for(const row of [
+    {...syntheticBackendRow,actor:other},
+    {...syntheticBackendRow,login:other},
+    {...syntheticBackendRow,actor:other,login:BACKEND_ROLE},
+  ]) assert.equal(roleIdentityMatches([row]),false);
+  assert.equal(roleIdentityMatches([]),false);
+  assert.equal(roleIdentityMatches([syntheticBackendRow,syntheticBackendRow]),false);
+  assert.equal(roleIdentityMatches(null),false);
+});
+test("reject malformed numeric metadata rather than coercing null/false/string",()=>{
+  for(const key of ["connection_limit","memberships"]){
+    for(const value of [null,false,"","0","1",undefined]){
+      assert.equal(
+        roleIdentityMatches([{...syntheticBackendRow,[key]:value}]),
+        false,key+"="+String(value));
+    }
+  }
+});
+test("reject extra privileges and role membership in synthetic result",()=>{
+  for (const [field,value] of [
+    ["can_login",false],["connection_limit",0],["connection_limit",10],
+    ["superuser",true],["bypassrls",true],["createrole",true],
+    ["createdb",true],["inherited",true],["memberships",1],
+    ["db","template1"],
+  ]) {
+    assert.equal(roleIdentityMatches([{...syntheticBackendRow,[field]:value}]),false,field);
+  }
+});
 function check(env,expected){
   // Whitelist-only child env, never inherit credentials from CI secrets.
   const r=spawnSync(process.execPath,[script],{
