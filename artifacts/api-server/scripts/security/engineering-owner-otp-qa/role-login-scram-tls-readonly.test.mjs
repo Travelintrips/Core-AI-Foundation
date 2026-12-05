@@ -41,6 +41,15 @@ test("reject elevated login/session role, multiple rows or missing identity",()=
   assert.equal(roleIdentityMatches([syntheticBackendRow,syntheticBackendRow]),false);
   assert.equal(roleIdentityMatches(null),false);
 });
+test("reject malformed numeric metadata rather than coercing null/false/string",()=>{
+  for(const key of ["connection_limit","memberships"]){
+    for(const value of [null,false,"","0","1",undefined]){
+      assert.equal(
+        roleIdentityMatches([{...syntheticBackendRow,[key]:value}]),
+        false,key+"="+String(value));
+    }
+  }
+});
 test("reject extra privileges and role membership in synthetic result",()=>{
   for (const [field,value] of [
     ["can_login",false],["connection_limit",0],["connection_limit",10],
