@@ -5,9 +5,9 @@
  */
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import type { PostgresPoolClient } from "@workspace/db";
+import { engineeringReviewContextDigest } from "./engineeringOwnerOtpCore.js";
 import type {
-  ConsumeCheck, ConsumeResult, IssueRow, OwnerOtpStore, ReadbackCheck, ReviewDecision,
-  engineeringReviewContextDigest, type ReviewEvidence,
+  ConsumeCheck, ConsumeResult, IssueRow, OwnerOtpStore, ReadbackCheck, ReviewDecision, ReviewEvidence,
 } from "./engineeringOwnerOtpCore.js";
 
 type PoolLike = { connect(): Promise<PostgresPoolClient> };
