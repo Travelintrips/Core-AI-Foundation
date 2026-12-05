@@ -23,6 +23,14 @@ jobs:
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact PR source commit before PostgreSQL fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
       - name: Test offline SCRAM/TLS canary guard with no credentials or network
         shell: bash
         run: |
@@ -35,8 +43,12 @@ jobs:
           test -f artifacts/api-server/scripts/security/engineering-owner-otp-dev.sql
           test -f artifacts/api-server/scripts/security/engineering-owner-otp-qa/fixture.sql
           test -f artifacts/api-server/scripts/security/engineering-owner-otp-qa/regression.sql
-          # No exposed host port or network. UNIX socket inside disposable container only.
+          # No exposed host port or network. The temporary local socket
+          # is mounted for the Node+PG store E2E, never an external DB.
+          mkdir -p "$RUNNER_TEMP/cst-otp-pg17-socket"
+          chmod 777 "$RUNNER_TEMP/cst-otp-pg17-socket"
           docker run --rm -d --network none --name cst-dev-owner-otp-pg17-qa \
+            -v "$RUNNER_TEMP/cst-otp-pg17-socket:/var/run/postgresql" \
             -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17
           for i in $(seq 1 45); do
             if docker exec cst-dev-owner-otp-pg17-qa pg_isready -q -U postgres -d postgres; then
@@ -99,6 +111,32 @@ jobs:
         run: |
           set -euo pipefail
           node artifacts/api-server/scripts/security/engineering-owner-otp-qa/v3-owner-guard-negative-qa.mjs
+      - name: Test real Owner OTP core issue, consume, HMAC readback on isolated PG17
+        shell: bash
+        env:
+          CST_OWNER_OTP_SYNTHETIC_QA: "true"
+        run: |
+          set -euo pipefail
+          test -S "$RUNNER_TEMP/cst-otp-pg17-socket/.s.PGSQL.5432"
+          corepack enable
+          corepack prepare pnpm@10.26.1 --activate
+          pnpm install --frozen-lockfile
+          # Node joins the existing PG container's network namespace
+          # (--network none). No GitHub runner internet, no remote DB,
+          # no environment credentials passed, no host port published.
+          # The test pins the same temporary UNIX socket path inside Node.
+          docker run --rm \
+            --network container:cst-dev-owner-otp-pg17-qa \
+            --mount type=bind,source="$PWD",target=/workspace,readonly \
+            --mount type=bind,source="$RUNNER_TEMP/cst-otp-pg17-socket",target=/tmp/cst-otp-pg17-socket,readonly \
+            --workdir /workspace \
+            --env GITHUB_ACTIONS=true \
+            --env CST_OWNER_OTP_SYNTHETIC_QA=true \
+            --env RUNNER_TEMP=/tmp \
+            --env CST_OWNER_OTP_PG17_SOCKET=/tmp/cst-otp-pg17-socket \
+            node:22 \
+            ./artifacts/api-server/node_modules/.bin/tsx \
+            artifacts/api-server/scripts/security/engineering-owner-otp-qa/core-pg17-e2e.mts
       - name: Confirm pre-migration-only guard does not claim readiness after V3
         shell: bash
         run: |
