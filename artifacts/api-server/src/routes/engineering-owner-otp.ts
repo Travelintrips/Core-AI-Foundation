@@ -5,8 +5,9 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { Router, type Request, type Response } from "express";
-import { PostgresPool } from "@workspace/db";
-import { getInternalUserById, getInternalUserByEmail, verifySessionToken, SESSION_COOKIE_NAME } from "../services/internalAuthService.js";
+import { Pool as PostgresPool } from "@workspace/db/pg";
+import { getInternalUserById, getInternalUserByEmail, SESSION_COOKIE_NAME } from "../services/internalAuthService.js";
+import { verifyEngineeringOwnerCookie } from "../services/engineeringOwnerOtpStrictCookie.js";
 import { verifyCstHubGpt02OwnerSession, verifyCstHubGpt02OwnerLink } from "../services/cstHubGpt02OwnerIdentityVerifier.js";
 import { resolveEngineeringOwnerSession } from "../services/engineeringOwnerSession.js";
 import { sendEmail } from "../services/emailService.js";
@@ -158,9 +159,9 @@ export function createEngineeringOwnerOtpRouter():Router {
     const owner=await resolveEngineeringOwnerSession(cookie,bearer,{
       expectedOwnerId:cfg.pinnedOwnerId,
       verifyInternalCookie:async(token)=>{
-        const claims=verifySessionToken(token);
-        if(!claims)return null;
-        return getInternalUserById(claims.sub);
+        const ownerId=verifyEngineeringOwnerCookie(token,cfg.pinnedOwnerId);
+        if(ownerId===null)return null;
+        return getInternalUserById(ownerId);
       },
       verifyHubGoogleSession:(token)=>verifyCstHubGpt02OwnerSession({bearerToken:token}),
       verifyHubOwnerLink:(actor,token)=>verifyCstHubGpt02OwnerLink(actor,token),
