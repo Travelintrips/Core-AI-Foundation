@@ -23,18 +23,30 @@ openssl req -x509 -newkey rsa:2048 -sha256 -nodes -days 1 \
   -keyout "$directory/server.key" -out "$directory/server.crt" \
   -subj "/CN=localhost" -addext "subjectAltName=DNS:localhost" \
   >/dev/null 2>&1
-sudo chown 999:999 "$directory/server.key" "$directory/server.crt"
+# mktemp creates a runner-owned mode-0700 parent. The container's
+# postgres UID 999 must own and traverse that parent to read TLS material.
+sudo chown 999:999 "$directory" "$directory/server.key" "$directory/server.crt"
+sudo chmod 700 "$directory"
 sudo chmod 600 "$directory/server.key"
 sudo chmod 644 "$directory/server.crt"
 
-docker run --rm --detach --network none --name "$container" \
+# Keep a stopped container available for bounded startup diagnostics;
+# the EXIT trap removes it even if PostgreSQL cannot start.
+docker run --detach --network none --name "$container" \
   --env POSTGRES_HOST_AUTH_METHOD=trust \
   --volume "$directory:/certs:ro" \
   postgres:17 -c ssl=on -c ssl_cert_file=/certs/server.crt \
   -c ssl_key_file=/certs/server.key >/dev/null
 
-for attempt in $(seq 1 45); do
-  if docker exec "$container" pg_isready -q -U postgres -d postgres; then break; fi
+for attempt in $(seq 1 30); do
+  if docker exec "$container" pg_isready -q -U postgres -d postgres 2>/dev/null; then
+    break
+  fi
+  if [[ "$(docker inspect --format '{{.State.Running}}' "$container" 2>/dev/null || true)" == "false" ]]; then
+    echo "PG17_SYNTHETIC_POSTGRES_START_FAILED"
+    docker logs --tail 24 "$container" 2>&1 | sed -E 's/(password|secret)=[^[:space:]]+/\1=[redacted]/Ig'
+    exit 1
+  fi
   sleep 2
 done
 docker exec "$container" pg_isready -U postgres -d postgres >/dev/null
