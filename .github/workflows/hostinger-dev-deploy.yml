@@ -34,10 +34,12 @@ jobs:
           DEV_VPS_IP: 72.61.210.205
         run: |
           set -euo pipefail
+          # A manual workflow_dispatch is NOT an authorization to bypass
+          # source comparison or Issue1947 OTP NO_GO. Both manual and push
+          # runs must prove the exact currently deployed SHA and pass the
+          # same fail-closed changed-path release gate before any VPS work.
           if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
-            echo "skip_restart=false" >> "$GITHUB_OUTPUT"
-            echo "SOURCE_ONLY_SCOPE=MANUAL_DEPLOY_EXPLICIT"
-            exit 0
+            echo "SOURCE_ONLY_SCOPE=MANUAL_REQUIRES_EXACT_DEV_COMPARE"
           fi
           # Fail closed if the deployed baseline is not observable. Do not
           # infer a pure source change from a stale/failed external API call.
