@@ -23,10 +23,10 @@ function roleIdentityMatches(rows){
   const x=rows[0];
   return !!x && x.db==="postgres" &&
     x.actor===BACKEND_ROLE && x.login===BACKEND_ROLE &&
-    x.can_login===true && Number(x.connection_limit)===1 &&
+    x.can_login===true && x.connection_limit===1 &&
     x.superuser===false && x.bypassrls===false &&
     x.createrole===false && x.createdb===false &&
-    x.inherited===false && Number(x.memberships)===0;
+    x.inherited===false && x.memberships===0;
 }
 function emit(code,status) {
   process.stdout.write("CST_DEV_OWNER_OTP_ROLE_CANARY="+code+"\n");
@@ -91,7 +91,9 @@ async function main(){
     );
     const ok=roleIdentityMatches(q.rows);
     await client.query("ROLLBACK");
-    emit(ok?"PASS_AUTHENTICATED_SCRAM_TLS_ROLE_READONLY":"FAIL_ROLE_SCOPE_MISMATCH",ok?0:1);
+    // A successful TLS-authenticated session is not, by itself, proof of
+    // the exact PostgreSQL wire authentication mechanism.
+    emit(ok?"PASS_AUTHENTICATED_TLS_ROLE_READONLY":"FAIL_ROLE_SCOPE_MISMATCH",ok?0:1);
   }catch {
     // Never print raw exceptions, TLS certificates, URLs, password or token.
     emit("BLOCKED_CONNECTION_OR_ROLE_AUTH_FAILED",2);
