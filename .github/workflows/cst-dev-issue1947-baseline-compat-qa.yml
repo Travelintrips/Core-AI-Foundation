@@ -1,0 +1,124 @@
+name: CST DEV Issue1947 Baseline Compatibility QA
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/cst-dev-issue1947-baseline-compat-qa.yml"
+      - "artifacts/api-server/src/app.ts"
+      - "artifacts/api-server/src/routes/engineering-owner-otp.ts"
+      - "artifacts/api-server/src/services/engineeringOwnerOtp*.ts"
+      - "artifacts/api-server/scripts/security/engineering-owner-otp-v2-dev-guard.sql"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: issue1947-baseline-qa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  baseline-otp-compat:
+    name: Baseline OTP overlay, NO deployment
+    if: >-
+      github.repository == 'Travelintrips/Core-AI-Foundation' &&
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.head_ref == 'review/issue1947-owner-preflight-draft-dev-20261204'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      BASELINE_SHA: 387c802f8b2d6e92d6653b88ccb72496fec16510
+      SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - name: Checkout exact PR HEAD (read-only)
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Verify exact source, construct isolated baseline overlay
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          git -c protocol.version=2 fetch --depth=1 origin "$BASELINE_SHA"
+          git worktree add --detach /tmp/cst-otp-baseline "$BASELINE_SHA"
+          base=/tmp/cst-otp-baseline
+          for file in \
+            artifacts/api-server/src/routes/engineering-owner-otp.ts \
+            artifacts/api-server/src/services/engineeringOwnerOtpCore.ts \
+            artifacts/api-server/src/services/engineeringOwnerOtpPg.ts \
+            artifacts/api-server/src/services/engineeringOwnerSession.ts; do
+            test -f "$file"
+            mkdir -p "$base/$(dirname "$file")"
+            cp "$file" "$base/$file"
+            test "$(git hash-object "$file")" = "$(git -C "$base" hash-object "$base/$file")"
+          done
+          python3 - "$base/artifacts/api-server/src/app.ts" <<'PY'
+          from pathlib import Path
+          import sys
+          path=Path(sys.argv[1])
+          code=path.read_text()
+          import_anchor='import { createGpt02OwnerLedgerReadRouter } from "./routes/gpt02-owner-ledger-read.js";'
+          route_anchor='// ── Auth + routing ────────────────────────────────────────────────────────────'
+          assert code.count(import_anchor)==1
+          assert code.count(route_anchor)==1
+          code=code.replace(import_anchor,import_anchor+'\nimport { createEngineeringOwnerOtpRouter } from "./routes/engineering-owner-otp.js";')
+          route='''// Isolated QA baseline overlay — default-OFF CST-DEV Owner OTP only.
+          if (
+            process.env.NODE_ENV !== "production" &&
+            process.env.APP_ENV === "development" &&
+            process.env.ENGINEERING_OWNER_OTP_ENABLED === "true"
+          ) {
+            app.use("/api/engineering-owner-review", createEngineeringOwnerOtpRouter());
+          }
+
+          '''
+          code=code.replace(route_anchor,route+route_anchor)
+          path.write_text(code)
+          PY
+          # Reject all unrelated tracked or untracked differences from the deployed baseline.
+          (cd "$base" && git status --porcelain) > /tmp/issue1947-overlay-files.txt
+          cat /tmp/issue1947-overlay-files.txt
+          test "$(wc -l </tmp/issue1947-overlay-files.txt)" -eq 5
+          if grep -Eq '(gpt02|GPT02|B001|ai-task|pnpm-lock|Dockerfile|\.github)' /tmp/issue1947-overlay-files.txt; then
+            echo "::error::Protected file included in compatibility overlay"
+            exit 1
+          fi
+          echo "BASELINE_SHA=$BASELINE_SHA"
+          echo "OVERLAY_SHA=$SOURCE_SHA"
+          echo "OVERLAY_FILE_COUNT=5"
+      - name: Typecheck isolated baseline plus OTP overlay
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd /tmp/cst-otp-baseline
+          corepack enable
+          corepack prepare pnpm@10.26.1 --activate
+          pnpm install --frozen-lockfile
+          pnpm --filter @workspace/api-server typecheck
+      - name: Build only isolated baseline-overlay image (do not push or run app)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd /tmp/cst-otp-baseline
+          docker build --file deploy/hostinger-dev/Dockerfile \
+            --build-arg "GITHUB_SHA=$BASELINE_SHA" \
+            --label "cst.qa.baseline_sha=$BASELINE_SHA" \
+            --label "cst.qa.otp_overlay_sha=$SOURCE_SHA" \
+            --label "cst.qa.no_deployment=true" \
+            -t cst-issue1947-otp-overlay:qa .
+          image=cst-issue1947-otp-overlay:qa
+          test "$(docker run --rm --network none --entrypoint cat "$image" /app/.cst-build-sha)" = "$BASELINE_SHA"
+          test "$(docker image inspect "$image" --format '{{index .Config.Labels "cst.qa.otp_overlay_sha"}}')" = "$SOURCE_SHA"
+          test "$(docker image inspect "$image" --format '{{index .Config.Labels "cst.qa.no_deployment"}}')" = true
+          if docker image inspect "$image" --format '{{range .Config.Env}}{{println .}}{{end}}' \
+            | grep -q '^ENGINEERING_OWNER_OTP_ENABLED=true$'; then
+            echo "::error::OTP flag must be default OFF"
+            exit 1
+          fi
+          docker run --rm --network none --entrypoint sh "$image" -ec \
+            'test -s /app/artifacts/api-server/dist/index.mjs && grep -q "ENGINEERING_OWNER_OTP_ENABLED" /app/artifacts/api-server/dist/index.mjs'
+          echo "BASELINE_OTP_OVERLAY_BUILD_PASS"
+          echo "NO_IMAGE_PUSH_NO_DEPLOY_NO_DB_NO_SMTP_NO_OWNER_APPROVAL"
