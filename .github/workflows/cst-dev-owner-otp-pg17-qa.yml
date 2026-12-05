@@ -23,6 +23,11 @@ jobs:
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
+      - name: Test offline SCRAM/TLS canary guard with no credentials or network
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --test artifacts/api-server/scripts/security/engineering-owner-otp-qa/role-login-scram-tls-readonly.test.mjs
       - name: Verify source and start isolated PostgreSQL 17
         shell: bash
         run: |
