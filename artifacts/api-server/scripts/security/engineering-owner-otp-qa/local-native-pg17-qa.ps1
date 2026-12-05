@@ -54,24 +54,21 @@ $pgEnvNames = @(
   'PGCHANNELBINDING','PGTARGETSESSIONATTRS','PGCONNECT_TIMEOUT',
   'PGREQUIREAUTH','PGPASSWORD'
 )
-$pgEnvOriginal = @{}
-foreach ($name in $pgEnvNames) {
-  $pgEnvOriginal[$name] = [Environment]::GetEnvironmentVariable($name,'Process')
-  [Environment]::SetEnvironmentVariable($name,$null,'Process')
+# Capture every variable mutated by this harness, including initially absent values.
+# Restoring only PG* is unsafe in a persistent interactive PowerShell session.
+$qaEnvNames = @(
+  'APP_ENV','ENGINEERING_OWNER_OTP_PROJECT','NODE_ENV',
+  'CST_OWNER_OTP_SYNTHETIC_QA','CST_OWNER_OTP_SYNTHETIC_HTTP_QA',
+  'CST_OWNER_OTP_LOCAL_BUNDLE','ESBUILD_BINARY_PATH',
+  'CST_OWNER_OTP_NATIVE_PG17_QA','CST_OWNER_OTP_NATIVE_PG_PORT',
+  'CST_OWNER_OTP_NATIVE_PG_TOKEN'
+)
+$managedEnvNames = $pgEnvNames + $qaEnvNames
+$managedEnvOriginal = @{}
+foreach ($name in $managedEnvNames) {
+  $managedEnvOriginal[$name] = [Environment]::GetEnvironmentVariable($name,'Process')
 }
-$env:PGPASSWORD = $password
-$env:PGSSLMODE = 'disable'
-Write-Output 'LOCAL_LIBPQ_CONNECTION_ENV_CLEARED'
-$env:APP_ENV = 'development'
-$env:ENGINEERING_OWNER_OTP_PROJECT = 'xssrfshdrtdfupgqwfdw'
-$env:NODE_ENV = 'development'
-$env:CST_OWNER_OTP_SYNTHETIC_QA = 'true'
-$env:CST_OWNER_OTP_SYNTHETIC_HTTP_QA = 'true'
-$env:CST_OWNER_OTP_LOCAL_BUNDLE = 'true'
-$env:ESBUILD_BINARY_PATH = $bundleBinary
-$env:CST_OWNER_OTP_NATIVE_PG17_QA = 'true'
-$env:CST_OWNER_OTP_NATIVE_PG_PORT = [string]$port
-$env:CST_OWNER_OTP_NATIVE_PG_TOKEN = $token
+$initialLocation = (Get-Location).Path
 function Run-Sql([string]$name, [string]$filename, [string]$needle = '') {
   $out = & $psql -X -w -v ON_ERROR_STOP=1 -h 127.0.0.1 -p $port -U postgres -d postgres -f $filename 2>&1 | Out-String
   $code = $LASTEXITCODE
@@ -83,14 +80,31 @@ function Run-Sql([string]$name, [string]$filename, [string]$needle = '') {
   Write-Output "LOCAL_SQL_PASS:$name"
 }
 try {
+  # Apply all temporary environment changes only inside the cleanup boundary.
+  foreach ($name in $pgEnvNames) {
+    [Environment]::SetEnvironmentVariable($name,$null,'Process')
+  }
+  $env:PGPASSWORD = $password
+  $env:PGSSLMODE = 'disable'
+  Write-Output 'LOCAL_LIBPQ_CONNECTION_ENV_CLEARED'
+  $env:APP_ENV = 'development'
+  $env:ENGINEERING_OWNER_OTP_PROJECT = 'xssrfshdrtdfupgqwfdw'
+  $env:NODE_ENV = 'development'
+  $env:CST_OWNER_OTP_SYNTHETIC_QA = 'true'
+  $env:CST_OWNER_OTP_SYNTHETIC_HTTP_QA = 'true'
+  $env:CST_OWNER_OTP_LOCAL_BUNDLE = 'true'
+  $env:ESBUILD_BINARY_PATH = $bundleBinary
+  $env:CST_OWNER_OTP_NATIVE_PG17_QA = 'true'
+  $env:CST_OWNER_OTP_NATIVE_PG_PORT = [string]$port
+  $env:CST_OWNER_OTP_NATIVE_PG_TOKEN = $token
   Set-Location $repo
   & node --test (Join-Path $qa 'role-login-scram-tls-readonly.test.mjs')
   if ($LASTEXITCODE -ne 0) { throw 'LOCAL_OFFLINE_SCRAM_TLS_GUARD_FAILED' }
   Write-Output 'LOCAL_OFFLINE_SECURITY_TESTS_14_14_PASS'
   Set-Location (Join-Path $repo 'artifacts\api-server')
-  & $vitest run 'src/services/__tests__/engineeringOwnerOtpCore.test.ts' 'src/services/__tests__/engineeringOwnerOtpReceiptAuth.test.ts' 'src/services/__tests__/engineeringOwnerOtpStrictCookie.test.ts' --maxWorkers=1
+  & $vitest run 'src/services/__tests__/engineeringOwnerOtpCore.test.ts' 'src/services/__tests__/engineeringOwnerOtpReceiptAuth.test.ts' 'src/services/__tests__/engineeringOwnerOtpStrictCookie.test.ts' 'src/services/__tests__/engineeringOwnerOtpOperationalFailures.test.ts' 'src/__tests__/engineeringOwnerOtpPoolIdleError.test.ts' 'src/__tests__/engineeringOwnerOtpStandaloneMountIsolation.test.ts' --maxWorkers=1
   if ($LASTEXITCODE -ne 0) { throw 'LOCAL_OTP_UNIT_VITEST_FAILED' }
-  Write-Output 'LOCAL_OTP_UNIT_TESTS_39_39_PASS'
+  Write-Output 'LOCAL_OTP_UNIT_TESTS_60_60_PASS'
   Set-Location $repo
   & node (Join-Path $qa 'http-pg17-local-bundle.mjs')
   if ($LASTEXITCODE -ne 0) { throw 'LOCAL_HTTP_QA_BUNDLE_FAILED' }
@@ -151,17 +165,12 @@ try {
     if ($stopVerified) { Write-Output 'LOCAL_NATIVE_PG17_STOPPED' }
     else { Write-Output 'LOCAL_NATIVE_PG17_STOP_FAILED_PRESERVING_EVIDENCE' }
   }
-  foreach ($name in $pgEnvNames) {
-    [Environment]::SetEnvironmentVariable($name,$pgEnvOriginal[$name],'Process')
+  foreach ($name in $managedEnvNames) {
+    [Environment]::SetEnvironmentVariable($name,$managedEnvOriginal[$name],'Process')
   }
   Write-Output 'LOCAL_LIBPQ_CONNECTION_ENV_RESTORED'
-  Remove-Item Env:\CST_OWNER_OTP_NATIVE_PG17_QA -ErrorAction SilentlyContinue
-  Remove-Item Env:\CST_OWNER_OTP_NATIVE_PG_PORT -ErrorAction SilentlyContinue
-  Remove-Item Env:\CST_OWNER_OTP_NATIVE_PG_TOKEN -ErrorAction SilentlyContinue
-  Remove-Item Env:\CST_OWNER_OTP_SYNTHETIC_QA -ErrorAction SilentlyContinue
-  Remove-Item Env:\CST_OWNER_OTP_SYNTHETIC_HTTP_QA -ErrorAction SilentlyContinue
-  Remove-Item Env:\CST_OWNER_OTP_LOCAL_BUNDLE -ErrorAction SilentlyContinue
-  Remove-Item Env:\ESBUILD_BINARY_PATH -ErrorAction SilentlyContinue
+  Write-Output 'LOCAL_ALL_QA_ENV_RESTORED'
+  Set-Location $initialLocation
   if (Test-Path $passFile) { Remove-Item $passFile -Force }
   if ($passed -and $stopVerified) {
     Remove-Item $runRoot -Recurse -Force

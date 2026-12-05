@@ -171,9 +171,12 @@ export function createEngineeringOwnerOtp(
       return out("INPUT_INVALID");
     if(evidence.reviewerVerdict!=="APPROVED"&&decision==="APPROVED_DESIGN_ONLY")
       return out("REVIEW_CONTEXT_INVALID");
-    const input:ConsumeCheck={challengeId,ownerId:s.owner.id,decision:decision as ReviewDecision,
+    // PostgreSQL UUID equality is case-insensitive, but the HMAC input is not.
+    const canonicalChallengeId=challengeId.toLowerCase();
+    const input:ConsumeCheck={challengeId:canonicalChallengeId,ownerId:s.owner.id,
+      decision:decision as ReviewDecision,
       ...hashes(s,decision as ReviewDecision),
-      otpHmac:mac(key,"CST_DEV_REVIEW_OTP_V1:"+challengeId+":"+otp)};
+      otpHmac:mac(key,"CST_DEV_REVIEW_OTP_V1:"+canonicalChallengeId+":"+otp)};
     let result:ConsumeResult;
     try{result=await ports.store.consumeOnce(input)}
     catch{report("OTP_CONSUME_STORE");return out("STORE_UNAVAILABLE")}
@@ -191,7 +194,7 @@ export function createEngineeringOwnerOtp(
     const denied=auth(s);if(denied)return out(denied);
     if(!uuid.test(challengeId))return out("INPUT_INVALID");
     const expected:ReadbackCheck={
-      challengeId,ownerId:s.owner.id,reviewId:evidence.reviewId,
+      challengeId:challengeId.toLowerCase(),ownerId:s.owner.id,reviewId:evidence.reviewId,
       project:evidence.project,sourceSha:evidence.sourceSha,
       manifestSha256:evidence.manifestSha256,
       reviewerReportSha256:evidence.reviewerReportSha256,

@@ -132,8 +132,10 @@ async function main(): Promise<void> {
   console.log("CST_DEV_SYNTHETIC_PG17_WRONG_OTP_MONOTONIC_PASS");
 
   checkpoint = "CONFIRM_AND_RECEIPT";
+  // PostgreSQL treats UUID case-insensitively: exact same OTP must still work.
+  const mixedCaseChallengeId = issued.challengeId.toUpperCase();
   const confirmed = await otp.confirm(
-    session,issued.challengeId,"APPROVED_DESIGN_ONLY",deliveredOtp,
+    session,mixedCaseChallengeId,"APPROVED_DESIGN_ONLY",deliveredOtp,
   );
   assert.equal(confirmed.code,"RECEIPT_RECORDED");
   assert.equal(confirmed.ownerApprovalRecorded,true);
@@ -142,8 +144,9 @@ async function main(): Promise<void> {
   checkNoReleasePermit(confirmed);
 
   checkpoint = "RECEIPT_HMAC_READBACK";
-  const readback = await otp.readback(session,issued.challengeId);
+  const readback = await otp.readback(session,mixedCaseChallengeId);
   assert.equal(readback.code,"RECEIPT_FOUND");
+  console.log("CST_DEV_SYNTHETIC_PG17_MIXED_CASE_UUID_CANONICAL_PASS");
   assert.equal(readback.receiptId,confirmed.receiptId);
   assert.equal(readback.receiptSha256,confirmed.receiptSha256);
   checkNoReleasePermit(readback);
