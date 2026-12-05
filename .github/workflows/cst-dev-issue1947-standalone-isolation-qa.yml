@@ -41,7 +41,8 @@ jobs:
             --outfile=artifacts/api-server/dist/engineering-owner-otp-standalone-qa.mjs \
             --metafile=/tmp/issue1947-bootstrap-meta.json
           ./artifacts/api-server/node_modules/.bin/esbuild artifacts/api-server/src/engineering-owner-otp-runtime.ts \
-            --bundle --platform=node --format=esm --packages=external \
+            --bundle --platform=node --format=esm --packages=bundle \
+            --external:*.node \
             --alias:@workspace/db/pg=./lib/db/src/pg.ts \
             --alias:pg=./lib/db/node_modules/pg \
             --banner:js='import { createRequire as __cstCreateRequire } from "node:module"; const require = __cstCreateRequire(import.meta.url);' \
