@@ -36,12 +36,29 @@ async function guard(client:PostgresPoolClient):Promise<void>{
       r.rolbypassrls AS "bypassRls",r.rolcreaterole AS "createRole",
       r.rolcreatedb AS "createDb",r.rolsuper AS "superuser",
       (SELECT count(*)::integer FROM pg_auth_members m WHERE m.member=r.oid) AS "parentMemberships",
+      (SELECT count(*)::integer FROM pg_namespace n
+        WHERE n.nspname='ai_platform' AND n.nspowner=r.oid) AS "ownedSchemas",
+      (SELECT count(*)::integer FROM pg_database d
+        WHERE d.datname=current_database() AND d.datdba=r.oid) AS "ownedDatabases",
       has_schema_privilege(r.rolname,'ai_platform','CREATE') AS "canCreateInSchema",
       has_database_privilege(r.rolname,current_database(),'CREATE') AS "canCreateInDatabase",
+      has_table_privilege(r.rolname,'ai_platform.engineering_owner_otp_challenges','SELECT') AS "canSelectChallenge",
+      has_table_privilege(r.rolname,'ai_platform.engineering_owner_otp_challenges','INSERT') AS "canInsertChallenge",
+      has_table_privilege(r.rolname,'ai_platform.engineering_owner_otp_challenges','UPDATE') AS "canUpdateChallenge",
+      has_table_privilege(r.rolname,'ai_platform.engineering_owner_otp_challenges','DELETE') AS "canDeleteChallenge",
+      has_table_privilege(r.rolname,'ai_platform.engineering_owner_otp_challenges','TRUNCATE') AS "canTruncateChallenge",
+      has_table_privilege(r.rolname,'ai_platform.engineering_owner_otp_challenges','REFERENCES') AS "canReferenceChallenge",
+      has_table_privilege(r.rolname,'ai_platform.engineering_owner_otp_challenges','TRIGGER') AS "canTriggerChallenge",
+      has_table_privilege(r.rolname,'ai_platform.engineering_owner_otp_challenges','MAINTAIN') AS "canMaintainChallenge",
+      has_table_privilege(r.rolname,'ai_platform.engineering_owner_otp_decisions','SELECT') AS "canSelectReceipt",
       has_table_privilege(r.rolname,'ai_platform.engineering_owner_otp_decisions','INSERT') AS "canInsertReceipt",
       has_table_privilege(r.rolname,'ai_platform.engineering_owner_otp_decisions','UPDATE') AS "canUpdateReceipt",
+      has_any_column_privilege(r.rolname,'ai_platform.engineering_owner_otp_decisions','UPDATE') AS "canUpdateAnyReceiptColumn",
       has_table_privilege(r.rolname,'ai_platform.engineering_owner_otp_decisions','DELETE') AS "canDeleteReceipt",
       has_table_privilege(r.rolname,'ai_platform.engineering_owner_otp_decisions','TRUNCATE') AS "canTruncateReceipt",
+      has_table_privilege(r.rolname,'ai_platform.engineering_owner_otp_decisions','REFERENCES') AS "canReferenceReceipt",
+      has_table_privilege(r.rolname,'ai_platform.engineering_owner_otp_decisions','TRIGGER') AS "canTriggerReceipt",
+      has_table_privilege(r.rolname,'ai_platform.engineering_owner_otp_decisions','MAINTAIN') AS "canMaintainReceipt",
       (SELECT count(*)::integer FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
         WHERE n.nspname='ai_platform'
           AND c.relname IN ('engineering_owner_otp_challenges','engineering_owner_otp_decisions')
@@ -51,16 +68,16 @@ async function guard(client:PostgresPoolClient):Promise<void>{
           AND p.tablename IN ('engineering_owner_otp_challenges','engineering_owner_otp_decisions')) AS "allPolicies",
       (SELECT count(*)::integer FROM pg_policies p
         WHERE p.schemaname='ai_platform'
-          AND p.roles=ARRAY[r.rolname]::name[]
+          AND p.roles=ARRAY[r.rolname]::name[] AND p.permissive='PERMISSIVE'
           AND (
             (p.tablename='engineering_owner_otp_challenges' AND (
-              (p.policyname='engineering_owner_otp_challenge_reader' AND p.cmd='SELECT') OR
-              (p.policyname='engineering_owner_otp_challenge_insert' AND p.cmd='INSERT') OR
-              (p.policyname='engineering_owner_otp_challenge_update' AND p.cmd='UPDATE')
+              (p.policyname='engineering_owner_otp_challenge_reader' AND p.cmd='SELECT' AND p.qual='true' AND p.with_check IS NULL) OR
+              (p.policyname='engineering_owner_otp_challenge_insert' AND p.cmd='INSERT' AND p.qual IS NULL AND p.with_check='(project = ''xssrfshdrtdfupgqwfdw''::text)') OR
+              (p.policyname='engineering_owner_otp_challenge_update' AND p.cmd='UPDATE' AND p.qual='(project = ''xssrfshdrtdfupgqwfdw''::text)' AND p.with_check='(project = ''xssrfshdrtdfupgqwfdw''::text)')
             )) OR
             (p.tablename='engineering_owner_otp_decisions' AND (
-              (p.policyname='engineering_owner_otp_decision_reader' AND p.cmd='SELECT') OR
-              (p.policyname='engineering_owner_otp_decision_insert' AND p.cmd='INSERT')
+              (p.policyname='engineering_owner_otp_decision_reader' AND p.cmd='SELECT' AND p.qual='true' AND p.with_check IS NULL) OR
+              (p.policyname='engineering_owner_otp_decision_insert' AND p.cmd='INSERT' AND p.qual IS NULL AND p.with_check='(decision = ANY (ARRAY[''APPROVED_DESIGN_ONLY''::text, ''REVISE''::text, ''REJECTED''::text]))')
             ))
           )) AS "exactPolicies"
     FROM pg_roles r WHERE r.rolname=current_user
@@ -71,10 +88,18 @@ async function guard(client:PostgresPoolClient):Promise<void>{
     x["connectionLimit"]!==1 || x["notExpired"]!==true ||
     x["bypassRls"]!==false || x["createRole"]!==false ||
     x["createDb"]!==false || x["superuser"]!==false ||
-    Number(x["parentMemberships"])!==0 ||
+    Number(x["parentMemberships"])!==0 || Number(x["ownedSchemas"])!==0 ||
+    Number(x["ownedDatabases"])!==0 ||
     x["canCreateInSchema"]!==false || x["canCreateInDatabase"]!==false ||
-    x["canInsertReceipt"]!==true || x["canUpdateReceipt"]!==false ||
+    x["canSelectChallenge"]!==true || x["canInsertChallenge"]!==true ||
+    x["canUpdateChallenge"]!==true || x["canDeleteChallenge"]!==false ||
+    x["canTruncateChallenge"]!==false || x["canReferenceChallenge"]!==false ||
+    x["canTriggerChallenge"]!==false || x["canMaintainChallenge"]!==false ||
+    x["canSelectReceipt"]!==true || x["canInsertReceipt"]!==true ||
+    x["canUpdateReceipt"]!==false || x["canUpdateAnyReceiptColumn"]!==false ||
     x["canDeleteReceipt"]!==false || x["canTruncateReceipt"]!==false ||
+    x["canReferenceReceipt"]!==false || x["canTriggerReceipt"]!==false ||
+    x["canMaintainReceipt"]!==false ||
     Number(x["forceRlsTables"])!==2 || Number(x["allPolicies"])!==5 ||
     Number(x["exactPolicies"])!==5)
       throw new Error("CST_DEV_OWNER_OTP_DB_ROLE_OR_RLS_DRIFT");
