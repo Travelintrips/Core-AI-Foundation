@@ -138,17 +138,26 @@ async function run() {
 
   // The app-only MAC key is not stored in PostgreSQL: a different reader key
   // must not accept an otherwise self-consistent receipt from the same DB.
-  const badKeyCore=createEngineeringOwnerOtp(evidence,origin,otherPepper,{
+  // Keep ALL request/session/Owner/context derivation unchanged; change
+  // ONLY the receipt verifier's private MAC key. This isolates MAC failure
+  // from ordinary authorization or evidence-binding failure.
+  const badKeyCore=createEngineeringOwnerOtp(evidence,origin,pepper,{
     store:createEngineeringOwnerOtpPgStore(pool,otherPepper),
     sendOtp:async()=>({ok:false}),
   });
   const badKeyResult=await badKeyCore.readback(session(),challenge);
   assert.equal(badKeyResult.code,"STORE_UNAVAILABLE");
   noAuthority(badKeyResult);
+  const legitimateAfterBadKey=await core.readback(session(),challenge);
+  assert.equal(legitimateAfterBadKey.code,"RECEIPT_FOUND");
+  assert.equal(legitimateAfterBadKey.receiptSha256,confirmed.receiptSha256);
 
   const issue2=await core.issue(session(),"REVISE");
   assert.equal(issue2.code,"OTP_SENT");
   const secondCode=mailCode;
+  // Pool(max=1) and role CONNECTION LIMIT 1 intentionally serialize
+  // these duplicate requests. This proves idempotent replay protection,
+  // NOT parallel independent database transactions/race resistance.
   const concurrent=await Promise.all([
     core.confirm(session(),issue2.challengeId!,"REVISE",secondCode),
     core.confirm(session(),issue2.challengeId!,"REVISE",secondCode),
@@ -166,7 +175,7 @@ async function run() {
   assert.equal(n.rows[0]?.receipts,2);
 
   console.log("CST_DEV_OTP_SYNTHETIC_PG17_ISSUE_CONSUME_READBACK_PASS");
-  console.log("CST_DEV_OTP_SYNTHETIC_PG17_REPLAY_CONCURRENCY_PASS");
+  console.log("CST_DEV_OTP_SYNTHETIC_PG17_SERIALIZED_DUPLICATE_DENIAL_PASS");
   console.log("CST_DEV_OTP_SYNTHETIC_PG17_RECEIPT_HMAC_BINDING_PASS");
   console.log("NO_LIVE_DB_NO_OWNER_EMAIL_NO_PROD_NO_AUTHORIZATION");
 }
