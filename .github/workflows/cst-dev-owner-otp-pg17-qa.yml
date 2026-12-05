@@ -53,11 +53,6 @@ jobs:
           base=artifacts/api-server/scripts/security
           docker exec -i cst-dev-owner-otp-pg17-qa psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres < "$base/engineering-owner-otp-qa/regression.sql" | tee /tmp/otp-qa-result.log
           grep -q 'CST_DEV_OWNER_OTP_PG17_SYNTHETIC_8_8_PASS' /tmp/otp-qa-result.log
-      - name: Verify exact runtime role guard against synthetic privilege drift
-        shell: bash
-        run: |
-          set -euo pipefail
-          node artifacts/api-server/scripts/security/engineering-owner-otp-qa/role-guard-negative-qa.mjs
       - name: Apply V2 upgrade and test irreversible lifecycle in isolated PG17
         shell: bash
         run: |
@@ -66,6 +61,11 @@ jobs:
           docker exec -i cst-dev-owner-otp-pg17-qa psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres < "$base/engineering-owner-otp-v2-dev-guard.sql"
           docker exec -i cst-dev-owner-otp-pg17-qa psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres < "$base/engineering-owner-otp-qa/v2-transition-regression.sql" | tee /tmp/otp-v2-result.log
           grep -q "CST_DEV_OWNER_OTP_V2_TRANSITIONS_PASS" /tmp/otp-v2-result.log
+      - name: Verify exact runtime role guard against synthetic privilege drift
+        shell: bash
+        run: |
+          set -euo pipefail
+          node artifacts/api-server/scripts/security/engineering-owner-otp-qa/role-guard-negative-qa.mjs
       - name: Remove disposable PostgreSQL
         if: always()
         shell: bash
