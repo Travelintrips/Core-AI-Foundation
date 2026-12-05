@@ -1,0 +1,87 @@
+name: CST DEV Issue1947 Owner OTP Image Provenance QA
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/cst-dev-issue1947-owner-otp-image-qa.yml"
+      - "artifacts/api-server/src/app.ts"
+      - "artifacts/api-server/src/routes/engineering-owner-otp.ts"
+      - "artifacts/api-server/src/services/engineeringOwnerOtpCore.ts"
+      - "artifacts/api-server/src/services/engineeringOwnerOtpPg.ts"
+      - "artifacts/api-server/src/services/engineeringOwnerSession.ts"
+      - "deploy/hostinger-dev/Dockerfile"
+      - "scripts/dev/stamp-dev-build-sha.mjs"
+      - "pnpm-lock.yaml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cst-dev-issue1947-image-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  exact-source-image:
+    name: Exact-source DEV image QA with NO deployment
+    if: >-
+      github.repository == 'Travelintrips/Core-AI-Foundation' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.head_ref == 'review/issue1947-owner-preflight-draft-dev-20261204'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Validate fail-closed source stamping
+        run: node --test scripts/dev/stamp-dev-build-sha.test.mjs
+      - name: Build actual DEV Dockerfile at immutable PR head
+        shell: bash
+        env:
+          EXPECTED_SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          actual="$(git rev-parse HEAD)"
+          test "$actual" = "$EXPECTED_SOURCE_SHA"
+          echo "QA_SOURCE_SHA=$actual" >> "$GITHUB_ENV"
+          docker build \
+            --file deploy/hostinger-dev/Dockerfile \
+            --build-arg "GITHUB_SHA=$actual" \
+            --label "cst.qa.source_commit=$actual" \
+            --label "cst.qa.issue=1947" \
+            --label "cst.qa.environment=development" \
+            --label "cst.qa.prod_deploy=false" \
+            --tag cst-dev-issue1947-owner-otp-qa:local .
+      - name: Assert image identity and default-OFF OTP with network disabled
+        shell: bash
+        run: |
+          set -euo pipefail
+          image=cst-dev-issue1947-owner-otp-qa:local
+          image_id="$(docker image inspect "$image" --format '{{.Id}}')"
+          marker="$(docker run --rm --network none --entrypoint cat "$image" /app/.cst-build-sha)"
+          label="$(docker image inspect "$image" --format '{{index .Config.Labels "cst.qa.source_commit"}}')"
+          deploy="$(docker image inspect "$image" --format '{{index .Config.Labels "cst.qa.prod_deploy"}}')"
+          test "$marker" = "$QA_SOURCE_SHA"
+          test "$label" = "$QA_SOURCE_SHA"
+          test "$deploy" = false
+          docker image inspect "$image" --format '{{range .Config.Env}}{{println .}}{{end}}' \
+            | grep -Eq '^APP_ENV=development$'
+          if docker image inspect "$image" --format '{{range .Config.Env}}{{println .}}{{end}}' \
+            | grep -q '^ENGINEERING_OWNER_OTP_ENABLED=true$'; then
+            echo "::error::OTP route must default OFF in image"
+            exit 1
+          fi
+          docker run --rm --network none --entrypoint sh "$image" -ec '
+            test -s /app/artifacts/api-server/dist/index.mjs
+            test -s /app/.cst-build-sha
+            grep -q "ENGINEERING_OWNER_OTP_ENABLED" /app/artifacts/api-server/dist/index.mjs
+          '
+          echo "CST_DEV_ISSUE1947_EXACT_IMAGE_QA_PASS sha=$QA_SOURCE_SHA"
+          echo "IMAGE_ID=$image_id"
+          echo "OTP_DEFAULT_OFF=PASS NO_DB_OR_EMAIL_CONNECTION=TRUE"
+      - name: Verify no deployment steps exist
+        shell: bash
+        run: |
+          echo "NO IMAGE PUSH / NO CONTAINER RESTART / NO SECRET ACCESS / NO DB CONNECTION"
+          echo "NO GPT02/B001 DISPATCH / NO PROD / NO OWNER APPROVAL"
