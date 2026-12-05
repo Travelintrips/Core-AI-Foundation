@@ -1,0 +1,121 @@
+#!/usr/bin/env bash
+# Issue1947: actual SCRAM+TLS against an isolated, disposable PostgreSQL17.
+# All values are synthetic. No real user account, Supabase or VPS connection.
+set -euo pipefail
+if [[ "$(printenv GITHUB_ACTIONS || true)" != "true" ]]; then
+  echo "PG17_SYNTHETIC_SCRAM_TLS_QA_REQUIRES_ISOLATED_CI"
+  exit 2
+fi
+docker info >/dev/null
+command -v openssl >/dev/null
+directory="$(mktemp -d)"
+container="cst-issue1947-synthetic-scram-tls-pg17"
+clean() {
+  docker rm -f "$container" >/dev/null 2>&1 || true
+  sudo rm -rf -- "$directory"
+}
+trap clean EXIT
+role="engineering_owner_otp_dev_login"
+# NOT A REAL PASSWORD: only in this disposable network-none test.
+synthetic_password="CST-DEV-QA-SYNTHETIC-OTP-NEVER-PROVISION"
+
+openssl req -x509 -newkey rsa:2048 -sha256 -nodes -days 1 \
+  -keyout "$directory/server.key" -out "$directory/server.crt" \
+  -subj "/CN=localhost" -addext "subjectAltName=DNS:localhost" \
+  >/dev/null 2>&1
+sudo chown 999:999 "$directory/server.key" "$directory/server.crt"
+sudo chmod 600 "$directory/server.key"
+sudo chmod 644 "$directory/server.crt"
+
+docker run --rm --detach --network none --name "$container" \
+  --env POSTGRES_HOST_AUTH_METHOD=trust \
+  --volume "$directory:/certs:ro" \
+  postgres:17 -c ssl=on -c ssl_cert_file=/certs/server.crt \
+  -c ssl_key_file=/certs/server.key >/dev/null
+
+for attempt in $(seq 1 45); do
+  if docker exec "$container" pg_isready -q -U postgres -d postgres; then break; fi
+  sleep 2
+done
+docker exec "$container" pg_isready -U postgres -d postgres >/dev/null
+
+# Privileged setup only inside the disposable, network-none container.
+docker exec -i "$container" psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres \
+  >/dev/null <<'SQL'
+SET password_encryption='scram-sha-256';
+CREATE ROLE engineering_owner_otp_dev_login LOGIN NOINHERIT NOSUPERUSER
+  NOCREATEDB NOCREATEROLE NOBYPASSRLS
+  CONNECTION LIMIT 1 PASSWORD 'CST-DEV-QA-SYNTHETIC-OTP-NEVER-PROVISION';
+SQL
+
+# Require hostssl/SCRAM for the restricted role, reject unencrypted traffic.
+docker exec "$container" sh -ec '
+  file="$(psql -X -A -t -U postgres -d postgres -c "SHOW hba_file")"
+  cp "$file" "$file.cst-qa-original"
+  {
+    printf "%s\n" \
+      "hostssl postgres engineering_owner_otp_dev_login 127.0.0.1/32 scram-sha-256" \
+      "hostnossl postgres engineering_owner_otp_dev_login 127.0.0.1/32 reject"
+    cat "$file.cst-qa-original"
+  } > "$file.cst-qa-new"
+  mv "$file.cst-qa-new" "$file"
+  chmod 600 "$file"
+  chown postgres:postgres "$file"
+'
+docker exec "$container" psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres \
+  -c "SELECT pg_reload_conf()" >/dev/null
+
+config="$(docker exec "$container" psql -X -v ON_ERROR_STOP=1 -A -t \
+  -U postgres -d postgres -c "
+  SELECT CASE WHEN
+     EXISTS (SELECT 1 FROM pg_hba_file_rules WHERE type='hostssl'
+       AND auth_method='scram-sha-256'
+       AND 'engineering_owner_otp_dev_login'=ANY(user_name) AND error IS NULL)
+     AND EXISTS (SELECT 1 FROM pg_authid WHERE rolname='engineering_owner_otp_dev_login'
+       AND rolpassword LIKE 'SCRAM-SHA-256$%')
+     THEN 'PG17_SYNTHETIC_AUTH_CONFIG_PASS' ELSE 'FAIL' END")"
+test "$config" = "PG17_SYNTHETIC_AUTH_CONFIG_PASS"
+
+# hostaddr routes only to loopback; host=localhost is matched to cert DNS SAN.
+dsn="host=localhost hostaddr=127.0.0.1 port=5432 dbname=postgres user=$role"
+answer="$(docker exec \
+  -e PGPASSWORD="$synthetic_password" \
+  -e PGSSLMODE=verify-full -e PGSSLROOTCERT=/certs/server.crt \
+  "$container" psql -X -w -A -t -v ON_ERROR_STOP=1 \
+  -d "$dsn" -c "
+   BEGIN READ ONLY;
+   SELECT CASE WHEN current_database()='postgres'
+     AND current_user='engineering_owner_otp_dev_login'
+     AND session_user='engineering_owner_otp_dev_login'
+     AND EXISTS (SELECT 1 FROM pg_stat_ssl
+       WHERE pid=pg_backend_pid() AND ssl=true AND version IN ('TLSv1.3','TLSv1.2'))
+   THEN 'PG17_SYNTHETIC_SCRAM_TLS_ROLE_PASS' ELSE 'FAIL' END;
+   ROLLBACK;")"
+grep -qx "PG17_SYNTHETIC_SCRAM_TLS_ROLE_PASS" <<< "$answer"
+
+if docker exec -e PGPASSWORD=INCORRECT_SYNTHETIC \
+  -e PGSSLMODE=verify-full -e PGSSLROOTCERT=/certs/server.crt \
+  "$container" psql -X -w -A -t -d "$dsn" -c "SELECT 1" \
+  >/dev/null 2>&1; then
+  echo "PG17_SYNTHETIC_BAD_PASSWORD_UNEXPECTEDLY_ACCEPTED"; exit 1
+fi
+
+if docker exec -e PGPASSWORD="$synthetic_password" -e PGSSLMODE=disable \
+  "$container" psql -X -w -A -t -d "$dsn" -c "SELECT 1" \
+  >/dev/null 2>&1; then
+  echo "PG17_SYNTHETIC_PLAINTEXT_UNEXPECTEDLY_ACCEPTED"; exit 1
+fi
+
+wrong_host="host=wrong.example.invalid hostaddr=127.0.0.1 port=5432 dbname=postgres user=$role"
+if docker exec -e PGPASSWORD="$synthetic_password" \
+  -e PGSSLMODE=verify-full -e PGSSLROOTCERT=/certs/server.crt \
+  "$container" psql -X -w -A -t -d "$wrong_host" -c "SELECT 1" \
+  >/dev/null 2>&1; then
+  echo "PG17_SYNTHETIC_HOSTNAME_MISMATCH_ACCEPTED"; exit 1
+fi
+
+echo "PG17_SYNTHETIC_SCRAM_TLS_ROLE_PASS"
+echo "PG17_SYNTHETIC_WRONG_PASSWORD_DENIED_PASS"
+echo "PG17_SYNTHETIC_NON_TLS_DENIED_PASS"
+echo "PG17_SYNTHETIC_WRONG_HOSTNAME_DENIED_PASS"
+echo "NO_SUPABASE_NO_REAL_CREDENTIALS_NO_DEPLOY_NO_PROD"
