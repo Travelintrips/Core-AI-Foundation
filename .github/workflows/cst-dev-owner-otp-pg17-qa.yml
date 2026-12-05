@@ -113,3 +113,20 @@ jobs:
         shell: bash
         run: |
           docker rm -f cst-dev-owner-otp-pg17-qa >/dev/null 2>&1 || true
+
+  synthetic-scram-tls:
+    name: Disposable PG17 SCRAM + verify-full TLS (synthetic secrets only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify SCRAM and TLS protocol with real PostgreSQL17, no live DB
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          bash artifacts/api-server/scripts/security/engineering-owner-otp-qa/pg17-synthetic-scram-tls.sh
+          echo 'SYNTHETIC_ONLY_NO_CST_DEV_LOGIN_PROOF_NO_PROD'
