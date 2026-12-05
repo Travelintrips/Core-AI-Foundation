@@ -122,6 +122,11 @@ const schema = probe();
 assert.equal(schema.ownedSchemas, 1);
 assert.equal(allowed(schema), false);
 run("ALTER SCHEMA ai_platform OWNER TO postgres;");
+// PostgreSQL ownership changes may drop privileges granted to the former
+// schema owner; restore the original explicit USAGE grant in this isolated
+// disposable database before testing the next privilege-drift class.
+run("GRANT USAGE ON SCHEMA ai_platform TO engineering_owner_otp_dev_login;");
+assert.ok(allowed(probe()), "Schema ownership restore must reinstate baseline");
 console.log("QA_SCHEMA_OWNER_ESCALATION_DENIED");
 
 run("CREATE ROLE cst_otp_qa_parent_role NOLOGIN;");
