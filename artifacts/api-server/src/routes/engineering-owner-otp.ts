@@ -9,6 +9,7 @@ import { PostgresPool } from "@workspace/db";
 import { requireAuth, requireInternalRole } from "../middleware/internalAuth.js";
 import { SESSION_COOKIE_NAME } from "../services/internalAuthService.js";
 import { sendEmail } from "../services/emailService.js";
+import { loginLimiter } from "../middleware/rateLimiter.js";
 import {
   createEngineeringOwnerOtp, CST_DEV_PROJECT,
   type OwnerIdentity, type SessionContext, type ReviewEvidence, type OtpResult,
@@ -141,14 +142,14 @@ export function createEngineeringOwnerOtpRouter():Router {
     (res.locals as Record<string,unknown>).ownerCsrf=csrf;
     next();
   });
-  r.post("/issue",async(req,res)=>{
+  r.post("/issue", loginLimiter, async(req,res)=>{
     if(!onlyKeys(req.body,["decision"])||typeof req.body.decision!=="string"){
       reply(res,400,{error:"INPUT_INVALID"});return;
     }
     const result=await core.issue(session(req,String(res.locals.ownerCsrf)),req.body.decision);
     reply(res,resultStatus(result),result);
   });
-  r.post("/confirm",async(req,res)=>{
+  r.post("/confirm", loginLimiter, async(req,res)=>{
     if(!onlyKeys(req.body,["challengeId","decision","otp"])||
       typeof req.body.challengeId!=="string"||typeof req.body.decision!=="string"||
       typeof req.body.otp!=="string"){
