@@ -35,8 +35,12 @@ jobs:
           test -f artifacts/api-server/scripts/security/engineering-owner-otp-dev.sql
           test -f artifacts/api-server/scripts/security/engineering-owner-otp-qa/fixture.sql
           test -f artifacts/api-server/scripts/security/engineering-owner-otp-qa/regression.sql
-          # No exposed host port or network. UNIX socket inside disposable container only.
+          # No exposed host port or network. The temporary local socket
+          # is mounted for the Node+PG store E2E, never an external DB.
+          mkdir -p "$RUNNER_TEMP/cst-otp-pg17-socket"
+          chmod 777 "$RUNNER_TEMP/cst-otp-pg17-socket"
           docker run --rm -d --network none --name cst-dev-owner-otp-pg17-qa \
+            -v "$RUNNER_TEMP/cst-otp-pg17-socket:/var/run/postgresql" \
             -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17
           for i in $(seq 1 45); do
             if docker exec cst-dev-owner-otp-pg17-qa pg_isready -q -U postgres -d postgres; then
@@ -99,6 +103,22 @@ jobs:
         run: |
           set -euo pipefail
           node artifacts/api-server/scripts/security/engineering-owner-otp-qa/v3-owner-guard-negative-qa.mjs
+      - name: Test real Owner OTP core issue, consume, HMAC readback on isolated PG17
+        shell: bash
+        env:
+          CST_OWNER_OTP_SYNTHETIC_QA: "true"
+        run: |
+          set -euo pipefail
+          test -S "$RUNNER_TEMP/cst-otp-pg17-socket/.s.PGSQL.5432"
+          corepack enable
+          corepack prepare pnpm@10.26.1 --activate
+          pnpm install --frozen-lockfile
+          # The test code pins host to THIS filesystem UNIX socket. It never
+          # reads DB_URL, real secrets or contacts CST-DEV/PROD.
+          env -u DATABASE_URL -u PGPASSWORD -u PGHOST -u ENGINEERING_OWNER_OTP_DB_URL \
+            CST_OWNER_OTP_PG17_SOCKET="$RUNNER_TEMP/cst-otp-pg17-socket" \
+            ./artifacts/api-server/node_modules/.bin/tsx \
+            artifacts/api-server/scripts/security/engineering-owner-otp-qa/core-pg17-e2e.mts
       - name: Confirm pre-migration-only guard does not claim readiness after V3
         shell: bash
         run: |
