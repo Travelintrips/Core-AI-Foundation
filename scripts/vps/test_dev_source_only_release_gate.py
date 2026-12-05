@@ -105,10 +105,37 @@ class GateTests(unittest.TestCase):
         for path in (
             "docs/engineering-owner-otp-guide.md",
             "artifacts/api-server/src/services/engineeringOwnerOther.ts",
+            "artifacts/api-server/src/services/engineeringOwnerOtpous.ts",
+            "artifacts/api-server/src/engineering-owner-otpous.ts",
+            ".github/workflows/cst-dev-issue19470-ci.yml",
+            ".github/workflows/cst-dev-owner-otpous-qa.yml",
             "scripts/windows/ai-core/engineering-owner-otp-helper.py",
         ):
             with self.subTest(path=path):
                 self.assertFalse(is_held_owner_otp_path(path))
+
+    def test_held_paths_block_on_add_remove_and_any_order(self):
+        blocked = "artifacts/api-server/src/services/engineeringOwnerOtpPg.ts"
+        unrelated = "scripts/windows/ai-core/agent-scoped.py"
+        for kind in ("added", "removed", "modified"):
+            for names in ([blocked, unrelated], [unrelated, blocked]):
+                with self.subTest(kind=kind, names=names):
+                    d = make_compare(names)
+                    for item in d["files"]:
+                        if item["filename"] == blocked:
+                            item["status"] = kind
+                    result = classify_compare(d, BASE, HEAD)
+                    self.assertEqual(result["decision"], DECISION_BLOCK)
+                    self.assertEqual(result["reason"],
+                                     "ISSUE1947_OWNER_OTP_RELEASE_AUTH_UNVERIFIED")
+
+    def test_malformed_file_with_held_path_never_promotes(self):
+        d = make_compare([
+            "artifacts/api-server/src/services/engineeringOwnerOtpPg.ts",
+            "scripts/windows/ai-core/../escaped.py",
+        ])
+        with self.assertRaisesRegex(ComparisonError, "invalid Git file path"):
+            classify_compare(d, BASE, HEAD)
 
     def test_production_files_not_allowlisted(self):
         self.assertFalse(safe_path("deploy/hostinger-prod/Dockerfile"))
