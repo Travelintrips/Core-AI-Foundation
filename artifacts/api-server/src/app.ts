@@ -30,6 +30,7 @@ import temporalCodingWorkerRouter from "./routes/temporal-coding-worker.js";
 import aiCoreMcpOauthRouter from "./routes/ai-core-mcp-oauth.js";
 import { oauthNavigationCors } from "./middleware/oauthNavigationCors.js";
 import { createGpt02RelockOwnerApprovalRouter } from "./routes/gpt02-relock-owner-approval.js";
+import { createEngineeringOwnerOtpRouter } from "./routes/engineering-owner-otp.js";
 import { createGpt02OwnerLedgerReadRouter } from "./routes/gpt02-owner-ledger-read.js";
 import { readGpt02SuperAdminLedgerReceipt } from "./services/gpt02SuperAdminLedgerReader.js";
 import { verifyCstHubGpt02OwnerSession, verifyCstHubGpt02OwnerLink } from "./services/cstHubGpt02OwnerIdentityVerifier.js";
@@ -252,6 +253,16 @@ if (
     verifyOwnerEligibility: verifyCstHubGpt02OwnerLink,
     readReceipt: readGpt02SuperAdminLedgerReceipt,
   }));
+}
+
+// CST-DEV issue #1947. Default-off Owner email OTP; no signer or worker authority.
+// Separate least-privilege DB pool and pinned CA, no PROD mount.
+if (
+  process.env.NODE_ENV !== "production" &&
+  process.env.APP_ENV === "development" &&
+  process.env.ENGINEERING_OWNER_OTP_ENABLED === "true"
+) {
+  app.use("/api/engineering-owner-review", createEngineeringOwnerOtpRouter());
 }
 
 // ── Auth + routing ────────────────────────────────────────────────────────────
