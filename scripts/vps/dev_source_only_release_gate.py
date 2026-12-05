@@ -38,6 +38,10 @@ DECISION_BLOCK = "BLOCK_UNVERIFIED"
 OWNER_OTP_HOLD_EXACT = frozenset((
     "artifacts/api-server/src/services/engineeringOwnerSession.ts",
     "artifacts/api-server/src/services/engineeringOwnerOtpStrictCookie.ts",
+    # The standalone-only regression accompanies the shared app mount removal.
+    # Until credential auth and Owner release are verified, a mixed patch
+    # containing this gate must NOT restart/push the shared GPT02/B001 image.
+    "artifacts/api-server/src/__tests__/engineeringOwnerOtpStandaloneMountIsolation.test.ts",
 ))
 OWNER_OTP_HOLD_PREFIXES = (
     "artifacts/api-server/src/engineering-owner-otp",
