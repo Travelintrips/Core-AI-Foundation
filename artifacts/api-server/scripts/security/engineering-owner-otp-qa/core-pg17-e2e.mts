@@ -136,6 +136,59 @@ async function main(): Promise<void> {
   checkNoReleasePermit(readback);
   console.log("CST_DEV_SYNTHETIC_PG17_HMAC_RECEIPT_READBACK_PASS");
 
+  checkpoint = "HMAC_WRONG_KEY_DENIED";
+  const unrelatedKey = randomBytes(32).toString("base64url");
+  const alternate = createEngineeringOwnerOtp(evidence,origin,unrelatedKey,{
+    store:createEngineeringOwnerOtpPgStore(pool,unrelatedKey),
+    sendOtp:async () => {throw new Error("synthetic mail forbidden");},
+  });
+  const mismatch = await alternate.readback(session,issued.challengeId);
+  assert.equal(mismatch.code,"STORE_UNAVAILABLE");
+  assert.equal(mismatch.ownerApprovalRecorded,false);
+  checkNoReleasePermit(mismatch);
+  console.log("CST_DEV_SYNTHETIC_PG17_WRONG_HMAC_KEY_DENIED_PASS");
+
+  checkpoint = "TAMPERED_HMAC_DENIED";
+  // Only this disposable PG17 fixture has a superuser for deliberate
+  // corruption. The actual OTP service pool NEVER acquires these rights.
+  const admin = new Pool({
+    host:expectedSocket,port:5432,database:"postgres",user:"postgres",
+    max:1,connectionTimeoutMillis:5000,
+  });
+  let savedMac: string | null = null;
+  try{
+    const original = await admin.query(
+      "SELECT receipt_mac FROM ai_platform.engineering_owner_otp_decisions " +
+      "WHERE receipt_id=$1",
+      [confirmed.receiptId],
+    );
+    assert.equal(original.rows.length,1);
+    savedMac=original.rows[0].receipt_mac;
+    assert.match(savedMac ?? "",/^[0-9a-f]{64}$/);
+    const corrupt=savedMac === "f".repeat(64) ? "0".repeat(64) : "f".repeat(64);
+    await admin.query(
+      "UPDATE ai_platform.engineering_owner_otp_decisions SET receipt_mac=$1 " +
+      "WHERE receipt_id=$2",[corrupt,confirmed.receiptId],
+    );
+    const tampered = await otp.readback(session,issued.challengeId);
+    assert.equal(tampered.code,"STORE_UNAVAILABLE");
+    assert.equal(tampered.ownerApprovalRecorded,false);
+    checkNoReleasePermit(tampered);
+  }finally{
+    if(savedMac!==null){
+      await admin.query(
+        "UPDATE ai_platform.engineering_owner_otp_decisions SET receipt_mac=$1 " +
+        "WHERE receipt_id=$2",[savedMac,confirmed.receiptId],
+      );
+    }
+    await admin.end();
+  }
+  const restored=await otp.readback(session,issued.challengeId);
+  assert.equal(restored.code,"RECEIPT_FOUND");
+  assert.equal(restored.receiptSha256,confirmed.receiptSha256);
+  checkNoReleasePermit(restored);
+  console.log("CST_DEV_SYNTHETIC_PG17_TAMPERED_HMAC_DENIED_PASS");
+
   checkpoint = "REPLAY_DENIED";
   const replay = await otp.confirm(session,issued.challengeId,"APPROVED_DESIGN_ONLY",deliveredOtp);
   assert.equal(replay.code,"EXPIRED_OR_REPLAYED");
