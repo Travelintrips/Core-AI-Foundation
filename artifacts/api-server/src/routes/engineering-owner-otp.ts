@@ -73,6 +73,11 @@ function config(){
   const secret=process.env["ENGINEERING_OWNER_OTP_PEPPER"]??"";
   const caPath=process.env["ENGINEERING_OWNER_OTP_CA_PATH"]??"";
   const dbUrl=process.env["ENGINEERING_OWNER_OTP_DB_URL"]??"";
+  // This is server-controlled configuration, never read from request payloads.
+  const ownerIdText=process.env["ENGINEERING_OWNER_OTP_INTERNAL_OWNER_ID"]??"";
+  if(!/^[1-9][0-9]{0,8}$/.test(ownerIdText))
+    throw new Error("ENGINEERING_OWNER_OTP_OWNER_ID_NOT_PINNED");
+  const pinnedOwnerId=Number(ownerIdText);
   if(!/^https:\/\/github\.com\/Travelintrips\/Core-AI-Foundation\/blob\/[a-f0-9]{40}\/[a-zA-Z0-9_/.-]+\.md$/.test(reportUrl))
     throw new Error("ENGINEERING_OWNER_OTP_REVIEW_REPORT_NOT_PINNED");
   const url=new URL(dbUrl);
@@ -93,7 +98,7 @@ function config(){
     environment:"development",sourceSha,manifestSha256,reviewerReportSha256,
     reviewerRunId,reviewerVerdict:reviewerVerdict as ReviewEvidence["reviewerVerdict"],
   };
-  return {url,ca,secret,evidence,reportUrl};
+  return {url,ca,secret,evidence,reportUrl,pinnedOwnerId};
 }
 function session(res:Response,csrf:string):SessionContext {
   const owner = res.locals.engineeringOwner as OwnerIdentity;
@@ -135,12 +140,23 @@ export function createEngineeringOwnerOtpRouter():Router {
     const authCount=countHeader(req,"authorization");
     if(authCount>1){reply(res,401,{error:"OWNER_SESSION_AMBIGUOUS"});return;}
     const value=authCount===1?req.get("authorization"):undefined;
-    if(value && !/^Bearer [A-Za-z0-9._-]{48,4096}$/.test(value)){
+    if(authCount===1 && (!value || !/^Bearer [A-Za-z0-9._-]{48,4096}$/.test(value))){
       reply(res,401,{error:"OWNER_SESSION_INVALID"});return;
     }
-    const bearer=value?.slice(7);
+    // Prevent cookie-parser from silently choosing the first of duplicate
+    // session cookies, or accepting multiple Cookie header lines.
+    const cookieHeaderCount=countHeader(req,"cookie");
+    if(cookieHeaderCount>1){reply(res,401,{error:"OWNER_SESSION_AMBIGUOUS"});return;}
+    const rawCookie=req.get("cookie")??"";
+    const namedCount=rawCookie.split(";").filter(part=>
+      part.split("=",1)[0]?.trim()===SESSION_COOKIE_NAME).length;
     const cookie=(req.cookies as Record<string,string>|undefined)?.[SESSION_COOKIE_NAME];
+    if(namedCount>1 || (namedCount===1 && !cookie) || (namedCount===0 && !!cookie)){
+      reply(res,401,{error:"OWNER_SESSION_AMBIGUOUS"});return;
+    }
+    const bearer=value?.slice(7);
     const owner=await resolveEngineeringOwnerSession(cookie,bearer,{
+      expectedOwnerId:cfg.pinnedOwnerId,
       verifyInternalCookie:async(token)=>{
         const claims=verifySessionToken(token);
         if(!claims)return null;

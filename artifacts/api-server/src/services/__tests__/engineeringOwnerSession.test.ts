@@ -21,8 +21,10 @@ function ports(opts: {
   owner?: Partial<typeof owner> | null;
   link?: boolean;
   fail?: boolean;
+  expectedOwnerId?: number;
 } = {}): EngineeringSessionPorts {
   return {
+    expectedOwnerId: opts.expectedOwnerId ?? owner.id,
     verifyInternalCookie: vi.fn(async (_token) => opts.fail ? null : opts.owner === null ? null : {
       ...owner, ...opts.owner,
     }),
@@ -115,4 +117,29 @@ describe("CST-DEV Issue 1947 existing Owner session integration",()=>{
   it("fails closed for malformed bearer",async()=>{
     expect(await resolveEngineeringOwnerSession(undefined,"bad",ports())).toBeNull();
   });
+  it("rejects second active Owner even if role would normally be eligible",async()=>{
+    expect(await resolveEngineeringOwnerSession(cookie,undefined,ports({
+      owner:{id:999},
+    }))).toBeNull();
+    expect(await resolveEngineeringOwnerSession(undefined,bearer,ports({
+      owner:{id:999},
+    }))).toBeNull();
+  });
+  it("rejects unpinned/invalid designated Owner ID",async()=>{
+    expect(await resolveEngineeringOwnerSession(cookie,undefined,ports({
+      expectedOwnerId:0,
+    }))).toBeNull();
+    expect(await resolveEngineeringOwnerSession(undefined,bearer,ports({
+      expectedOwnerId:-1,
+    }))).toBeNull();
+  });
+  it("rejects a verified session when expected Owner ID differs",async()=>{
+    expect(await resolveEngineeringOwnerSession(cookie,undefined,ports({
+      expectedOwnerId:2,
+    }))).toBeNull();
+    expect(await resolveEngineeringOwnerSession(undefined,bearer,ports({
+      expectedOwnerId:2,
+    }))).toBeNull();
+  });
+
 });

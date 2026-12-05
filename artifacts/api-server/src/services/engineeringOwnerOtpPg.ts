@@ -27,14 +27,59 @@ function stableJson(v: Record<string,string|number>):string {
   return JSON.stringify(sorted);
 }
 async function guard(client:PostgresPoolClient):Promise<void>{
-  const r=await client.query(
-    "SELECT current_user AS name, rolbypassrls, rolcreaterole, rolcreatedb FROM pg_roles WHERE rolname=current_user",
-  );
-  const role=r.rows[0] as {name:string,rolbypassrls:boolean,rolcreaterole:boolean,rolcreatedb:boolean}|undefined;
-  if(!role||role.name!=="engineering_owner_otp_dev_login"||
-    role.rolbypassrls||role.rolcreatedb||role.rolcreaterole)
-    throw new Error("CST_DEV_OWNER_OTP_DB_ROLE_NOT_DEDICATED");
+  // Fail closed when the runtime role, memberships, object ownership,
+  // effective privileges or force-RLS policies drift. No credential logging.
+  const r=await client.query(`
+    SELECT r.rolname AS "name",r.rolcanlogin AS "canLogin",
+      r.rolinherit AS "canInherit",r.rolconnlimit AS "connectionLimit",
+      (r.rolvaliduntil > clock_timestamp()) AS "notExpired",
+      r.rolbypassrls AS "bypassRls",r.rolcreaterole AS "createRole",
+      r.rolcreatedb AS "createDb",r.rolsuper AS "superuser",
+      (SELECT count(*)::integer FROM pg_auth_members m WHERE m.member=r.oid) AS "parentMemberships",
+      has_schema_privilege(r.rolname,'ai_platform','CREATE') AS "canCreateInSchema",
+      has_database_privilege(r.rolname,current_database(),'CREATE') AS "canCreateInDatabase",
+      has_table_privilege(r.rolname,'ai_platform.engineering_owner_otp_decisions','INSERT') AS "canInsertReceipt",
+      has_table_privilege(r.rolname,'ai_platform.engineering_owner_otp_decisions','UPDATE') AS "canUpdateReceipt",
+      has_table_privilege(r.rolname,'ai_platform.engineering_owner_otp_decisions','DELETE') AS "canDeleteReceipt",
+      has_table_privilege(r.rolname,'ai_platform.engineering_owner_otp_decisions','TRUNCATE') AS "canTruncateReceipt",
+      (SELECT count(*)::integer FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+        WHERE n.nspname='ai_platform'
+          AND c.relname IN ('engineering_owner_otp_challenges','engineering_owner_otp_decisions')
+          AND c.relrowsecurity AND c.relforcerowsecurity AND c.relowner<>r.oid) AS "forceRlsTables",
+      (SELECT count(*)::integer FROM pg_policies p
+        WHERE p.schemaname='ai_platform'
+          AND p.tablename IN ('engineering_owner_otp_challenges','engineering_owner_otp_decisions')) AS "allPolicies",
+      (SELECT count(*)::integer FROM pg_policies p
+        WHERE p.schemaname='ai_platform'
+          AND p.roles=ARRAY[r.rolname]::name[]
+          AND (
+            (p.tablename='engineering_owner_otp_challenges' AND (
+              (p.policyname='engineering_owner_otp_challenge_reader' AND p.cmd='SELECT') OR
+              (p.policyname='engineering_owner_otp_challenge_insert' AND p.cmd='INSERT') OR
+              (p.policyname='engineering_owner_otp_challenge_update' AND p.cmd='UPDATE')
+            )) OR
+            (p.tablename='engineering_owner_otp_decisions' AND (
+              (p.policyname='engineering_owner_otp_decision_reader' AND p.cmd='SELECT') OR
+              (p.policyname='engineering_owner_otp_decision_insert' AND p.cmd='INSERT')
+            ))
+          )) AS "exactPolicies"
+    FROM pg_roles r WHERE r.rolname=current_user
+  `);
+  const x=r.rows[0] as Record<string,unknown>|undefined;
+  if(!x || x["name"]!=="engineering_owner_otp_dev_login" ||
+    x["canLogin"]!==true || x["canInherit"]!==false ||
+    x["connectionLimit"]!==1 || x["notExpired"]!==true ||
+    x["bypassRls"]!==false || x["createRole"]!==false ||
+    x["createDb"]!==false || x["superuser"]!==false ||
+    Number(x["parentMemberships"])!==0 ||
+    x["canCreateInSchema"]!==false || x["canCreateInDatabase"]!==false ||
+    x["canInsertReceipt"]!==true || x["canUpdateReceipt"]!==false ||
+    x["canDeleteReceipt"]!==false || x["canTruncateReceipt"]!==false ||
+    Number(x["forceRlsTables"])!==2 || Number(x["allPolicies"])!==5 ||
+    Number(x["exactPolicies"])!==5)
+      throw new Error("CST_DEV_OWNER_OTP_DB_ROLE_OR_RLS_DRIFT");
 }
+
 async function transact<T>(
   pool:PoolLike,fn:(c:PostgresPoolClient)=>Promise<T>,
 ):Promise<T>{

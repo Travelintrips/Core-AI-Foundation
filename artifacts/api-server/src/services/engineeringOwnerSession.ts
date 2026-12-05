@@ -14,6 +14,8 @@ export interface VerifiedGoogleOwner {
   authVerifiedAt: number;
 }
 export interface EngineeringSessionPorts {
+  /** Immutable expected internal Owner user ID pinned by trusted DEV configuration. */
+  expectedOwnerId: number;
   verifyInternalCookie: (token: string) => Promise<OwnerIdentity | null>;
   verifyHubGoogleSession: (token: string) => Promise<VerifiedGoogleOwner>;
   verifyHubOwnerLink: (actor: VerifiedGoogleOwner, token: string) => Promise<boolean>;
@@ -24,8 +26,9 @@ export interface ResolvedEngineeringOwner {
   sessionToken: string;
   method: "INTERNAL_COOKIE" | "VERIFIED_HUB_GOOGLE_BEARER";
 }
-function eligible(user: OwnerIdentity | null): user is OwnerIdentity {
-  return !!user && Number.isSafeInteger(user.id) && user.id > 0 &&
+function eligible(user: OwnerIdentity | null, expectedOwnerId: number): user is OwnerIdentity {
+  return !!user && Number.isSafeInteger(expectedOwnerId) && expectedOwnerId > 0 &&
+    user.id === expectedOwnerId && Number.isSafeInteger(user.id) && user.id > 0 &&
     user.role === "owner" && user.accountType === "internal" &&
     user.status === "active" && user.mustChangePassword === false;
 }
@@ -37,12 +40,12 @@ export async function resolveEngineeringOwnerSession(
   // Ambiguous credentials MUST fail closed. Never silently prefer one.
   const hasCookie = typeof cookie === "string" && cookie.length > 0;
   const hasBearer = typeof bearer === "string" && bearer.length > 0;
-  if (hasCookie === hasBearer) return null;
+  if (hasCookie === hasBearer || !Number.isSafeInteger(ports.expectedOwnerId) || ports.expectedOwnerId <= 0) return null;
   if (hasCookie) {
     if (!cookie || cookie.length > 8192) return null;
     try {
       const owner = await ports.verifyInternalCookie(cookie);
-      return eligible(owner) ? { owner, sessionToken: cookie, method: "INTERNAL_COOKIE" } : null;
+      return eligible(owner, ports.expectedOwnerId) ? { owner, sessionToken: cookie, method: "INTERNAL_COOKIE" } : null;
     } catch {
       return null;
     }
@@ -62,7 +65,7 @@ export async function resolveEngineeringOwnerSession(
       return null;
     }
     const owner = await ports.findInternalUserByEmail(actor.email);
-    if (!eligible(owner) || owner.email.trim().toLowerCase() !== actor.email.trim().toLowerCase()) {
+    if (!eligible(owner, ports.expectedOwnerId) || owner.email.trim().toLowerCase() !== actor.email.trim().toLowerCase()) {
       return null;
     }
     return { owner, sessionToken: bearer, method: "VERIFIED_HUB_GOOGLE_BEARER" };
