@@ -27,6 +27,12 @@ const TRUSTED_SUPABASE_ROOT_2021_DER_SHA256=
 function pinnedCaMatches(pem,expectedPemSha256){
   if(!Buffer.isBuffer(pem) ||
      !/^[a-f0-9]{64}$/.test(expectedPemSha256)) return false;
+  // X509Certificate() inspects the FIRST cert only. node-postgres ssl.ca
+  // trusts ALL certificates in the supplied buffer. Reject a bundle, or a
+  // pinned first root followed by an attacker-provided additional root
+  // would make the DER check meaningless for TLS trust.
+  if(!/^-----BEGIN CERTIFICATE-----\r?\n(?:[A-Za-z0-9+/=]{1,76}\r?\n)+-----END CERTIFICATE-----\r?\n?$/.test(
+      pem.toString("utf8"))) return false;
   if(createHash("sha256").update(pem).digest("hex")!==expectedPemSha256)
     return false;
   try{
@@ -72,7 +78,8 @@ async function main(){
      !url.password || !/^[0-9a-f]{64}$/.test(expectedFingerprint)){
     emit("BLOCKED_DB_TARGET_OR_PIN_INVALID",2);return;
   }
-  // Verify CA fingerprint and hostname before attempting any connection.
+  // Preflight validates the single CA and its hashes before connection.
+  // TLS hostname verification occurs during the subsequent TLS handshake.
   let ca;
   try {
     ca=readFileSync(resolve(caFile));
