@@ -92,7 +92,20 @@ async function guard(client:PostgresPoolClient):Promise<void>{
               (p.policyname='engineering_owner_otp_decision_reader' AND p.cmd='SELECT' AND p.qual='true' AND p.with_check IS NULL) OR
               (p.policyname='engineering_owner_otp_decision_insert' AND p.cmd='INSERT' AND p.qual IS NULL AND p.with_check='(decision = ANY (ARRAY[''APPROVED_DESIGN_ONLY''::text, ''REVISE''::text, ''REJECTED''::text]))')
             ))
-          )) AS "exactPolicies"
+          )) AS "exactPolicies",
+       (SELECT count(*)::integer FROM information_schema.columns c
+         WHERE c.table_schema='ai_platform' AND c.table_name='engineering_owner_otp_decisions'
+         AND c.column_name='receipt_mac' AND c.is_nullable='NO'
+         AND c.data_type='character' AND c.character_maximum_length=64) AS "receiptMacColumn",
+       (SELECT count(*)::integer
+         FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid
+         JOIN pg_namespace n ON n.oid=c.relnamespace
+         JOIN pg_proc f ON f.oid=t.tgfoid
+         WHERE n.nspname='ai_platform' AND c.relname='engineering_owner_otp_challenges'
+           AND t.tgname='engineering_owner_otp_transition_guard_v2'
+           AND t.tgenabled='O' AND NOT t.tgisinternal
+           AND f.proname='engineering_owner_otp_transition_guard_v2'
+           AND t.tgtype & 4 = 4 AND t.tgtype & 16 = 16) AS "v2EnforcementTriggers"
     FROM pg_roles r WHERE r.rolname=current_user
   `);
   const x=r.rows[0] as Record<string,unknown>|undefined;
@@ -117,7 +130,9 @@ async function guard(client:PostgresPoolClient):Promise<void>{
     x["canReferenceReceipt"]!==false || x["canTriggerReceipt"]!==false ||
     x["canMaintainReceipt"]!==false ||
     Number(x["forceRlsTables"])!==2 || Number(x["allPolicies"])!==5 ||
-    Number(x["exactPolicies"])!==5)
+    Number(x["exactPolicies"])!==5 ||
+    Number(x["receiptMacColumn"])!==1 ||
+    Number(x["v2EnforcementTriggers"])!==1)
       throw new Error("CST_DEV_OWNER_OTP_DB_ROLE_OR_RLS_DRIFT");
 }
 
