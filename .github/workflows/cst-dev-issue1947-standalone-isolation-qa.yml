@@ -40,6 +40,7 @@ jobs:
           ./artifacts/api-server/node_modules/.bin/esbuild artifacts/api-server/src/engineering-owner-otp-runtime.ts \
             --bundle --platform=node --format=esm --packages=external \
             --alias:@workspace/db=./lib/db/src/index.ts \
+            --alias:pg=./lib/db/node_modules/pg \
             --outfile=artifacts/api-server/dist/engineering-owner-otp-runtime.js \
             --metafile=/tmp/issue1947-runtime-meta.json
           node - <<'NODE'
