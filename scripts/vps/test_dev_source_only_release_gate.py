@@ -10,7 +10,7 @@ from urllib.error import HTTPError
 
 from dev_source_only_release_gate import (
     ComparisonError, DECISION_BLOCK, DECISION_RELEASE, DECISION_SKIP,
-    classify_compare, compare_remote, main, safe_path, valid_compare_bearer_token,
+    classify_compare, compare_remote, is_held_owner_otp_path, main, safe_path, valid_compare_bearer_token,
 )
 
 BASE = "1" * 40
@@ -65,6 +65,50 @@ class GateTests(unittest.TestCase):
             with self.subTest(name=name):
                 files = make_compare(["scripts/windows/ai-core/test_dev_chatgpt_native_transport.py", name])
                 self.assertEqual(classify_compare(files, BASE, HEAD)["decision"], DECISION_RELEASE)
+
+    def test_issue1947_owner_otp_live_release_blocked_before_full_image(self):
+        paths = (
+            "artifacts/api-server/src/engineering-owner-otp-standalone.ts",
+            "artifacts/api-server/src/engineering-owner-otp-runtime.ts",
+            "artifacts/api-server/src/routes/engineering-owner-otp-http.ts",
+            "artifacts/api-server/src/services/engineeringOwnerOtpPg.ts",
+            "artifacts/api-server/src/services/engineeringOwnerSession.ts",
+            "artifacts/api-server/scripts/security/engineering-owner-otp-v3-scoped-owner-read-dev.sql",
+            ".github/workflows/cst-dev-owner-otp-pg17-qa.yml",
+            ".github/workflows/cst-dev-issue1947-standalone-isolation-qa.yml",
+        )
+        for path in paths:
+            with self.subTest(path=path):
+                result = classify_compare(make_compare([path]), BASE, HEAD)
+                self.assertEqual(result["decision"], DECISION_BLOCK)
+                self.assertEqual(result["reason"],
+                                 "ISSUE1947_OWNER_OTP_RELEASE_AUTH_UNVERIFIED")
+                self.assertFalse(result["prod_permitted"])
+                self.assertFalse(result["worker_dispatch_permitted"])
+
+    def test_mixed_otp_and_windows_source_also_blocked(self):
+        result = classify_compare(make_compare([
+            "scripts/windows/ai-core/gpt02-local-cache-readback.js",
+            "artifacts/api-server/src/services/engineeringOwnerOtpCore.ts",
+            "artifacts/api-server/src/routes/agent-runtime.ts",
+        ]), BASE, HEAD)
+        self.assertEqual(result["decision"], DECISION_BLOCK)
+        self.assertEqual(result["changed_file_count"], 3)
+
+    def test_ordinary_non_otp_app_changes_still_use_existing_release_gate(self):
+        result = classify_compare(make_compare([
+            "artifacts/api-server/src/routes/agent-runtime.ts",
+        ]), BASE, HEAD)
+        self.assertEqual(result["decision"], DECISION_RELEASE)
+
+    def test_similarly_named_unrelated_files_are_not_in_otp_hold_scope(self):
+        for path in (
+            "docs/engineering-owner-otp-guide.md",
+            "artifacts/api-server/src/services/engineeringOwnerOther.ts",
+            "scripts/windows/ai-core/engineering-owner-otp-helper.py",
+        ):
+            with self.subTest(path=path):
+                self.assertFalse(is_held_owner_otp_path(path))
 
     def test_production_files_not_allowlisted(self):
         self.assertFalse(safe_path("deploy/hostinger-prod/Dockerfile"))
