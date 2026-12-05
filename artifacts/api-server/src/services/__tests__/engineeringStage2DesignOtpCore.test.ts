@@ -86,18 +86,43 @@ class FakeStore implements OwnerOtpStore {
 }
 function fixture(overrides?:Partial<ReviewEvidence>){
   const store=new FakeStore();
-  let otp="",mailOk=true,mailCalls=0;
+  let otp="",mailOk=true,mailCalls=0,reviewerCurrent=true;
+  const reviewerProofExpiresAtUtc=new Date(Date.now()+60*60_000).toISOString();
+  const current=()=>reviewerCurrent;
   const core=createEngineeringStage2DesignOtp({...evidence,...overrides},ORIGIN,secret,{
-    store,sendOtp:async(_email,code)=>{
+    store,reviewerValid:current,reviewerProofExpiresAtUtc,sendOtp:async(_email,code)=>{
       otp=code;mailCalls++;return {ok:mailOk};
     },
   });
   const ctx=(o:OwnerIdentity=owner,token="x".repeat(120)):SessionContext=>({
     owner:o,sessionToken:token,origin:ORIGIN,csrf:core.csrfForSession(token),
   });
-  return {core,store,ctx,otp:()=>otp,sendCount:()=>mailCalls,failMail:()=>{mailOk=false}};
+  return {core,store,ctx,otp:()=>otp,sendCount:()=>mailCalls,
+    failMail:()=>{mailOk=false},denyReviewer:()=>{reviewerCurrent=false}};
 }
 describe("CST-DEV engineering Owner email OTP, design only",()=>{
+  it("refuses an OTP if reviewer expires while the initial store transaction is in flight",async()=>{
+    const f=fixture(),s=f.ctx();
+    const actualIssue=f.store.issue.bind(f.store);
+    f.store.issue=async row=>{
+      const saved=await actualIssue(row);
+      f.denyReviewer();
+      return saved;
+    };
+    const result=await f.core.issue(s,"APPROVED_DESIGN_ONLY");
+    expect(result.code).toBe("REVIEW_CONTEXT_INVALID");
+    expect(f.sendCount()).toBe(0);
+    expect([...f.store.staged.values()][0]?.status).toBe("INVALIDATED");
+  });
+  it("denies confirming a previous issued OTP after reviewer revocation",async()=>{
+    const f=fixture(),s=f.ctx();
+    const issued=await f.core.issue(s,"APPROVED_DESIGN_ONLY");
+    expect(issued.code).toBe("OTP_SENT");
+    f.denyReviewer();
+    const result=await f.core.confirm(s,issued.challengeId!,"APPROVED_DESIGN_ONLY",f.otp());
+    expect(result.code).toBe("REVIEW_CONTEXT_INVALID");
+    expect(f.store.receipts.size).toBe(0);
+  });
   it("records one design-only decision after registered email OTP",async()=>{
     const f=fixture(),s=f.ctx();
     const issued=await f.core.issue(s,"APPROVED_DESIGN_ONLY");
@@ -253,7 +278,9 @@ describe("CST-DEV engineering Owner email OTP, design only",()=>{
       {reviewerRunId:"review-run-changed-20261205"},
     ]){
       const another=createEngineeringStage2DesignOtp({...evidence,...changed},ORIGIN,secret,{
-        store:f.store,sendOtp:async()=>({ok:true}),
+        store:f.store,reviewerValid:()=>true,
+        reviewerProofExpiresAtUtc:new Date(Date.now()+60*60_000).toISOString(),
+        sendOtp:async()=>({ok:true}),
       });
       const result=await another.readback(s,issued.challengeId!);
       expect(result.code).toBe("CONTEXT_MISMATCH");
@@ -298,8 +325,12 @@ describe("CST-DEV engineering Owner email OTP, design only",()=>{
   it("rejects unsafe environment, evidence and pepper at bootstrap",()=>{
     const f=fixture();
     expect(()=>createEngineeringStage2DesignOtp({...evidence,project:"wrong" as typeof CST_DEV_PROJECT},
-      ORIGIN,secret,{store:f.store,sendOtp:async()=>({ok:true})})).toThrow();
+      ORIGIN,secret,{store:f.store,reviewerValid:()=>true,
+        reviewerProofExpiresAtUtc:new Date(Date.now()+60*60_000).toISOString(),
+        sendOtp:async()=>({ok:true})})).toThrow();
     expect(()=>createEngineeringStage2DesignOtp(evidence,ORIGIN,"bad",{
-      store:f.store,sendOtp:async()=>({ok:true})})).toThrow();
+      store:f.store,reviewerValid:()=>true,
+      reviewerProofExpiresAtUtc:new Date(Date.now()+60*60_000).toISOString(),
+      sendOtp:async()=>({ok:true})})).toThrow();
   });
 });

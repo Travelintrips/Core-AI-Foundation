@@ -18,7 +18,9 @@ const suite=enabled && Number.isInteger(port) && port>=1024 && port<=65535
   ? describe : describe.skip;
 // Disposable synthetic trust anchor. The production code's source-pinned trust
 // anchor remains unprovisioned and cannot be changed by environment variables.
-const reviewerTestTrust=vi.hoisted(()=>({spkiPin:""}));
+const reviewerTestTrust=vi.hoisted(()=>({
+  spkiPin:"",principal:"synthetic-reviewer-qa",revoked:false,nowMs:0,
+}));
 vi.mock("../engineeringStage2ReviewAttestation.js",async importOriginal=>{
   const original=await importOriginal<
     typeof import("../engineeringStage2ReviewAttestation.js")>();
@@ -27,7 +29,11 @@ vi.mock("../engineeringStage2ReviewAttestation.js",async importOriginal=>{
       evidence:Parameters<typeof original.verifyStage2ReviewerAttestation>[0],
       attestation:Parameters<typeof original.verifyStage2ReviewerAttestation>[1],
     )=>original.verifyStage2ReviewerAttestationAgainstTrustedPin(
-      evidence,attestation,reviewerTestTrust.spkiPin),
+      evidence,attestation,{
+        spkiSha256:reviewerTestTrust.spkiPin,
+        principal:reviewerTestTrust.principal,
+        revoked:reviewerTestTrust.revoked,
+      },reviewerTestTrust.nowMs || Date.now()),
   };
 });
 const ORIGIN="https://dev-ai-task.cstlogistic.co.id";
@@ -76,6 +82,9 @@ const envKeys=[
   "ENGINEERING_STAGE2_DESIGN_REVIEWER_PUBLIC_KEY_PEM",
   "ENGINEERING_STAGE2_DESIGN_REVIEWER_PUBLIC_KEY_SHA256",
   "ENGINEERING_STAGE2_DESIGN_REVIEWER_SIGNATURE_B64URL",
+  "ENGINEERING_STAGE2_DESIGN_REVIEWER_PRINCIPAL",
+  "ENGINEERING_STAGE2_DESIGN_REVIEWED_AT_UTC",
+  "ENGINEERING_STAGE2_DESIGN_REVIEW_EXPIRES_AT_UTC",
 ];
 suite("Stage2 P1 signed reviewer + Owner authenticated synthetic HTTP on real disposable PG17",()=>{
   let server:Server;
@@ -83,6 +92,9 @@ suite("Stage2 P1 signed reviewer + Owner authenticated synthetic HTTP on real di
   let otp="";
   let csrf="";
   let challengeId="";
+  let pauseOneOwnerLookup=false;
+  let ownerLookupEntered:(()=>void)|null=null;
+  let resumeOwnerLookup:(()=>void)|null=null;
   const original=Object.fromEntries(envKeys.map(k=>[k,process.env[k]]));
   beforeAll(async()=>{
     if(process.env["CST_STAGE2_PG17_DISPOSABLE"]!=="true")
@@ -93,7 +105,12 @@ suite("Stage2 P1 signed reviewer + Owner authenticated synthetic HTTP on real di
     const {publicKey,privateKey}=generateKeyPairSync("ed25519");
     const spki=publicKey.export({type:"spki",format:"der"});
     const pem=publicKey.export({type:"spki",format:"pem"}).toString();
-    const signature=sign(null,stage2ReviewerSigningBytes(evidence),privateKey).toString("base64url");
+    const claim={
+      reviewerPrincipal:reviewerTestTrust.principal,
+      reviewedAtUtc:new Date(Date.now()-60_000).toISOString(),
+      expiresAtUtc:new Date(Date.now()+3_600_000).toISOString(),
+    };
+    const signature=sign(null,stage2ReviewerSigningBytes(evidence,claim),privateKey).toString("base64url");
     reviewerTestTrust.spkiPin=createHash("sha256").update(spki).digest("hex");
     Object.assign(process.env,{
       APP_ENV:"development",NODE_ENV:"development",
@@ -117,6 +134,9 @@ suite("Stage2 P1 signed reviewer + Owner authenticated synthetic HTTP on real di
       ENGINEERING_STAGE2_DESIGN_REVIEWER_PUBLIC_KEY_SHA256:
         createHash("sha256").update(spki).digest("hex"),
       ENGINEERING_STAGE2_DESIGN_REVIEWER_SIGNATURE_B64URL:signature,
+      ENGINEERING_STAGE2_DESIGN_REVIEWER_PRINCIPAL:claim.reviewerPrincipal,
+      ENGINEERING_STAGE2_DESIGN_REVIEWED_AT_UTC:claim.reviewedAtUtc,
+      ENGINEERING_STAGE2_DESIGN_REVIEW_EXPIRES_AT_UTC:claim.expiresAtUtc,
     });
     const {createEngineeringStage2DesignHttpRouter} =
       await import("../../routes/engineering-stage2-design-http.js");
@@ -126,7 +146,16 @@ suite("Stage2 P1 signed reviewer + Owner authenticated synthetic HTTP on real di
     app.use(cookieParser());
     app.use(ROUTE,createEngineeringStage2DesignHttpRouter({
       verifyInternalCookie:(token,id)=>token===COOKIE&&id===27?27:null,
-      lookupOwnerById:(p,id)=>loadScopedStage2DesignOwner(p,{id}),
+      lookupOwnerById:async(p,id)=>{
+        if(pauseOneOwnerLookup){
+          pauseOneOwnerLookup=false;
+          await new Promise<void>(resume=>{
+            resumeOwnerLookup=resume;
+            ownerLookupEntered?.();
+          });
+        }
+        return loadScopedStage2DesignOwner(p,{id});
+      },
       lookupOwnerByEmail:(p,email)=>loadScopedStage2DesignOwner(p,{email}),
       deliverOtp:async message=>{
         expect(message.to).toBe("owner@example.test");
@@ -146,6 +175,8 @@ suite("Stage2 P1 signed reviewer + Owner authenticated synthetic HTTP on real di
   },15000);
   afterAll(async()=>{
     reviewerTestTrust.spkiPin="";
+    reviewerTestTrust.revoked=false;
+    reviewerTestTrust.nowMs=0;
     if(server)await new Promise<void>((resolve,reject)=>
       server.close(err=>err?reject(err):resolve()));
     for(const k of envKeys){
@@ -207,6 +238,22 @@ suite("Stage2 P1 signed reviewer + Owner authenticated synthetic HTTP on real di
       reviewerTestTrust.spkiPin=saved;
     }
   });
+  it("denies requests after independent reviewer revocation, without restarting server",async()=>{
+    reviewerTestTrust.revoked=true;
+    try {
+      const result=await request("/summary");
+      expect(result.status).toBe(503);
+      expect(result.body.error).toBe("STAGE2_REVIEWER_EVIDENCE_NOT_CURRENT");
+    } finally { reviewerTestTrust.revoked=false; }
+  });
+  it("denies review expiry during an existing server session",async()=>{
+    reviewerTestTrust.nowMs=Date.now()+31*24*60*60_000;
+    try {
+      const result=await request("/summary");
+      expect(result.status).toBe(503);
+      expect(result.body.error).toBe("STAGE2_REVIEWER_EVIDENCE_NOT_CURRENT");
+    } finally { reviewerTestTrust.nowMs=0; }
+  });
   it("refuses anonymous/mismatched Owner cookie, never treats it as approval",async()=>{
     const denied=await request("/summary",undefined,{cookie:"q".repeat(30)+"."+"a".repeat(30)+"."+"b".repeat(30)});
     expect(denied.status).toBe(403);
@@ -220,6 +267,26 @@ suite("Stage2 P1 signed reviewer + Owner authenticated synthetic HTTP on real di
     expect(ok.body.implementationAuthorized).toBe(false);
     expect(ok.body.csrf).toMatch(/^[a-f0-9]{64}$/);
     csrf=ok.body.csrf as string;
+  });
+  it("fails closed when reviewer expires during asynchronous Owner lookup",async()=>{
+    let markEntered!:()=>void;
+    const entered=new Promise<void>(resolve=>{markEntered=resolve});
+    ownerLookupEntered=markEntered;
+    pauseOneOwnerLookup=true;
+    const pending=request("/issue",{decision:"APPROVED_DESIGN_ONLY"},{csrf});
+    await entered;
+    reviewerTestTrust.nowMs=Date.now()+31*24*60*60_000;
+    try {
+      resumeOwnerLookup?.();
+      const result=await pending;
+      expect(result.status).toBe(503);
+      expect(result.body.error).toBe("STAGE2_REVIEWER_EVIDENCE_NOT_CURRENT");
+    } finally {
+      reviewerTestTrust.nowMs=0;
+      ownerLookupEntered=null;
+      resumeOwnerLookup=null;
+      pauseOneOwnerLookup=false;
+    }
   });
   it("refuses forged Origin and invalid CSRF before sending synthetic OTP",async()=>{
     const badOrigin=await request("/issue",{decision:"APPROVED_DESIGN_ONLY"},{origin:"https://evil.invalid",csrf});

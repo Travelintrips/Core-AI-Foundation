@@ -17,13 +17,24 @@ const evidence:ReviewEvidence = {
   reviewerRunId:"74efda69-530c-4e35-8752-c0ad0f4789f8",
   reviewerVerdict:"APPROVED",
 };
-function fixture(e:ReviewEvidence = evidence) {
+function fixture(
+  e:ReviewEvidence = evidence,
+  override:Partial<{
+    reviewerPrincipal:string;reviewedAtUtc:string;expiresAtUtc:string;
+  }>={},
+) {
+  const claim={
+    reviewerPrincipal:"synthetic-reviewer-qa",
+    reviewedAtUtc:new Date(Date.now()-60_000).toISOString(),
+    expiresAtUtc:new Date(Date.now()+3_600_000).toISOString(),
+    ...override,
+  };
   const {publicKey, privateKey}=generateKeyPairSync("ed25519");
   const publicKeyPem=publicKey.export({type:"spki",format:"pem"}).toString();
   const der=publicKey.export({type:"spki",format:"der"});
   const pinnedPublicKeySha256=createHash("sha256").update(der).digest("hex");
-  const signatureBase64url=sign(null,stage2ReviewerSigningBytes(e),privateKey).toString("base64url");
-  return {publicKeyPem,pinnedPublicKeySha256,signatureBase64url};
+  const signatureBase64url=sign(null,stage2ReviewerSigningBytes(e,claim),privateKey).toString("base64url");
+  return {publicKeyPem,pinnedPublicKeySha256,signatureBase64url,...claim};
 }
 /** Explicit pin from the synthetic TEST trust authority, distinct from the
  * attestation input. Live service never calls this override.
@@ -32,8 +43,12 @@ function verifySynthetic(
   e:ReviewEvidence,
   a:ReturnType<typeof fixture>,
   trustedPin:string = a.pinnedPublicKeySha256,
+  trustedPrincipal:string = "synthetic-reviewer-qa",
+  revoked:boolean = false,
+  nowMs:number = Date.now(),
 ):boolean {
-  return verifyStage2ReviewerAttestationAgainstTrustedPin(e,a,trustedPin);
+  return verifyStage2ReviewerAttestationAgainstTrustedPin(
+    e,a,{spkiSha256:trustedPin,principal:trustedPrincipal,revoked},nowMs);
 }
 describe("CST-DEV Stage2 P1 independent reviewer signature gate (SYNTHETIC ONLY)",()=>{
   it("never allows an unprovisioned production trust anchor to approve a signature",()=>{
@@ -49,6 +64,43 @@ describe("CST-DEV Stage2 P1 independent reviewer signature gate (SYNTHETIC ONLY)
     expect(verifySynthetic(evidence,arbitrarySigner,approvedSigner.pinnedPublicKeySha256))
       .toBe(false);
     expect(verifySynthetic(evidence,arbitrarySigner,"")).toBe(false);
+  });
+  it("denies independently revoked reviewer credential despite valid signature",()=>{
+    const f=fixture();
+    expect(verifySynthetic(evidence,f,f.pinnedPublicKeySha256,f.reviewerPrincipal,true))
+      .toBe(false);
+  });
+  it("denies wrong trusted principal and forged principal with intact signature",()=>{
+    const f=fixture();
+    expect(verifySynthetic(evidence,f,f.pinnedPublicKeySha256,"different-reviewer"))
+      .toBe(false);
+    expect(verifySynthetic(evidence,{...f,reviewerPrincipal:"forged-reviewer"}))
+      .toBe(false);
+  });
+  it("expires a valid review after its signed expiry timestamp",()=>{
+    const f=fixture();
+    expect(verifySynthetic(evidence,f,f.pinnedPublicKeySha256,f.reviewerPrincipal,
+      false,Date.parse(f.expiresAtUtc)+1)).toBe(false);
+  });
+  it("rejects a valid signature for review future-dated beyond clock tolerance",()=>{
+    const f=fixture(evidence,{
+      reviewedAtUtc:new Date(Date.now()+10*60_000).toISOString(),
+      expiresAtUtc:new Date(Date.now()+15*60_000).toISOString(),
+    });
+    expect(verifySynthetic(evidence,f)).toBe(false);
+  });
+  it("rejects a valid signature exceeding the source review-validity window",()=>{
+    const f=fixture(evidence,{
+      reviewedAtUtc:new Date(Date.now()-60_000).toISOString(),
+      expiresAtUtc:new Date(Date.now()+31*24*60*60_000).toISOString(),
+    });
+    expect(verifySynthetic(evidence,f)).toBe(false);
+  });
+  it("rejects noncanonical UTC timestamps even if they are signed",()=>{
+    const f=fixture(evidence,{reviewedAtUtc:new Date().toISOString().replace(".000Z","Z")});
+    const malformed=fixture(evidence,{expiresAtUtc:"2026-12-31T00:00:00Z"});
+    expect(verifySynthetic(evidence,{...f,reviewedAtUtc:"wrong"})).toBe(false);
+    expect(verifySynthetic(evidence,malformed)).toBe(false);
   });
   it("accepts a correctly signed exact P1 design packet",()=>{
     expect(verifySynthetic(evidence,fixture())).toBe(true);

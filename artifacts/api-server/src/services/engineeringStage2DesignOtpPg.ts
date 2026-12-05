@@ -192,12 +192,14 @@ export function createEngineeringStage2DesignPgStore(pool:PoolLike, secretBase64
           "challenge_id,owner_id,decision,review_id,project,source_sha,manifest_sha256,"+
           "reviewer_report_sha256,reviewer_run_id,reviewer_verdict,"+
           "session_sha256,email_hmac,context_sha256,otp_hmac,nonce_sha256,"+
-          "status,attempts,expires_at) VALUES ("+
-          "$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,'PENDING',0,clock_timestamp()+interval '5 minutes') "+
-          "RETURNING expires_at",
+          "status,attempts,expires_at) "+
+          "SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,'PENDING',0,"+
+          "LEAST(clock_timestamp()+interval '5 minutes',$16::timestamptz) "+
+          "WHERE $16::timestamptz>clock_timestamp() RETURNING expires_at",
           [r.challengeId,r.ownerId,r.decision,r.reviewId,r.project,r.sourceSha,
             r.manifestSha256,r.reviewerReportSha256,r.reviewerRunId,r.reviewerVerdict,
-            r.sessionSha256,r.emailHmac,r.contextSha256,r.otpHmac,r.nonceSha256],
+            r.sessionSha256,r.emailHmac,r.contextSha256,r.otpHmac,r.nonceSha256,
+            r.reviewerProofExpiresAtUtc],
         );
         return q.rows.length===1 ? {expiresAt:new Date(q.rows[0].expires_at).toISOString()}:null;
       });
@@ -281,10 +283,14 @@ export function createEngineeringStage2DesignPgStore(pool:PoolLike, secretBase64
         const digest=sha(payload);
         // The database login has no access to this application-only key.
         const receiptMac=signReceipt(payload,row.challengeId,row.ownerId);
-        await c.query(
+        // Atomic DB-clock freshness gate before persisting the receipt:
+        // a request admitted earlier cannot consume an expired challenge.
+        const transition=await c.query(
           "UPDATE "+PREFIX+".engineering_stage2_design_challenges SET status='CONSUMED',consumed_at=$2 "+
-          "WHERE challenge_id=$1 AND status='PENDING'",[row.challengeId,dbTime],
+          "WHERE challenge_id=$1 AND status='PENDING' AND expires_at>clock_timestamp() "+
+          "RETURNING challenge_id",[row.challengeId,dbTime],
         );
+        if(transition.rows.length!==1)return {code:"EXPIRED_OR_REPLAYED"};
         await c.query(
           "INSERT INTO "+PREFIX+".engineering_stage2_design_decisions "+
           "(receipt_id,challenge_id,owner_id,decision,payload_text,payload_sha256,receipt_mac,recorded_at) "+

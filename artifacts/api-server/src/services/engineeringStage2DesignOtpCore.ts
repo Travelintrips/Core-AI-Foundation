@@ -30,6 +30,8 @@ export interface IssueRow {
   reviewerReportSha256: string; reviewerRunId: string; reviewerVerdict: string;
   sessionSha256: string; emailHmac: string; contextSha256: string;
   otpHmac: string; nonceSha256: string;
+  /** Exact reviewer proof expiry verified by the trusted server boundary. */
+  reviewerProofExpiresAtUtc: string;
 }
 export interface ConsumeCheck {
   challengeId: string; ownerId: number; sessionSha256: string;
@@ -62,6 +64,9 @@ export type OwnerOtpFailureStage =
 export interface OwnerOtpPorts {
   store: OwnerOtpStore;
   sendOtp(email: string, code: string): Promise<{ok: boolean}>;
+  /** Required purpose-specific source-anchored signature/freshness gate. */
+  reviewerValid: () => boolean;
+  reviewerProofExpiresAtUtc: string;
   /** Optional diagnostic hook; a reporter failure must not affect authorization. */
   reportOperationalFailure?(stage: OwnerOtpFailureStage): void;
 }
@@ -117,8 +122,21 @@ export function createEngineeringStage2DesignOtp(
   const key=Buffer.from(secretBase64url,"base64url");
   if(key.length!==32||key.toString("base64url")!==secretBase64url)
     throw new Error("CST_DEV_OTP_SECRET_INVALID");
-  if(!ports?.store||typeof ports.sendOtp!=="function")
-    throw new Error("CST_DEV_OTP_PORTS_REQUIRED");
+  if(!ports?.store||typeof ports.sendOtp!=="function" ||
+     typeof ports.reviewerValid!=="function" ||
+     typeof ports.reviewerProofExpiresAtUtc!=="string" ||
+     !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(
+       ports.reviewerProofExpiresAtUtc) ||
+     !Number.isSafeInteger(Date.parse(ports.reviewerProofExpiresAtUtc)) ||
+     new Date(Date.parse(ports.reviewerProofExpiresAtUtc)).toISOString() !==
+       ports.reviewerProofExpiresAtUtc)
+    throw new Error("CST_DEV_STAGE2_REVIEWER_GUARD_REQUIRED");
+  const reviewerCurrent=():boolean=>{
+    try {
+      return Date.now()<Date.parse(ports.reviewerProofExpiresAtUtc) &&
+        ports.reviewerValid()===true;
+    } catch {return false}
+  };
   // Observability is optional and cannot turn a failed operation into approval.
   const report=(stage:OwnerOtpFailureStage):void=>{
     try{ports.reportOperationalFailure?.(stage)}catch{}
@@ -134,6 +152,7 @@ export function createEngineeringStage2DesignOtp(
   });
   async function issue(s:SessionContext,decision:string):Promise<OtpResult> {
     const denied=auth(s);if(denied)return out(denied);
+    if(!reviewerCurrent())return out("REVIEW_CONTEXT_INVALID");
     if(!decisions.has(decision))return out("INPUT_INVALID");
     if(evidence.reviewerVerdict!=="APPROVED"&&decision==="APPROVED_DESIGN_ONLY")
       return out("REVIEW_CONTEXT_INVALID");
@@ -144,11 +163,20 @@ export function createEngineeringStage2DesignOtp(
       manifestSha256:evidence.manifestSha256,reviewerReportSha256:evidence.reviewerReportSha256,
       reviewerRunId:evidence.reviewerRunId,reviewerVerdict:evidence.reviewerVerdict,
       ...hashes(s,selected),otpHmac:mac(key,"CST_DEV_STAGE2_P1_OTP_V1:"+challengeId+":"+otp),
-      nonceSha256:sha(randomUUID())};
+      nonceSha256:sha(randomUUID()),
+      reviewerProofExpiresAtUtc:ports.reviewerProofExpiresAtUtc};
     let stored:{expiresAt:string}|null;
     try{stored=await ports.store.issue(row)}
     catch{report("CHALLENGE_STORE_ISSUE");return out("STORE_UNAVAILABLE")}
-    if(!stored){report("CHALLENGE_STORE_EMPTY");return out("STORE_UNAVAILABLE")}
+    if(!stored){report("CHALLENGE_STORE_EMPTY");return out(
+      reviewerCurrent()?"STORE_UNAVAILABLE":"REVIEW_CONTEXT_INVALID")}
+    // Reviewer may expire while PostgreSQL serializes the initial challenge.
+    // Never send a new OTP after its independent review expires.
+    if(!reviewerCurrent()){
+      try{await ports.store.invalidate(challengeId)}
+      catch{report("CHALLENGE_INVALIDATE")}
+      return out("REVIEW_CONTEXT_INVALID");
+    }
     let sent=false,sendException=false;
     try{sent=(await ports.sendOtp(s.owner.email,otp)).ok===true}
     catch{sendException=true;report("MAIL_SEND_EXCEPTION")}
@@ -158,15 +186,24 @@ export function createEngineeringStage2DesignOtp(
       catch{report("CHALLENGE_INVALIDATE")}
       return out("MAIL_UNAVAILABLE");
     }
+    if(!reviewerCurrent()){
+      try{await ports.store.invalidate(challengeId)}
+      catch{report("CHALLENGE_INVALIDATE")}
+      return out("REVIEW_CONTEXT_INVALID");
+    }
     try{
       if(!await ports.store.markSent(challengeId)){
         report("MAIL_MARK_SENT_UNCONFIRMED");return out("STORE_UNAVAILABLE");
       }
     }catch{report("MAIL_MARK_SENT_STORE");return out("STORE_UNAVAILABLE")}
+    // The database token expiry is capped at reviewer expiry; a returned
+    // challenge cannot become a post-expiry receipt.
+    if(!reviewerCurrent())return out("REVIEW_CONTEXT_INVALID");
     return out("OTP_SENT",{challengeId,expiresAt:stored.expiresAt});
   }
   async function confirm(s:SessionContext,challengeId:string,decision:string,otp:string):Promise<OtpResult>{
     const denied=auth(s);if(denied)return out(denied);
+    if(!reviewerCurrent())return out("REVIEW_CONTEXT_INVALID");
     if(!uuid.test(challengeId)||!decisions.has(decision)||!/^[0-9]{8}$/.test(otp))
       return out("INPUT_INVALID");
     if(evidence.reviewerVerdict!=="APPROVED"&&decision==="APPROVED_DESIGN_ONLY")
@@ -192,6 +229,7 @@ export function createEngineeringStage2DesignOtp(
   }
   async function readback(s:SessionContext,challengeId:string):Promise<OtpResult>{
     const denied=auth(s);if(denied)return out(denied);
+    if(!reviewerCurrent())return out("REVIEW_CONTEXT_INVALID");
     if(!uuid.test(challengeId))return out("INPUT_INVALID");
     const expected:ReadbackCheck={
       challengeId:challengeId.toLowerCase(),ownerId:s.owner.id,reviewId:evidence.reviewId,

@@ -114,12 +114,17 @@ function config(){
   };
   // Advisory OpenClaw text or GitHub COMMENT is NOT a verified signer.
   // A separately authenticated Ed25519 reviewer key and scoped signature are mandatory.
-  if(!verifyStage2ReviewerAttestation(evidence,{
+  const reviewerAttestation={
     publicKeyPem:process.env["ENGINEERING_STAGE2_DESIGN_REVIEWER_PUBLIC_KEY_PEM"]??"",
     pinnedPublicKeySha256:process.env["ENGINEERING_STAGE2_DESIGN_REVIEWER_PUBLIC_KEY_SHA256"]??"",
     signatureBase64url:process.env["ENGINEERING_STAGE2_DESIGN_REVIEWER_SIGNATURE_B64URL"]??"",
-  })) throw new Error("CST_DEV_STAGE2_REVIEWER_SIGNATURE_NOT_VERIFIED");
-  return {url,ca,secret,evidence,reportUrl,pinnedOwnerId};
+    reviewerPrincipal:process.env["ENGINEERING_STAGE2_DESIGN_REVIEWER_PRINCIPAL"]??"",
+    reviewedAtUtc:process.env["ENGINEERING_STAGE2_DESIGN_REVIEWED_AT_UTC"]??"",
+    expiresAtUtc:process.env["ENGINEERING_STAGE2_DESIGN_REVIEW_EXPIRES_AT_UTC"]??"",
+  };
+  if(!verifyStage2ReviewerAttestation(evidence,reviewerAttestation))
+    throw new Error("CST_DEV_STAGE2_REVIEWER_SIGNATURE_NOT_VERIFIED");
+  return {url,ca,secret,evidence,reviewerAttestation,reportUrl,pinnedOwnerId};
 }
 function session(res:Response,csrf:string):SessionContext {
   const owner = res.locals.engineeringOwner as OwnerIdentity;
@@ -148,6 +153,8 @@ export function createEngineeringStage2DesignHttpRouter(ports:EngineeringOwnerOt
   attachStage2PgIdleErrorHandler(pool);
   const core=createEngineeringStage2DesignOtp(cfg.evidence,ORIGIN,cfg.secret,{
     store:createEngineeringStage2DesignPgStore(pool,cfg.secret),
+    reviewerValid:()=>verifyStage2ReviewerAttestation(cfg.evidence,cfg.reviewerAttestation),
+    reviewerProofExpiresAtUtc:cfg.reviewerAttestation.expiresAtUtc,
     // Fixed stage labels only; never log exception messages, email, OTP or credentials.
     reportOperationalFailure:(stage)=>console.warn("[stage2-design-failclosed]",stage),
     sendOtp:async(email,otp)=>{
@@ -163,7 +170,14 @@ export function createEngineeringStage2DesignHttpRouter(ports:EngineeringOwnerOt
     },
   });
   const r=Router();
-  r.use((_req,res,next)=>{res.set("Cache-Control","private, no-store");next();});
+  // A valid signature at startup can expire while the process stays active.
+  // Recheck signed evidence freshness on EVERY request; never rely on startup alone.
+  r.use((_req,res,next)=>{
+    if(!verifyStage2ReviewerAttestation(cfg.evidence,cfg.reviewerAttestation)){
+      reply(res,503,{error:"STAGE2_REVIEWER_EVIDENCE_NOT_CURRENT"});return;
+    }
+    res.set("Cache-Control","private, no-store");next();
+  });
   // Reuse the existing internal cookie OR the existing verified CST Hub
   // Google Super Admin bearer session; never accept both simultaneously.
   // An API key, client-supplied user ID, or raw unverified JWT is not authority.
@@ -199,6 +213,11 @@ export function createEngineeringStage2DesignHttpRouter(ports:EngineeringOwnerOt
       findInternalUserByEmail:(email)=>ports.lookupOwnerByEmail(pool,email),
     });
     if(!owner){reply(res,403,{error:"VERIFIED_OWNER_REQUIRED"});return;}
+    // Authentication can cross the review deadline. Revalidate AFTER the
+    // asynchronous Owner lookup, before any route may authorize a decision.
+    if(!verifyStage2ReviewerAttestation(cfg.evidence,cfg.reviewerAttestation)){
+      reply(res,503,{error:"STAGE2_REVIEWER_EVIDENCE_NOT_CURRENT"});return;
+    }
     res.locals.engineeringOwner=owner.owner;
     res.locals.engineeringOwnerToken=owner.sessionToken;
     next();

@@ -29,7 +29,8 @@ function fixture() {
     receiptReadback: async () => ({code:"EXPIRED_OR_REPLAYED"}),
   };
   const ports:OwnerOtpPorts = {
-    store,
+    store,reviewerValid:()=>true,
+    reviewerProofExpiresAtUtc:new Date(Date.now()+60*60_000).toISOString(),
     sendOtp:async (_email,code) => {sentCode=code;return {ok:true}},
     reportOperationalFailure:(stage) => {events.push(stage)},
   };

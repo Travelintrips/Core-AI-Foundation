@@ -2,8 +2,12 @@
  * A caller must supply an isolated 127.0.0.1 test port and enable flag explicitly.
  */
 import { describe, it, expect, afterAll } from "vitest";
+import { randomUUID, randomBytes } from "node:crypto";
 import { Pool } from "@workspace/db/pg";
-import { createEngineeringStage2DesignOtp } from "../engineeringStage2DesignOtpCore.js";
+import {
+  createEngineeringStage2DesignOtp, engineeringStage2DesignContextDigest,
+  type IssueRow,
+} from "../engineeringStage2DesignOtpCore.js";
 import { createEngineeringStage2DesignPgStore } from "../engineeringStage2DesignOtpPg.js";
 import { loadScopedStage2DesignOwner } from "../engineeringStage2DesignScopedOwnerRead.js";
 import type { ReviewEvidence } from "../engineeringStage2DesignOtpCore.js";
@@ -32,7 +36,9 @@ suite("CST-DEV Stage2 P1 isolated PG17 OTP DESIGN_ONLY E2E",()=>{
     const store=createEngineeringStage2DesignPgStore(pool,secret);
     let otp="";
     const core=createEngineeringStage2DesignOtp(evidence,"https://dev-ai-task.cstlogistic.co.id",secret,{
-      store,sendOtp:async(_email,code)=>{otp=code;return {ok:true}},
+      store,reviewerValid:()=>true,
+      reviewerProofExpiresAtUtc:new Date(Date.now()+60*60_000).toISOString(),
+      sendOtp:async(_email,code)=>{otp=code;return {ok:true}},
     });
     const token="synthetic-session-".repeat(8);
     const session={
@@ -82,11 +88,48 @@ suite("CST-DEV Stage2 P1 isolated PG17 OTP DESIGN_ONLY E2E",()=>{
     expect(legacy.rows[0].can_old_challenge).toBe(false);
     expect(legacy.rows[0].can_old_receipt).toBe(false);
   });
+  it("DB clock caps reviewer proof expiry and forbids consuming an expired OTP",async()=>{
+    const store=createEngineeringStage2DesignPgStore(pool,secret);
+    const challengeId=randomUUID();
+    const expiry=new Date(Date.now()+3_000).toISOString();
+    const sessionSha256="a".repeat(64);
+    const emailHmac="b".repeat(64);
+    const decision="APPROVED_DESIGN_ONLY" as const;
+    const contextSha256=engineeringStage2DesignContextDigest(evidence,decision);
+    const otpHmac="c".repeat(64);
+    const row:IssueRow={
+      challengeId,ownerId:27,decision,reviewId:evidence.reviewId,
+      project:evidence.project,sourceSha:evidence.sourceSha,
+      manifestSha256:evidence.manifestSha256,
+      reviewerReportSha256:evidence.reviewerReportSha256,
+      reviewerRunId:evidence.reviewerRunId,reviewerVerdict:evidence.reviewerVerdict,
+      sessionSha256,emailHmac,contextSha256,otpHmac,
+      nonceSha256:randomBytes(32).toString("hex"),
+      reviewerProofExpiresAtUtc:expiry,
+    };
+    const issued=await store.issue(row);
+    expect(issued).not.toBeNull();
+    expect(new Date(issued!.expiresAt).getTime()).toBeLessThanOrEqual(Date.parse(expiry));
+    expect(await store.markSent(challengeId)).toBe(true);
+    const remaining=Date.parse(expiry)-Date.now()+125;
+    if(remaining>0)await new Promise(resolve=>setTimeout(resolve,remaining));
+    const consumed=await store.consumeOnce({
+      challengeId,ownerId:27,decision,sessionSha256,emailHmac,contextSha256,otpHmac,
+    });
+    expect(consumed.code).toBe("EXPIRED_OR_REPLAYED");
+    const result=await pool.query(
+      "SELECT count(*)::int AS n FROM ai_platform.engineering_stage2_design_decisions WHERE challenge_id=$1",
+      [challengeId],
+    );
+    expect(result.rows[0].n).toBe(0);
+  });
   it("does not allow a past Owner OTP purpose to become Stage2 P1 approval",()=>{
     expect(()=>createEngineeringStage2DesignOtp({
       ...evidence,reviewId:"issue1947-stage2-owner-review" as ReviewEvidence["reviewId"],
     },"https://dev-ai-task.cstlogistic.co.id",secret,{
       store:createEngineeringStage2DesignPgStore(pool,secret),
+      reviewerValid:()=>true,
+      reviewerProofExpiresAtUtc:new Date(Date.now()+60*60_000).toISOString(),
       sendOtp:async()=>({ok:true}),
     })).toThrow("CST_DEV_REVIEW_CONTEXT_NOT_PINNED");
   });
