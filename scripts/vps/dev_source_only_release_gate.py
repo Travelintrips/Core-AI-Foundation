@@ -50,10 +50,21 @@ OWNER_OTP_HOLD_PREFIXES = (
 
 
 def is_held_owner_otp_path(name):
-    return valid_git_path(name) and (
-        name in OWNER_OTP_HOLD_EXACT or
-        any(name.startswith(prefix) for prefix in OWNER_OTP_HOLD_PREFIXES)
-    )
+    """Match one bounded OTP filename family, not similarly named suffixes."""
+    if not valid_git_path(name):
+        return False
+    if name in OWNER_OTP_HOLD_EXACT:
+        return True
+    for prefix in OWNER_OTP_HOLD_PREFIXES:
+        if not name.startswith(prefix):
+            continue
+        suffix = name[len(prefix):]
+        if suffix and (
+            suffix[0] in ".-/" or
+            (prefix.endswith("engineeringOwnerOtp") and suffix[0].isupper())
+        ):
+            return True
+    return False
 
 
 class ComparisonError(ValueError):
