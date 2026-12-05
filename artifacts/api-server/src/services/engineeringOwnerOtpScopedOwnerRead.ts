@@ -50,16 +50,64 @@ export async function loadScopedOtpOwner(
         AS owner_update,
       has_table_privilege(current_user,'ai_platform.internal_users','DELETE')
         AS owner_delete,
+      (has_any_column_privilege(current_user,'ai_platform.internal_users','INSERT')
+       OR has_any_column_privilege(current_user,'ai_platform.internal_users','UPDATE')
+       OR has_any_column_privilege(current_user,'ai_platform.internal_users','REFERENCES'))
+        AS owner_column_write,
+      (has_column_privilege(current_user,'ai_platform.internal_users','id','SELECT')
+       AND has_column_privilege(current_user,'ai_platform.internal_users','email','SELECT')
+       AND has_column_privilege(current_user,'ai_platform.internal_users','role','SELECT')
+       AND has_column_privilege(current_user,'ai_platform.internal_users','account_type','SELECT')
+       AND has_column_privilege(current_user,'ai_platform.internal_users','status','SELECT')
+       AND has_column_privilege(current_user,'ai_platform.internal_users','must_change_password','SELECT'))
+        AS required_owner_columns,
+      (SELECT COALESCE(bool_or(has_column_privilege(
+          current_user,'ai_platform.internal_users',c.column_name,'SELECT')),false)
+       FROM information_schema.columns c
+       WHERE c.table_schema='ai_platform' AND c.table_name='internal_users'
+         AND c.column_name NOT IN (
+           'id','email','role','account_type','status','must_change_password'))
+        AS extra_owner_columns,
+      (SELECT c.relrowsecurity AND
+          c.relowner<>(SELECT oid FROM pg_roles WHERE rolname=current_user)
+       FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+       WHERE n.nspname='ai_platform' AND c.relname='internal_users')
+        AS owner_rls_enabled,
+      (SELECT r.rolcanlogin AND NOT r.rolbypassrls AND NOT r.rolsuper
+          AND NOT r.rolinherit AND NOT EXISTS(
+            SELECT 1 FROM pg_auth_members m WHERE m.member=r.oid)
+       FROM pg_roles r WHERE r.rolname=current_user)
+        AS role_restricted,
+      (SELECT count(*)::integer FROM pg_policies p
+        WHERE p.schemaname='ai_platform' AND p.tablename='internal_users'
+          AND p.cmd IN ('SELECT','ALL')
+          AND (current_user::name=ANY(p.roles) OR 'public'::name=ANY(p.roles)))
+        AS applicable_owner_policies,
       (SELECT count(*)::integer FROM pg_policies p
         WHERE p.schemaname='ai_platform' AND p.tablename='internal_users'
           AND p.cmd='SELECT' AND p.roles=ARRAY[current_user]::name[]
+          AND p.policyname='engineering_owner_otp_owner_select_v3'
+          AND p.permissive='PERMISSIVE' AND p.with_check IS NULL)
+        AS exact_owner_policies,
+      (SELECT p.qual FROM pg_policies p
+        WHERE p.schemaname='ai_platform' AND p.tablename='internal_users'
+          AND p.cmd='SELECT' AND p.roles=ARRAY[current_user]::name[]
           AND p.policyname='engineering_owner_otp_owner_select_v3')
-        AS exact_owner_policies
+        AS owner_policy_qual
   `);
   const v=g.rows[0] as Record<string,unknown>|undefined;
+  const normalizedPolicy=typeof v?.["owner_policy_qual"]==="string"
+    ? v["owner_policy_qual"].replace(/[()\\s]/g,"") : "";
+  const expectedPolicy="role='owner'::textANDaccount_type='internal'::textAND"+
+    "status='active'::textANDmust_change_passwordISFALSE";
   if(!v || v["db_role"]!==PROJECT_ROLE || v["login_role"]!==PROJECT_ROLE ||
       v["broad_owner_select"]!==false || v["owner_update"]!==false ||
-      v["owner_delete"]!==false || Number(v["exact_owner_policies"])!==1) {
+      v["owner_delete"]!==false || v["owner_column_write"]!==false ||
+      v["required_owner_columns"]!==true || v["extra_owner_columns"]!==false ||
+      v["owner_rls_enabled"]!==true || v["role_restricted"]!==true ||
+      Number(v["applicable_owner_policies"])!==1 ||
+      Number(v["exact_owner_policies"])!==1 ||
+      normalizedPolicy!==expectedPolicy) {
     throw new Error("CST_DEV_OTP_OWNER_READER_SCOPE_DRIFT");
   }
 
