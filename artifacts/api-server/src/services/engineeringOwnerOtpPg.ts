@@ -6,7 +6,7 @@
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import type { PostgresPoolClient } from "@workspace/db";
 import type {
-  ConsumeCheck, ConsumeResult, IssueRow, OwnerOtpStore, ReviewDecision,
+  ConsumeCheck, ConsumeResult, IssueRow, OwnerOtpStore, ReadbackCheck, ReviewDecision,
 } from "./engineeringOwnerOtpCore.js";
 
 type PoolLike = { connect(): Promise<PostgresPoolClient> };
@@ -198,24 +198,69 @@ export function createEngineeringOwnerOtpPgStore(pool:PoolLike):OwnerOtpStore {
           decision:row.decision as ReviewDecision};
       });
     },
-    async receiptReadback(challengeId:string,ownerId:number):Promise<ConsumeResult>{
+    async receiptReadback(expected:ReadbackCheck):Promise<ConsumeResult>{
       const client=await pool.connect();
       try{
         await guard(client);
         const q=await client.query(
-          "SELECT receipt_id,decision,payload_text,payload_sha256 FROM "+
-          PREFIX+".engineering_owner_otp_decisions WHERE challenge_id=$1 AND owner_id=$2",
-          [challengeId,ownerId],
+          "SELECT d.receipt_id,d.challenge_id,d.owner_id,d.decision,d.payload_text,"+
+          "d.payload_sha256,d.recorded_at,c.review_id,c.project,c.source_sha,"+
+          "c.manifest_sha256,c.reviewer_report_sha256,c.reviewer_run_id,"+
+          "c.reviewer_verdict,c.session_sha256,c.email_hmac FROM "+
+          PREFIX+".engineering_owner_otp_decisions d JOIN "+
+          PREFIX+".engineering_owner_otp_challenges c ON c.challenge_id=d.challenge_id "+
+          "AND c.owner_id=d.owner_id WHERE d.challenge_id=$1 AND d.owner_id=$2",
+          [expected.challengeId,expected.ownerId],
         );
-        const r=q.rows[0] as {
-          receipt_id:string,decision:ReviewDecision,payload_text:string,payload_sha256:string
-        }|undefined;
-        if(!r)return {code:"EXPIRED_OR_REPLAYED"};
-        if(!equalDigest(sha(r.payload_text),r.payload_sha256))
+        const row=q.rows[0] as Record<string,unknown>|undefined;
+        if(!row)return {code:"EXPIRED_OR_REPLAYED"};
+        if(typeof row["payload_text"]!=="string" ||
+          !equalDigest(sha(row["payload_text"]),String(row["payload_sha256"]??"")))
           return {code:"STORE_UNAVAILABLE"};
-        return {code:"RECORDED",receiptId:r.receipt_id,receiptSha256:r.payload_sha256,
-          decision:r.decision};
+        let payload:Record<string,unknown>;
+        try{
+          const parsed:unknown=JSON.parse(row["payload_text"]);
+          if(!parsed||typeof parsed!=="object"||Array.isArray(parsed))
+            return {code:"STORE_UNAVAILABLE"};
+          payload=parsed as Record<string,unknown>;
+        }catch{return {code:"STORE_UNAVAILABLE"}}
+        const bindings:[string,string][]=[
+          ["reviewId","review_id"],["project","project"],["sourceSha","source_sha"],
+          ["manifestSha256","manifest_sha256"],
+          ["reviewerReportSha256","reviewer_report_sha256"],
+          ["reviewerRunId","reviewer_run_id"],["reviewerVerdict","reviewer_verdict"],
+          ["sessionSha256","session_sha256"],["emailHmac","email_hmac"],
+        ];
+        // A self-consistent SHA is insufficient if the receipt contradicts
+        // its own SQL columns or the original immutable challenge.
+        if(payload["protocol"]!=="CST_DEV_ENGINEERING_OWNER_OTP_V1" ||
+          payload["purpose"]!=="DESIGN_ONLY" || payload["environment"]!=="development" ||
+          payload["verifierVersion"]!==1 ||
+          payload["receiptId"]!==row["receipt_id"] ||
+          payload["challengeId"]!==row["challenge_id"] ||
+          payload["ownerId"]!==row["owner_id"] ||
+          payload["decision"]!==row["decision"] ||
+          !["APPROVED_DESIGN_ONLY","REVISE","REJECTED"].includes(String(row["decision"]??"")) ||
+          !(row["recorded_at"] instanceof Date) ||
+          payload["verifiedAt"]!==row["recorded_at"].toISOString() ||
+          bindings.some(([key,col])=>payload[key]!==row[col]))
+          return {code:"STORE_UNAVAILABLE"};
+        // Return no Owner approval for receipts bound to an older source,
+        // reviewer report, session or registered email.
+        const expectedBindings:[keyof ReadbackCheck,string][]=[
+          ["reviewId","review_id"],["project","project"],["sourceSha","source_sha"],
+          ["manifestSha256","manifest_sha256"],
+          ["reviewerReportSha256","reviewer_report_sha256"],
+          ["reviewerRunId","reviewer_run_id"],["reviewerVerdict","reviewer_verdict"],
+          ["sessionSha256","session_sha256"],["emailHmac","email_hmac"],
+        ];
+        if(row["owner_id"]!==expected.ownerId || row["challenge_id"]!==expected.challengeId ||
+          expectedBindings.some(([key,col])=>expected[key]!==row[col]))
+          return {code:"CONTEXT_MISMATCH"};
+        return {code:"RECORDED",receiptId:String(row["receipt_id"]),
+          receiptSha256:String(row["payload_sha256"]),decision:row["decision"] as ReviewDecision};
       }finally{client.release();}
+
     },
   };
 }

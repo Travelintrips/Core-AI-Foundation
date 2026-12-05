@@ -35,6 +35,10 @@ export interface ConsumeCheck {
   challengeId: string; ownerId: number; sessionSha256: string;
   emailHmac: string; contextSha256: string; otpHmac: string;
 }
+export type ReadbackCheck = Pick<IssueRow,
+  "challengeId" | "ownerId" | "reviewId" | "project" | "sourceSha" |
+  "manifestSha256" | "reviewerReportSha256" | "reviewerRunId" |
+  "reviewerVerdict" | "sessionSha256" | "emailHmac">;
 export type StoreCode =
   "RECORDED" | "OTP_INVALID" | "EXPIRED_OR_REPLAYED" | "CONTEXT_MISMATCH" | "STORE_UNAVAILABLE";
 export interface ConsumeResult {
@@ -45,7 +49,7 @@ export interface OwnerOtpStore {
   markSent(challengeId: string): Promise<boolean>;
   invalidate(challengeId: string): Promise<void>;
   consumeOnce(row: ConsumeCheck): Promise<ConsumeResult>;
-  receiptReadback(challengeId: string, ownerId: number): Promise<ConsumeResult>;
+  receiptReadback(expected: ReadbackCheck): Promise<ConsumeResult>;
 }
 export interface OwnerOtpPorts {
   store: OwnerOtpStore;
@@ -59,16 +63,21 @@ export type OtpCode =
 export interface OtpResult {
   code: OtpCode; challengeId?: string; expiresAt?: string;
   receiptId?: string; receiptSha256?: string; decision?: ReviewDecision;
-  ownerApprovalRecorded: boolean; implementationAuthorized: false;
+  ownerDecisionRecorded: boolean; ownerApprovalRecorded: boolean;
+  implementationAuthorized: false;
   mergePermitted: false; deployPermitted: false; dispatchPermitted: false;
   releaseDecision: "NO_GO";
 }
 const sha = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
 const mac = (key: Buffer,s: string) => createHmac("sha256", key).update(s,"utf8").digest("hex");
 function out(code: OtpCode, extra: Partial<OtpResult>={}): OtpResult {
-  return {code,ownerApprovalRecorded:code==="RECEIPT_RECORDED"||code==="RECEIPT_FOUND",
-    implementationAuthorized:false,mergePermitted:false,deployPermitted:false,
-    dispatchPermitted:false,releaseDecision:"NO_GO",...extra};
+  const recorded=(code==="RECEIPT_RECORDED"||code==="RECEIPT_FOUND") &&
+    typeof extra.receiptId==="string" && hex64.test(extra.receiptSha256??"") &&
+    decisions.has(extra.decision??"");
+  return {...extra,code,ownerDecisionRecorded:recorded,
+    ownerApprovalRecorded:recorded && extra.decision==="APPROVED_DESIGN_ONLY",
+    implementationAuthorized:false,mergePermitted:false,
+    deployPermitted:false,dispatchPermitted:false,releaseDecision:"NO_GO"};
 }
 function evidenceValid(e: ReviewEvidence): boolean {
   return e.reviewId==="issue1947-stage2-owner-review" &&
@@ -141,7 +150,8 @@ export function createEngineeringOwnerOtp(
       otpHmac:mac(key,"CST_DEV_REVIEW_OTP_V1:"+challengeId+":"+otp)};
     let result:ConsumeResult;
     try{result=await ports.store.consumeOnce(input)}catch{return out("STORE_UNAVAILABLE")}
-    if(result.code==="RECORDED"&&result.receiptId&&result.receiptSha256)
+    if(result.code==="RECORDED"&&result.receiptId&&result.receiptSha256&&
+      result.decision&&decisions.has(result.decision))
       return out("RECEIPT_RECORDED",{receiptId:result.receiptId,
         receiptSha256:result.receiptSha256,decision:result.decision});
     return out(result.code==="OTP_INVALID"?"OTP_INVALID":
@@ -151,16 +161,28 @@ export function createEngineeringOwnerOtp(
   async function readback(s:SessionContext,challengeId:string):Promise<OtpResult>{
     const denied=auth(s);if(denied)return out(denied);
     if(!uuid.test(challengeId))return out("INPUT_INVALID");
+    const expected:ReadbackCheck={
+      challengeId,ownerId:s.owner.id,reviewId:evidence.reviewId,
+      project:evidence.project,sourceSha:evidence.sourceSha,
+      manifestSha256:evidence.manifestSha256,
+      reviewerReportSha256:evidence.reviewerReportSha256,
+      reviewerRunId:evidence.reviewerRunId,reviewerVerdict:evidence.reviewerVerdict,
+      sessionSha256:sha(s.sessionToken),
+      emailHmac:mac(key,s.owner.email.trim().toLowerCase()),
+    };
     let result:ConsumeResult;
-    try{result=await ports.store.receiptReadback(challengeId,s.owner.id)}
+    try{result=await ports.store.receiptReadback(expected)}
     catch{return out("STORE_UNAVAILABLE")}
-    if(result.code==="RECORDED"&&result.receiptId&&result.receiptSha256)
-      return out("RECEIPT_FOUND",{receiptId:result.receiptId,receiptSha256:result.receiptSha256,
-        decision:result.decision});
-    return out("EXPIRED_OR_REPLAYED");
+    if(result.code==="RECORDED"&&result.receiptId&&result.receiptSha256&&
+      result.decision&&decisions.has(result.decision))
+      return out("RECEIPT_FOUND",{receiptId:result.receiptId,
+        receiptSha256:result.receiptSha256,decision:result.decision});
+    return out(result.code==="CONTEXT_MISMATCH"?"CONTEXT_MISMATCH":
+      result.code==="STORE_UNAVAILABLE"||result.code==="RECORDED"
+        ?"STORE_UNAVAILABLE":"EXPIRED_OR_REPLAYED");
   }
   return {csrfForSession,issue,confirm,readback,summary:()=>({
-    ...evidence,otpLifetimeSeconds:300,ownerApprovalRecorded:false,
+    ...evidence,otpLifetimeSeconds:300,ownerDecisionRecorded:false,ownerApprovalRecorded:false,
     implementationAuthorized:false,mergePermitted:false,deployPermitted:false,
   })};
 }

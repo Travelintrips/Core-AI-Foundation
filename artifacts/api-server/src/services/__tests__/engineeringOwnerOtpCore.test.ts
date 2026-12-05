@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import { createHash, timingSafeEqual, randomUUID } from "node:crypto";
 import {
   createEngineeringOwnerOtp, CST_DEV_PROJECT,
-  type IssueRow, type ConsumeCheck, type ConsumeResult, type OwnerOtpStore,
+  type IssueRow, type ConsumeCheck, type ConsumeResult, type OwnerOtpStore, type ReadbackCheck,
   type OwnerIdentity, type ReviewEvidence, type SessionContext, type ReviewDecision,
 } from "../engineeringOwnerOtpCore.js";
 
@@ -24,7 +24,8 @@ type Staged = {row:IssueRow,status:string,sent:boolean,attempts:number,
   expires:number};
 class FakeStore implements OwnerOtpStore {
   staged=new Map<string,Staged>();
-  receipts=new Map<string,{receiptId:string,sha256:string,decision:ReviewDecision,ownerId:number}>();
+  receipts=new Map<string,{receiptId:string,sha256:string,decision:ReviewDecision,ownerId:number,row:IssueRow}>();
+  failReadback=false;
   failIssue=false;
   async issue(row:IssueRow){
     if(this.failIssue)throw new Error("DB_UNAVAILABLE");
@@ -58,13 +59,20 @@ class FakeStore implements OwnerOtpStore {
     const value=sha(JSON.stringify([r.row.challengeId,r.row.ownerId,r.row.decision,r.row.contextSha256]));
     r.status="CONSUMED";
     this.receipts.set(x.challengeId,{
-      receiptId,sha256:value,decision:r.row.decision,ownerId:r.row.ownerId,
+      receiptId,sha256:value,decision:r.row.decision,ownerId:r.row.ownerId,row:r.row,
     });
     return {code:"RECORDED",receiptId,receiptSha256:value,decision:r.row.decision};
   }
-  async receiptReadback(id:string,ownerId:number):Promise<ConsumeResult>{
-    const r=this.receipts.get(id);
-    if(!r||r.ownerId!==ownerId)return {code:"EXPIRED_OR_REPLAYED"};
+  async receiptReadback(x:ReadbackCheck):Promise<ConsumeResult>{
+    if(this.failReadback)return {code:"STORE_UNAVAILABLE"};
+    const r=this.receipts.get(x.challengeId);
+    if(!r||r.ownerId!==x.ownerId)return {code:"EXPIRED_OR_REPLAYED"};
+    const fields:(keyof ReadbackCheck)[]=[
+      "challengeId","ownerId","reviewId","project","sourceSha",
+      "manifestSha256","reviewerReportSha256","reviewerRunId",
+      "reviewerVerdict","sessionSha256","emailHmac",
+    ];
+    if(fields.some(key=>r.row[key]!==x[key]))return {code:"CONTEXT_MISMATCH"};
     return {code:"RECORDED",receiptId:r.receiptId,receiptSha256:r.sha256,decision:r.decision};
   }
 }
@@ -90,6 +98,7 @@ describe("CST-DEV engineering Owner email OTP, design only",()=>{
     expect(issued.ownerApprovalRecorded).toBe(false);
     const done=await f.core.confirm(s,issued.challengeId!,"APPROVED_DESIGN_ONLY",f.otp());
     expect(done.code).toBe("RECEIPT_RECORDED");
+    expect(done.ownerDecisionRecorded).toBe(true);
     expect(done.ownerApprovalRecorded).toBe(true);
     expect(done.receiptSha256).toMatch(/^[0-9a-f]{64}$/);
     expect(done.implementationAuthorized).toBe(false);
@@ -197,6 +206,52 @@ describe("CST-DEV engineering Owner email OTP, design only",()=>{
     expect((await f.core.readback(s,issued.challengeId!)).code).toBe("RECEIPT_FOUND");
     expect((await f.core.readback(f.ctx({...owner,id:28}),issued.challengeId!)).code)
       .toBe("EXPIRED_OR_REPLAYED");
+  });
+  it.each(["REVISE","REJECTED"] as const)(
+    "%s is a recorded decision, never an approval",async decision=>{
+      const f=fixture(),s=f.ctx(),issued=await f.core.issue(s,decision);
+      const result=await f.core.confirm(s,issued.challengeId!,decision,f.otp());
+      expect(result.code).toBe("RECEIPT_RECORDED");
+      expect(result.decision).toBe(decision);
+      expect(result.ownerDecisionRecorded).toBe(true);
+      expect(result.ownerApprovalRecorded).toBe(false);
+      const readback=await f.core.readback(s,issued.challengeId!);
+      expect(readback.code).toBe("RECEIPT_FOUND");
+      expect(readback.ownerDecisionRecorded).toBe(true);
+      expect(readback.ownerApprovalRecorded).toBe(false);
+    },
+  );
+  it("denies readback when exact source, manifest or reviewer evidence changes",async()=>{
+    const f=fixture(),s=f.ctx(),issued=await f.core.issue(s,"APPROVED_DESIGN_ONLY");
+    await f.core.confirm(s,issued.challengeId!,"APPROVED_DESIGN_ONLY",f.otp());
+    for(const changed of [
+      {sourceSha:"d".repeat(40)},
+      {manifestSha256:"d".repeat(64)},
+      {reviewerReportSha256:"d".repeat(64)},
+      {reviewerRunId:"review-run-changed-20261205"},
+    ]){
+      const another=createEngineeringOwnerOtp({...evidence,...changed},ORIGIN,secret,{
+        store:f.store,sendOtp:async()=>({ok:true}),
+      });
+      const result=await another.readback(s,issued.challengeId!);
+      expect(result.code).toBe("CONTEXT_MISMATCH");
+      expect(result.ownerDecisionRecorded).toBe(false);
+      expect(result.ownerApprovalRecorded).toBe(false);
+    }
+  });
+  it("rejects readback in a different Owner session",async()=>{
+    const f=fixture(),s=f.ctx(),issued=await f.core.issue(s,"APPROVED_DESIGN_ONLY");
+    await f.core.confirm(s,issued.challengeId!,"APPROVED_DESIGN_ONLY",f.otp());
+    expect((await f.core.readback(f.ctx(owner,"z".repeat(120)),issued.challengeId!)).code)
+      .toBe("CONTEXT_MISMATCH");
+  });
+  it("does not hide a receipt-integrity failure as ordinary expiry",async()=>{
+    const f=fixture(),s=f.ctx(),issued=await f.core.issue(s,"APPROVED_DESIGN_ONLY");
+    await f.core.confirm(s,issued.challengeId!,"APPROVED_DESIGN_ONLY",f.otp());
+    f.store.failReadback=true;
+    const result=await f.core.readback(s,issued.challengeId!);
+    expect(result.code).toBe("STORE_UNAVAILABLE");
+    expect(result.ownerApprovalRecorded).toBe(false);
   });
   it("rejects unsafe environment, evidence and pepper at bootstrap",()=>{
     const f=fixture();
