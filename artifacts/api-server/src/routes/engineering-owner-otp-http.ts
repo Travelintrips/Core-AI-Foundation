@@ -128,6 +128,8 @@ export function createEngineeringOwnerOtpHttpRouter(ports:EngineeringOwnerOtpHtt
   });
   const core=createEngineeringOwnerOtp(cfg.evidence,ORIGIN,cfg.secret,{
     store:createEngineeringOwnerOtpPgStore(pool,cfg.secret),
+    // Fixed stage labels only; never log exception messages, email, OTP or credentials.
+    reportOperationalFailure:(stage)=>console.warn("[owner-otp-failclosed]",stage),
     sendOtp:async(email,otp)=>{
       const result=await ports.deliverOtp({
         to:email,

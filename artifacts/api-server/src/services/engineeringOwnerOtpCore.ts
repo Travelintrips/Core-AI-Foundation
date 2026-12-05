@@ -52,9 +52,18 @@ export interface OwnerOtpStore {
   consumeOnce(row: ConsumeCheck): Promise<ConsumeResult>;
   receiptReadback(expected: ReadbackCheck): Promise<ConsumeResult>;
 }
+/** Fixed, low-cardinality failure stages only. Never pass secrets, OTP, IDs or exception text. */
+export type OwnerOtpFailureStage =
+  "CHALLENGE_STORE_ISSUE" | "CHALLENGE_STORE_EMPTY" |
+  "MAIL_SEND_EXCEPTION" | "MAIL_SEND_REJECTED" |
+  "CHALLENGE_INVALIDATE" | "MAIL_MARK_SENT_UNCONFIRMED" |
+  "MAIL_MARK_SENT_STORE" | "OTP_CONSUME_STORE" |
+  "RECEIPT_READBACK_STORE";
 export interface OwnerOtpPorts {
   store: OwnerOtpStore;
   sendOtp(email: string, code: string): Promise<{ok: boolean}>;
+  /** Optional diagnostic hook; a reporter failure must not affect authorization. */
+  reportOperationalFailure?(stage: OwnerOtpFailureStage): void;
 }
 export type OtpCode =
   "OTP_SENT" | "RECEIPT_RECORDED" | "RECEIPT_FOUND" |
@@ -110,6 +119,10 @@ export function createEngineeringOwnerOtp(
     throw new Error("CST_DEV_OTP_SECRET_INVALID");
   if(!ports?.store||typeof ports.sendOtp!=="function")
     throw new Error("CST_DEV_OTP_PORTS_REQUIRED");
+  // Observability is optional and cannot turn a failed operation into approval.
+  const report=(stage:OwnerOtpFailureStage):void=>{
+    try{ports.reportOperationalFailure?.(stage)}catch{}
+  };
   const csrfForSession=(token:string)=>sha("CST_DEV_REVIEW_CSRF_V1:"+token);
   const auth=(s:SessionContext):OtpCode|null=>
     !ownerValid(s,origin)?"NOT_AUTHORIZED":
@@ -133,12 +146,23 @@ export function createEngineeringOwnerOtp(
       ...hashes(s,selected),otpHmac:mac(key,"CST_DEV_REVIEW_OTP_V1:"+challengeId+":"+otp),
       nonceSha256:sha(randomUUID())};
     let stored:{expiresAt:string}|null;
-    try{stored=await ports.store.issue(row)}catch{return out("STORE_UNAVAILABLE")}
-    if(!stored)return out("STORE_UNAVAILABLE");
-    let sent=false;try{sent=(await ports.sendOtp(s.owner.email,otp)).ok===true}catch{}
-    if(!sent){try{await ports.store.invalidate(challengeId)}catch{};return out("MAIL_UNAVAILABLE")}
-    try{if(!await ports.store.markSent(challengeId))return out("STORE_UNAVAILABLE")}
-    catch{return out("STORE_UNAVAILABLE")}
+    try{stored=await ports.store.issue(row)}
+    catch{report("CHALLENGE_STORE_ISSUE");return out("STORE_UNAVAILABLE")}
+    if(!stored){report("CHALLENGE_STORE_EMPTY");return out("STORE_UNAVAILABLE")}
+    let sent=false,sendException=false;
+    try{sent=(await ports.sendOtp(s.owner.email,otp)).ok===true}
+    catch{sendException=true;report("MAIL_SEND_EXCEPTION")}
+    if(!sent){
+      if(!sendException)report("MAIL_SEND_REJECTED");
+      try{await ports.store.invalidate(challengeId)}
+      catch{report("CHALLENGE_INVALIDATE")}
+      return out("MAIL_UNAVAILABLE");
+    }
+    try{
+      if(!await ports.store.markSent(challengeId)){
+        report("MAIL_MARK_SENT_UNCONFIRMED");return out("STORE_UNAVAILABLE");
+      }
+    }catch{report("MAIL_MARK_SENT_STORE");return out("STORE_UNAVAILABLE")}
     return out("OTP_SENT",{challengeId,expiresAt:stored.expiresAt});
   }
   async function confirm(s:SessionContext,challengeId:string,decision:string,otp:string):Promise<OtpResult>{
@@ -151,7 +175,8 @@ export function createEngineeringOwnerOtp(
       ...hashes(s,decision as ReviewDecision),
       otpHmac:mac(key,"CST_DEV_REVIEW_OTP_V1:"+challengeId+":"+otp)};
     let result:ConsumeResult;
-    try{result=await ports.store.consumeOnce(input)}catch{return out("STORE_UNAVAILABLE")}
+    try{result=await ports.store.consumeOnce(input)}
+    catch{report("OTP_CONSUME_STORE");return out("STORE_UNAVAILABLE")}
     if(result.code==="RECORDED" && result.decision!==decision)
       return out("CONTEXT_MISMATCH");
     if(result.code==="RECORDED"&&result.receiptId&&result.receiptSha256&&
@@ -176,7 +201,7 @@ export function createEngineeringOwnerOtp(
     };
     let result:ConsumeResult;
     try{result=await ports.store.receiptReadback(expected)}
-    catch{return out("STORE_UNAVAILABLE")}
+    catch{report("RECEIPT_READBACK_STORE");return out("STORE_UNAVAILABLE")}
     if(result.code==="RECORDED"&&result.receiptId&&result.receiptSha256&&
       result.decision&&decisions.has(result.decision))
       return out("RECEIPT_FOUND",{receiptId:result.receiptId,
