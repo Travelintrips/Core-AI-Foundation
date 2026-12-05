@@ -16,7 +16,7 @@ const expected:ReadbackCheck={
   reviewerRunId:"review-run-20261205",reviewerVerdict:"APPROVED",
   sessionSha256:"d".repeat(64),emailHmac:"e".repeat(64),
 };
-function scenario(receiptMac:"valid"|"missing"|"fabricated"|"cross-challenge"){
+function scenario(receiptMac:"valid"|"missing"|"fabricated"|"cross-challenge",triggerEnabled=true){
   const decision="APPROVED_DESIGN_ONLY";
   const payload=JSON.stringify({
     protocol:"CST_DEV_ENGINEERING_OWNER_OTP_V1",
@@ -63,6 +63,7 @@ function scenario(receiptMac:"valid"|"missing"|"fabricated"|"cross-challenge"){
     canUpdateAnyReceiptColumn:false,canDeleteReceipt:false,
     canTruncateReceipt:false,canReferenceReceipt:false,canTriggerReceipt:false,
     canMaintainReceipt:false,forceRlsTables:2,allPolicies:5,exactPolicies:5,
+    receiptMacColumn:1,v2EnforcementTriggers:triggerEnabled?1:0,
   };
   const client={
     async query(sql:string){
@@ -88,6 +89,11 @@ describe("CST-DEV Owner receipt application-key authentication",()=>{
       expect(result.receiptId).toBeUndefined();
     },
   );
+  it("fails closed on missing or disabled V2 trigger",async()=>{
+    await expect(scenario("valid",false).receiptReadback(expected)).rejects.toThrow(
+      "CST_DEV_OWNER_OTP_DB_ROLE_OR_RLS_DRIFT"
+    );
+  });
   it("fails closed on invalid signer key before connecting",()=>{
     expect(()=>createEngineeringOwnerOtpPgStore({connect:async()=>{throw Error("unused")}},
       "not-a-valid-key")).toThrow("CST_DEV_OTP_RECEIPT_KEY_INVALID");
