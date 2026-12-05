@@ -29,6 +29,32 @@ DECISION_SKIP = "SKIP_DEV_RESTART"
 DECISION_RELEASE = "NORMAL_DEV_RELEASE"
 DECISION_BLOCK = "BLOCK_UNVERIFIED"
 
+# Issue1947 Owner OTP is currently a source/isolated QA success but NOT
+# a live credential-authenticated, V2/V3-migrated or Owner-approved release.
+# A merge into develop must NOT silently turn these files into a whole-image
+# DEV release that also promotes unrelated GPT02/B001 changes.
+# This denylist is intentionally static; changing the status requires a
+# separately reviewed, explicit release gate and its own protected QA.
+OWNER_OTP_HOLD_EXACT = frozenset((
+    "artifacts/api-server/src/services/engineeringOwnerSession.ts",
+    "artifacts/api-server/src/services/engineeringOwnerOtpStrictCookie.ts",
+))
+OWNER_OTP_HOLD_PREFIXES = (
+    "artifacts/api-server/src/engineering-owner-otp",
+    "artifacts/api-server/src/routes/engineering-owner-otp",
+    "artifacts/api-server/src/services/engineeringOwnerOtp",
+    "artifacts/api-server/scripts/security/engineering-owner-otp",
+    ".github/workflows/cst-dev-owner-otp",
+    ".github/workflows/cst-dev-issue1947",
+)
+
+
+def is_held_owner_otp_path(name):
+    return valid_git_path(name) and (
+        name in OWNER_OTP_HOLD_EXACT or
+        any(name.startswith(prefix) for prefix in OWNER_OTP_HOLD_PREFIXES)
+    )
+
 
 class ComparisonError(ValueError):
     pass
@@ -98,6 +124,7 @@ def classify_compare(data, base_sha, target_sha):
         raise ComparisonError("incomplete compare commit list")
     seen = set()
     app_changes = []
+    held_owner_otp_changes = []
     for entry in files:
         if not isinstance(entry, dict):
             raise ComparisonError("invalid changed-file entry")
@@ -109,8 +136,16 @@ def classify_compare(data, base_sha, target_sha):
         seen.add(name.casefold())
         if kind not in SAFE_STATUSES or entry.get("previous_filename"):
             raise ComparisonError("unsupported/renamed path status")
+        if is_held_owner_otp_path(name):
+            held_owner_otp_changes.append(name)
         if not safe_path(name):
             app_changes.append(name)
+    # Security gate is before the ordinary NORMAL_DEV_RELEASE classifier.
+    # One held file in a mixed change set must block promotion of the entire
+    # image, not merely the OTP route.
+    if held_owner_otp_changes:
+        return verdict(DECISION_BLOCK,
+                       "ISSUE1947_OWNER_OTP_RELEASE_AUTH_UNVERIFIED", len(files))
     if app_changes:
         return verdict(DECISION_RELEASE, "APPLICATION_OR_UNLISTED_CHANGE_PRESENT", len(files))
     return verdict(DECISION_SKIP, "ONLY_ALLOWLISTED_WINDOWS_DEV_SOURCE_CHANGED", len(files))
