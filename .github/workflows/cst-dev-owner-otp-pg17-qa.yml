@@ -141,7 +141,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "\${{ github.event.pull_request.head.sha }}"
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
           test -S "$RUNNER_TEMP/cst-otp-pg17-socket/.s.PGSQL.5432"
           ./artifacts/api-server/node_modules/.bin/esbuild \
             artifacts/api-server/scripts/security/engineering-owner-otp-qa/http-pg17-e2e.mts \
