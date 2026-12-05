@@ -97,6 +97,7 @@ jobs:
           corepack enable
           corepack prepare pnpm@10.26.1 --activate
           pnpm install --frozen-lockfile
+          pnpm run typecheck:libs
           pnpm --filter @workspace/api-server typecheck
       - name: Build only isolated baseline-overlay image (do not push or run app)
         shell: bash
