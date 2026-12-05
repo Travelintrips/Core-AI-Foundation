@@ -93,7 +93,10 @@ REVOKE ALL ON TABLE ai_platform.engineering_owner_otp_decisions
   FROM aicore_dev_runtime;
 
 GRANT USAGE ON SCHEMA ai_platform TO engineering_owner_otp_dev_login;
-GRANT SELECT,INSERT,UPDATE ON ai_platform.engineering_owner_otp_challenges
+GRANT SELECT,INSERT ON ai_platform.engineering_owner_otp_challenges
+  TO engineering_owner_otp_dev_login;
+GRANT UPDATE(status,attempts,otp_sent_at,consumed_at)
+  ON ai_platform.engineering_owner_otp_challenges
   TO engineering_owner_otp_dev_login;
 GRANT SELECT,INSERT ON ai_platform.engineering_owner_otp_decisions
   TO engineering_owner_otp_dev_login;

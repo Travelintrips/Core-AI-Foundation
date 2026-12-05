@@ -34,6 +34,7 @@ export interface IssueRow {
 export interface ConsumeCheck {
   challengeId: string; ownerId: number; sessionSha256: string;
   emailHmac: string; contextSha256: string; otpHmac: string;
+  decision: ReviewDecision;
 }
 export type ReadbackCheck = Pick<IssueRow,
   "challengeId" | "ownerId" | "reviewId" | "project" | "sourceSha" |
@@ -94,7 +95,7 @@ function ownerValid(s: SessionContext, origin:string): boolean {
     /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s.owner.email) &&
     s.sessionToken.length>=48 && s.sessionToken.length<=8192 && s.origin===origin;
 }
-function binding(e:ReviewEvidence,decision:ReviewDecision):string {
+export function engineeringReviewContextDigest(e:ReviewEvidence,decision:ReviewDecision):string {
   return sha(JSON.stringify(["CST_DEV_OWNER_CONTEXT_V1",e.reviewId,e.project,e.environment,
     e.sourceSha,e.manifestSha256,e.reviewerReportSha256,e.reviewerRunId,e.reviewerVerdict,decision]));
 }
@@ -116,7 +117,7 @@ export function createEngineeringOwnerOtp(
   const hashes=(s:SessionContext,decision:ReviewDecision)=>({
     sessionSha256:sha(s.sessionToken),
     emailHmac:mac(key,s.owner.email.trim().toLowerCase()),
-    contextSha256:binding(evidence,decision),
+    contextSha256:engineeringReviewContextDigest(evidence,decision),
   });
   async function issue(s:SessionContext,decision:string):Promise<OtpResult> {
     const denied=auth(s);if(denied)return out(denied);
@@ -146,10 +147,13 @@ export function createEngineeringOwnerOtp(
       return out("INPUT_INVALID");
     if(evidence.reviewerVerdict!=="APPROVED"&&decision==="APPROVED_DESIGN_ONLY")
       return out("REVIEW_CONTEXT_INVALID");
-    const input:ConsumeCheck={challengeId,ownerId:s.owner.id,...hashes(s,decision as ReviewDecision),
+    const input:ConsumeCheck={challengeId,ownerId:s.owner.id,decision:decision as ReviewDecision,
+      ...hashes(s,decision as ReviewDecision),
       otpHmac:mac(key,"CST_DEV_REVIEW_OTP_V1:"+challengeId+":"+otp)};
     let result:ConsumeResult;
     try{result=await ports.store.consumeOnce(input)}catch{return out("STORE_UNAVAILABLE")}
+    if(result.code==="RECORDED" && result.decision!==decision)
+      return out("CONTEXT_MISMATCH");
     if(result.code==="RECORDED"&&result.receiptId&&result.receiptSha256&&
       result.decision&&decisions.has(result.decision))
       return out("RECEIPT_RECORDED",{receiptId:result.receiptId,

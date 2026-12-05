@@ -26,6 +26,7 @@ class FakeStore implements OwnerOtpStore {
   staged=new Map<string,Staged>();
   receipts=new Map<string,{receiptId:string,sha256:string,decision:ReviewDecision,ownerId:number,row:IssueRow}>();
   failReadback=false;
+  forceReturnedDecision:ReviewDecision|null=null;
   failIssue=false;
   async issue(row:IssueRow){
     if(this.failIssue)throw new Error("DB_UNAVAILABLE");
@@ -49,7 +50,8 @@ class FakeStore implements OwnerOtpStore {
     const r=this.staged.get(x.challengeId);
     if(!r||r.status!=="PENDING"||!r.sent||r.attempts>=5||Date.now()>=r.expires)
       return {code:"EXPIRED_OR_REPLAYED"};
-    if(r.row.ownerId!==x.ownerId||r.row.contextSha256!==x.contextSha256||
+    if(r.row.ownerId!==x.ownerId||r.row.decision!==x.decision||
+      r.row.contextSha256!==x.contextSha256||
       r.row.sessionSha256!==x.sessionSha256||r.row.emailHmac!==x.emailHmac)
       return {code:"CONTEXT_MISMATCH"};
     r.attempts++;
@@ -59,14 +61,20 @@ class FakeStore implements OwnerOtpStore {
     const value=sha(JSON.stringify([r.row.challengeId,r.row.ownerId,r.row.decision,r.row.contextSha256]));
     r.status="CONSUMED";
     this.receipts.set(x.challengeId,{
-      receiptId,sha256:value,decision:r.row.decision,ownerId:r.row.ownerId,row:r.row,
+      receiptId,sha256:value,decision:r.row.decision,ownerId:r.row.ownerId,row:{...r.row},
     });
-    return {code:"RECORDED",receiptId,receiptSha256:value,decision:r.row.decision};
+    return {code:"RECORDED",receiptId,receiptSha256:value,
+      decision:this.forceReturnedDecision??r.row.decision};
   }
   async receiptReadback(x:ReadbackCheck):Promise<ConsumeResult>{
     if(this.failReadback)return {code:"STORE_UNAVAILABLE"};
     const r=this.receipts.get(x.challengeId);
     if(!r||r.ownerId!==x.ownerId)return {code:"EXPIRED_OR_REPLAYED"};
+    const challenge=this.staged.get(x.challengeId);
+    if(!challenge || challenge.status!=="CONSUMED" ||
+      challenge.row.decision!==r.decision ||
+      challenge.row.nonceSha256!==r.row.nonceSha256)
+      return {code:"STORE_UNAVAILABLE"};
     const fields:(keyof ReadbackCheck)[]=[
       "challengeId","ownerId","reviewId","project","sourceSha",
       "manifestSha256","reviewerReportSha256","reviewerRunId",
@@ -252,6 +260,26 @@ describe("CST-DEV engineering Owner email OTP, design only",()=>{
     const result=await f.core.readback(s,issued.challengeId!);
     expect(result.code).toBe("STORE_UNAVAILABLE");
     expect(result.ownerApprovalRecorded).toBe(false);
+  });
+  it("rejects a forged approval decision returned for an Owner REVISE OTP",async()=>{
+    const f=fixture(),s=f.ctx(),issued=await f.core.issue(s,"REVISE");
+    f.store.forceReturnedDecision="APPROVED_DESIGN_ONLY";
+    const result=await f.core.confirm(s,issued.challengeId!,"REVISE",f.otp());
+    expect(result.code).toBe("CONTEXT_MISMATCH");
+    expect(result.ownerApprovalRecorded).toBe(false);
+  });
+  it("rejects a receipt when original challenge status, decision or nonce is altered",async()=>{
+    const f=fixture(),s=f.ctx(),issued=await f.core.issue(s,"APPROVED_DESIGN_ONLY");
+    await f.core.confirm(s,issued.challengeId!,"APPROVED_DESIGN_ONLY",f.otp());
+    const challenge=f.store.staged.get(issued.challengeId!)!;
+    challenge.status="PENDING";
+    expect((await f.core.readback(s,issued.challengeId!)).code).toBe("STORE_UNAVAILABLE");
+    challenge.status="CONSUMED";
+    challenge.row.decision="REVISE";
+    expect((await f.core.readback(s,issued.challengeId!)).code).toBe("STORE_UNAVAILABLE");
+    challenge.row.decision="APPROVED_DESIGN_ONLY";
+    challenge.row.nonceSha256="0".repeat(64);
+    expect((await f.core.readback(s,issued.challengeId!)).code).toBe("STORE_UNAVAILABLE");
   });
   it("rejects unsafe environment, evidence and pepper at bootstrap",()=>{
     const f=fixture();

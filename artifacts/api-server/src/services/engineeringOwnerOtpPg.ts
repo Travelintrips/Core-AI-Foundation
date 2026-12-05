@@ -7,6 +7,7 @@ import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import type { PostgresPoolClient } from "@workspace/db";
 import type {
   ConsumeCheck, ConsumeResult, IssueRow, OwnerOtpStore, ReadbackCheck, ReviewDecision,
+  engineeringReviewContextDigest, type ReviewEvidence,
 } from "./engineeringOwnerOtpCore.js";
 
 type PoolLike = { connect(): Promise<PostgresPoolClient> };
@@ -45,6 +46,18 @@ async function guard(client:PostgresPoolClient):Promise<void>{
       has_table_privilege(r.rolname,'ai_platform.engineering_owner_otp_challenges','SELECT') AS "canSelectChallenge",
       has_table_privilege(r.rolname,'ai_platform.engineering_owner_otp_challenges','INSERT') AS "canInsertChallenge",
       has_table_privilege(r.rolname,'ai_platform.engineering_owner_otp_challenges','UPDATE') AS "canUpdateChallenge",
+      has_any_column_privilege(r.rolname,'ai_platform.engineering_owner_otp_challenges','UPDATE') AS "canUpdateAnyChallengeColumn",
+      has_column_privilege(r.rolname,'ai_platform.engineering_owner_otp_challenges','status','UPDATE') AS "canUpdateStatus",
+      has_column_privilege(r.rolname,'ai_platform.engineering_owner_otp_challenges','attempts','UPDATE') AS "canUpdateAttempts",
+      has_column_privilege(r.rolname,'ai_platform.engineering_owner_otp_challenges','otp_sent_at','UPDATE') AS "canUpdateOtpSent",
+      has_column_privilege(r.rolname,'ai_platform.engineering_owner_otp_challenges','consumed_at','UPDATE') AS "canUpdateConsumed",
+      (SELECT COALESCE(bool_or(has_column_privilege(
+        r.rolname,'ai_platform.engineering_owner_otp_challenges',c.column_name,'UPDATE'
+      )),false) FROM information_schema.columns c
+        WHERE c.table_schema='ai_platform'
+          AND c.table_name='engineering_owner_otp_challenges'
+          AND c.column_name NOT IN ('status','attempts','otp_sent_at','consumed_at')
+      ) AS "canUpdateImmutableChallengeColumn",
       has_table_privilege(r.rolname,'ai_platform.engineering_owner_otp_challenges','DELETE') AS "canDeleteChallenge",
       has_table_privilege(r.rolname,'ai_platform.engineering_owner_otp_challenges','TRUNCATE') AS "canTruncateChallenge",
       has_table_privilege(r.rolname,'ai_platform.engineering_owner_otp_challenges','REFERENCES') AS "canReferenceChallenge",
@@ -92,7 +105,10 @@ async function guard(client:PostgresPoolClient):Promise<void>{
     Number(x["ownedDatabases"])!==0 ||
     x["canCreateInSchema"]!==false || x["canCreateInDatabase"]!==false ||
     x["canSelectChallenge"]!==true || x["canInsertChallenge"]!==true ||
-    x["canUpdateChallenge"]!==true || x["canDeleteChallenge"]!==false ||
+    x["canUpdateChallenge"]!==false || x["canUpdateAnyChallengeColumn"]!==true ||
+    x["canUpdateStatus"]!==true || x["canUpdateAttempts"]!==true ||
+    x["canUpdateOtpSent"]!==true || x["canUpdateConsumed"]!==true ||
+    x["canUpdateImmutableChallengeColumn"]!==false || x["canDeleteChallenge"]!==false ||
     x["canTruncateChallenge"]!==false || x["canReferenceChallenge"]!==false ||
     x["canTriggerChallenge"]!==false || x["canMaintainChallenge"]!==false ||
     x["canSelectReceipt"]!==true || x["canInsertReceipt"]!==true ||
@@ -185,6 +201,21 @@ export function createEngineeringOwnerOtpPgStore(pool:PoolLike):OwnerOtpStore {
         const dbTime=new Date(t.rows[0].current_time);
         if(!(row.expiresAt instanceof Date)||dbTime.getTime()>=row.expiresAt.getTime())
           return {code:"EXPIRED_OR_REPLAYED"};
+        // The stored context must match the exact immutable challenge fields.
+        // Refuse any role-level mutation of decision/review before OTP consumption.
+        const derivedEvidence:ReviewEvidence={
+          reviewId:row.reviewId as ReviewEvidence["reviewId"],
+          project:row.project as ReviewEvidence["project"],environment:"development",
+          sourceSha:row.sourceSha,manifestSha256:row.manifestSha256,
+          reviewerReportSha256:row.reviewerReportSha256,
+          reviewerRunId:row.reviewerRunId,
+          reviewerVerdict:row.reviewerVerdict as ReviewEvidence["reviewerVerdict"],
+        };
+        if(row.decision!==input.decision ||
+          !equalDigest(engineeringReviewContextDigest(derivedEvidence,row.decision),
+            row.contextSha256) ||
+          (row.decision==="APPROVED_DESIGN_ONLY"&&row.reviewerVerdict!=="APPROVED"))
+          return {code:"CONTEXT_MISMATCH"};
         if(!equalDigest(row.sessionSha256,input.sessionSha256)||
           !equalDigest(row.emailHmac,input.emailHmac)||
           !equalDigest(row.contextSha256,input.contextSha256))
@@ -230,6 +261,9 @@ export function createEngineeringOwnerOtpPgStore(pool:PoolLike):OwnerOtpStore {
         const q=await client.query(
           "SELECT d.receipt_id,d.challenge_id,d.owner_id,d.decision,d.payload_text,"+
           "d.payload_sha256,d.recorded_at,c.review_id,c.project,c.source_sha,"+
+          "c.decision AS challenge_decision,c.status AS challenge_status,"+
+          "c.consumed_at AS challenge_consumed_at,"+
+          "c.nonce_sha256 AS challenge_nonce_sha256,"+
           "c.manifest_sha256,c.reviewer_report_sha256,c.reviewer_run_id,"+
           "c.reviewer_verdict,c.session_sha256,c.email_hmac FROM "+
           PREFIX+".engineering_owner_otp_decisions d JOIN "+
@@ -265,9 +299,15 @@ export function createEngineeringOwnerOtpPgStore(pool:PoolLike):OwnerOtpStore {
           payload["challengeId"]!==row["challenge_id"] ||
           payload["ownerId"]!==row["owner_id"] ||
           payload["decision"]!==row["decision"] ||
+          row["challenge_decision"]!==row["decision"] ||
+          row["challenge_status"]!=="CONSUMED" ||
+          payload["nonceSha256"]!==row["challenge_nonce_sha256"] ||
+          (row["decision"]==="APPROVED_DESIGN_ONLY"&&row["reviewer_verdict"]!=="APPROVED") ||
           !["APPROVED_DESIGN_ONLY","REVISE","REJECTED"].includes(String(row["decision"]??"")) ||
           !(row["recorded_at"] instanceof Date) ||
+          !(row["challenge_consumed_at"] instanceof Date) ||
           payload["verifiedAt"]!==row["recorded_at"].toISOString() ||
+          payload["verifiedAt"]!==row["challenge_consumed_at"].toISOString() ||
           bindings.some(([key,col])=>payload[key]!==row[col]))
           return {code:"STORE_UNAVAILABLE"};
         // Return no Owner approval for receipts bound to an older source,

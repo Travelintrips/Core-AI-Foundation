@@ -45,7 +45,10 @@ const expected = {
   ownedSchemas: 0, ownedDatabases: 0,
   canCreateInSchema: false, canCreateInDatabase: false,
   canSelectChallenge: true, canInsertChallenge: true,
-  canUpdateChallenge: true, canDeleteChallenge: false,
+  canUpdateChallenge: false, canUpdateAnyChallengeColumn: true,
+  canUpdateStatus: true, canUpdateAttempts: true,
+  canUpdateOtpSent: true, canUpdateConsumed: true,
+  canUpdateImmutableChallengeColumn: false, canDeleteChallenge: false,
   canTruncateChallenge: false, canReferenceChallenge: false,
   canTriggerChallenge: false, canMaintainChallenge: false,
   canSelectReceipt: true, canInsertReceipt: true,
@@ -74,6 +77,15 @@ assert.equal(allowed(column), false);
 run("REVOKE UPDATE(decision) ON ai_platform.engineering_owner_otp_decisions " +
   "FROM engineering_owner_otp_dev_login;");
 console.log("QA_COLUMN_UPDATE_DRIFT_DENIED");
+
+run("GRANT UPDATE(decision) ON ai_platform.engineering_owner_otp_challenges " +
+  "TO engineering_owner_otp_dev_login;");
+const challengeColumn=probe();
+assert.equal(challengeColumn.canUpdateImmutableChallengeColumn,true);
+assert.equal(allowed(challengeColumn),false);
+run("REVOKE UPDATE(decision) ON ai_platform.engineering_owner_otp_challenges " +
+  "FROM engineering_owner_otp_dev_login;");
+console.log("QA_CHALLENGE_IMMUTABLE_COLUMN_UPDATE_DENIED");
 
 run("ALTER POLICY engineering_owner_otp_challenge_update " +
   "ON ai_platform.engineering_owner_otp_challenges USING (true) WITH CHECK (true);");
@@ -122,4 +134,4 @@ run("DROP ROLE cst_otp_qa_parent_role;");
 console.log("QA_PARENT_ROLE_MEMBERSHIP_DENIED");
 
 assert.ok(allowed(probe()), "Restored synthetic baseline must PASS");
-console.log("CST_DEV_OWNER_OTP_PG17_REAL_GUARD_NEGATIVE_QA_8_8_PASS");
+console.log("CST_DEV_OWNER_OTP_PG17_REAL_GUARD_NEGATIVE_QA_9_9_PASS");
