@@ -159,4 +159,71 @@ BEGIN
 END
 $$;
 
+-- Existing Owner identity table stays owned by its current owner; no
+-- password/credential columns, global login grants or new Super Admin.
+-- Refuse this candidate on databases without the existing RLS boundary.
+DO $$
+BEGIN
+  IF to_regclass('ai_platform.internal_users') IS NULL OR NOT EXISTS (
+    SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+    WHERE n.nspname='ai_platform' AND c.relname='internal_users'
+      AND c.relrowsecurity
+  ) THEN
+    RAISE EXCEPTION 'POLICY_B_OWNER_RLS_NOT_PREPARED';
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM pg_policies
+    WHERE schemaname='ai_platform' AND tablename='internal_users'
+      AND cmd IN ('SELECT','ALL')
+      AND 'public'::name=ANY(roles)
+  ) THEN
+    RAISE EXCEPTION 'POLICY_B_OWNER_PUBLIC_POLICY_NOT_ALLOWED';
+  END IF;
+END
+$$;
+
+CREATE POLICY engineering_stage2_policy_b_owner_read
+  ON ai_platform.internal_users
+  FOR SELECT TO engineering_stage2_policy_b_dev_login
+  USING(role='owner' AND account_type='internal' AND
+        status='active' AND must_change_password IS FALSE);
+GRANT SELECT(id,email,role,account_type,status,must_change_password)
+  ON ai_platform.internal_users TO engineering_stage2_policy_b_dev_login;
+
+-- The role must have ONLY six metadata columns; any extra or write
+-- privilege fails the entire transaction, never a partially-open reader.
+DO $$
+DECLARE r record;
+BEGIN
+  SELECT
+    has_table_privilege('engineering_stage2_policy_b_dev_login',
+      'ai_platform.internal_users','SELECT') AS broad_read,
+    (has_any_column_privilege('engineering_stage2_policy_b_dev_login',
+      'ai_platform.internal_users','UPDATE')
+      OR has_any_column_privilege('engineering_stage2_policy_b_dev_login',
+      'ai_platform.internal_users','INSERT')
+      OR has_any_column_privilege('engineering_stage2_policy_b_dev_login',
+      'ai_platform.internal_users','REFERENCES')) AS write_column,
+    has_table_privilege('engineering_stage2_policy_b_dev_login',
+      'ai_platform.internal_users','DELETE') AS del,
+    (SELECT COALESCE(bool_or(has_column_privilege(
+        'engineering_stage2_policy_b_dev_login',
+        'ai_platform.internal_users',c.column_name,'SELECT')),false)
+     FROM information_schema.columns c
+     WHERE c.table_schema='ai_platform' AND c.table_name='internal_users'
+       AND c.column_name NOT IN
+       ('id','email','role','account_type','status','must_change_password'))
+       AS extra_read,
+    (SELECT count(*) FROM pg_policies WHERE schemaname='ai_platform'
+       AND tablename='internal_users' AND cmd IN ('SELECT','ALL')
+       AND ('engineering_stage2_policy_b_dev_login'::name=ANY(roles)
+         OR 'public'::name=ANY(roles))) AS applicable
+  INTO r;
+  IF r.broad_read OR r.write_column OR r.del OR r.extra_read
+     OR r.applicable<>1 THEN
+    RAISE EXCEPTION 'POLICY_B_OWNER_READER_PRIVILEGE_DRIFT';
+  END IF;
+END
+$$;
+
 COMMIT;

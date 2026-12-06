@@ -87,6 +87,8 @@ try{
     if(!(Test-Path -LiteralPath $migration)){throw 'POLICY_B_DEV_SCHEMA_CANDIDATE_MISSING'}
     $queryOut=Join-Path $cluster 'policy-b-migration.stdout.log'
     $queryErr=Join-Path $cluster 'policy-b-migration.stderr.log'
+    $ownerFixture=Join-Path $root 'scripts\dev\issue1947_policy_b_owner_reader_qa.sql'
+    if(!(Test-Path -LiteralPath $ownerFixture)){throw 'POLICY_B_LOCAL_OWNER_FIXTURE_MISSING'}
     # PGHOST/PGPORT are pinned above; never accept a remote URL.
     $roleSource= & (Join-Path $bin 'psql.exe') -X -qAt -v ON_ERROR_STOP=1 -c "SELECT current_user||'|'||host(inet_server_addr())||'|'||inet_server_port()"
     $observed=($roleSource | Out-String).Trim()
@@ -95,6 +97,18 @@ try{
       Write-Output ('QA_IDENTITY_CHECK='+$observed)
       Write-Output ('QA_EXPECTED_IDENTITY='+$wanted)
       throw 'DISPOSABLE_ADMIN_POSTGRES_IDENTITY_NOT_MATCHED'
+    }
+    # Local-only synthetic Owner metadata exists BEFORE the candidate
+    # is applied, matching the pre-existing RLS expectation of real DEV.
+    $fixtureErr=Join-Path $cluster 'policy-b-owner-fixture-errors.log'
+    $prior=$ErrorActionPreference
+    $ErrorActionPreference='Continue'
+    $fixtureOutput=& (Join-Path $bin 'psql.exe') -X -q -v ON_ERROR_STOP=1 -f $ownerFixture 2> $fixtureErr
+    $fixtureExit=$LASTEXITCODE
+    $ErrorActionPreference=$prior
+    if($fixtureExit -ne 0){
+      Get-Content -LiteralPath $fixtureErr -Tail 15 -ErrorAction SilentlyContinue|Write-Output
+      throw 'POLICY_B_DISPOSABLE_OWNER_FIXTURE_FAILED'
     }
     $prior=$ErrorActionPreference
     $ErrorActionPreference='Continue'

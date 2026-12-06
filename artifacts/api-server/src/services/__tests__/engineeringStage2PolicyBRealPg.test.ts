@@ -5,6 +5,9 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
+import express from "express";
+import supertest from "supertest";
+import {createStage2PolicyBHttpRouter} from "../../routes/engineering-stage2-policy-b-http.js";
 import {readFileSync,realpathSync} from "node:fs";
 import {basename,dirname,resolve} from "node:path";
 import {tmpdir} from "node:os";
@@ -15,6 +18,7 @@ import {
  POLICY_B_PROPOSAL_SHA256,POLICY_B_ORIGIN
 } from "../engineeringStage2PolicyBOwnerConsentCore.js";
 import {createStage2PolicyBPgStore} from "../engineeringStage2PolicyBPgStore.js";
+import {loadScopedPolicyBOwner} from "../engineeringStage2PolicyBOwnerRead.js";
 
 const DATA=process.env["CST_POLICY_B_QA_DATA_DIR"]??"";
 const PORT=Number(process.env["CST_POLICY_B_QA_PORT"]??"");
@@ -219,4 +223,130 @@ test("unexpected role change to receipt UPDATE privilege fails closed",async()=>
    "REVOKE UPDATE ON ai_platform.engineering_stage2_policy_b_decisions FROM "+ROLE
   );
  }
+});
+
+test("Policy B role reads the same pinned active Owner and no other identity",async()=>{
+  const actual=await loadScopedPolicyBOwner(pool,"owner@example.test",27);
+  assert.deepEqual(actual,fixedOwner());
+  assert.equal(await loadScopedPolicyBOwner(pool,"nextowner@example.test",27),null);
+  assert.equal(await loadScopedPolicyBOwner(pool,"employee@example.test",28),null);
+  assert.equal(await loadScopedPolicyBOwner(pool,"oldowner@example.test",29),null);
+  const q=await pool.query(
+   "SELECT has_table_privilege(current_user,'ai_platform.internal_users','SELECT') AS broad,"+
+   "has_column_privilege(current_user,'ai_platform.internal_users','private_notes','SELECT') AS secret_read");
+  assert.equal(q.rows[0].broad,false);
+  assert.equal(q.rows[0].secret_read,false);
+});
+
+test("Policy B Owner reader rejects malformed email and invalid pinned identity",async()=>{
+  assert.equal(await loadScopedPolicyBOwner(pool,"bad@example.test' OR true--",27),null);
+  assert.equal(await loadScopedPolicyBOwner(pool,"owner@example.test",0),null);
+  assert.equal(await loadScopedPolicyBOwner(pool,"owner@example.test",-1),null);
+});
+
+test("Owner reader refuses an illicit secret-column privilege",async()=>{
+  assertDisposable();
+  await adm.query("GRANT SELECT(private_notes) ON ai_platform.internal_users TO "+ROLE);
+  try{
+    await assert.rejects(
+      loadScopedPolicyBOwner(pool,"owner@example.test",27),
+      /POLICY_B_OWNER_READ_ROLE_OR_RLS_DRIFT/
+    );
+  }finally{
+    await adm.query("REVOKE SELECT(private_notes) ON ai_platform.internal_users FROM "+ROLE);
+  }
+  assert.ok(await loadScopedPolicyBOwner(pool,"owner@example.test",27));
+});
+
+test("Owner reader refuses a widened same-name RLS policy",async()=>{
+  assertDisposable();
+  await adm.query(
+    "ALTER POLICY engineering_stage2_policy_b_owner_read ON "+
+    "ai_platform.internal_users USING (true)"
+  );
+  try{
+    await assert.rejects(
+      loadScopedPolicyBOwner(pool,"owner@example.test",27),
+      /POLICY_B_OWNER_READ_ROLE_OR_RLS_DRIFT/
+    );
+  }finally{
+    await adm.query(
+      "ALTER POLICY engineering_stage2_policy_b_owner_read ON "+
+      "ai_platform.internal_users USING (role='owner' AND "+
+      "account_type='internal' AND status='active' AND "+
+      "must_change_password IS FALSE)"
+    );
+  }
+  assert.ok(await loadScopedPolicyBOwner(pool,"owner@example.test",27));
+});
+
+test("actual Express -> pinned Owner RLS reader -> real Pool OTP receipt (synthetic Hub/mail)",async()=>{
+ assertDisposable();
+ const sent:string[]=[];
+ const app=express();
+ app.disable("x-powered-by");
+ app.set("trust proxy","loopback");
+ app.use(express.json({limit:"2048b",strict:true}));
+ app.use("/api/policy-b",createStage2PolicyBHttpRouter({
+   enabled:true,project:POLICY_B_PROJECT,environment:"development",
+   expectedOwnerId:27,evidence,otpKeyBase64url:SECRET,
+   store:createStage2PolicyBPgStore(pool,SECRET),
+   verifyHubGoogleSession:async token=>{
+     assert.equal(token,TOKEN);
+     return {
+       id:"google_existing_owner_test",email:"owner@example.test",
+       role:"super_admin",authSource:"supabase_google_identity",
+       authSupabaseId:"11111111-1111-4111-8111-111111111111",
+       authVerifiedAt:Date.now()
+     };
+   },
+   verifyHubOwnerLink:async(actor,token)=>
+     actor.email==="owner@example.test" && token===TOKEN,
+   findInternalOwnerByEmail:email=>loadScopedPolicyBOwner(pool,email,27),
+   verifyCurrentSourceReview:async()=>true,
+   sendOtp:async(email,otp)=>{
+     assert.equal(email,"owner@example.test");
+     sent.push(otp);return {ok:true};
+   }
+ }));
+ const req=()=>supertest(app);
+ const applyHeaders=<T extends {
+   set(name:string,value:string):T
+ }>(r:T):T=>r.set("Host","dev-ai-task.cstlogistic.co.id")
+   .set("Authorization","Bearer "+TOKEN)
+   .set("X-Forwarded-Proto","https");
+ const summary=await applyHeaders(req().get("/api/policy-b/summary"));
+ assert.equal(summary.status,200,JSON.stringify(summary.body));
+ const csrf=summary.body.csrf as string;
+ assert.match(csrf,/^[a-f0-9]{64}$/);
+ const post=(path:string,body:object)=>applyHeaders(req().post("/api/policy-b"+path))
+   .set("Origin",POLICY_B_ORIGIN).set("X-CST-Owner-CSRF",csrf).send(body);
+ const issued=await post("/issue",{
+   decision:ACCEPT,riskNoticeAcknowledged:true
+ });
+ assert.equal(issued.status,202,JSON.stringify(issued.body));
+ assert.equal(issued.body.code,"OTP_SENT");
+ assert.equal(sent.length,1);
+ const challengeId=issued.body.challengeId as string;
+ const confirmed=await post("/confirm",{
+   challengeId,decision:ACCEPT,otp:sent[0]
+ });
+ assert.equal(confirmed.status,200,JSON.stringify(confirmed.body));
+ assert.equal(confirmed.body.code,"RECEIPT_RECORDED");
+ assert.equal(confirmed.body.ownerPolicyApprovalRecorded,true);
+ noAuthority(confirmed.body);
+ const readback=await post("/readback",{challengeId});
+ assert.equal(readback.status,200,JSON.stringify(readback.body));
+ assert.equal(readback.body.receiptSha256,confirmed.body.receiptSha256);
+ noAuthority(readback.body);
+ const replay=await post("/confirm",{
+   challengeId,decision:ACCEPT,otp:sent[0]
+ });
+ assert.equal(replay.status,409,JSON.stringify(replay.body));
+ assert.equal(replay.body.code,"EXPIRED_OR_REPLAYED");
+ noAuthority(replay.body);
+ const row=await pool.query(
+   "SELECT count(*)::int AS n FROM ai_platform.engineering_stage2_policy_b_decisions "+
+   "WHERE challenge_id=$1",[challengeId]);
+ assert.equal(row.rows[0].n,1);
 });

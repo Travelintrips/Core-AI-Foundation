@@ -18,7 +18,9 @@ const require=createRequire(join(api,"package.json"));
 const ts=require("typescript");
 const current=process.env.CST_POLICY_B_SOURCE_TEST_ENABLED==="1";
 const realPg=process.env.CST_POLICY_B_REAL_PG_TEST_ENABLED==="1";
-if(!current)throw Error("POLICY_B_OFFLINE_SOURCE_TEST_OPTIN_REQUIRED");
+const standalone=process.env.CST_POLICY_B_QA_STANDALONE_TEST==="1";
+if(!current|| (realPg&&standalone))
+ throw Error("POLICY_B_OFFLINE_SOURCE_TEST_OPTIN_REQUIRED");
 const files=[
  "src/services/engineeringStage2PolicyBOwnerConsentCore.ts",
  "src/services/engineeringOwnerSession.ts",
@@ -27,7 +29,17 @@ const files=[
  "src/services/__tests__/engineeringStage2PolicyBHttpIsolation.test.ts",
  ...(realPg?[
    "src/services/engineeringStage2PolicyBPgStore.ts",
+   "src/services/engineeringStage2PolicyBOwnerRead.ts",
    "src/services/__tests__/engineeringStage2PolicyBRealPg.test.ts",
+ ]:[]),
+ ...(standalone?[
+   "src/services/engineeringStage2PolicyBPgStore.ts",
+   "src/services/engineeringStage2PolicyBOwnerRead.ts",
+   "src/services/engineeringStage2PolicyBGithubEvidenceVerifier.ts",
+   "src/services/engineeringStage2PolicyBOtpMailPort.ts",
+   "src/services/cstHubGpt02OwnerIdentityVerifier.ts",
+   "src/engineering-stage2-policy-b-standalone-runtime.ts",
+   "src/services/__tests__/engineeringStage2PolicyBStandaloneIsolation.test.ts"
  ]:[]),
 ];
 const temp=mkdtempSync(join(api,".issue1947-ts-node-qa-"));
@@ -61,8 +73,9 @@ try {
  }
  // The package-level nearest package.json type:"module" makes emitted .js
  // ESM. Never install or load application worker, migrations or service.
- const run=join(temp,realPg?
-   "src/services/__tests__/engineeringStage2PolicyBRealPg.test.js":
+ const run=join(temp,standalone?
+   "src/services/__tests__/engineeringStage2PolicyBStandaloneIsolation.test.js":
+   realPg?"src/services/__tests__/engineeringStage2PolicyBRealPg.test.js":
    "src/services/__tests__/engineeringStage2PolicyBHttpIsolation.test.js");
  const result=spawnSync(process.execPath,["--test",run],{
   cwd:api,encoding:"utf8",timeout:20000,maxBuffer:1_000_000,

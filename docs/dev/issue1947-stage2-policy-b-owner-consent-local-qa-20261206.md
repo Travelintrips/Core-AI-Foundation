@@ -70,3 +70,64 @@ Review evidence: DELL `cst-engineering-reviewer` earlier runs `7f07baac-19ba-4de
 **No push or PR merge in this checkpoint. No live OTP sent. No DEV/PROD schema mutation, signer key enrollment, Hostinger deploy, GPT02/B001 worker claim/ACK, or runtime route registration.**
 
 **Current decision:** `LOCAL_SOURCE_QA_280_OF_280_PASS` / `LIBS_AND_API_TYPECHECK_PASS` / `OPENCLAW_SOURCE_ADVISORY_PASS` / `OWNER_POLICY_B_APPROVAL_RECEIPT_ABSENT` / `STAGE2_V2_SIGNER_STILL_REVOKED` / `LIVE_DEV_ROUTE_DB_SMTP_NOT_PROVEN` / `NO_GO_RELEASE`.
+
+## 2026-12-06 follow-up: same-role Owner reader and standalone composition (LOCAL ONLY)
+
+Added the strictly source-only `engineeringStage2PolicyBOwnerRead.ts`, which
+looks up the **one pinned existing internal Owner** through the **same**
+purpose-specific PostgreSQL role as the Policy B OTP store. It refuses broad
+table SELECT, non-metadata columns, all writes, unreviewed applicable RLS
+policies including PUBLIC, mismatched credentials and a widened same-name
+policy. No password reset, second Super Admin, global writer pool or new SMTP
+provider is involved.
+
+The **candidate** `engineering-stage2-policy-b-dev-candidate.sql` now
+adds one six-column Owner SELECT grant and a role-specific RLS SELECT policy.
+It requires the already existing `ai_platform.internal_users` table with
+RLS enabled; it will fail on a missing table/RLS or a PUBLIC SELECT policy.
+The role stays **NOLOGIN** and no real CST-DEV or PROD schema is changed.
+The synthetic table with two extra forbidden fields exists ONLY in
+`scripts/dev/issue1947_policy_b_owner_reader_qa.sql`; the disposable
+launcher creates it only in a fresh private PostgreSQL17 cluster.
+
+`engineering-stage2-policy-b-standalone-runtime.ts` now composes the
+existing CST Hub verified Google Super Admin resolver/link, current GitHub
+bot-PR versus human `Travelintrips` review verifier, purpose-specific
+SMTP wrapper, database OTP store and same-role Owner reader. It does not
+listen on a port or import shared app/index, workers or deployment; the
+external process environment and trusted injected configuration must BOTH
+pass default-OFF gates. It creates no connection/mail at composition time.
+Its actual SMTP delivery, GitHub review, scoped PG login and Owner
+verification have **not** been operated on a live environment.
+
+**Reproducible local checks at this checkpoint (distinct test sets):**
+- 223/223 previously existing Node Policy B regression PASS (rerun).
+- 14/14 existing source-only Express HTTP isolation PASS (rerun).
+- 17/17 disposable PostgreSQL17 transaction/RLS checks PASS (rerun).
+- 16/16 same-instance HTTP to disposable PG17 E2E PASS (rerun).
+- 15/15 dedicated real PG Pool store + restricted Owner reader PASS
+  (10 existing + 4 new including forbidden-column and broadened RLS refusal,
+  plus 1 real Express -> Owner RLS reader -> Pool-backed OTP receipt E2E).
+  The final Express test uses a synthetic Hub session and fake SMTP, not a
+  real authenticated Owner or delivered OTP.
+- 5/5 new standalone/default-off/port/identity/route negative tests PASS.
+- **290/290 isolated checks PASS; API TypeScript typecheck PASS**.
+- All PG clusters and transient TS QA artifacts are cleaned by their runners;
+  existing PostgreSQL17 Windows service is not restarted.
+
+DELL OpenClaw `cst-engineering-reviewer` embedded/local advisory used
+nine `read` calls on the manifest and eight SHA256-pinned source copies;
+its reported verdict was **PASS_ADVISORY_SOURCE_ONLY**. The first gateway
+attempt was REVIEW_INCOMPLETE and is NOT counted. The agent database
+clean-close verification remained missing, and the final added synthetic
+Express-to-real-PG test was created after the eight-source review snapshot.
+All staged reviewer copies were hash-verified and removed. This advisory
+is NOT a GitHub human approval, a signed reviewer provenance or an
+authenticated Owner consent. The connected GitHub actor is
+`Travelintrips`, so any PR published under that same actor would be
+self-authored and cannot satisfy the separate human `Travelintrips`
+approval gate. No unsafe bypass or self-approval is permitted.
+
+**No push, merge, live email OTP, purpose-specific authenticated Owner
+receipt, role LOGIN provision, Supabase migration, deployed standalone route,
+GPT02/B001 worker claim/ACK, or PROD change. Stage 2 remains NO_GO.**
