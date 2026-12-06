@@ -11,6 +11,10 @@ import {
 } from "../../artifacts/api-server/src/services/engineeringStage2PolicyBOwnerConsentCore.ts";
 import {makeIsolatedPolicyBHttpHandler} from "./issue1947_policy_b_http_isolated.mjs";
 import {createIsolatedPolicyBPg17Adapter} from "./issue1947_policy_b_pg17_local_adapter.mjs";
+import {resolveEngineeringOwnerSession} from "../../artifacts/api-server/src/services/engineeringOwnerSession.ts";
+import {createPolicyBExistingOwnerIdentityPort} from "../../artifacts/api-server/src/services/engineeringStage2PolicyBOwnerIdentityPort.ts";
+import {createStage2PolicyBGithubReviewVerifier} from "../../artifacts/api-server/src/services/engineeringStage2PolicyBGithubEvidenceVerifier.ts";
+import {createStage2PolicyBOtpMailPort} from "../../artifacts/api-server/src/services/engineeringStage2PolicyBOtpMailPort.ts";
 
 if(process.env.CST_POLICY_B_QA_DISPOSABLE!=="1" ||
    process.env.PGHOST!=="127.0.0.1" ||
@@ -36,23 +40,108 @@ const pg=createIsolatedPolicyBPg17Adapter({
  port,keyBase64url:KEY,qaDataDir:process.env.CST_POLICY_B_QA_DATA_DIR
 });
 const state={sent:[],reviewValid:true,authValid:true,authCalls:0,reviewCalls:0};
+const trustedOwnerActor=()=>({
+  id:"google_synthetic-policy-b-owner",
+  email:"owner@example.test",
+  role:"super_admin",
+  authSource:"supabase_google_identity",
+  authSupabaseId:"11111111-1111-4111-8111-111111111111",
+  authVerifiedAt:Date.now(),
+});
+const realOwnerResolverPort=createPolicyBExistingOwnerIdentityPort({
+  enabled:true,
+  mode:"VERIFIED_HUB_GOOGLE_BEARER",
+  capturedToken:OWNER_TOKEN,
+  resolveExistingOwner:resolveEngineeringOwnerSession,
+  existingSession:{
+    expectedOwnerId:27,
+    verifyInternalCookie:async()=>null,
+    verifyHubGoogleSession:async(token)=>{
+      state.authCalls++;
+      if(!state.authValid||token!==OWNER_TOKEN)throw Error("SYNTHETIC_GOOGLE_LOGIN_DENIED");
+      return trustedOwnerActor();
+    },
+    verifyHubOwnerLink:async(actor,token)=>
+      state.authValid && actor.email==="owner@example.test" && token===OWNER_TOKEN,
+    findInternalUserByEmail:async(email)=>
+      state.authValid && email==="owner@example.test" ?
+       {id:27,email:"owner@example.test",role:"owner",accountType:"internal",
+        status:"active",mustChangePassword:false}:null,
+  },
+});
+// This is a FAKE fetch transport for local tests, but it exercises the
+// actual production-candidate GitHub response validation, not a bool stub.
+const reviewMarker={
+  reviewerAgent:"cst-engineering-reviewer",executorAgent:"gpt02-dev",
+  sourceSha:evidence.prHeadSha,runId:evidence.reviewerRunId,
+  reviewerReportSha256:evidence.reviewerReportSha256,
+  verdict:"PASS_ADVISORY_SOURCE_ONLY",
+  reviewedPaths:["docs/dev/issue1947-stage2-policy-b-design-candidate-20261206.md"],
+};
+const apiReadMock=async(url)=>{
+  const p=url.replace("https://api.github.com/repos/Travelintrips/Core-AI-Foundation","");
+  const result=p==="/pulls/2100"?{
+    state:"open",draft:false,merged:false,
+    head:{sha:evidence.prHeadSha},base:{ref:"develop"},
+    user:{login:"github-actions[bot]"},
+    body:"<!-- CST_OPENCLAW_REVIEW_V1\n"+JSON.stringify(reviewMarker)+"\n-->"
+  }:p==="/rulesets/28858616"?{
+    enforcement:"active",conditions:{ref_name:{include:["refs/heads/develop"]}},
+    bypass_actors:[],rules:[{type:"pull_request",parameters:{}},
+      {type:"required_status_checks",parameters:{required_status_checks:[
+        {context:"Finalize CI Verify",integration_id:15368},
+        {context:"OpenClaw Advisory Evidence",integration_id:15368}
+      ]}}]
+  }:p==="/pulls/2100/reviews?per_page=100"?[{
+    user:{login:"Travelintrips",type:"User"},state:"APPROVED",
+    author_association:"OWNER",commit_id:evidence.prHeadSha
+  }]:p==="/commits/"+evidence.prHeadSha+"/check-runs?per_page=100"?{
+    total_count:2,check_runs:[
+      {name:"Finalize CI Verify",head_sha:evidence.prHeadSha,
+       status:"completed",conclusion:"success",app:{id:15368},
+       completed_at:"2026-12-06T11:05:00Z"},
+      {name:"OpenClaw Advisory Evidence",head_sha:evidence.prHeadSha,
+       status:"completed",conclusion:state.reviewValid?"success":"failure",
+       app:{id:15368},completed_at:"2026-12-06T11:06:00Z"}
+    ]
+  }:p==="/pulls/2100/files?per_page=100"?[{
+    filename:"docs/dev/issue1947-stage2-policy-b-design-candidate-20261206.md",
+    status:"added"
+  }]:null;
+  if(result===null)return new Response("not found",{status:404});
+  return new Response(JSON.stringify(result),{
+    status:200,headers:{"content-type":"application/json"}
+  });
+};
+const trustedReviewPort=createStage2PolicyBGithubReviewVerifier({
+  enabled:true,prNumber:2100,
+  bearer:"synthetic_read_only_GitHub_app_credential",
+  fetcher:apiReadMock
+});
+const trustedMailPort=createStage2PolicyBOtpMailPort({
+  enabled:true,
+  pinnedOwnerEmail:"owner@example.test",
+  existingDelivery:async(message)=>{
+    // Mock existing standalone SMTP transport. No real network or inbox.
+    const code=/^Kode OTP perubahan kebijakan B CST-DEV \(DESIGN ONLY\): ([0-9]{8})/m
+      .exec(message.text)?.[1];
+    if(!code || !message.text.includes(POLICY_B_PURPOSE) ||
+       !message.text.includes(POLICY_B_PROPOSAL_SHA256) ||
+       !message.text.includes("TIDAK mengizinkan merge, deploy"))
+      return {ok:false};
+    state.sent.push({address:message.to,otp:code,
+      meta:{purpose:POLICY_B_PURPOSE,riskNotice:POLICY_B_RISK_NOTICE}});
+    return {ok:true};
+  }
+});
 const ports={
  enabled:true,expectedOwnerId:27,store:pg.store,
- async authenticate(token){
-  state.authCalls++;
-  if(!state.authValid||token!==OWNER_TOKEN)return null;
-  return {id:27,email:"owner@example.test",role:"owner",
-    accountType:"internal",status:"active",mustChangePassword:false};
- },
- async verifyCurrentSourceReview(e){
+ authenticate:realOwnerResolverPort.authenticate,
+ verifyCurrentSourceReview:async(e)=>{
   state.reviewCalls++;
-  return state.reviewValid && e.prHeadSha===evidence.prHeadSha &&
-    e.proposalDigestSha256===POLICY_B_PROPOSAL_SHA256;
+  return trustedReviewPort.verifyCurrentSourceReview(e);
  },
- async sendOtp(address,otp,meta){
-  state.sent.push({address,otp,meta});
-  return {ok:true};
- }
+ sendOtp:trustedMailPort.sendOtp
 };
 const core=createStage2PolicyBOwnerConsent(evidence,KEY,ports);
 let route;
