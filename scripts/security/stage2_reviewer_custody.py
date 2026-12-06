@@ -90,20 +90,21 @@ def _strict_report(report: bytes, run_id: str) -> str:
     except UnicodeDecodeError as exc:
         raise Refuse("REVIEW_REPORT_NOT_UTF8") from exc
     # A prior PASS_ADVISORY_SOURCE_ONLY is NOT a formal reviewer approval.
-    required = (
-        "REVIEWER_VERDICT=APPROVED",
-        "REVIEWER_RUN_ID=" + run_id,
-        "SOURCE_SHA=" + SOURCE_SHA,
-        "DESIGN_SHA256=" + DESIGN_SHA256,
-        "REVIEW_PURPOSE=" + PURPOSE,
-        "REVIEWER_PRINCIPAL=" + REVIEWER_PRINCIPAL,
-    )
-    lines = frozenset(x.strip() for x in doc.splitlines())
-    if any(field not in lines for field in required):
-        raise Refuse("EXACT_SCOPE_APPROVED_REVIEW_REPORT_REQUIRED")
-    if ("REVIEWER_VERDICT=REVISE" in lines or
-            "REVIEWER_VERDICT=PASS_ADVISORY_SOURCE_ONLY" in lines):
-        raise Refuse("ADVISORY_OR_REVISE_NOT_APPROVAL")
+    # Require exactly one value per mandatory field. A set-membership check
+    # would accept contradictory verdicts or a second source SHA.
+    required = {
+        "REVIEWER_VERDICT": "APPROVED",
+        "REVIEWER_RUN_ID": run_id,
+        "SOURCE_SHA": SOURCE_SHA,
+        "DESIGN_SHA256": DESIGN_SHA256,
+        "REVIEW_PURPOSE": PURPOSE,
+        "REVIEWER_PRINCIPAL": REVIEWER_PRINCIPAL,
+    }
+    lines = [line.strip() for line in doc.splitlines()]
+    for name, value in required.items():
+        matches = [line for line in lines if line.startswith(name + "=")]
+        if matches != [name + "=" + value]:
+            raise Refuse("EXACT_SCOPE_APPROVED_REVIEW_REPORT_REQUIRED")
     return hashlib.sha256(report).hexdigest()
 
 
@@ -182,6 +183,8 @@ def verify_review_candidate(
     now: datetime,
 ) -> bool:
     """Verify only when given a SEPARATE custodian pin. Never self-pin."""
+    if not isinstance(packet, dict):
+        return False
     if not isinstance(trusted, dict) or trusted.get("revoked") is not False:
         return False
     pin, principal = trusted.get("spkiSha256"), trusted.get("principal")
@@ -194,9 +197,31 @@ def verify_review_candidate(
             return False
         if packet.get("purpose") != PURPOSE:
             return False
+        if set(packet) != {"kind", "purpose", "evidence", "attestation", "authority"}:
+            return False
+        # These fields are deliberately NOT part of the signed V2 payload;
+        # reject any claim of Owner approval or deployment authority here.
+        if packet.get("authority") != {
+            "independentReviewerIdentityVerified": False,
+            "ownerDesignApprovalRecorded": False,
+            "implementationAuthorized": False,
+            "liveDeploymentPermitted": False,
+        }:
+            return False
         e = packet["evidence"]
         a = packet["attestation"]
         if not isinstance(e, dict) or not isinstance(a, dict):
+            return False
+        if set(e) != set(EVIDENCE_TEMPLATE) | {
+            "reviewerReportSha256", "reviewerRunId", "reviewerVerdict",
+        }:
+            return False
+        if set(a) != {
+            "publicKeyPem", "pinnedPublicKeySha256", "signatureBase64url",
+            "reviewerPrincipal", "reviewedAtUtc", "expiresAtUtc",
+        }:
+            return False
+        if not isinstance(a["publicKeyPem"], str):
             return False
         if any(e.get(k) != v for k, v in EVIDENCE_TEMPLATE.items()):
             return False

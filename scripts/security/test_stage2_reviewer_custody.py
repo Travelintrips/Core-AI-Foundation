@@ -132,6 +132,53 @@ class SignerContractTests(unittest.TestCase):
         with self.assertRaises(signer.Refuse):
             signer.sign_review_report(key, exact_report(), "bad", NOW)
 
+    def test_report_rejects_duplicate_or_conflicting_fields(self):
+        key = Ed25519PrivateKey.generate()
+        bad_extra_lines = (
+            "REVIEWER_VERDICT=REJECTED",
+            "REVIEWER_VERDICT=BLOCKED",
+            "REVIEWER_VERDICT=APPROVED",
+            "SOURCE_SHA=" + "f" * 40,
+            "SOURCE_SHA=" + signer.SOURCE_SHA,
+            "REVIEWER_RUN_ID=other-run-id-1234",
+        )
+        for extra in bad_extra_lines:
+            with self.subTest(extra=extra):
+                with self.assertRaises(signer.Refuse):
+                    signer.sign_review_report(
+                        key, exact_report() + (extra + "\n").encode(), RUN, NOW,
+                    )
+
+    def test_packet_rejects_unsigned_authority_and_schema_changes(self):
+        packet, trust, report = candidate()
+        for flag in (
+            "independentReviewerIdentityVerified",
+            "ownerDesignApprovalRecorded",
+            "implementationAuthorized",
+            "liveDeploymentPermitted",
+        ):
+            with self.subTest(flag=flag):
+                changed = json.loads(json.dumps(packet))
+                changed["authority"][flag] = True
+                self.assertFalse(
+                    signer.verify_review_candidate(changed, report, trust, NOW)
+                )
+        for section, key, value in (
+            ("authority", "sourceApproved", True),
+            ("evidence", "reviewerOwnerApproved", True),
+            ("attestation", "deploymentPermitted", True),
+        ):
+            with self.subTest(section=section, key=key):
+                changed = json.loads(json.dumps(packet))
+                changed[section][key] = value
+                self.assertFalse(
+                    signer.verify_review_candidate(changed, report, trust, NOW)
+                )
+        changed = json.loads(json.dumps(packet))
+        del changed["authority"]["ownerDesignApprovalRecorded"]
+        self.assertFalse(signer.verify_review_candidate(changed, report, trust, NOW))
+        self.assertFalse(signer.verify_review_candidate([], report, trust, NOW))
+
     def test_canonical_typescript_v2_json_array_matches_python_bytes(self):
         e = {**signer.EVIDENCE_TEMPLATE,
              "reviewerReportSha256": "a" * 64,
