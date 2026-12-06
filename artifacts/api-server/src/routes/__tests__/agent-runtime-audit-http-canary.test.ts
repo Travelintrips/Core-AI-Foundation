@@ -13,7 +13,7 @@ vi.mock("../../services/aiSecretService.js", () => ({
 }));
 vi.mock("../../middleware/agentServiceAuth.js", () => ({
   requireAgentServiceScope: () => (_req: unknown, res: { locals: Record<string, unknown> }, next: () => void) => {
-    res.locals["aiAgentService"] = { name: "canary-readonly" };
+    res.locals["aiAgentService"] = { id: "11111111-1111-4111-8111-111111111111", name: "canary-readonly", scopes: ["model:chat"] };
     next();
   },
 }));
@@ -50,6 +50,8 @@ function auditRows(calls: unknown[][]) {
 
 describe("isolated HTTP usage telemetry canary", () => {
   beforeEach(() => {
+    process.env["AI_AGENT_RUNTIME_OPENAI_APPROVAL_MODE"] = "dedicated-service";
+    process.env["AI_AGENT_RUNTIME_OPENAI_APPROVED_SERVICE_IDS"] = "11111111-1111-4111-8111-111111111111";
     vi.restoreAllMocks();
     vi.clearAllMocks();
     mockGetProviderApiKey.mockImplementation((provider: string) => provider === "openai" ? "synthetic-test-key-not-real" : null);
