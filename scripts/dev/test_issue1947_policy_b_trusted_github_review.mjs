@@ -1,11 +1,18 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import {writeFileSync,rmSync} from "node:fs";
+import {spawnSync} from "node:child_process";
+import {randomUUID} from "node:crypto";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {fileURLToPath} from "node:url";
 import {
   createStage2PolicyBGithubReviewVerifier
 } from "../../artifacts/api-server/src/services/engineeringStage2PolicyBGithubEvidenceVerifier.ts";
 
 const SHA="a".repeat(40),REPORT="b".repeat(64);
 const DOC="docs/dev/issue1947-stage2-policy-b-design-candidate-20261206.md";
+const SENSITIVE="artifacts/api-server/src/services/engineeringStage2PolicyBGithubEvidenceVerifier.ts";
 const TOKEN="synthetic_gitHub_read_only_token_for_qa";
 const URI="https://api.github.com/repos/Travelintrips/Core-AI-Foundation";
 const timestamp="2026-12-06T11:05:00Z";
@@ -17,7 +24,7 @@ const evidence=()=>({
   baselineSha:"0f387e403d13fb46a31a036b86569d105da70a82",
   proposalDigestSha256:"bc1e2fc457fec084897359e7faa4cbe8bf287b08748731b7b8ae7305b22970c4",
   prHeadSha:SHA,reviewerReportSha256:REPORT,
-  reviewerRunId:"review-run-20261206",
+  reviewerRunId:"11111111-1111-4111-8111-111111111111",
   reviewerVerdict:"PASS_ADVISORY_SOURCE_ONLY",
   reviewerProvenanceCryptographicallyVerified:false
 });
@@ -25,8 +32,7 @@ const packet=e=>({
   reviewerAgent:"cst-engineering-reviewer",executorAgent:"gpt02-dev",
   sourceSha:e.prHeadSha,runId:e.reviewerRunId,
   verdict:e.reviewerVerdict,
-  reviewerReportSha256:e.reviewerReportSha256,
-  reviewedPaths:[DOC]
+  reviewedPaths:[DOC,SENSITIVE]
 });
 const wrapPacket=p=>"<!-- CST_OPENCLAW_REVIEW_V1\n"+JSON.stringify(p)+"\n-->";
 function template(e=evidence()){
@@ -57,7 +63,7 @@ function template(e=evidence()){
     {name:"OpenClaw Advisory Evidence",head_sha:SHA,status:"completed",
       conclusion:"success",completed_at:timestamp,app:{id:15368}}
   ]},
-  files:[{filename:DOC,status:"added"}]
+  files:[{filename:DOC,status:"added"},{filename:SENSITIVE,status:"modified"}]
  };
 }
 function setup(patch,opts={}){
@@ -126,8 +132,8 @@ reject("missing advisory marker",r=>{r.pr.body="hello!"});
 reject("duplicate author-supplied advisory marker",r=>{r.pr.body+=r.pr.body});
 reject("reviewer and executor same",r=>{const p=packet(evidence());p.executorAgent=p.reviewerAgent;r.pr.body=wrapPacket(p)});
 reject("advisory source SHA changed",r=>{const p=packet(evidence());p.sourceSha="c".repeat(40);r.pr.body=wrapPacket(p)});
-reject("OpenClaw run ID changed",r=>{const p=packet(evidence());p.runId="other-run-20261206";r.pr.body=wrapPacket(p)});
-reject("OpenClaw report digest changed",r=>{const p=packet(evidence());p.reviewerReportSha256="e".repeat(64);r.pr.body=wrapPacket(p)});
+reject("OpenClaw run ID changed",r=>{const p=packet(evidence());p.runId="22222222-2222-4222-8222-222222222222";r.pr.body=wrapPacket(p)});
+reject("untrusted seventh report hash in CI canonical packet refused",r=>{const p=packet(evidence());p.reviewerReportSha256="e".repeat(64);r.pr.body=wrapPacket(p)});
 reject("OpenClaw REVISE not accepted as PASS",r=>{const p=packet(evidence());p.verdict="REVISE";r.pr.body=wrapPacket(p)});
 reject("OpenClaw document not in reviewed paths",r=>{const p=packet(evidence());p.reviewedPaths=["README.md"];r.pr.body=wrapPacket(p)});
 reject("OpenClaw additional unknown metadata refused",r=>{const p=packet(evidence());p.ownerApproved=true;r.pr.body=wrapPacket(p)});
@@ -169,4 +175,56 @@ test("no owner OTP, merge, deploy, or signature authority on verifier object",()
  const q=setup(),v=q.create();
  for(const name of ["issueOtp","authenticateOwner","approve","merge","deploy","dispatch"])
   assert.equal(v[name],undefined);
+});
+
+reject("OpenClaw advisory cannot omit one changed sensitive source file",r=>{
+ const p=packet(evidence());p.reviewedPaths=[DOC];r.pr.body=wrapPacket(p);
+});
+reject("duplicate advisory JSON keys fail closed",r=>{
+ const p=packet(evidence());
+ r.pr.body=wrapPacket(p).replace('"verdict":','"verdict":"REVISE","verdict":');
+});
+reject("seventh report digest key contradicts protected CI packet",r=>{
+ const p=packet(evidence());p.reviewerReportSha256="b".repeat(64);
+ r.pr.body=wrapPacket(p);
+});
+reject("untrusted report digest cannot be omitted from trusted server config",(r,e)=>{
+ e.reviewerReportSha256="invalid";
+});
+
+function checkExistingProtectedCi(snapshot){
+ const f=join(tmpdir(),"cst-policy-b-review-contract-"+randomUUID()+".json");
+ try{
+  writeFileSync(f,JSON.stringify(snapshot),{mode:0o600});
+  const script=fileURLToPath(new URL("./openclaw_pr_advisory_gate.py",import.meta.url));
+  const result=spawnSync("python",["-B",script,"--input",f],{
+   encoding:"utf8",timeout:10000
+  });
+  assert.equal(result.error,undefined);
+  return {exit:result.status,data:JSON.parse(result.stdout)};
+ }finally{rmSync(f,{force:true})}
+}
+function legacySensitiveSnapshot(payload=packet(evidence())){
+ return {
+  headSha:SHA,baseRef:"develop",authorLogin:"github-actions[bot]",
+  draft:false,body:wrapPacket(payload),files:[DOC,SENSITIVE],
+  reviews:[{
+   login:"Travelintrips",userType:"User",authorAssociation:"OWNER",
+   state:"APPROVED",commitId:SHA,submittedAt:timestamp
+  }]
+ };
+}
+test("actual protected Python CI contract accepts the SAME six-field packet",()=>{
+ const q=checkExistingProtectedCi(legacySensitiveSnapshot());
+ assert.equal(q.exit,0,JSON.stringify(q.data));
+ assert.equal(q.data.decision,"PASS_ADVISORY_PACKET_FORMAT_ONLY");
+ assert.equal(q.data.reviewerProvenanceVerified,false);
+ assert.equal(q.data.ownerDesignApprovalRecorded,false);
+ assert.equal(q.data.releaseAuthorized,false);
+});
+test("actual protected Python CI rejects old incompatible seventh report-hash field",()=>{
+ const p=packet(evidence());p.reviewerReportSha256=REPORT;
+ const q=checkExistingProtectedCi(legacySensitiveSnapshot(p));
+ assert.equal(q.exit,2);
+ assert.equal(q.data.reason,"OPENCLAW_RECEIPT_SCHEMA_INVALID");
 });

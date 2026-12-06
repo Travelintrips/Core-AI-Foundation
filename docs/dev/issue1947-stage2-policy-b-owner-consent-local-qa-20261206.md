@@ -131,3 +131,64 @@ approval gate. No unsafe bypass or self-approval is permitted.
 **No push, merge, live email OTP, purpose-specific authenticated Owner
 receipt, role LOGIN provision, Supabase migration, deployed standalone route,
 GPT02/B001 worker claim/ACK, or PROD change. Stage 2 remains NO_GO.**
+
+## Protected GitHub OpenClaw advisory contract interoperability fix
+
+Review of Draft PR #1964 discovered that the existing immutable required
+`OpenClaw Advisory Evidence` checker (checkout
+`75250c944d4f0cefd14e4092f2c6248a3ac6c724`) accepts an exact
+**six-field** `CST_OPENCLAW_REVIEW_V1` JSON comment. The original Policy B
+read-only GitHub verifier demanded a seventh PR-supplied
+`reviewerReportSha256` field, making simultaneous CI success impossible.
+There was **no reason to relax the existing protected CI checker**.
+
+The Policy B GitHub verifier now matches the **same canonical six-field,
+multi-line marker** used by protected CI, including an exact reviewer run UUID,
+full current PR changed-path equality, no extra JSON fields, no duplicated
+JSON keys, existing bot PR identity, current-head distinct GitHub human review,
+strict required Actions checks and no-bypass ruleset. The separate expected
+review report SHA256 remains in server-trusted Policy B evidence configuration,
+not in the untrusted PR-body packet, and cannot by itself authenticate agent
+provenance.
+
+The real pinned Python checker file was compared byte-for-byte via Git: it
+is unchanged between the pinned CI checkout and this source baseline.
+Cross-checker local QA ran the same canonical synthetic packet through both
+Node and Python, with positive and negative seven-field contract tests.
+**49/49 targeted GitHub verifier tests PASS**, including denial of missing
+paths, malformed UUID, duplicate JSON keys, extra packet fields, false human
+review, stale checks and mutable PR context. No synthetic packet was posted
+as a real OpenClaw review, no Owner consent was recorded and no protected
+CI requirement was changed.
+
+The original OpenClaw source-only advisory for commit `e08be5d7` read 32
+immutable files with 33 read calls but its provenance and clean-close receipt
+remained unverified; it **must not** be claimed as a review of a later changed
+PR SHA. Any new source commit needs a fresh SHA-bound review packet and
+independent actual GitHub human approval before the protected gate may pass.
+
+### Full post-fix LOCAL-FIRST regression
+
+After the strict UUID check, the old disposable HTTP-to-PG fixture was
+correctly rejected (`CONTEXT_INVALID`) because it still supplied a
+non-UUID synthetic `reviewerRunId` and the former seven-key advisory
+marker. Those **test fixtures** were corrected to use a proper synthetic
+UUID and the exact six-key protected CI packet. No authorization check was
+removed, bypassed, mocked away or weakened to make the tests green.
+
+The final rerun on the updated source is **296/296 distinct local checks
+PASS**: 229/229 Node security/regressions (including 49 GitHub verifier
+checks and two actual pinned-Python CI parser integration cases),
+14/14 Express HTTP, 5/5 standalone negative tests, 17/17 disposable
+PostgreSQL17 SQL, 16/16 legacy HTTP to real disposable PG, and 15/15
+actual same-role Pool/Owner reader including Express-to-PostgreSQL.
+The API TypeScript typecheck also PASS. The disposable PG cluster was
+shut down and deleted; no live Google session or SMTP was used.
+
+Only the source-level Policy B GitHub verifier, its two offline test
+harnesses and this QA document changed. This correction does not change
+the legacy OpenClaw CI checker, protected `develop`, branch rules,
+Owner OTP signer, RLS on CST-DEV or PROD, or any worker release gate.
+Stage2 remains NO_GO until the exact new PR head passes verified source
+advisory, distinct current-head GitHub human review, CI and a separate
+authenticated CST-DEV Owner policy decision.

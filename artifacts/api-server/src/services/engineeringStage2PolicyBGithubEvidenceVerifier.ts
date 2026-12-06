@@ -16,7 +16,7 @@ const API="https://api.github.com/repos/"+REPO;
 const RULESET=28858616;
 const HEAD=/^[a-f0-9]{40}$/;
 const DIGEST=/^[a-f0-9]{64}$/;
-const RUN=/^[A-Za-z0-9-]{8,128}$/;
+const RUN=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
 const HUMAN="Travelintrips";
 const REQUIRED=new Set(["Finalize CI Verify","OpenClaw Advisory Evidence"]);
 const POLICY_DOC="docs/dev/issue1947-stage2-policy-b-design-candidate-20261206.md";
@@ -39,33 +39,43 @@ const exactKeys=(v:unknown,keys:string[]):boolean=>
   object(v)&&Object.keys(v).length===keys.length &&
   keys.every(k=>Object.hasOwn(v,k));
 
-function parsedAdvisory(pr:Json,evidence:PolicyBEvidence):boolean {
+function parsedAdvisory(
+  pr:Json,evidence:PolicyBEvidence,changedPaths:string[]
+):boolean {
   const body=pr["body"];
   if(typeof body!=="string"||body.length>20000)return false;
-  // Require exactly one immutable-shaped marker, never an unscoped comment.
-  const marker=/<!-- CST_OPENCLAW_REVIEW_V1\s*(\{[^\r\n]*\})\s*-->/g;
+  // Match the CURRENT protected OpenClaw CI gate's six-field, multiline
+  // CST_OPENCLAW_REVIEW_V1 packet. The server's separate report hash is
+  // trusted configuration data, not a seventh untrusted PR-body field.
+  if((body.match(/CST_OPENCLAW_REVIEW_V1/g)??[]).length!==1)return false;
+  const marker=/<!--\s*CST_OPENCLAW_REVIEW_V1\s*\n(\{[^\r\n]*\})\n\s*-->/g;
   const matches=[...body.matchAll(marker)];
   if(matches.length!==1)return false;
+  const json=matches[0]![1]!;
   let packet:unknown;
-  try{packet=JSON.parse(matches[0]![1]!)}catch{return false}
+  try{packet=JSON.parse(json)}catch{return false}
   if(!exactKeys(packet,[
      "reviewerAgent","executorAgent","sourceSha","runId",
-     "verdict","reviewerReportSha256","reviewedPaths"
+     "verdict","reviewedPaths"
   ]))return false;
+  // Canonical compact JSON rejects duplicate keys and ambiguous aliases.
+  // Unlike a regex-only parser, this does not silently accept duplicate JSON.
+  if(JSON.stringify(packet)!==json)return false;
   const p=packet as Json;
   const paths=p["reviewedPaths"];
   return p["reviewerAgent"]==="cst-engineering-reviewer" &&
     p["executorAgent"]==="gpt02-dev" &&
     p["sourceSha"]===evidence.prHeadSha &&
-    p["runId"]===evidence.reviewerRunId &&
+    p["runId"]===evidence.reviewerRunId && RUN.test(String(p["runId"])) &&
     p["verdict"]===evidence.reviewerVerdict &&
     p["verdict"]==="PASS_ADVISORY_SOURCE_ONLY" &&
-    p["reviewerReportSha256"]===evidence.reviewerReportSha256 &&
-    Array.isArray(paths) && paths.length>0 && paths.length<=40 &&
+    Array.isArray(paths) && paths.length>0 && paths.length<=500 &&
     paths.every(path=>typeof path==="string" && path.length>1 &&
-      path.length<256 && !path.startsWith("/") && !path.includes("\\") &&
+      path.length<=512 && !path.startsWith("/") && !path.includes("\\") &&
       !path.split("/").some(t=>t==="." || t===".." || t==="")) &&
     new Set(paths).size===paths.length &&
+    paths.length===changedPaths.length &&
+    paths.every(path=>changedPaths.includes(path)) &&
     paths.includes(POLICY_DOC);
 }
 
@@ -218,7 +228,7 @@ export function createStage2PolicyBGithubReviewVerifier(options:PolicyBGithubRev
       if(names.some(x=>typeof x!=="string") ||
         new Set(names).size!==names.length ||
         !names.includes(POLICY_DOC))return false;
-      return parsedAdvisory(rawPr,evidence) &&
+      return parsedAdvisory(rawPr,evidence,names as string[]) &&
         trustedHumanReviews(rawReviews,sha) &&
         trustedChecks(rawChecks,sha);
     }catch{

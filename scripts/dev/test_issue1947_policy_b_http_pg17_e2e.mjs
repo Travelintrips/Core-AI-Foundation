@@ -31,7 +31,7 @@ const evidence={
  environment:"development",baselineSha:POLICY_B_BASELINE,
  proposalDigestSha256:POLICY_B_PROPOSAL_SHA256,
  prHeadSha:"a".repeat(40),reviewerReportSha256:"b".repeat(64),
- reviewerRunId:"synthetic-verified-review-20261206",
+ reviewerRunId:"33333333-3333-4333-8333-333333333333",
  reviewerVerdict:"PASS_ADVISORY_SOURCE_ONLY",
  reviewerProvenanceCryptographicallyVerified:false
 };
@@ -74,7 +74,6 @@ const realOwnerResolverPort=createPolicyBExistingOwnerIdentityPort({
 const reviewMarker={
   reviewerAgent:"cst-engineering-reviewer",executorAgent:"gpt02-dev",
   sourceSha:evidence.prHeadSha,runId:evidence.reviewerRunId,
-  reviewerReportSha256:evidence.reviewerReportSha256,
   verdict:"PASS_ADVISORY_SOURCE_ONLY",
   reviewedPaths:["docs/dev/issue1947-stage2-policy-b-design-candidate-20261206.md"],
 };
