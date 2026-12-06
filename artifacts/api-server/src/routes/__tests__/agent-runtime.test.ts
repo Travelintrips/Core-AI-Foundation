@@ -19,6 +19,7 @@ vi.mock("../../middleware/agentServiceAuth.js", () => ({
 
 vi.mock("../../lib/logger.js", () => ({
   logger: {
+    info: vi.fn(),
     warn: vi.fn(),
     error: vi.fn(),
   },

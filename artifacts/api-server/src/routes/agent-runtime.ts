@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { and, eq, desc, sql } from "drizzle-orm";
 import { aiAgentServiceTokensTable, db } from "@workspace/db";
 import { requireAuth, requireInternalRole } from "../middleware/internalAuth.js";
@@ -8,6 +8,7 @@ import { z } from "zod";
 import { getProviderApiKey } from "../services/aiSecretService.js";
 import { requireAgentServiceScope } from "../middleware/agentServiceAuth.js";
 import { logger } from "../lib/logger.js";
+import { extractAgentRuntimeUsage, sanitizeClientJobClaim, sanitizeUpstreamRequestId } from "./agentRuntimeUsageAudit.js";
 import { ExternalAgentRegistryError, getExternalAgentRegistrySnapshot, heartbeatExternalAgent } from "../services/externalAgentRegistryService.js";
 import { claimCodingBridgeCommand, completeCodingBridgeCommand, renewCodingBridgeCommandClaim, recordClaimedCodingBridgeProgress, getCodingBridgeCommandExecutionState } from "../services/localCodingControlBridgeService.js";
 import { OPENCLAW_PC_CLIENT_IDS } from "../services/openClawFailoverSelectionService.js";
@@ -907,6 +908,9 @@ router.post(
       return;
     }
 
+    const gatewayRequestId = randomUUID();
+    res.setHeader("x-ai-core-gateway-request-id", gatewayRequestId);
+    const clientJobClaim = sanitizeClientJobClaim(req.get("x-ai-core-job-id"));
     let lastStatus = 503;
     const normalizedRequest = normalizeAgentRuntimeRequest(
       req.body as Record<string, unknown>,
@@ -921,8 +925,22 @@ router.post(
         );
 
         lastStatus = upstream.status;
+        const auditBase = {
+          event: "agent_runtime_upstream_usage",
+          gatewayRequestId,
+          upstreamRequestId: sanitizeUpstreamRequestId(upstream.headers.get("x-request-id")),
+          provider: upstreamConfig.provider,
+          model: upstreamConfig.model,
+          service: res.locals["aiAgentService"]?.name ?? null,
+          clientJobClaim,
+          clientJobVerified: false,
+          attempt: index + 1,
+          status: upstream.status,
+          streaming: parsed.data.stream === true,
+        };
 
         if (!upstream.ok) {
+          logger.info({ ...auditBase, usage: extractAgentRuntimeUsage(null), usageReported: false }, "[agent-runtime] upstream usage audit");
           const errorText = await upstream.text().catch(() => "");
           let upstreamError: Record<string, unknown> = {};
           try {
@@ -973,6 +991,7 @@ router.post(
         res.setHeader("x-ai-core-model", upstreamConfig.model);
 
         if (parsed.data.stream === true) {
+          logger.info({ ...auditBase, usage: extractAgentRuntimeUsage(null), usageReported: false }, "[agent-runtime] upstream usage audit");
           res.status(200);
           res.setHeader("content-type", upstream.headers.get("content-type") ?? "text/event-stream");
           res.setHeader("cache-control", "no-cache");
@@ -996,6 +1015,12 @@ router.post(
         }
 
         const payload = await upstream.json();
+        const usage = extractAgentRuntimeUsage(payload);
+        logger.info({
+          ...auditBase,
+          usage,
+          usageReported: usage.promptTokens !== null || usage.completionTokens !== null || usage.totalTokens !== null,
+        }, "[agent-runtime] upstream usage audit");
         res.status(200).json(payload);
         return;
       }
