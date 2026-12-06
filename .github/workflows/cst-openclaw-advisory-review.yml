@@ -31,12 +31,12 @@ jobs:
       - name: Checkout pinned immutable checker (not untrusted PR code)
         uses: actions/checkout@v7
         with:
-          ref: 63f6172f899a43cd8aef07cd8fe7525b66df40ed
+          ref: bfcb5379955f87e91a6f53b1fe1f9e99d2244337
           persist-credentials: false
 
       - name: Verify immutable checker checkout SHA
         shell: bash
-        run: test "$(git rev-parse HEAD)" = "63f6172f899a43cd8aef07cd8fe7525b66df40ed"
+        run: test "$(git rev-parse HEAD)" = "bfcb5379955f87e91a6f53b1fe1f9e99d2244337"
 
       - name: Test advisory checker offline
         shell: bash
