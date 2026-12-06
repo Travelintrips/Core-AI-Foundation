@@ -19,6 +19,7 @@ vi.mock("../../middleware/agentServiceAuth.js", () => ({
 
 vi.mock("../../lib/logger.js", () => ({
   logger: {
+    info: vi.fn(),
     warn: vi.fn(),
     error: vi.fn(),
   },
@@ -35,6 +36,7 @@ async function buildApp() {
 describe("agent runtime provider fallback", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    vi.clearAllMocks();
     mockGetProviderApiKey.mockReset();
     mockGetProviderApiKey.mockImplementation((slug: string) =>
       ["openai", "gemini", "mistral", "anthropic"].includes(slug)
@@ -314,6 +316,22 @@ describe("agent runtime provider fallback", () => {
     expect(res.headers["x-ai-core-model"]).toBe("claude-opus-4-8");
     expect(res.body.choices[0].message.content).toBe("AICORE_SMOKE_OK");
     expect(fetchMock).toHaveBeenCalledTimes(4);
+    const { logger } = await import("../../lib/logger.js");
+    expect(res.headers["x-ai-core-gateway-request-id"]).toMatch(/^[a-f0-9-]{36}$/);
+    expect(logger.info).toHaveBeenCalledTimes(4);
+    expect(logger.info).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        event: "agent_runtime_upstream_usage",
+        provider: "anthropic",
+        model: "claude-opus-4-8",
+        attempt: 4,
+        status: 200,
+        usage: { promptTokens: 2, completionTokens: 2, totalTokens: 4 },
+        usageReported: true,
+        clientJobVerified: false,
+      }),
+      "[agent-runtime] upstream usage audit",
+    );
 
     const [url, init] = fetchMock.mock.calls[3]!;
     expect(String(url)).toBe("https://api.anthropic.com/v1/chat/completions");
