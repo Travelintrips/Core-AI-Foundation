@@ -99,7 +99,7 @@ class AdvisoryGateTests(unittest.TestCase):
         source = Path(__file__).resolve().parents[2]
         workflow = (source / ".github/workflows/cst-openclaw-advisory-review.yml").read_text()
         self.assertNotIn("if: github.event.pull_request.draft == false", workflow)
-        self.assertIn("ref: ef2aea5bffe848137054db63070e34a47289cc39", workflow)
+        self.assertIn("ref: 63f6172f899a43cd8aef07cd8fe7525b66df40ed", workflow)
         self.assertIn("persist-credentials: false", workflow)
 
     def test_self_review_is_not_approval(self):

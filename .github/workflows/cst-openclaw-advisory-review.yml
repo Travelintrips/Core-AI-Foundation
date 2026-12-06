@@ -23,14 +23,20 @@ concurrency:
 jobs:
   advisory-evidence:
     name: OpenClaw Advisory Evidence
-    if: github.event.pull_request.draft == false
+    # Never skip a required-check candidate. Draft PRs must fail closed,
+    # not emit the GitHub "Skipped => Success" conclusion.
     runs-on: ubuntu-latest
     timeout-minutes: 4
     steps:
-      - name: Checkout for the read-only checker
+      - name: Checkout pinned immutable checker (not untrusted PR code)
         uses: actions/checkout@v7
         with:
+          ref: 63f6172f899a43cd8aef07cd8fe7525b66df40ed
           persist-credentials: false
+
+      - name: Verify immutable checker checkout SHA
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = "63f6172f899a43cd8aef07cd8fe7525b66df40ed"
 
       - name: Test advisory checker offline
         shell: bash
@@ -84,6 +90,7 @@ jobs:
               reviews: reviews.map(review => ({
                 login: review.user?.login || '',
                 userType: review.user?.type || '',
+                authorAssociation: review.author_association || 'NONE',
                 state: review.state,
                 commitId: review.commit_id || '',
                 submittedAt: review.submitted_at || ''
