@@ -54,6 +54,12 @@ function trustedRequest(req:Request):boolean {
   const remote=req.socket.remoteAddress??"";
   return ["127.0.0.1","::1","::ffff:127.0.0.1"].includes(remote) &&
     req.secure===true && req.protocol==="https" &&
+    // A loopback proxy must replace, not forward, client-controlled TLS
+    // metadata. Reject duplicated or comma-delimited values even if Express
+    // would otherwise pick the first protocol. A later proxy config must
+    // overwrite X-Forwarded-Proto with its OWN verified TLS status.
+    count(req,"x-forwarded-proto")===1 &&
+    req.get("x-forwarded-proto")==="https" &&
     count(req,"host")===1 && req.get("host")===PHASE0_HOST &&
     count(req,"authorization")===1 &&
     BEARER.test(req.get("authorization")??"") &&

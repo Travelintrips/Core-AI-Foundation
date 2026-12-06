@@ -297,3 +297,23 @@ test("real existing Owner resolver → Phase-0 HTTP → private durable receipt 
  assert.equal(revoked.status,403);
  assert.equal(readdirSync(directory).length,1);
 });
+
+test("proxy TLS metadata must be exactly one trusted HTTPS value",async()=>{
+ const x=await fixture();
+ const missing=await x.post("issue",action()).unset("X-Forwarded-Proto");
+ assert.equal(missing.status,404);
+ const wrong=await x.post("issue",action()).set("X-Forwarded-Proto","http");
+ assert.equal(wrong.status,404);
+ const duplicatedValue=await x.post("issue",action())
+   .set("X-Forwarded-Proto","https, http");
+ assert.equal(duplicatedValue.status,404);
+ const commaSame=await x.post("issue",action())
+   .set("X-Forwarded-Proto","https,https");
+ assert.equal(commaSame.status,404);
+ const mixedCase=await x.post("issue",action())
+   .set("X-Forwarded-Proto","HTTPS");
+ assert.equal(mixedCase.status,404);
+ assert.equal(x.calls.owner,0);
+ assert.equal(x.calls.review,0);
+ assert.equal(readdirSync(x.directory).length,0);
+});
