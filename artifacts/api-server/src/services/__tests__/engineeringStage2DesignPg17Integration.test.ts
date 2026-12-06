@@ -123,6 +123,79 @@ suite("CST-DEV Stage2 P1 isolated PG17 OTP DESIGN_ONLY E2E",()=>{
     );
     expect(result.rows[0].n).toBe(0);
   });
+  it("rejects expiry BETWEEN initial DB validation and atomic consumption update",async()=>{
+    // Strict real-PostgreSQL interleaving: the adapter delays only the final
+    // UPDATE statement, AFTER its preceding clock_timestamp() SELECT succeeds.
+    // This tests the exact TOCTOU boundary, not a request already expired
+    // before consumeOnce() starts. No change to production implementation.
+    const expiry=new Date(Date.now()+4_000).toISOString();
+    let intercepted=0;
+    const delayedPool={
+      connect:async()=>{
+        const client=await pool.connect();
+        return new Proxy(client,{
+          get(target,property){
+            if(property==="query"){
+              return async (statement:string,params?:unknown[])=>{
+                if(statement.startsWith(
+                  "UPDATE ai_platform.engineering_stage2_design_challenges SET status='CONSUMED'"
+                )){
+                  ++intercepted;
+                  await target.query(
+                    "SELECT pg_sleep(GREATEST(0, EXTRACT(EPOCH FROM("+
+                    "$1::timestamptz-clock_timestamp())) + 0.25)::double precision)",
+                    [expiry],
+                  );
+                }
+                return target.query(statement,params);
+              };
+            }
+            const value=Reflect.get(target,property,target);
+            return typeof value==="function"?value.bind(target):value;
+          },
+        });
+      },
+    };
+    const store=createEngineeringStage2DesignPgStore(delayedPool,secret);
+    const challengeId=randomUUID();
+    const decision="APPROVED_DESIGN_ONLY" as const;
+    const sessionSha256="a".repeat(64),emailHmac="b".repeat(64);
+    const contextSha256=engineeringStage2DesignContextDigest(evidence,decision);
+    const otpHmac="c".repeat(64);
+    const row:IssueRow={
+      challengeId,ownerId:27,decision,reviewId:evidence.reviewId,
+      project:evidence.project,sourceSha:evidence.sourceSha,
+      manifestSha256:evidence.manifestSha256,
+      reviewerReportSha256:evidence.reviewerReportSha256,
+      reviewerRunId:evidence.reviewerRunId,reviewerVerdict:evidence.reviewerVerdict,
+      sessionSha256,emailHmac,contextSha256,otpHmac,
+      nonceSha256:randomBytes(32).toString("hex"),
+      reviewerProofExpiresAtUtc:expiry,
+    };
+    expect(await store.issue(row)).not.toBeNull();
+    expect(await store.markSent(challengeId)).toBe(true);
+    // Explicitly prove we start consumption before reviewer expiry.
+    const now=await pool.query("SELECT clock_timestamp() AS current_time");
+    expect(new Date(now.rows[0].current_time).getTime()).toBeLessThan(Date.parse(expiry));
+    const result=await store.consumeOnce({
+      challengeId,ownerId:27,decision,sessionSha256,emailHmac,contextSha256,otpHmac,
+    });
+    expect(intercepted).toBe(1);
+    expect(result.code).toBe("EXPIRED_OR_REPLAYED");
+    const read=await pool.query(
+      "SELECT status,attempts,expires_at AS expiry FROM "+
+      "ai_platform.engineering_stage2_design_challenges WHERE challenge_id=$1",
+      [challengeId],
+    );
+    expect(read.rows).toHaveLength(1);
+    expect(read.rows[0].status).toBe("PENDING");
+    expect(read.rows[0].attempts).toBe(1);
+    const count=await pool.query(
+      "SELECT count(*)::int AS n FROM ai_platform.engineering_stage2_design_decisions "+
+      "WHERE challenge_id=$1",[challengeId],
+    );
+    expect(count.rows[0].n).toBe(0);
+  });
   it("does not allow a past Owner OTP purpose to become Stage2 P1 approval",()=>{
     expect(()=>createEngineeringStage2DesignOtp({
       ...evidence,reviewId:"issue1947-stage2-owner-review" as ReviewEvidence["reviewId"],
