@@ -71,6 +71,38 @@ def is_held_owner_otp_path(name):
     return False
 
 
+# Issue1947 Stage2 P1 is source-merged but not a live authorized design
+# decision service. A future comparison containing only Stage2 files must
+# still block a shared DEV image release; a nonempty source-only QA diff is
+# never an authenticated reviewer signature or Owner release authorization.
+# This is a separate hold from historical engineeringOwnerOtp routes.
+STAGE2_REVIEW_HOLD_PREFIXES = (
+    "artifacts/api-server/src/engineering-stage2-design",
+    "artifacts/api-server/src/routes/engineering-stage2-design",
+    "artifacts/api-server/src/services/engineeringStage2",
+    "artifacts/api-server/src/services/__tests__/engineeringStage2",
+    "artifacts/api-server/src/__tests__/engineeringStage2",
+    "artifacts/api-server/scripts/security/stage2-p1-design-otp",
+    ".github/workflows/cst-dev-stage2",
+)
+
+
+def is_held_stage2_review_path(name):
+    """Match Stage2 P1 source, SQL and tests without similarly named siblings."""
+    if not valid_git_path(name):
+        return False
+    for prefix in STAGE2_REVIEW_HOLD_PREFIXES:
+        if not name.startswith(prefix):
+            continue
+        suffix = name[len(prefix):]
+        # JS/TS camel-case Stage2 components and tested filename families.
+        if suffix and (suffix[0] in ".-/" or (
+            prefix.endswith("engineeringStage2") and suffix[0].isupper()
+        )):
+            return True
+    return False
+
+
 class ComparisonError(ValueError):
     pass
 
@@ -140,6 +172,7 @@ def classify_compare(data, base_sha, target_sha):
     seen = set()
     app_changes = []
     held_owner_otp_changes = []
+    held_stage2_review_changes = []
     for entry in files:
         if not isinstance(entry, dict):
             raise ComparisonError("invalid changed-file entry")
@@ -153,6 +186,8 @@ def classify_compare(data, base_sha, target_sha):
             raise ComparisonError("unsupported/renamed path status")
         if is_held_owner_otp_path(name):
             held_owner_otp_changes.append(name)
+        if is_held_stage2_review_path(name):
+            held_stage2_review_changes.append(name)
         if not safe_path(name):
             app_changes.append(name)
     # Security gate is before the ordinary NORMAL_DEV_RELEASE classifier.
@@ -161,6 +196,9 @@ def classify_compare(data, base_sha, target_sha):
     if held_owner_otp_changes:
         return verdict(DECISION_BLOCK,
                        "ISSUE1947_OWNER_OTP_RELEASE_AUTH_UNVERIFIED", len(files))
+    if held_stage2_review_changes:
+        return verdict(DECISION_BLOCK,
+                       "ISSUE1947_STAGE2_REVIEW_RELEASE_AUTH_UNVERIFIED", len(files))
     if app_changes:
         return verdict(DECISION_RELEASE, "APPLICATION_OR_UNLISTED_CHANGE_PRESENT", len(files))
     return verdict(DECISION_SKIP, "ONLY_ALLOWLISTED_WINDOWS_DEV_SOURCE_CHANGED", len(files))
