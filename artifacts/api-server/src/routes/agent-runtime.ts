@@ -9,6 +9,7 @@ import { getProviderApiKey } from "../services/aiSecretService.js";
 import { requireAgentServiceScope } from "../middleware/agentServiceAuth.js";
 import { logger } from "../lib/logger.js";
 import { extractAgentRuntimeUsage, sanitizeClientJobClaim, sanitizeUpstreamRequestId } from "./agentRuntimeUsageAudit.js";
+import { allowOpenAiForAuthenticatedService } from "./agentRuntimeOpenAiPolicy.js";
 import { ExternalAgentRegistryError, getExternalAgentRegistrySnapshot, heartbeatExternalAgent } from "../services/externalAgentRegistryService.js";
 import { claimCodingBridgeCommand, completeCodingBridgeCommand, renewCodingBridgeCommandClaim, recordClaimedCodingBridgeProgress, getCodingBridgeCommandExecutionState } from "../services/localCodingControlBridgeService.js";
 import { OPENCLAW_PC_CLIENT_IDS } from "../services/openClawFailoverSelectionService.js";
@@ -897,7 +898,24 @@ router.post(
       return;
     }
 
-    const upstreams = configuredUpstreams();
+    const openAiAuthorized = allowOpenAiForAuthenticatedService(res.locals["aiAgentService"]);
+    const upstreams = configuredUpstreams().filter(
+      provider => provider.provider !== "openai" || openAiAuthorized,
+    );
+    if (upstreams.length === 0 && !openAiAuthorized) {
+      logger.info({
+        event: "agent_runtime_openai_policy_denied",
+        service: res.locals["aiAgentService"]?.name ?? null,
+        reason: "NO_AUTHORIZED_NON_OPENAI_UPSTREAM",
+      }, "[agent-runtime] OpenAI default off");
+      res.status(403).json({
+        error: {
+          message: "Cloud OpenAI access is disabled for this service.",
+          type: "provider_not_authorized",
+        },
+      });
+      return;
+    }
     if (upstreams.length === 0) {
       res.status(503).json({
         error: {
