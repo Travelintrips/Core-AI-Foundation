@@ -11,7 +11,8 @@ from urllib.error import HTTPError
 
 from dev_source_only_release_gate import (
     ComparisonError, DECISION_BLOCK, DECISION_RELEASE, DECISION_SKIP,
-    classify_compare, compare_remote, is_held_owner_otp_path, main, safe_path, valid_compare_bearer_token,
+    classify_compare, compare_remote, is_held_owner_otp_path,
+    is_held_stage2_review_path, main, safe_path, valid_compare_bearer_token,
 )
 
 BASE = "1" * 40
@@ -105,6 +106,83 @@ class GateTests(unittest.TestCase):
                                  "ISSUE1947_OWNER_OTP_RELEASE_AUTH_UNVERIFIED")
                 self.assertFalse(result["prod_permitted"])
                 self.assertFalse(result["worker_dispatch_permitted"])
+
+    def test_issue1947_stage2_standalone_alone_remains_held_before_dev_restart(self):
+        # Pure Stage2 compare after any future DEV baseline update must not be
+        # classified as an ordinary application release without scoped approval.
+        paths = (
+            "artifacts/api-server/src/engineering-stage2-design-runtime.ts",
+            "artifacts/api-server/src/engineering-stage2-design-standalone.ts",
+            "artifacts/api-server/src/routes/engineering-stage2-design-http.ts",
+            "artifacts/api-server/src/services/engineeringStage2DesignOtpCore.ts",
+            "artifacts/api-server/src/services/engineeringStage2DesignOtpPg.ts",
+            "artifacts/api-server/src/services/engineeringStage2DesignScopedOwnerRead.ts",
+            "artifacts/api-server/src/services/engineeringStage2ReviewAttestation.ts",
+            "artifacts/api-server/src/services/__tests__/engineeringStage2DesignOtpCore.test.ts",
+            "artifacts/api-server/src/services/__tests__/engineeringStage2DesignOtpOperationalFailures.test.ts",
+            "artifacts/api-server/src/services/__tests__/engineeringStage2DesignOtpReceiptAuth.test.ts",
+            "artifacts/api-server/src/services/__tests__/engineeringStage2DesignPg17Integration.test.ts",
+            "artifacts/api-server/src/services/__tests__/engineeringStage2DesignHttpPg17Integration.test.ts",
+            "artifacts/api-server/src/services/__tests__/engineeringStage2DesignScopedOwnerRead.test.ts",
+            "artifacts/api-server/src/services/__tests__/engineeringStage2ReviewAttestation.test.ts",
+            "artifacts/api-server/src/__tests__/engineeringStage2DesignStandaloneIsolation.test.ts",
+            "artifacts/api-server/scripts/security/stage2-p1-design-otp-dev-initial.sql",
+            "artifacts/api-server/scripts/security/stage2-p1-design-otp-dev-v2.sql",
+            "artifacts/api-server/scripts/security/stage2-p1-design-otp-dev-v3.sql",
+            ".github/workflows/cst-dev-stage2-review-signer.yml",
+        )
+        for path in paths:
+            with self.subTest(path=path):
+                self.assertTrue(is_held_stage2_review_path(path))
+                outcome = classify_compare(make_compare([path]), BASE, HEAD)
+                self.assertEqual(outcome["decision"], DECISION_BLOCK)
+                self.assertEqual(outcome["reason"],
+                                 "ISSUE1947_STAGE2_REVIEW_RELEASE_AUTH_UNVERIFIED")
+                self.assertFalse(outcome["worker_dispatch_permitted"])
+                self.assertFalse(outcome["prod_permitted"])
+
+    def test_issue1947_stage2_mixed_patch_cannot_release_unrelated_app_code(self):
+        paths = [
+            "artifacts/api-server/src/services/engineeringStage2ReviewAttestation.ts",
+            "artifacts/api-server/src/routes/agent-runtime.ts",
+            "scripts/windows/ai-core/test_dev_chatgpt_native_transport.py",
+        ]
+        for kind in ("added", "modified", "removed"):
+            with self.subTest(kind=kind):
+                case = make_compare(paths)
+                case["files"][0]["status"] = kind
+                verdict = classify_compare(case, BASE, HEAD)
+                self.assertEqual(verdict["decision"], DECISION_BLOCK)
+                self.assertEqual(verdict["reason"],
+                                 "ISSUE1947_STAGE2_REVIEW_RELEASE_AUTH_UNVERIFIED")
+
+    def test_issue1947_owner_otp_and_stage2_mixed_hold_prioritizes_legacy_in_both_orders(self):
+        old = "artifacts/api-server/src/services/engineeringOwnerOtpPg.ts"
+        new = "artifacts/api-server/src/services/engineeringStage2ReviewAttestation.ts"
+        app = "artifacts/api-server/src/routes/agent-runtime.ts"
+        # Preserve historical Owner OTP release hold even after Stage2 source
+        # has merged: order of GitHub compare entries must not change reason.
+        for names in ((old,new),(new,old),(old,new,app),(app,new,old)):
+            with self.subTest(names=names):
+                actual = classify_compare(make_compare(names), BASE, HEAD)
+                self.assertEqual(actual["decision"], DECISION_BLOCK)
+                self.assertEqual(actual["reason"],
+                                 "ISSUE1947_OWNER_OTP_RELEASE_AUTH_UNVERIFIED")
+                self.assertFalse(actual["prod_permitted"])
+                self.assertFalse(actual["worker_dispatch_permitted"])
+
+    def test_issue1947_stage2_similarly_named_paths_do_not_expand_hold_scope(self):
+        for path in (
+            "artifacts/api-server/src/services/engineeringStage20Unrelated.ts",
+            "artifacts/api-server/src/services/engineeringStage2xUnrelated.ts",
+            "artifacts/api-server/src/engineering-stage2-designation.ts",
+            "artifacts/api-server/src/routes/engineering-stage2-designated.ts",
+            "artifacts/api-server/scripts/security/stage2-p1-design-otpassword.sql",
+            ".github/workflows/cst-dev-stage20-release.yml",
+            "scripts/windows/ai-core/engineeringStage2DesignOnly.py",
+        ):
+            with self.subTest(path=path):
+                self.assertFalse(is_held_stage2_review_path(path))
 
     def test_standalone_only_security_fix_cannot_restart_shared_dev_image(self):
         # app.ts alone is an ordinary application change, but this exact
