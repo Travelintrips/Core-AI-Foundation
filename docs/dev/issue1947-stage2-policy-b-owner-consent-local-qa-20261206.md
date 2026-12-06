@@ -25,6 +25,10 @@ Three **new purpose-specific adapter candidates** now exist in `artifacts/api-se
 
 The same-cluster E2E test now calls the **actual existing Owner session resolver source** via the new bound identity port and the **actual GitHub response verifier** through a fake GitHub API transport, then the purpose-bound SMTP wrapper with a fake sender. It continues to exercise real disposable PostgreSQL 17. This proves composition of implementation logic, **not an authenticated live Super Admin session, real GitHub review of a Policy B PR, or real email delivery**.
 
+A dedicated source-only Express router `artifacts/api-server/src/routes/engineering-stage2-policy-b-http.ts` now implements the **new** Policy B approval HTTP boundary. It accepts only the existing verified **Google Super Admin bearer** mapped to the single pinned internal Owner (no cookie fallback), checks HTTPS/trusted proxy, Host/Origin, anti-CSRF, exact request bodies, limits requests, and calls the Policy B core using server-injected trusted ports. **It is default-off and NOT registered by any active app/standalone CMD, reverse proxy or VPS service.** The router is not the old V2 signed-review route and cannot authorize merges, deployment, workers or PROD.
+
+The new `artifacts/api-server/src/services/engineeringStage2PolicyBPgStore.ts` is a **real `@workspace/db/pg` pool-backed candidate** (not the CLI QA adapter). It checks exact restricted runtime role and RLS policy expressions on every transaction, uses PostgreSQL DB-time expiry, persists wrong OTP attempts, ensures one consumed OTP and HMAC-bound receipt, and verifies readback in an isolated read-only snapshot. `artifacts/api-server/scripts/security/engineering-stage2-policy-b-dev-candidate.sql` prepares two B-only tables and a dedicated restricted PostgreSQL role initially **NOLOGIN**, without any password. This is a migration **candidate**, NOT deployed or applied to CST-DEV. The test launcher enables synthetic LOGIN for this role *only within the disposable local cluster*, verifies the store and destroys all temporary artifacts. It does not create a second human Super Admin.
+
 ## Verified QA and limits
 
 | Scope | Observed result | What it proves |
@@ -38,7 +42,9 @@ The same-cluster E2E test now calls the **actual existing Owner session resolver
 | Disposable PostgreSQL lifecycle | **PASS** | The final instance stopped; temporary data removed; existing PostgreSQL service remained running |
 | Same-instance isolated HTTP → PostgreSQL integration | **16/16 PASS** | Synthetic Owner + fake email; real PG17 DB issue, wrong OTP attempts, concurrent confirm, single receipt, replay, HMAC readback, reviewer revocation |
 | Disposable psql adapter guards | **12/12 PASS** | Reject wrong postmaster path/port/host, wrong login or project environment, missing PG data directory and SQL injection in typed inspect methods |
-| Combined DELL Node/PG regression | **256/256 PASS** | 223 Node (including 12 adapter-guard tests) + 17 real PG17 + 16 integrated HTTP/PG checks, separate suites |
+| Combined DELL Node/PG regression | **280/280 PASS** | 223 prior Node + 14 new Express router + 17 disposable DB SQL + 16 CLI-backed HTTP/PG + 10 real Pool-backed PostgreSQL checks; separate suites |
+| Source-only Express Policy B HTTP | **14/14 PASS** | Real Express route with synthetic Google Hub identity, token/Host/Origin/CSRF/header refusal, rate limiting, fake SMTP and in-memory OTP/receipt; default-off |
+| Runtime Pool-backed PostgreSQL candidate | **10/10 PASS** | Separate SQL migration and restricted login on disposable PG17; actual `@workspace/db/pg` role-pinned store, same-name RLS policy drift, forged receipt privilege grant, one-use OTP, expiry, concurrency, replacement and readback |
 | Linux Node22 adapter compatibility | **PASS (syntax and fail-closed)** | Identical source bytes, JavaScript syntax checks and refusal of non-Windows/local misdirected database setup; the real PG E2E is Windows DELL-only |
 | OpenClaw core/HTTP read-only reviewer | **PASS_ADVISORY_SOURCE_ONLY** | Technical source feedback, not signed proof or Owner authorization |
 | OpenClaw PG/launcher read-only reviewer | **PASS_ADVISORY_SOURCE_ONLY** | Disposable test-scope feedback, not production integration proof |
@@ -47,12 +53,14 @@ The same-cluster E2E test now calls the **actual existing Owner session resolver
 | API TypeScript full typecheck | **PASS** | `pnpm --filter @workspace/api-server run typecheck` exit 0, including all new adapters |
 | Legacy Vitest Owner suite | **BLOCKED AT STARTUP (environment)** | Optional Windows native `@rollup/rollup-win32-x64-msvc` not in offline cache; no functional test conclusion |
 
+Latest source-only OpenClaw review of seven new router/PG/migration/QA files: DELL `cst-engineering-reviewer` session `3f562ad9-2dfc-48e1-9c8a-2bcabef43556`, run `3cebf5c9-76b0-4257-a965-ee71e074dba1`, **PASS_ADVISORY_SOURCE_ONLY**, read tool observed on SHA256-pinned staging. This report is NOT cryptographically signed; no actual Owner session/OTP or deployment authorization was obtained. The complete migrations are still source-only and require real role bootstrap and isolated runtime configuration.
+
 Review evidence: DELL `cst-engineering-reviewer` earlier runs `7f07baac-19ba-4de0-a9ac-2a78808a0ed7` (core/HTTP), `f1962996-dfec-4516-94cd-99665afbdef5` (PostgreSQL/launcher), and `6f867e96-3df6-45e0-8471-220e5f34486a` (disposable PG HTTP adapter). New purpose-bound Owner/GitHub/SMTP review run `e34c7e76-17b4-4d80-8730-4f33d099cfb1`: **PASS_ADVISORY_SOURCE_ONLY** with 8 SHA256-verified staged files and `read` tool observed. The OpenClaw model was rerouted to GPT-4o, remote MCP OAuth remained unavailable and agent database integrity check deferred. **None of these is a cryptographically signed independent reviewer attestation or an actual Owner decision.**
 
 ## Next isolated engineering boundary — not authorized by this checkpoint
 
-- Create the isolated, default-off **production-code** Owner HTTP route that binds the now-tested existing Owner resolver using trusted server-side credential parsing, actual Hub verification, no new Super Admin and no reuse of legacy OTP approval purpose.
-- Prepare a separately reviewed least-privilege PostgreSQL adapter and migration design for Policy B only; the synthetic RLS/schema QA does not confer privileges on Supabase CST-DEV.
+- Wire the now-tested default-OFF Express Policy B router into a **separately reviewed isolated standalone runtime**, with actual trusted Hub Google verifier and a purpose-scoped **internal Owner row reader** under the new least-privilege PostgreSQL role; no new Super Admin, no existing V2 or legacy-OTP-purpose reuse.
+- Independently review and approve the prepared B-specific PostgreSQL migration and restricted role for CST-DEV; it is only verified locally, has not been applied to Supabase, and starts role NOLOGIN until a separate authorized credential/provisioning step.
 - The purpose-scoped Owner/GitHub/SMTP adapter source has passed Node, Linux and full API TypeScript typecheck, but uses mocks for external identity, GitHub API and SMTP. Before activation, bind these modules through a distinct reviewed, default-off server route and live least-privilege PostgreSQL role/pool with migration and readback; then test real SMTP/Hub/GitHub failure/revocation in an isolated environment. Do not use the disposable CLI PostgreSQL adapter as a production connector.
 - Obtain an **authenticated existing CST-DEV Super Admin risk-consent receipt** for the specific amendment (not from ChatGPT's B selection or a GitHub approval). This requires an independently trusted, non-circular Owner confirmation mechanism. Do not use the currently blocked Stage 2 V2 signed-review route to authorize relaxing itself.
 - After the above, any code promotion must use a fresh protected bot-authored GitHub PR, actual Owner GitHub approval, required checks, and an explicit separate decision on merge. DEV deploy and PROD remain separate later gates.
@@ -61,4 +69,4 @@ Review evidence: DELL `cst-engineering-reviewer` earlier runs `7f07baac-19ba-4de
 
 **No push or PR merge in this checkpoint. No live OTP sent. No DEV/PROD schema mutation, signer key enrollment, Hostinger deploy, GPT02/B001 worker claim/ACK, or runtime route registration.**
 
-**Current decision:** `LOCAL_SOURCE_QA_256_OF_256_PASS` / `LIBS_AND_API_TYPECHECK_PASS` / `OPENCLAW_SOURCE_ADVISORY_PASS` / `OWNER_POLICY_B_APPROVAL_RECEIPT_ABSENT` / `STAGE2_V2_SIGNER_STILL_REVOKED` / `LIVE_DEV_ROUTE_DB_SMTP_NOT_PROVEN` / `NO_GO_RELEASE`.
+**Current decision:** `LOCAL_SOURCE_QA_280_OF_280_PASS` / `LIBS_AND_API_TYPECHECK_PASS` / `OPENCLAW_SOURCE_ADVISORY_PASS` / `OWNER_POLICY_B_APPROVAL_RECEIPT_ABSENT` / `STAGE2_V2_SIGNER_STILL_REVOKED` / `LIVE_DEV_ROUTE_DB_SMTP_NOT_PROVEN` / `NO_GO_RELEASE`.

@@ -80,6 +80,44 @@ try{
   & node --experimental-strip-types $httpPg
   if($LASTEXITCODE -ne 0){throw 'ISOLATED_HTTP_PG17_E2E_FAILED'}
   Write-Output 'PG17_HTTP_CONSENT_FULL_ISOLATED_E2E=PASS'
+  if($env:CST_POLICY_B_QA_REAL_PG_STORE -eq '1'){
+    # This branch runs ONLY in this newly created disposable cluster.
+    # The source migration explicitly creates a NOLOGIN database role.
+    $migration=Join-Path $root 'artifacts\api-server\scripts\security\engineering-stage2-policy-b-dev-candidate.sql'
+    if(!(Test-Path -LiteralPath $migration)){throw 'POLICY_B_DEV_SCHEMA_CANDIDATE_MISSING'}
+    $queryOut=Join-Path $cluster 'policy-b-migration.stdout.log'
+    $queryErr=Join-Path $cluster 'policy-b-migration.stderr.log'
+    # PGHOST/PGPORT are pinned above; never accept a remote URL.
+    $roleSource= & (Join-Path $bin 'psql.exe') -X -qAt -v ON_ERROR_STOP=1 -c "SELECT current_user||'|'||host(inet_server_addr())||'|'||inet_server_port()"
+    $observed=($roleSource | Out-String).Trim()
+    $wanted="policy_b_test_owner|127.0.0.1|"+[string]$port
+    if($LASTEXITCODE -ne 0 -or $observed -ne $wanted){
+      Write-Output ('QA_IDENTITY_CHECK='+$observed)
+      Write-Output ('QA_EXPECTED_IDENTITY='+$wanted)
+      throw 'DISPOSABLE_ADMIN_POSTGRES_IDENTITY_NOT_MATCHED'
+    }
+    $prior=$ErrorActionPreference
+    $ErrorActionPreference='Continue'
+    $migrationOutput=& (Join-Path $bin 'psql.exe') -X -q -v ON_ERROR_STOP=1 -f $migration 2> $queryErr
+    $migrationExit=$LASTEXITCODE
+    $ErrorActionPreference=$prior
+    if($migrationExit -ne 0){
+      Get-Content -LiteralPath $queryErr -Tail 20 -ErrorAction SilentlyContinue|Write-Output
+      throw 'POLICY_B_DISPOSABLE_RUNTIME_MIGRATION_FAILED'
+    }
+    Write-Output 'POLICY_B_NEW_SCHEMA_ROLE_MIGRATION_DISPOSABLE=PASS'
+    $notLogin=& (Join-Path $bin 'psql.exe') -X -qAt -v ON_ERROR_STOP=1 -c "SELECT rolcanlogin FROM pg_roles WHERE rolname='engineering_stage2_policy_b_dev_login'"
+    if($notLogin -ne 'f'){throw 'POLICY_B_MIGRATION_ROLE_MUST_START_NOLOGIN'}
+    # Synthetic local test privilege only; this ALTER is never present in
+    # the candidate migration and never executed against real CST-DEV.
+    & (Join-Path $bin 'psql.exe') -X -q -v ON_ERROR_STOP=1 -c "ALTER ROLE engineering_stage2_policy_b_dev_login WITH LOGIN VALID UNTIL '2028-01-01 00:00:00+00'"
+    if($LASTEXITCODE -ne 0){throw 'POLICY_B_LOCAL_SYNTHETIC_ROLE_PROVISION_FAILED'}
+    $env:CST_POLICY_B_SOURCE_TEST_ENABLED='1'
+    $env:CST_POLICY_B_REAL_PG_TEST_ENABLED='1'
+    & node (Join-Path $root 'scripts\dev\run_issue1947_policy_b_express_typeqa.mjs')
+    if($LASTEXITCODE -ne 0){throw 'POLICY_B_RUNTIME_PG_POOL_E2E_FAILED'}
+    Write-Output 'POLICY_B_RUNTIME_POOL_PG17_LOCAL_E2E=PASS'
+  }
 } finally {
   foreach($k in $old.Keys){
     [Environment]::SetEnvironmentVariable($k,$old[$k],'Process')
