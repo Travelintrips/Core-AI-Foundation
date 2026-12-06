@@ -116,6 +116,25 @@ class AdvisoryGateTests(unittest.TestCase):
         d["reviews"] = [make_review(login="Travelintrips")]
         fail(d, "SENSITIVE_DISTINCT_GITHUB_REVIEW_REQUIRED")
 
+    def test_github_bot_commented_review_does_not_block_valid_owner_review(self):
+        d = sample(paths=[SENSITIVE_FILE], author="github-actions[bot]")
+        bot = make_review(login="chatgpt-codex-connector[bot]", user_type="Bot",
+                          association="NONE", state="COMMENTED")
+        d["reviews"] = [bot, make_review(login="Travelintrips", association="OWNER")]
+        self.assertTrue(gate.check(d)["sensitive"])
+
+    def test_github_bot_comment_alone_cannot_approve_sensitive_change(self):
+        d = sample(paths=[SENSITIVE_FILE], author="github-actions[bot]")
+        d["reviews"] = [make_review(login="chatgpt-codex-connector[bot]", user_type="Bot",
+                                     association="NONE", state="COMMENTED")]
+        fail(d, "SENSITIVE_DISTINCT_GITHUB_REVIEW_REQUIRED")
+
+    def test_bot_suffix_is_not_accepted_for_human_review_login(self):
+        d = sample(paths=[SENSITIVE_FILE], author="github-actions[bot]")
+        d["reviews"] = [make_review(login="chatgpt-codex-connector[bot]",
+                                     user_type="User", association="OWNER")]
+        fail(d, "GITHUB_REVIEW_LOGIN_INVALID")
+
     def test_bot_review_is_not_human(self):
         d = sample(paths=[SENSITIVE_FILE])
         d["reviews"] = [make_review(user_type="Bot")]

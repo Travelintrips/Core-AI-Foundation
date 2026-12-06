@@ -19,6 +19,7 @@ import sys
 SHA40 = re.compile(r"^[a-f0-9]{40}$")
 UUID = re.compile(r"^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$")
 LOGIN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,79}$")
+BOT_LOGIN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,79}\[bot\]$")
 MARKER = "CST_OPENCLAW_REVIEW_V1"
 COMMENT = re.compile(r"<!--\s*CST_OPENCLAW_REVIEW_V1\s*\n(.*?)\n\s*-->", re.S)
 EXPECTED_RECEIPT_KEYS = frozenset({
@@ -118,7 +119,13 @@ def _distinct_current_human_approval(reviews: list[object], author: str, sha: st
         }:
             raise Refuse("GITHUB_REVIEW_SCHEMA_INVALID")
         login = item["login"]
-        if not isinstance(login, str) or not LOGIN.fullmatch(login):
+        # A read-only bot COMMENTED review is valid GitHub metadata but never
+        # counts as the distinct HUMAN approval on sensitive changes.
+        # Only GitHub Bot identities may use the bracketed [bot] suffix.
+        if not isinstance(login, str) or not (
+            LOGIN.fullmatch(login)
+            or (item["userType"] == "Bot" and BOT_LOGIN.fullmatch(login))
+        ):
             raise Refuse("GITHUB_REVIEW_LOGIN_INVALID")
         stamp = item["submittedAt"]
         if not isinstance(stamp, str) or not re.fullmatch(
