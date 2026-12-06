@@ -182,6 +182,12 @@ test("future independent review required for EACH new source path",()=>{
   "scripts/dev/issue1947_policy_b_phase0_shared_legacy_pool.mjs"));
  assert.ok(PHASE0_REVIEW_REQUIRED_FILES.includes(
   "scripts/dev/test_issue1947_policy_b_phase0_shared_legacy_pool.mjs"));
+ for(const path of [
+  "artifacts/api-server/src/services/engineeringOwnerOtpPhase0Optional.ts",
+  "scripts/dev/test_issue1947_policy_b_phase0_legacy_runtime_mount.mjs"
+ ]){
+  assert.ok(PHASE0_REVIEW_REQUIRED_FILES.includes(path),path);
+ }
  assert.equal(new Set(PHASE0_REVIEW_REQUIRED_FILES).size,
   PHASE0_REVIEW_REQUIRED_FILES.length);
 });

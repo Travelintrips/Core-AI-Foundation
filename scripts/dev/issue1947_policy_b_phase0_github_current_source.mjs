@@ -28,6 +28,8 @@ export const PHASE0_REVIEW_REQUIRED_FILES=Object.freeze([
   "scripts/dev/test_issue1947_policy_b_phase0_trusted_owner.mjs",
   "artifacts/api-server/src/routes/engineeringStage2PolicyBPhase0Http.ts",
   "artifacts/api-server/src/services/engineeringStage2PolicyBPhase0TrustedOwner.ts",
+  "artifacts/api-server/src/services/engineeringOwnerOtpPhase0Optional.ts",
+  "scripts/dev/test_issue1947_policy_b_phase0_legacy_runtime_mount.mjs",
   "docs/dev/issue1947-policy-b-phase0-authenticated-bootstrap-local-20261206.md"
 ]);
 const record=x=>x!==null&&typeof x==="object"&&!Array.isArray(x);
