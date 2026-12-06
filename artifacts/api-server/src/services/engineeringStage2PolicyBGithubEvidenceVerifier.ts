@@ -27,6 +27,12 @@ export interface PolicyBGithubReviewOptions {
   prNumber:number;
   /** Read-scoped token held in server memory; NEVER emitted/logged. */
   bearer:string;
+  /**
+   * Optional additional source files that MUST be in the actual current PR
+   * diff. Used by Policy B executable bootstrap to reject review of a PR
+   * that does not include the runnable entrypoint.
+   */
+  requiredSourceFiles?:readonly string[];
   /** Inject only for local tests; runtime should use global fetch. */
   fetcher?: typeof fetch;
 }
@@ -152,6 +158,15 @@ export function createStage2PolicyBGithubReviewVerifier(options:PolicyBGithubRev
     (options.fetcher!==undefined && typeof options.fetcher!=="function")){
     throw Error("POLICY_B_GITHUB_READONLY_TRUST_CONFIG_REQUIRED");
   }
+  const requiredSourceFiles=options.requiredSourceFiles??[];
+  if(!Array.isArray(requiredSourceFiles) || requiredSourceFiles.length>20 ||
+     new Set(requiredSourceFiles).size!==requiredSourceFiles.length ||
+     requiredSourceFiles.some(path=>typeof path!=="string" ||
+       path.length===0 || path.length>512 ||
+       !/^[A-Za-z0-9._/-]+$/.test(path) ||
+       path.startsWith("/") ||
+       path.split("/").some(segment=>!segment || segment==="." || segment==="..")))
+    throw Error("POLICY_B_GITHUB_REQUIRED_SOURCE_SCOPE_INVALID");
   const pr=options.prNumber;
   const bearer=options.bearer;
   const transport=options.fetcher??fetch;
@@ -227,7 +242,8 @@ export function createStage2PolicyBGithubReviewVerifier(options:PolicyBGithubRev
       const names=rawFiles.map(x=>object(x)?x["filename"]:null);
       if(names.some(x=>typeof x!=="string") ||
         new Set(names).size!==names.length ||
-        !names.includes(POLICY_DOC))return false;
+        !names.includes(POLICY_DOC) ||
+        !requiredSourceFiles.every(path=>names.includes(path)))return false;
       return parsedAdvisory(rawPr,evidence,names as string[]) &&
         trustedHumanReviews(rawReviews,sha) &&
         trustedChecks(rawChecks,sha);

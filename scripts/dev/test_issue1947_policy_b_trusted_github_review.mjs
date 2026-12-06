@@ -88,7 +88,8 @@ function setup(patch,opts={}){
    return new Response(value,{status:opts.httpStatus??200,headers});
  };
  const create=()=>createStage2PolicyBGithubReviewVerifier({
-   enabled:true,prNumber:2100,bearer:TOKEN,fetcher
+   enabled:true,prNumber:2100,bearer:TOKEN,fetcher,
+   requiredSourceFiles:opts.requiredSourceFiles
  });
  return {e,create,calls,raw:responses};
 }
@@ -227,4 +228,35 @@ test("actual protected Python CI rejects old incompatible seventh report-hash fi
  const q=checkExistingProtectedCi(legacySensitiveSnapshot(p));
  assert.equal(q.exit,2);
  assert.equal(q.data.reason,"OPENCLAW_RECEIPT_SCHEMA_INVALID");
+});
+
+const BOOTSTRAP_FILES=[
+  "artifacts/api-server/src/engineering-stage2-policy-b-bootstrap-config.ts",
+  "artifacts/api-server/src/engineering-stage2-policy-b-server.ts",
+  "artifacts/api-server/src/engineering-stage2-policy-b-standalone.ts"
+];
+test("required source-scope rejects previously approved PR missing bootstrap",async()=>{
+ const q=setup(undefined,{requiredSourceFiles:BOOTSTRAP_FILES});
+ assert.equal(await q.create().verifyCurrentSourceReview(q.e),false);
+});
+test("real GitHub changed file list can prove reviewed bootstrap source scope",async()=>{
+ const q=setup((r,e)=>{
+   r.files.push(...BOOTSTRAP_FILES.map(filename=>({
+     filename,status:"added"
+   })));
+   const p=packet(e);
+   p.reviewedPaths=[DOC,SENSITIVE,...BOOTSTRAP_FILES];
+   r.pr.body=wrapPacket(p);
+ },{requiredSourceFiles:BOOTSTRAP_FILES});
+ const verifier=q.create();
+ assert.equal(await verifier.verifyCurrentSourceReview(q.e),true);
+ assert.equal(q.calls.length,5);
+});
+test("duplicate or traversing required source paths rejected before network",()=>{
+ for(const list of [[BOOTSTRAP_FILES[0],BOOTSTRAP_FILES[0]],
+   ["../unreviewed.ts"],["/tmp/unreviewed.ts"],["./unreviewed.ts"]]){
+   const q=setup(undefined,{requiredSourceFiles:list});
+   assert.throws(q.create,/POLICY_B_GITHUB_REQUIRED_SOURCE_SCOPE_INVALID/);
+   assert.equal(q.calls.length,0);
+ }
 });
