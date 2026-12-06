@@ -192,3 +192,28 @@ Owner OTP signer, RLS on CST-DEV or PROD, or any worker release gate.
 Stage2 remains NO_GO until the exact new PR head passes verified source
 advisory, distinct current-head GitHub human review, CI and a separate
 authenticated CST-DEV Owner policy decision.
+
+### GitHub CI Verify — dedicated Node test discovery isolation
+
+After source-only PR #1964 was opened as `github-actions[bot]` and moved
+to ready-for-review, GitHub CI Verify on source `632449b6` found exactly
+three Policy B suite-loading failures: Vitest's broad `*.test.ts`
+discovery picked up dedicated `node:test` HTTP, standalone and
+disposable PostgreSQL17 files. Two showed `No test suite found`
+(Vitest does not collect Node's built-in `test`), and the PostgreSQL
+suite correctly denied normal CI before any DB access because its
+disposable-local environment flag was absent.
+
+**Remediation:** change only those three dedicated Node test source
+file names from `.test.ts` to `.node-test.ts` (same assertions/content);
+update their explicit TypeScript-to-JavaScript local QA runner paths.
+No test was removed, skipped or made less strict. Vitest retains all of
+its existing test discovery settings and test expectations, while the
+explicit offline Node QA runner still executes all 14 + 5 + 15 Policy B
+tests. No real database access or service startup is introduced.
+
+The prior CI run showed 527 Vitest files PASS and these three
+collection failures. This correction must be validated on the updated
+GitHub PR head before claiming CI PASS. Retain the separate OpenClaw
+Advisory Evidence and GitHub Owner review gates: a GitHub check failure
+is not an authorization to waive review or activate Stage 2.

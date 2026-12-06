@@ -26,11 +26,11 @@ const files=[
  "src/services/engineeringOwnerSession.ts",
  "src/services/engineeringStage2PolicyBOwnerIdentityPort.ts",
  "src/routes/engineering-stage2-policy-b-http.ts",
- "src/services/__tests__/engineeringStage2PolicyBHttpIsolation.test.ts",
+ "src/services/__tests__/engineeringStage2PolicyBHttpIsolation.node-test.ts",
  ...(realPg?[
    "src/services/engineeringStage2PolicyBPgStore.ts",
    "src/services/engineeringStage2PolicyBOwnerRead.ts",
-   "src/services/__tests__/engineeringStage2PolicyBRealPg.test.ts",
+   "src/services/__tests__/engineeringStage2PolicyBRealPg.node-test.ts",
  ]:[]),
  ...(standalone?[
    "src/services/engineeringStage2PolicyBPgStore.ts",
@@ -39,7 +39,7 @@ const files=[
    "src/services/engineeringStage2PolicyBOtpMailPort.ts",
    "src/services/cstHubGpt02OwnerIdentityVerifier.ts",
    "src/engineering-stage2-policy-b-standalone-runtime.ts",
-   "src/services/__tests__/engineeringStage2PolicyBStandaloneIsolation.test.ts"
+   "src/services/__tests__/engineeringStage2PolicyBStandaloneIsolation.node-test.ts"
  ]:[]),
 ];
 const temp=mkdtempSync(join(api,".issue1947-ts-node-qa-"));
@@ -74,9 +74,9 @@ try {
  // The package-level nearest package.json type:"module" makes emitted .js
  // ESM. Never install or load application worker, migrations or service.
  const run=join(temp,standalone?
-   "src/services/__tests__/engineeringStage2PolicyBStandaloneIsolation.test.js":
-   realPg?"src/services/__tests__/engineeringStage2PolicyBRealPg.test.js":
-   "src/services/__tests__/engineeringStage2PolicyBHttpIsolation.test.js");
+   "src/services/__tests__/engineeringStage2PolicyBStandaloneIsolation.node-test.js":
+   realPg?"src/services/__tests__/engineeringStage2PolicyBRealPg.node-test.js":
+   "src/services/__tests__/engineeringStage2PolicyBHttpIsolation.node-test.js");
  const result=spawnSync(process.execPath,["--test",run],{
   cwd:api,encoding:"utf8",timeout:20000,maxBuffer:1_000_000,
   env:{...process.env,NODE_ENV:"test"}
