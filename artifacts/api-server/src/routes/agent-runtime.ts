@@ -835,15 +835,20 @@ router.get(
   requireAgentServiceScope("model:chat"),
   (_req, res) => {
     const upstreams = configuredUpstreams();
+    const openAiAuthorized = allowOpenAiForAuthenticatedService(res.locals["aiAgentService"]);
+    const allowedUpstreams = upstreams.filter(
+      item => item.provider !== "openai" || openAiAuthorized,
+    );
     res.json({
-      status: upstreams.length > 0 ? "ok" : "degraded",
+      status: allowedUpstreams.length > 0 ? "ok" : "degraded",
       service: "ai-core-agent-runtime",
       model: AGENT_MODEL_ID,
-      providers: upstreams.map((item) => ({
+      providers: allowedUpstreams.map((item) => ({
         provider: item.provider,
         model: item.model,
       })),
       upstreamConfigured: upstreams.length > 0,
+      upstreamAuthorized: allowedUpstreams.length > 0,
     });
   },
 );

@@ -76,6 +76,47 @@ describe("OpenAI default-off HTTP enforcement with synthetic service identity", 
     delete process.env["AI_AGENT_RUNTIME_OPENAI_APPROVED_SERVICE_IDS"];
   });
 
+  it("health is degraded when the only configured provider is not authorized", async () => {
+    const response = await request(await app()).get("/ai/agent-runtime/health");
+    expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({
+      status: "degraded",
+      providers: [],
+      upstreamConfigured: true,
+      upstreamAuthorized: false,
+    });
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
+
+  it("health is ok only for an allowlisted authenticated service", async () => {
+    process.env["AI_AGENT_RUNTIME_OPENAI_APPROVAL_MODE"] = "dedicated-service";
+    process.env["AI_AGENT_RUNTIME_OPENAI_APPROVED_SERVICE_IDS"] = APPROVED;
+    mockService.current = { id: APPROVED, name: "dedicated-review", scopes: ["model:chat"] };
+    const response = await request(await app()).get("/ai/agent-runtime/health");
+    expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({
+      status: "ok",
+      upstreamConfigured: true,
+      upstreamAuthorized: true,
+    });
+    expect(response.body.providers).toEqual([
+      expect.objectContaining({ provider: "openai", model: "gpt-4o" }),
+    ]);
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
+
+  it("health reports non-OpenAI upstreams as available without OpenAI authorization", async () => {
+    mockGetProviderApiKey.mockImplementation((provider: string) =>
+      ["openai", "gemini"].includes(provider) ? "synthetic-key" : null);
+    const response = await request(await app()).get("/ai/agent-runtime/health");
+    expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({ status: "ok", upstreamAuthorized: true });
+    expect(response.body.providers).toEqual([
+      expect.objectContaining({ provider: "gemini" }),
+    ]);
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
+
   it("denies routine request even with valid model:chat credential and OpenAI key", async () => {
     const res = await request(await app()).post(endpoint)
       .set("x-ai-core-job-id", "difficult-coding")
