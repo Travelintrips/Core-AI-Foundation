@@ -178,6 +178,10 @@ test("future independent review required for EACH new source path",()=>{
   "artifacts/api-server/src/routes/engineeringStage2PolicyBPhase0Http.ts"));
  assert.ok(PHASE0_REVIEW_REQUIRED_FILES.includes(
   "scripts/dev/issue1947_policy_b_phase0_private_file_audit.mjs"));
+ assert.ok(PHASE0_REVIEW_REQUIRED_FILES.includes(
+  "scripts/dev/issue1947_policy_b_phase0_shared_legacy_pool.mjs"));
+ assert.ok(PHASE0_REVIEW_REQUIRED_FILES.includes(
+  "scripts/dev/test_issue1947_policy_b_phase0_shared_legacy_pool.mjs"));
  assert.equal(new Set(PHASE0_REVIEW_REQUIRED_FILES).size,
   PHASE0_REVIEW_REQUIRED_FILES.length);
 });
