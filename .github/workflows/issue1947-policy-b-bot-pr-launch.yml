@@ -1,0 +1,134 @@
+# One-shot source review promotion. This workflow exists ONLY on its
+# isolated staging ref; the PR it opens points to the verified prior commit.
+# It never merges, signs, dispatches workers, sends OTP, migrates or deploys.
+name: Issue1947 Policy B Bot PR Source-Only
+on:
+  push:
+    branches:
+      - stage/issue1947-policy-b-bot-publisher-20261206
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: issue1947-policy-b-bot-source-pr
+  cancel-in-progress: false
+
+jobs:
+  publish-source-only-draft:
+    if: >-
+      github.repository == 'Travelintrips/Core-AI-Foundation' &&
+      github.actor == 'Travelintrips' &&
+      github.ref == 'refs/heads/stage/issue1947-policy-b-bot-publisher-20261206'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify pinned source and open one draft PR as GitHub Actions bot
+        uses: actions/github-script@v8
+        with:
+          script: |
+            const {owner,repo}=context.repo;
+            const SOURCE='e08be5d72a1f563156a7783239fbbf6a699b82ad';
+            const BASE='0f387e403d13fb46a31a036b86569d105da70a82';
+            const STAGE='stage/issue1947-policy-b-bot-publisher-20261206';
+            const BRANCH='bot/issue1947-policy-b-source-only-20261206';
+            const STAGING_FILES=new Set([
+              '.github/workflows/issue1947-policy-b-bot-pr-launch.yml',
+              'scripts/dev/test_issue1947_policy_b_bot_publisher.mjs'
+            ]);
+            const deny=(reason)=>{throw Error('ISSUE1947_SOURCE_PR_NO_GO_'+reason)};
+            if(context.repo.owner!=='Travelintrips'||
+               context.repo.repo!=='Core-AI-Foundation' ||
+               context.actor!=='Travelintrips' ||
+               context.ref!=='refs/heads/'+STAGE) deny('EVENT_SCOPE');
+            const stage=(await github.rest.git.getCommit({
+              owner,repo,commit_sha:context.sha
+            })).data;
+            if(stage.parents.length!==1 || stage.parents[0].sha!==SOURCE)
+              deny('STAGE_PARENT');
+            const stageDiff=(await github.rest.repos.compareCommits({
+              owner,repo,base:SOURCE,head:context.sha
+            })).data;
+            if(stageDiff.ahead_by!==1 || stageDiff.behind_by!==0 ||
+               stageDiff.files.length!==STAGING_FILES.size ||
+               stageDiff.files.some(f=>!STAGING_FILES.has(f.filename)||
+                   f.status!=='added'))
+              deny('UNEXPECTED_PUBLISHER_SCOPE');
+            const currentDevelop=(await github.rest.repos.getBranch({
+              owner,repo,branch:'develop'
+            })).data.commit.sha;
+            if(currentDevelop!==BASE) deny('DEVELOP_BASELINE_MOVED');
+            const sourceDiff=(await github.rest.repos.compareCommits({
+              owner,repo,base:BASE,head:SOURCE
+            })).data;
+            if(sourceDiff.behind_by!==0 || sourceDiff.ahead_by!==7 ||
+               sourceDiff.files.length!==32 ||
+               sourceDiff.files.some(f=>f.status==='removed' ||
+                 !/^(artifacts\/api-server\/(src\/(routes|services)\/|src\/engineering-stage2-policy-b-|scripts\/security\/)|docs\/dev\/issue1947-|scripts\/dev\/)/.test(f.filename)) ||
+               !sourceDiff.files.some(f=>f.filename===
+                 'docs/dev/issue1947-stage2-policy-b-design-candidate-20261206.md') ||
+               !sourceDiff.files.some(f=>f.filename===
+                 'artifacts/api-server/src/engineering-stage2-policy-b-standalone-runtime.ts'))
+              deny('SOURCE_NOT_PINNED_TO_REVIEWED_SCOPE');
+
+            let ref;
+            try{
+              ref=(await github.rest.git.getRef({
+                owner,repo,ref:'heads/'+BRANCH
+              })).data;
+            }catch(error){
+              if(error.status!==404)throw error;
+            }
+            if(ref){
+              if(ref.object.sha!==SOURCE)deny('BOT_BRANCH_UNEXPECTED_SHA');
+            }else{
+              await github.rest.git.createRef({
+                owner,repo,ref:'refs/heads/'+BRANCH,sha:SOURCE
+              });
+            }
+
+            const existing=await github.paginate(github.rest.pulls.list,{
+              owner,repo,state:'open',head:owner+':'+BRANCH,
+              base:'develop',per_page:100
+            });
+            if(existing.length>1)deny('MULTIPLE_PR_CANDIDATES');
+            let pr=existing[0];
+            if(pr){
+              if(pr.user?.login!=='github-actions[bot]'||
+                 pr.head?.sha!==SOURCE||pr.base?.ref!=='develop'||
+                 pr.draft!==true)deny('EXISTING_PR_NOT_BOT_DRAFT');
+            }else{
+              const body=[
+                'CST-DEV #1947 — Policy B isolated source-only candidate.',
+                '',
+                '**HOLD / NO_GO:** This is a DRAFT bot-authored source review PR,',
+                'not an Owner consent, cryptographic signer, migration or deployment.',
+                '',
+                'Exact local DELL source commit: `'+SOURCE+'` (32 changed files).',
+                'Previously verified local QA: 290/290 isolated checks PASS;',
+                'the real Google Super Admin session, SMTP, current GitHub',
+                'human review and CST-DEV PostgreSQL role are NOT activated.',
+                '',
+                'Security reviewer: separate actual `Travelintrips` GitHub',
+                'APPROVED review on the exact PR head is still REQUIRED.',
+                'OpenClaw advisory evidence must be bound to the current SHA',
+                'before the Policy B owner-consent verifier can accept it.',
+                '',
+                'GitHub-token-created PRs may not automatically start CI.',
+                'The reviewer must move the draft to ready-for-review and',
+                'verify all required checks independently.',
+                '',
+                'No auto merge, release, DEV database change, worker or PROD action.'
+              ].join('\n');
+              pr=(await github.rest.pulls.create({
+                owner,repo,title:'[CST-DEV][NO_GO] Policy B Owner-consent source review',
+                head:BRANCH,base:'develop',body,draft:true
+              })).data;
+            }
+            if(pr.user?.login!=='github-actions[bot]' ||
+               pr.head?.sha!==SOURCE || pr.base?.ref!=='develop'||
+               pr.draft!==true)deny('BOT_PR_FINAL_IDENTITY');
+            core.notice('BOT_DRAFT_CREATED_OR_VERIFIED #'+pr.number+
+              ' head='+SOURCE+' NO_GO_UNTIL_INDEPENDENT_REVIEW');
