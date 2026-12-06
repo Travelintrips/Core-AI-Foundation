@@ -157,7 +157,11 @@ def check(data: object) -> dict[str, object]:
         raise Refuse("PR_HEAD_SHA_INVALID")
     if base not in ALLOWED_BASES:
         raise Refuse("PR_TARGET_BRANCH_UNSUPPORTED")
-    if not isinstance(author, str) or not LOGIN.fullmatch(author):
+    # GitHub Actions publishes automation PRs as this one exact platform
+    # identity. Do not treat arbitrary bracketed bot names as trusted.
+    if not isinstance(author, str) or not (
+        LOGIN.fullmatch(author) or author == "github-actions[bot]"
+    ):
         raise Refuse("PR_AUTHOR_INVALID")
     if type(data["draft"]) is not bool:
         raise Refuse("PR_DRAFT_STATUS_INVALID")

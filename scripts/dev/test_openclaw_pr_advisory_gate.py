@@ -89,6 +89,15 @@ class AdvisoryGateTests(unittest.TestCase):
         d["reviews"] = [make_review(login="Travelintrips")]
         self.assertTrue(gate.check(d)["sensitive"])
 
+    def test_official_github_actions_bot_author_with_owner_review(self):
+        d = sample(paths=[SENSITIVE_FILE], author="github-actions[bot]")
+        d["reviews"] = [make_review(login="Travelintrips", association="OWNER")]
+        self.assertTrue(gate.check(d)["sensitive"])
+
+    def test_untrusted_bracketed_bot_author_denied(self):
+        d = sample(author="attacker[bot]")
+        fail(d, "PR_AUTHOR_INVALID")
+
     def test_untrusted_github_review_association_denied(self):
         d = sample(paths=[SENSITIVE_FILE])
         d["reviews"] = [make_review()]
