@@ -112,7 +112,10 @@ def _distinct_current_human_approval(reviews: list[object], author: str, sha: st
     for item in reviews:
         if not isinstance(item, dict):
             raise Refuse("GITHUB_REVIEW_RECORD_INVALID")
-        if set(item) != {"login", "userType", "state", "commitId", "submittedAt"}:
+        if set(item) != {
+            "login", "userType", "authorAssociation",
+            "state", "commitId", "submittedAt",
+        }:
             raise Refuse("GITHUB_REVIEW_SCHEMA_INVALID")
         login = item["login"]
         if not isinstance(login, str) or not LOGIN.fullmatch(login):
@@ -137,6 +140,7 @@ def _distinct_current_human_approval(reviews: list[object], author: str, sha: st
     return any(
         item["state"] == "APPROVED"
         and item["userType"] == "User"
+        and item["authorAssociation"] in {"OWNER", "MEMBER", "COLLABORATOR"}
         and item["commitId"] == sha
         and login != author.lower()
         for login, item in latest.items()

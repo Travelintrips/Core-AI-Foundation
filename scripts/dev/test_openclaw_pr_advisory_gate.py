@@ -23,10 +23,12 @@ SENSITIVE_FILE = "artifacts/api-server/src/services/engineeringStage2ReviewAttes
 
 
 def make_review(*, login="approved-reviewer", user_type="User",
-                state="APPROVED", sha=SHA, when="2026-12-06T10:10:10Z"):
+                state="APPROVED", sha=SHA, when="2026-12-06T10:10:10Z",
+                association="COLLABORATOR"):
     return {
         "login": login,
         "userType": user_type,
+        "authorAssociation": association,
         "state": state,
         "commitId": sha,
         "submittedAt": when,
@@ -86,6 +88,19 @@ class AdvisoryGateTests(unittest.TestCase):
         d = sample(paths=[SENSITIVE_FILE], author="ci-author-bot")
         d["reviews"] = [make_review(login="Travelintrips")]
         self.assertTrue(gate.check(d)["sensitive"])
+
+    def test_untrusted_github_review_association_denied(self):
+        d = sample(paths=[SENSITIVE_FILE])
+        d["reviews"] = [make_review()]
+        d["reviews"][0]["authorAssociation"] = "NONE"
+        fail(d, "SENSITIVE_DISTINCT_GITHUB_REVIEW_REQUIRED")
+
+    def test_review_checker_workflow_never_skips_and_pins_trusted_source(self):
+        source = Path(__file__).resolve().parents[2]
+        workflow = (source / ".github/workflows/cst-openclaw-advisory-review.yml").read_text()
+        self.assertNotIn("if: github.event.pull_request.draft == false", workflow)
+        self.assertIn("ref: ef2aea5bffe848137054db63070e34a47289cc39", workflow)
+        self.assertIn("persist-credentials: false", workflow)
 
     def test_self_review_is_not_approval(self):
         d = sample(paths=[SENSITIVE_FILE])
