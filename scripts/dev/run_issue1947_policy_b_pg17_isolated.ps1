@@ -8,7 +8,9 @@ foreach($exe in @('initdb.exe','pg_ctl.exe','psql.exe')) {
 $root=Split-Path (Split-Path (Split-Path $PSCommandPath -Parent) -Parent) -Parent
 $schema=Join-Path $root 'scripts\dev\issue1947_policy_b_disposable_pg17.sql'
 $test=Join-Path $root 'scripts\dev\test_issue1947_policy_b_pg17_concurrency.mjs'
-if(!(Test-Path -LiteralPath $schema) -or !(Test-Path -LiteralPath $test)){
+$httpPg=Join-Path $root 'scripts\dev\test_issue1947_policy_b_http_pg17_e2e.mjs'
+if(!(Test-Path -LiteralPath $schema) -or !(Test-Path -LiteralPath $test) -or
+   !(Test-Path -LiteralPath $httpPg)){
   throw 'ISOLATED_QA_INPUT_MISSING'
 }
 $temp=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
@@ -19,7 +21,8 @@ $socket.Start()
 $port=([Net.IPEndPoint]$socket.LocalEndpoint).Port
 $socket.Stop()
 $envKeys=@('PGHOST','PGPORT','PGUSER','PGDATABASE','PGPASSWORD',
- 'CST_POLICY_B_QA_PSQL','CST_POLICY_B_QA_PORT','CST_POLICY_B_QA_DISPOSABLE')
+ 'CST_POLICY_B_QA_PSQL','CST_POLICY_B_QA_PORT','CST_POLICY_B_QA_DISPOSABLE',
+ 'CST_POLICY_B_QA_DATA_DIR')
 $old=@{}
 foreach($k in $envKeys){$old[$k]=[Environment]::GetEnvironmentVariable($k,'Process')}
 $cleaned=$false
@@ -57,6 +60,7 @@ try{
   $env:CST_POLICY_B_QA_PSQL=Join-Path $bin 'psql.exe'
   $env:CST_POLICY_B_QA_PORT=[string]$port
   $env:CST_POLICY_B_QA_DISPOSABLE='1'
+  $env:CST_POLICY_B_QA_DATA_DIR=$cluster
   $sqlErr=Join-Path $cluster 'psql-setup-errors.log'
   $prior=$ErrorActionPreference
   $ErrorActionPreference='Continue'
@@ -71,6 +75,11 @@ try{
   & node $test
   if($LASTEXITCODE -ne 0){throw 'ISOLATED_PG17_REAL_SQL_QA_FAILED'}
   Write-Output 'PG17_DISPOSABLE_TESTS=PASS_NO_DEV_DB'
+  # True end-to-end localhost HTTP -> consent core -> separate psql
+  # transactions -> DB-time durable receipt -> authenticated readback.
+  & node --experimental-strip-types $httpPg
+  if($LASTEXITCODE -ne 0){throw 'ISOLATED_HTTP_PG17_E2E_FAILED'}
+  Write-Output 'PG17_HTTP_CONSENT_FULL_ISOLATED_E2E=PASS'
 } finally {
   foreach($k in $old.Keys){
     [Environment]::SetEnvironmentVariable($k,$old[$k],'Process')

@@ -17,6 +17,10 @@ A bounded OTP challenge has an eight-digit code, purpose-separated HMAC, short d
 
 `scripts/dev/issue1947_policy_b_disposable_pg17.sql`, its Node concurrency test, and the PowerShell launcher create a **fresh isolated PostgreSQL 17 cluster** on DELL at a random 127.0.0.1 port. The sandbox has private synthetic roles, tables with force-RLS and narrow grants, a SECURITY INVOKER consumption function, DB-time expiry, persisted failed attempts and a one-receipt unique key. The launcher verifies the endpoint, then stops and removes the disposable cluster. **This SQL is a QA harness, not a production migration or a live store adapter.** The QA function receives a synthetic receipt MAC from its privileged caller; a real adapter must independently construct, verify and persist authenticated receipt bytes under its own key custody.
 
+A new **disposable-only psql adapter** at `scripts/dev/issue1947_policy_b_pg17_local_adapter.mjs` connects the same synthetic HTTP handler and TypeScript consent core to actual PostgreSQL 17 transactions in the isolated cluster. Its store calls are purpose-bound, validate input field shapes, compute an application-key receipt MAC, and read the durable receipt from a distinct database connection. Before every SQL process, it independently checks the disposable directory, postmaster PID file, loopback address, and exact port. It exposes *typed QA inspection methods only*, never a raw SQL API. The adapter uses locally trusted `psql.exe` child processes, **not a production `@workspace/db` pool**, and cannot be deployed as the CST-DEV runtime adapter.
+
+The integrated `test_issue1947_policy_b_http_pg17_e2e.mjs` runs on a temporary loopback HTTP server: synthetic existing Owner session → source-review mock → OTP captured by fake SMTP → PostgreSQL challenge, attempts and consume-once → authenticated receipt MAC readback. A simultaneous confirmation race yields exactly one receipt and the losing request is rejected. Revocation and reauthentication checks return NO_GO. All tests remain **synthetic identity and email**, and the purpose-specific consent is not active on CST-DEV.
+
 ## Verified QA and limits
 
 | Scope | Observed result | What it proves |
@@ -28,6 +32,10 @@ A bounded OTP challenge has an eight-digit code, purpose-separated HMAC, short d
 | Linux Node 22 isolated source-byte match | **58/58 PASS** new + **69/69 PASS** prior | The local core/HTTP tests reproduce across Linux; source SHA256 hashes checked |
 | Disposable DELL PostgreSQL 17.12 | **17/17 PASS** | Two competing DB consumers yield one receipt; failed OTP attempts persist; replay, expiry, role/RLS/immutable-column checks |
 | Disposable PostgreSQL lifecycle | **PASS** | The final instance stopped; temporary data removed; existing PostgreSQL service remained running |
+| Same-instance isolated HTTP → PostgreSQL integration | **16/16 PASS** | Synthetic Owner + fake email; real PG17 DB issue, wrong OTP attempts, concurrent confirm, single receipt, replay, HMAC readback, reviewer revocation |
+| Disposable psql adapter guards | **12/12 PASS** | Reject wrong postmaster path/port/host, wrong login or project environment, missing PG data directory and SQL injection in typed inspect methods |
+| Combined DELL Node/PG regression | **172/172 PASS** | 127 prior Node + 17 PG + 16 integrated + 12 adapter-guard assertions, separate suites |
+| Linux Node22 adapter compatibility | **PASS (syntax and fail-closed)** | Identical source bytes, JavaScript syntax checks and refusal of non-Windows/local misdirected database setup; the real PG E2E is Windows DELL-only |
 | OpenClaw core/HTTP read-only reviewer | **PASS_ADVISORY_SOURCE_ONLY** | Technical source feedback, not signed proof or Owner authorization |
 | OpenClaw PG/launcher read-only reviewer | **PASS_ADVISORY_SOURCE_ONLY** | Disposable test-scope feedback, not production integration proof |
 | Live Owner Policy B OTP and durable receipt | **NOT PROVEN / NO_GO** | No authenticated Owner session or live purpose-specific approval exists |
@@ -39,7 +47,7 @@ Review evidence: DELL `cst-engineering-reviewer` run `7f07baac-19ba-4de0-a9ac-2a
 
 - Prepare a purpose-specific default-off **production-code** Owner HTTP adapter that reuses existing trusted internal/Google session verification, with no new Super Admin account and no legacy OTP-purpose reuse.
 - Prepare a separately reviewed least-privilege PostgreSQL adapter and migration design for Policy B only; the synthetic RLS/schema QA does not confer privileges on Supabase CST-DEV.
-- Perform true integrated isolated HTTP + real PG17 + SMTP failure/cancel/replay tests on the same purpose-bound implementation, independent source review and a fully installed workspace TypeScript typecheck.
+- Isolated HTTP↔real PostgreSQL17↔synthetic SMTP is verified; before operational use, implement and test the **production-code** server session/Google identity verifier, trusted GitHub review API, actual email transport failure semantics, purpose-specific PostgreSQL pool/role, rollback and receipt integrity **together**, plus a fully installed workspace TypeScript typecheck.
 - Obtain an **authenticated existing CST-DEV Super Admin risk-consent receipt** for the specific amendment (not from ChatGPT's B selection or a GitHub approval). This requires an independently trusted, non-circular Owner confirmation mechanism. Do not use the currently blocked Stage 2 V2 signed-review route to authorize relaxing itself.
 - After the above, any code promotion must use a fresh protected bot-authored GitHub PR, actual Owner GitHub approval, required checks, and an explicit separate decision on merge. DEV deploy and PROD remain separate later gates.
 
@@ -47,4 +55,4 @@ Review evidence: DELL `cst-engineering-reviewer` run `7f07baac-19ba-4de0-a9ac-2a
 
 **No push or PR merge in this checkpoint. No live OTP sent. No DEV/PROD schema mutation, signer key enrollment, Hostinger deploy, GPT02/B001 worker claim/ACK, or runtime route registration.**
 
-**Current decision:** `LOCAL_ENGINEERING_QA_PASS` / `POLICY_B_AUTHENTICATED_OWNER_APPROVAL_ABSENT` / `STAGE2_V2_SIGNER_STILL_REVOKED` / `REAL_HTTP_PG_INTEGRATION_NOT_PROVEN` / `NO_GO_RELEASE`.
+**Current decision:** `LOCAL_ENGINEERING_QA_PASS` / `POLICY_B_AUTHENTICATED_OWNER_APPROVAL_ABSENT` / `STAGE2_V2_SIGNER_STILL_REVOKED` / `ISOLATED_HTTP_PG_INTEGRATION_16_16_PASS` / `LIVE_DEV_HTTP_PG_INTEGRATION_NOT_PROVEN` / `NO_GO_RELEASE`.
