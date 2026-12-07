@@ -218,3 +218,50 @@ describe("newest signed GPT02 checkpoint admission, no model requests", () => {
     expect(sqlSource).not.toContain("AND r.checkpoint_json->>'checkpointRevision' =");
   });
 });
+
+describe("GPT02 historical supersession cannot be defeated by age filtering", () => {
+  beforeEach(() => { dbExecute.mockReset(); });
+  afterEach(() => {
+    vi.useRealTimers();
+    delete process.env.APP_ENV;
+    delete process.env.AI_CORE_DEV_GPT02_SIGNED_PARTIAL_WAKE_ENABLED;
+    delete process.env.AI_CORE_DEV_CHECKPOINT_PRIVATE_KEY_PKCS8_DER_B64;
+    dbExecute.mockReset();
+  });
+
+  it("rejects a fresh old revision even when newer revision is over 15 minutes old", async () => {
+    const f = fixture();
+    vi.useFakeTimers();
+    vi.setSystemTime(time);
+    process.env.APP_ENV = "development";
+    process.env.NODE_ENV = "test";
+    process.env.AI_CORE_DEV_GPT02_SIGNED_PARTIAL_WAKE_ENABLED = "true";
+    process.env.AI_CORE_DEV_CHECKPOINT_PRIVATE_KEY_PKCS8_DER_B64 = f.key;
+    const laterRevision = {
+      ...f.row,
+      created_at: new Date(time-20*60*1000),
+      checkpoint_json: {...f.checkpoint,checkpointRevision:5},
+    };
+    // SQL must return this historical higher revision first, even though
+    // the old valid rev4 checkpoint was created more recently.
+    dbExecute.mockResolvedValueOnce({rows:[laterRevision,f.row]});
+    expect(await readVerifiedGpt02PartialFromDb(request,pairing)).toBe(false);
+    expect(dbExecute).toHaveBeenCalledTimes(1);
+    const sqlSource=JSON.stringify((dbExecute.mock.calls[0][0] as {queryChunks:unknown[]}).queryChunks);
+    expect(sqlSource).toContain("ORDER BY CASE");
+    expect(sqlSource).not.toContain("r.created_at >= clock_timestamp()");
+  });
+
+  it("a single expired highest revision fails freshness verification", () => {
+    const f = fixture();
+    const expired={
+      ...f.row,
+      created_at:new Date(time-20*60*1000),
+    };
+    const candidate=latestGpt02PartialCandidate(request,[expired]);
+    expect(candidate).toBe(expired);
+    expect(verifyPersistedGpt02PartialCheckpoint(request,pairing,candidate,{
+      nowMs:time,issuerPrivateKeyDerBase64:f.key,
+    })).toBe(false);
+  });
+});

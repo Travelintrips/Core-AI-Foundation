@@ -95,7 +95,6 @@ def main():
                 AND c.metadata_json->>'targetConversationId'='SESSION_01'
                 AND c.metadata_json->>'assignedClientId'='WORKER_01'
                 AND c.metadata_json #>> '{wakeBinding,bindingFingerprint}'='PIN_01'
-                AND r.created_at>=clock_timestamp()-interval '15 minutes'
               ORDER BY CASE
                 WHEN r.checkpoint_json->>'checkpointRevision' ~ '^[1-9][0-9]{0,6}$'
                 THEN (r.checkpoint_json->>'checkpointRevision')::integer
@@ -125,9 +124,10 @@ def main():
                   "duplicate_evidence_detected")
             ok(f"""UPDATE ai_platform.ai_coding_bridge_responses
               SET created_at=clock_timestamp()-interval '20 minutes' WHERE id='{b}'""")
-            check(ok(select,"gpt02_partial_qa_reader")==a,"stale_evidence_excluded")
+            check(ok(select,"gpt02_partial_qa_reader").splitlines()==[a,b],
+                  "stale_evidence_still_visible_for_replay_detection")
             ok(f"""UPDATE ai_platform.ai_coding_bridge_responses
-              SET kind='COMPLETED' WHERE id='{a}'""")
+              SET kind='COMPLETED' WHERE id IN ('{a}','{b}')""")
             check(ok(select,"gpt02_partial_qa_reader")=="","noncheckpoint_kind_excluded")
             ok(f"UPDATE ai_platform.ai_coding_bridge_responses SET kind='CHECKPOINT' WHERE id='{a}'")
             newer='44444444-4444-4444-8444-444444444444'
@@ -147,6 +147,10 @@ def main():
             seed(foreign,revision=6,command_id=other_cmd)
             check(ok(select,'gpt02_partial_qa_reader').splitlines()==ordered,
                   'foreign_owner_newer_revision_is_ignored')
+            ok(f"""UPDATE ai_platform.ai_coding_bridge_responses
+              SET created_at=clock_timestamp()-interval '20 minutes' WHERE id='{newer}'""")
+            check(ok(select,'gpt02_partial_qa_reader').splitlines()==[newer,a],
+                  'expired_newer_revision_still_blocks_fresh_old_revision')
             print(f"LOCAL_GPT02_PARTIAL_POSTGRES17_QA={passed}/{passed}_PASS",flush=True)
             print("MODEL_CALLS=0 DATABASE_DEV_PROD_CONNECTIONS=0 WAKE_CALLS=0",flush=True)
         finally:

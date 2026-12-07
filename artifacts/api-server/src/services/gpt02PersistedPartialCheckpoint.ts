@@ -153,7 +153,9 @@ export async function readVerifiedGpt02PartialFromDb(
         AND c.metadata_json->>'targetConversationId' = ${pairing.targetConversationId}
         AND c.metadata_json->>'assignedClientId' = ${pairing.workerId}
         AND c.metadata_json #>> '{wakeBinding,bindingFingerprint}' = ${pairing.bindingFingerprint}
-        AND r.created_at >= clock_timestamp() - interval '15 minutes'
+      -- Do not filter historical higher revisions by age: they must still
+      -- supersede a later replay of an older signed revision. Freshness is
+      -- checked *after* choosing the latest candidate, and fails closed.
       ORDER BY CASE
         WHEN r.checkpoint_json->>'checkpointRevision' ~ '^[1-9][0-9]{0,6}$'
         THEN (r.checkpoint_json->>'checkpointRevision')::integer
