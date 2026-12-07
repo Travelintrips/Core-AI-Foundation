@@ -1,0 +1,41 @@
+[Unit]
+Description=GPT02-1782 CST-DEV manual generation-bound close-only coordinator (source-only dormant)
+Documentation=https://github.com/Travelintrips/Core-AI-Foundation/issues/1782
+After=systemd-journald.service
+# This is NOT a primary or secondary timer and never starts another service.
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+Environment=GPT02_CLOSE_ONLY_RECOVERY_ENABLED=true
+ExecStart=/usr/bin/python3 /usr/local/sbin/gpt02_1782_reader_attempt.py close --generation %i
+TimeoutStartSec=85s
+TimeoutStopSec=5s
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ReadWritePaths=/etc/nginx
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+MemoryMax=96M
+TasksMax=16
+LimitNOFILE=128
+StandardOutput=journal
+StandardError=journal
+
+# INTENTIONALLY NO [Install], no timer or automatic activation.
+# Only a separately reviewed, correctly installed, exact generation instance
+# could call this unit; source-only tests do not authorize or open a reader.

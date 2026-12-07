@@ -1,0 +1,55 @@
+name: GPT02-1782 Existing DEV Canonical Pooler Source (read-only)
+
+on:
+  pull_request:
+    paths:
+      - 'scripts/vps/gpt02_1782_native_canonical_readonly.py'
+      - 'scripts/vps/gpt02_1782_native_canonical_binding.py'
+      - 'scripts/vps/test_gpt02_1782_native_canonical_readonly.py'
+      - 'scripts/vps/test_gpt02_1782_native_canonical_binding.py'
+      - 'docs/dev/gpt02-1782-existing-canonical-pooler-readonly-20261203.md'
+      - '.github/workflows/gpt02-native-canonical-readonly-dev.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gpt02-native-canonical-source-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  native-source:
+    name: Strict existing TLS pooler and readonly transaction regression
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PYTHONPATH: scripts/vps
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install pinned public proof and DB protocol test dependencies
+        run: |
+          set -euo pipefail
+          python3 -m venv /tmp/gpt02-canonical-source-venv
+          /tmp/gpt02-canonical-source-venv/bin/python -m pip install --disable-pip-version-check --no-input 'psycopg[binary]==3.1.17' cryptography==41.0.7
+      - name: Assert no live credentials or operational registry
+        run: |
+          set -euo pipefail
+          test ! -e /opt/core-ai-dev/.env.dev
+          test ! -e /var/lib/gpt02-1782-reader-attempts-dev
+          test -z "${SUPABASE_DATABASE_URL_DEV:-}"
+      - name: Test pinned TLS/read-only native row and Ed25519 composition offline
+        run: |
+          set -euo pipefail
+          /tmp/gpt02-canonical-source-venv/bin/python -B -m unittest -q \
+            scripts.vps.test_gpt02_1782_native_canonical_readonly \
+            scripts.vps.test_gpt02_1782_native_canonical_binding
+      - name: Enforce no production or lifecycle actions
+        run: |
+          set -euo pipefail
+          git diff --check
+          test ! -e /var/lib/gpt02-1782-reader-attempts-dev
+          echo 'DEV source tests only: No actual database network, no env/secret read, no issuer, role, lease, Nginx, systemd, deployment, token, or GPT02 dispatch'

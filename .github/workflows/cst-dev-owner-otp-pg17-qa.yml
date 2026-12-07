@@ -1,0 +1,218 @@
+name: CST DEV Owner OTP PG17 Isolated QA
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/cst-dev-owner-otp-pg17-qa.yml"
+      - "artifacts/api-server/scripts/security/engineering-owner-otp-dev.sql"
+      - "artifacts/api-server/scripts/security/engineering-owner-otp-v2-dev-guard.sql"
+      - "artifacts/api-server/scripts/security/engineering-owner-otp-v3-scoped-owner-read-dev.sql"
+      - "artifacts/api-server/scripts/security/engineering-owner-otp-qa/**"
+      - "artifacts/api-server/src/routes/engineering-owner-otp.ts"
+      - "artifacts/api-server/src/routes/engineering-owner-otp-http.ts"
+      - "artifacts/api-server/src/services/engineeringOwnerSession.ts"
+      - "artifacts/api-server/src/services/cstHubGpt02OwnerIdentityVerifier.ts"
+      - "artifacts/api-server/src/middleware/rateLimiter.ts"
+      - "artifacts/api-server/src/services/engineeringOwnerOtp*.ts"
+      - "artifacts/api-server/src/services/__tests__/engineeringOwnerOtpCore.test.ts"
+      - "artifacts/api-server/src/services/__tests__/engineeringOwnerOtpReceiptAuth.test.ts"
+
+permissions:
+  contents: read
+
+jobs:
+  isolated-pg17:
+    name: Disposable PG17 role/RLS/receipt QA
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact PR source commit before PostgreSQL fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+      - name: Test offline SCRAM/TLS canary guard with no credentials or network
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --test artifacts/api-server/scripts/security/engineering-owner-otp-qa/role-login-scram-tls-readonly.test.mjs
+      - name: Verify source and start isolated PostgreSQL 17
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f artifacts/api-server/scripts/security/engineering-owner-otp-dev.sql
+          test -f artifacts/api-server/scripts/security/engineering-owner-otp-qa/fixture.sql
+          test -f artifacts/api-server/scripts/security/engineering-owner-otp-qa/regression.sql
+          # No exposed host port or network. The temporary local socket
+          # is mounted for the Node+PG store E2E, never an external DB.
+          mkdir -p "$RUNNER_TEMP/cst-otp-pg17-socket"
+          chmod 777 "$RUNNER_TEMP/cst-otp-pg17-socket"
+          docker run --rm -d --network none --name cst-dev-owner-otp-pg17-qa \
+            -v "$RUNNER_TEMP/cst-otp-pg17-socket:/var/run/postgresql" \
+            -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17
+          for i in $(seq 1 45); do
+            if docker exec cst-dev-owner-otp-pg17-qa pg_isready -q -U postgres -d postgres; then
+              break
+            fi
+            sleep 2
+          done
+          docker exec cst-dev-owner-otp-pg17-qa pg_isready -U postgres -d postgres
+      - name: Apply synthetic fixture and inert migration
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=artifacts/api-server/scripts/security
+          docker exec -i cst-dev-owner-otp-pg17-qa psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres < "$base/engineering-owner-otp-qa/fixture.sql"
+          docker exec -i cst-dev-owner-otp-pg17-qa psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres < "$base/engineering-owner-otp-dev.sql"
+      - name: Verify restricted role, RLS, receipt immutability, replay and rollback
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=artifacts/api-server/scripts/security
+          docker exec -i cst-dev-owner-otp-pg17-qa psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres < "$base/engineering-owner-otp-qa/regression.sql" | tee /tmp/otp-qa-result.log
+          grep -q 'CST_DEV_OWNER_OTP_PG17_SYNTHETIC_8_8_PASS' /tmp/otp-qa-result.log
+      - name: Verify structural preflight before V2, with no role credential
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=artifacts/api-server/scripts/security
+          # Synthetic role is created NOLOGIN by the inert initial migration.
+          # Match the previously verified CST-DEV metadata in this disposable
+          # network-none QA container only; there is NO password/remote login.
+          docker exec cst-dev-owner-otp-pg17-qa psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres \
+            -c "ALTER ROLE engineering_owner_otp_dev_login LOGIN CONNECTION LIMIT 1 VALID UNTIL '2027-01-31 00:00:00+00'"
+          docker exec -i cst-dev-owner-otp-pg17-qa psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres \
+            < "$base/engineering-owner-otp-qa/live-v2v3-readonly-preflight.sql" \
+            | tee /tmp/otp-structural-before.log
+          grep -q 'STRUCTURAL_PREFLIGHT_PASS__AUTH_AND_RELEASE_PENDING' /tmp/otp-structural-before.log
+      - name: Apply V2 upgrade and test irreversible lifecycle in isolated PG17
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=artifacts/api-server/scripts/security
+          docker exec -i cst-dev-owner-otp-pg17-qa psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres < "$base/engineering-owner-otp-v2-dev-guard.sql"
+          docker exec -i cst-dev-owner-otp-pg17-qa psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres < "$base/engineering-owner-otp-qa/v2-transition-regression.sql" | tee /tmp/otp-v2-result.log
+          grep -q "CST_DEV_OWNER_OTP_V2_TRANSITIONS_PASS" /tmp/otp-v2-result.log
+      - name: Apply V3 restricted Owner RLS, verify no shared writer access
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=artifacts/api-server/scripts/security
+          docker exec -i cst-dev-owner-otp-pg17-qa psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres < "$base/engineering-owner-otp-v3-scoped-owner-read-dev.sql"
+          docker exec -i cst-dev-owner-otp-pg17-qa psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres < "$base/engineering-owner-otp-qa/v3-scoped-owner-regression.sql" | tee /tmp/otp-v3-result.log
+          grep -q "CST_DEV_OWNER_OTP_V3_SCOPED_OWNER_RLS_PASS" /tmp/otp-v3-result.log
+      - name: Verify exact runtime role guard against synthetic privilege drift
+        shell: bash
+        run: |
+          set -euo pipefail
+          node artifacts/api-server/scripts/security/engineering-owner-otp-qa/role-guard-negative-qa.mjs
+      - name: Verify V3 real role-login guard and negative permission drift
+        shell: bash
+        run: |
+          set -euo pipefail
+          node artifacts/api-server/scripts/security/engineering-owner-otp-qa/v3-owner-guard-negative-qa.mjs
+      - name: Test real Owner OTP core issue, consume, HMAC readback on isolated PG17
+        shell: bash
+        env:
+          CST_OWNER_OTP_SYNTHETIC_QA: "true"
+        run: |
+          set -euo pipefail
+          test -S "$RUNNER_TEMP/cst-otp-pg17-socket/.s.PGSQL.5432"
+          corepack enable
+          corepack prepare pnpm@10.26.1 --activate
+          pnpm install --frozen-lockfile
+          # Node joins the existing PG container's network namespace
+          # (--network none). No GitHub runner internet, no remote DB,
+          # no environment credentials passed, no host port published.
+          # The test pins the same temporary UNIX socket path inside Node.
+          docker run --rm \
+            --network container:cst-dev-owner-otp-pg17-qa \
+            --mount type=bind,source="$PWD",target=/workspace,readonly \
+            --mount type=bind,source="$RUNNER_TEMP/cst-otp-pg17-socket",target=/tmp/cst-otp-pg17-socket,readonly \
+            --workdir /workspace \
+            --env GITHUB_ACTIONS=true \
+            --env CST_OWNER_OTP_SYNTHETIC_QA=true \
+            --env RUNNER_TEMP=/tmp \
+            --env CST_OWNER_OTP_PG17_SOCKET=/tmp/cst-otp-pg17-socket \
+            node:22 \
+            ./artifacts/api-server/node_modules/.bin/tsx \
+            artifacts/api-server/scripts/security/engineering-owner-otp-qa/core-pg17-e2e.mts
+      - name: Run real Owner OTP HTTP router against restricted PG17 (synthetic only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          test -S "$RUNNER_TEMP/cst-otp-pg17-socket/.s.PGSQL.5432"
+          ./artifacts/api-server/node_modules/.bin/esbuild \
+            artifacts/api-server/scripts/security/engineering-owner-otp-qa/http-pg17-e2e.mts \
+            --bundle --platform=node --format=esm --packages=bundle \
+            --external:*.node \
+            --alias:@workspace/db/pg=./artifacts/api-server/scripts/security/engineering-owner-otp-qa/http-pg17-test-pool.ts \
+            --alias:pg=./lib/db/node_modules/pg \
+            --banner:js='import { createRequire as __cstCreateRequire } from "node:module"; const require = __cstCreateRequire(import.meta.url);' \
+            --metafile=/tmp/issue1947-http-pg17-qa-bundle.json \
+            --outfile=artifacts/api-server/dist/engineering-owner-otp-http-pg17-qa.mjs
+          # Ensure no main-app writer/worker entrypoints can be imported.
+          node - <<'NODE'
+          const fs=require('node:fs');
+          const files=Object.keys(JSON.parse(
+            fs.readFileSync('/tmp/issue1947-http-pg17-qa-bundle.json','utf8')).inputs);
+          const banned=[/\/src\/app\.ts$/, /\/src\/index\.ts$/,
+            /\/internalAuthService\.ts$/, /\/emailService\.ts$/,
+            /\/jobDispatcherService\.ts$/, /\/aiSchedulerService\.ts$/,
+            /lib\/db\/src\/index\.ts$/, /lib\/db\/src\/env\.ts$/];
+          if(files.some(f=>banned.some(r=>r.test(f)))){
+            console.error('OWNER_OTP_HTTP_QA_FORBIDDEN_SHARED_WRITER_IMPORT');process.exit(1);
+          }
+          if(!files.some(f=>f.endsWith('/http-pg17-test-pool.ts')) ||
+             !files.some(f=>f.endsWith('/engineering-owner-otp-http.ts'))){
+             console.error('OWNER_OTP_HTTP_QA_MISSING_REAL_ROUTER_OR_ISOLATED_POOL');process.exit(1);
+          }
+          console.log('OWNER_OTP_HTTP_QA_NO_MAIN_WRITER_OR_WORKERS_PASS');
+          NODE
+          # Run the actual HTTP server/client inside the database's --network
+          # none namespace; no remote DB, Internet, SMTP or public port.
+          docker run --rm \
+            --network container:cst-dev-owner-otp-pg17-qa \
+            --mount type=bind,source="$PWD",target=/workspace,readonly \
+            --mount type=bind,source="$RUNNER_TEMP/cst-otp-pg17-socket",target=/tmp/cst-otp-pg17-socket,readonly \
+            --workdir /workspace \
+            --env GITHUB_ACTIONS=true \
+            --env CST_OWNER_OTP_SYNTHETIC_HTTP_QA=true \
+            --env CST_OWNER_OTP_PG17_SOCKET=/tmp/cst-otp-pg17-socket \
+            node:22 node artifacts/api-server/dist/engineering-owner-otp-http-pg17-qa.mjs
+      - name: Confirm pre-migration-only guard does not claim readiness after V3
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=artifacts/api-server/scripts/security
+          docker exec -i cst-dev-owner-otp-pg17-qa psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres \
+            < "$base/engineering-owner-otp-qa/live-v2v3-readonly-preflight.sql" \
+            | tee /tmp/otp-structural-after.log
+          grep -q 'BLOCKED__INVESTIGATE_SCHEMA_OR_PRIVILEGE_DRIFT' /tmp/otp-structural-after.log
+      - name: Remove disposable PostgreSQL
+        if: always()
+        shell: bash
+        run: |
+          docker rm -f cst-dev-owner-otp-pg17-qa >/dev/null 2>&1 || true
+
+  synthetic-scram-tls:
+    name: Disposable PG17 SCRAM + verify-full TLS (synthetic secrets only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify SCRAM and TLS protocol with real PostgreSQL17, no live DB
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          bash artifacts/api-server/scripts/security/engineering-owner-otp-qa/pg17-synthetic-scram-tls.sh
+          echo 'SYNTHETIC_ONLY_NO_CST_DEV_LOGIN_PROOF_NO_PROD'

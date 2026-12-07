@@ -31,6 +31,11 @@ def fake_guard():
 
 
 class RecoveryTests(unittest.TestCase):
+    def test_restore_pin_matches_exact_reviewed_repo_source(self):
+        import hashlib
+        reviewed = SRC.with_name("gpt02_owner_ledger_nginx_restore_guard.py").read_bytes()
+        self.assertEqual(hashlib.sha256(reviewed).hexdigest(), m.GUARD_SHA)
+
     def test_closed_no_backup_needs_only_effective_http503(self):
         self.assertEqual(m.recovery_plan(fake_guard(), CLOSED, None),
                          "CLOSED_NO_BACKUP_VERIFY_EFFECTIVE_503")
@@ -197,7 +202,8 @@ class RecoveryTests(unittest.TestCase):
              patch.object(m.sys,"argv",["x","--check"]),\
              patch.object(m,"capture_evidence",
                           return_value=("OPEN_SITE_RESTORE_APPROVED_GUARD",OPEN)),\
-             patch.object(m,"run_existing_restore",side_effect=AssertionError("NO_RESTORE")):
+             patch.object(m,"run_existing_restore",side_effect=AssertionError("NO_RESTORE")),\
+             patch.object(m,"_require_legacy_idle",return_value=None) as legacy_check:
             buf=StringIO()
             with contextlib.redirect_stdout(buf):
                 result=m.main()
@@ -205,6 +211,7 @@ class RecoveryTests(unittest.TestCase):
         report=json.loads(buf.getvalue())
         self.assertEqual(report["plan"],"OPEN_SITE_RESTORE_APPROVED_GUARD")
         self.assertFalse(report["restoration_executed"])
+        legacy_check.assert_called_once_with()
 
     def test_closeonly_never_grants_reader_watcher_or_owner(self):
         with patch.object(m,"capture_evidence",

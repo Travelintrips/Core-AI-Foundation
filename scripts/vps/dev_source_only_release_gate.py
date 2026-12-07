@@ -6,6 +6,7 @@ container restart. This module NEVER grants dispatch/production deploy.
 """
 import argparse
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -27,6 +28,79 @@ SAFE_STATUSES = frozenset(("added", "modified", "removed"))
 DECISION_SKIP = "SKIP_DEV_RESTART"
 DECISION_RELEASE = "NORMAL_DEV_RELEASE"
 DECISION_BLOCK = "BLOCK_UNVERIFIED"
+
+# Issue1947 Owner OTP is currently a source/isolated QA success but NOT
+# a live credential-authenticated, V2/V3-migrated or Owner-approved release.
+# A merge into develop must NOT silently turn these files into a whole-image
+# DEV release that also promotes unrelated GPT02/B001 changes.
+# This denylist is intentionally static; changing the status requires a
+# separately reviewed, explicit release gate and its own protected QA.
+OWNER_OTP_HOLD_EXACT = frozenset((
+    "artifacts/api-server/src/services/engineeringOwnerSession.ts",
+    "artifacts/api-server/src/services/engineeringOwnerOtpStrictCookie.ts",
+    # The standalone-only regression accompanies the shared app mount removal.
+    # Until credential auth and Owner release are verified, a mixed patch
+    # containing this gate must NOT restart/push the shared GPT02/B001 image.
+    "artifacts/api-server/src/__tests__/engineeringOwnerOtpStandaloneMountIsolation.test.ts",
+))
+OWNER_OTP_HOLD_PREFIXES = (
+    "artifacts/api-server/src/engineering-owner-otp",
+    "artifacts/api-server/src/routes/engineering-owner-otp",
+    "artifacts/api-server/src/services/engineeringOwnerOtp",
+    "artifacts/api-server/scripts/security/engineering-owner-otp",
+    ".github/workflows/cst-dev-owner-otp",
+    ".github/workflows/cst-dev-issue1947",
+)
+
+
+def is_held_owner_otp_path(name):
+    """Match one bounded OTP filename family, not similarly named suffixes."""
+    if not valid_git_path(name):
+        return False
+    if name in OWNER_OTP_HOLD_EXACT:
+        return True
+    for prefix in OWNER_OTP_HOLD_PREFIXES:
+        if not name.startswith(prefix):
+            continue
+        suffix = name[len(prefix):]
+        if suffix and (
+            suffix[0] in ".-/" or
+            (prefix.endswith("engineeringOwnerOtp") and suffix[0].isupper())
+        ):
+            return True
+    return False
+
+
+# Issue1947 Stage2 P1 is source-merged but not a live authorized design
+# decision service. A future comparison containing only Stage2 files must
+# still block a shared DEV image release; a nonempty source-only QA diff is
+# never an authenticated reviewer signature or Owner release authorization.
+# This is a separate hold from historical engineeringOwnerOtp routes.
+STAGE2_REVIEW_HOLD_PREFIXES = (
+    "artifacts/api-server/src/engineering-stage2-design",
+    "artifacts/api-server/src/routes/engineering-stage2-design",
+    "artifacts/api-server/src/services/engineeringStage2",
+    "artifacts/api-server/src/services/__tests__/engineeringStage2",
+    "artifacts/api-server/src/__tests__/engineeringStage2",
+    "artifacts/api-server/scripts/security/stage2-p1-design-otp",
+    ".github/workflows/cst-dev-stage2",
+)
+
+
+def is_held_stage2_review_path(name):
+    """Match Stage2 P1 source, SQL and tests without similarly named siblings."""
+    if not valid_git_path(name):
+        return False
+    for prefix in STAGE2_REVIEW_HOLD_PREFIXES:
+        if not name.startswith(prefix):
+            continue
+        suffix = name[len(prefix):]
+        # JS/TS camel-case Stage2 components and tested filename families.
+        if suffix and (suffix[0] in ".-/" or (
+            prefix.endswith("engineeringStage2") and suffix[0].isupper()
+        )):
+            return True
+    return False
 
 
 class ComparisonError(ValueError):
@@ -97,6 +171,8 @@ def classify_compare(data, base_sha, target_sha):
         raise ComparisonError("incomplete compare commit list")
     seen = set()
     app_changes = []
+    held_owner_otp_changes = []
+    held_stage2_review_changes = []
     for entry in files:
         if not isinstance(entry, dict):
             raise ComparisonError("invalid changed-file entry")
@@ -108,11 +184,30 @@ def classify_compare(data, base_sha, target_sha):
         seen.add(name.casefold())
         if kind not in SAFE_STATUSES or entry.get("previous_filename"):
             raise ComparisonError("unsupported/renamed path status")
+        if is_held_owner_otp_path(name):
+            held_owner_otp_changes.append(name)
+        if is_held_stage2_review_path(name):
+            held_stage2_review_changes.append(name)
         if not safe_path(name):
             app_changes.append(name)
+    # Security gate is before the ordinary NORMAL_DEV_RELEASE classifier.
+    # One held file in a mixed change set must block promotion of the entire
+    # image, not merely the OTP route.
+    if held_owner_otp_changes:
+        return verdict(DECISION_BLOCK,
+                       "ISSUE1947_OWNER_OTP_RELEASE_AUTH_UNVERIFIED", len(files))
+    if held_stage2_review_changes:
+        return verdict(DECISION_BLOCK,
+                       "ISSUE1947_STAGE2_REVIEW_RELEASE_AUTH_UNVERIFIED", len(files))
     if app_changes:
         return verdict(DECISION_RELEASE, "APPLICATION_OR_UNLISTED_CHANGE_PRESENT", len(files))
     return verdict(DECISION_SKIP, "ONLY_ALLOWLISTED_WINDOWS_DEV_SOURCE_CHANGED", len(files))
+
+
+def valid_compare_bearer_token(value):
+    """Validate a bounded RFC 6750 bearer header value without disclosure."""
+    return (type(value) is str and 10 <= len(value) <= 8192 and
+            re.fullmatch(r"[A-Za-z0-9._~+/-]+=*", value) is not None)
 
 
 def compare_remote(base_sha, target_sha, timeout=12):
@@ -120,11 +215,26 @@ def compare_remote(base_sha, target_sha, timeout=12):
     if base_sha == target_sha:
         return verdict(DECISION_SKIP, "DEV_ALREADY_AT_EXACT_SHA")
     url = API + base_sha + "..." + target_sha
-    req = Request(url, headers={
+    headers = {
         "User-Agent": "CST-VPS-DEV-Source-Only-Gate/1.0",
         "Accept": "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
-    })
+    }
+    # GitHub Actions uses its short-lived, read-scoped job credential for
+    # Compare. The VPS read-only probe still works without an auth variable.
+    # Never print, journal or persist the credential.
+    token = os.environ.get("GITHUB_COMPARE_TOKEN", "")
+    if os.environ.get("GITHUB_ACTIONS") == "true" and not token:
+        raise ComparisonError("GitHub Actions Compare credential unavailable")
+    if token:
+        # RFC 6750 section 2.1 b64token also permits ".", "~", "+", "/"
+        # and trailing "=" padding. CI credentials may exceed 512 bytes.
+        # Keep the ASCII header bounded; reject whitespace, controls,
+        # colon and interior "=" without printing any token bytes.
+        if not valid_compare_bearer_token(token):
+            raise ComparisonError("invalid GitHub Compare auth configuration")
+        headers["Authorization"] = "Bearer " + token
+    req = Request(url, headers=headers)
     with urlopen(req, timeout=timeout) as response:
         if response.status != 200:
             raise ComparisonError("GitHub Compare was not HTTP 200")

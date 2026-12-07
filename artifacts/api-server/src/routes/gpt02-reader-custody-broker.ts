@@ -2,7 +2,8 @@ import { Router } from "express";
 import { z } from "zod";
 import { requireAgentServiceScope } from "../middleware/agentServiceAuth.js";
 import { getExternalAgentRegistrySnapshot } from "../services/externalAgentRegistryService.js";
-import { gpt02CustodyCredentialBinding } from "../services/gpt02ReaderCustodyAttestation.js";
+import { custodyHandoffEnabled, gpt02CustodyHandoffMailbox } from "../services/gpt02CustodyHandoffMailbox.js";
+import { type VerifiedGpt02CustodyWorker, gpt02CustodyCredentialBinding } from "../services/gpt02ReaderCustodyAttestation.js";
 import { createConfiguredGpt02ReaderCustodyAdapter, type CustodyVerification, type CustodyReceiptVerification, type CustodyAttestationRequest } from "../services/gpt02ReaderCustodyVerifiedAdapter.js";
 import {
   evaluateGpt02ReaderCustodyCoordination,
@@ -29,12 +30,13 @@ export interface CustodyBrokerDeps {
   prepareAttestationRequest?: (serviceId: string, principal: string, binding?: string) => Promise<CustodyAttestationRequest>;
   /** Independent security attestor, not agent supplied. Unconfigured = DENY. */
   verifyWorkerAttestation: (serviceId: string, principal: string, binding?: string) => Promise<boolean | CustodyVerification>;
+  readVerifiedWorkerProof?: (serviceId: string, principal: string, binding?: string) => Promise<VerifiedGpt02CustodyWorker | null>;
   /** Trusted DBA custody handoff state; never return secrets. */
   readDbaCustodyReceipt: (serviceId: string, principal: string, binding?: string) => Promise<CustodyReceiptVerification>;
   /** Source registry has no privilege to update roles or secrets. */
   readPresence: () => Promise<{ active: boolean; healthy: boolean }>;
 }
-export function createGpt02ReaderCustodyBroker(deps: CustodyBrokerDeps) {
+export function createGpt02ReaderCustodyBroker(deps: CustodyBrokerDeps, mailbox = gpt02CustodyHandoffMailbox) {
   const router = Router();
   const authenticate = requireAgentServiceScope("agent:presence", gpt02CustodyCredentialBinding);
 
@@ -57,6 +59,36 @@ export function createGpt02ReaderCustodyBroker(deps: CustodyBrokerDeps) {
       res.status(200).json(packet);
     } catch {
       res.status(503).json({ error: "CUSTODY_ATTESTATION_REQUEST_UNAVAILABLE" });
+    }
+  });
+
+  // Read-only handoff retrieval for the exact authenticated DEV consumer.
+  // Neither a caller's HTTP 201 nor a submitted digest counts as readback.
+  router.get("/publisher-handoff", authenticate, async (_req, res) => {
+    if (!custodyHandoffEnabled()) { res.status(404).json({ error: "CUSTODY_HANDOFF_DISABLED" }); return; }
+    const service = res.locals["aiAgentService"] as VerifiedService | undefined;
+    if (!service || service.name !== TOKEN_NAME || !service.id || !service.credentialBinding) {
+      res.status(403).json({ error: "CUSTODY_WORKER_TOKEN_NOT_BOUND" }); return;
+    }
+    try {
+      if (!deps.verifyRuntimeIsolation || !deps.prepareAttestationRequest || !deps.readVerifiedWorkerProof) throw new Error("UNCONFIGURED");
+      await deps.prepareAttestationRequest(service.id, PRINCIPAL, service.credentialBinding);
+      const binding = { id: service.id, binding: service.credentialBinding };
+      const item = mailbox.forWorker(binding);
+      if (!item) { res.status(204).end(); return; }
+      const proof = await deps.readVerifiedWorkerProof(service.id, PRINCIPAL, service.credentialBinding);
+      if (mailbox.forWorker(binding) !== item) { res.status(204).end(); return; }
+      const limits = { readerE2eVerified: false, signingPermitted: false, dispatchPermitted: false };
+      if (mailbox.complete(item, proof)) {
+        res.json({ state: "RUNTIME_READBACK_VERIFIED", nonce: item.envelope.receipt.nonce, digest: item.digest, ...limits });
+      } else if (mailbox.wasVerified(item)) {
+        mailbox.markReadbackLost(item);
+        res.status(409).json({ error: "CUSTODY_HANDOFF_READBACK_NO_LONGER_VERIFIED", ...limits });
+      } else {
+        res.json({ state: "PENDING_PUBLICATION", envelope: item.envelope, ...limits });
+      }
+    } catch {
+      res.status(503).json({ error: "CUSTODY_HANDOFF_UNAVAILABLE" });
     }
   });
 

@@ -12,6 +12,10 @@ describe("GPT02 atomic bridge and browser-wake wiring", () => {
     const guard = bridge.indexOf("await assertGpt02PartialAtomicQueueAdmission(tx, input.gpt02AtomicProof);");
     const insert = bridge.indexOf(".insert(aiCodingBridgeCommandsTable)", start);
     expect(start).toBeGreaterThan(0);
+    const ownerScope = bridge.indexOf("await tx.execute(sql`SELECT set_config('app.ai_core_mcp_channel'", start);
+    expect(ownerScope).toBeGreaterThan(start);
+    expect(ownerScope).toBeLessThan(guard);
+    expect(bridge).toContain("mcpChannel !== input.gpt02AtomicProof.pairing.ownerChannel");
     expect(guard).toBeGreaterThan(start);
     expect(insert).toBeGreaterThan(guard);
     expect(bridge).toContain("if (existing && !input.gpt02AtomicProof)");

@@ -235,7 +235,7 @@ export async function submitCodingBridgeCommand(input: {
     typeof input.metadata?.["chatSubmissionOwnerId"] === "string"
       ? process.env.CST_BUNDLED_DEV_SOP
       : undefined;
-  const metadataJson = {
+  const metadataJson: Record<string, unknown> = {
     ...(input.metadata ?? {}),
     operationalSop,
     operationalSopSource,
@@ -246,15 +246,24 @@ export async function submitCodingBridgeCommand(input: {
   };
 
   const command = await db.transaction(async (tx) => {
+  // Preserve develop's transaction-local RLS owner binding. This must occur
+  // before the signed GPT02 checkpoint read and the command/ACK writes.
+  const mcpChannel = typeof metadataJson["conversationId"] === "string"
+    ? metadataJson["conversationId"].trim()
+    : "";
+  if (mcpChannel) {
+    await tx.execute(sql`SELECT set_config('app.ai_core_mcp_channel', ${mcpChannel}::text, true)`);
+  }
   if (input.gpt02AtomicProof) {
     if (source !== "ai-core" || input.commandType !== "EXTERNAL_AGENT_WORK" ||
         input.assignedClientId !== "openclaw-dell-chatgpt-wake-dev" ||
         input.metadata?.["capability"] !== "chatgpt:wake" ||
-        input.metadata?.["devOnly"] !== true) {
+        input.metadata?.["devOnly"] !== true ||
+        mcpChannel !== input.gpt02AtomicProof.pairing.ownerChannel) {
       throw new Error("GPT02_PARTIAL_ATOMIC_WRITER_SCOPE_DENIED");
     }
-    // Acquire writer-conflicting locks, verify the latest signed checkpoint,
-    // then INSERT command and ACK on THIS SAME tx/connection before commit.
+    // Under the same owner-scoped transaction, lock and verify the newest
+    // signed checkpoint before INSERT + ACK. Both commit or neither does.
     stage = "GPT02_PARTIAL_ATOMIC_ADMISSION_FAILED";
     await assertGpt02PartialAtomicQueueAdmission(tx, input.gpt02AtomicProof);
   }

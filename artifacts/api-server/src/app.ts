@@ -25,6 +25,7 @@ import { createDefaultCstProjectContinuePartialRouter } from "./routes/cst-proje
 import { createDefaultGpt02ContinuePartialRouter } from "./routes/gpt02-continue-partial-job.js";
 import { createDefaultCrossProjectContinuePartialRouter } from "./routes/cst-project-continue-partial-job.js";
 import { createLockedGpt02ReaderCustodyBroker } from "./routes/gpt02-reader-custody-broker.js";
+import { createGpt02CanonicalPublicationRouter } from "./routes/gpt02-canonical-publication.js";
 import temporalCodingWorkerRouter from "./routes/temporal-coding-worker.js";
 import aiCoreMcpOauthRouter from "./routes/ai-core-mcp-oauth.js";
 import { oauthNavigationCors } from "./middleware/oauthNavigationCors.js";
@@ -181,6 +182,13 @@ app.use(addSecurityContext);
 app.use(suspiciousRequestLogger);
 app.use(requestCounterMiddleware);
 
+// Disabled by default. These exact DEV routes own the existing Owner/worker
+// authentication and verify actual database isolation before any auth query.
+// Mount before optional session hydration; no generic route exemption is added.
+if (process.env.NODE_ENV === "development" && process.env.APP_ENV === "development") {
+  app.use("/api", createGpt02CanonicalPublicationRouter());
+}
+
 // optionalSessionAuth runs first: hydrates req.internalUser from the session
 // cookie without blocking.  This ensures that public routes (PUBLIC_ROUTE_RULES
 // exemptions) receive an authenticated internalUser when a valid session exists,
@@ -245,6 +253,12 @@ if (
     readReceipt: readGpt02SuperAdminLedgerReceipt,
   }));
 }
+
+// CST-DEV issue #1947: Owner OTP is exclusively hosted by the standalone,
+// localhost-only entrypoint. NEVER mount it on this shared AI Core app, even if
+// ENGINEERING_OWNER_OTP_ENABLED is set: the legacy adapter imports the global
+// application identity writer, which must not acquire Owner OTP authority.
+// See engineering-owner-otp-standalone.ts and its independent release gate.
 
 // ── Auth + routing ────────────────────────────────────────────────────────────
 // adminAuthWithExceptions enforces the key/session guard for non-public routes,

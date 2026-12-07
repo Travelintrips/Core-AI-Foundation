@@ -28,14 +28,18 @@ jobs:
         env:
           EXPECTED_SHA: ${{ github.sha }}
           EVENT_NAME: ${{ github.event_name }}
+          # Ephemeral GitHub Actions read-scoped token; never echo or persist.
+          GITHUB_COMPARE_TOKEN: ${{ github.token }}
           DEV_DOMAIN: dev.cstlogistic.co.id
           DEV_VPS_IP: 72.61.210.205
         run: |
           set -euo pipefail
+          # A manual workflow_dispatch is NOT an authorization to bypass
+          # source comparison or Issue1947 OTP NO_GO. Both manual and push
+          # runs must prove the exact currently deployed SHA and pass the
+          # same fail-closed changed-path release gate before any VPS work.
           if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
-            echo "skip_restart=false" >> "$GITHUB_OUTPUT"
-            echo "SOURCE_ONLY_SCOPE=MANUAL_DEPLOY_EXPLICIT"
-            exit 0
+            echo "SOURCE_ONLY_SCOPE=MANUAL_REQUIRES_EXACT_DEV_COMPARE"
           fi
           # Fail closed if the deployed baseline is not observable. Do not
           # infer a pure source change from a stale/failed external API call.
@@ -49,8 +53,16 @@ jobs:
             /tmp/gpt02-dev-baseline.headers | tail -n 1)"
           [[ "$baseline" =~ ^[0-9a-f]{40}$ ]] ||
             { echo "::error::DEV currently deployed SHA unavailable"; exit 1; }
-          python3 scripts/vps/dev_source_only_release_gate.py \
-            --baseline-sha "$baseline" --target-sha "$EXPECTED_SHA" > /tmp/gpt02-dev-scope.json
+          if ! python3 scripts/vps/dev_source_only_release_gate.py \
+            --baseline-sha "$baseline" --target-sha "$EXPECTED_SHA" > /tmp/gpt02-dev-scope.json; then
+            # The old set -e path hid the useful BLOCK_UNVERIFIED reason.
+            # This JSON contains only static scope/reason/count, never tokens.
+            if [[ -s /tmp/gpt02-dev-scope.json ]]; then
+              jq -c '{scope,decision,reason,changed_file_count}' /tmp/gpt02-dev-scope.json || true
+            fi
+            echo "::error::DEV GitHub Compare failed closed; no release permitted"
+            exit 2
+          fi
           decision="$(jq -r '.decision' /tmp/gpt02-dev-scope.json)"
           case "$decision" in
             SKIP_DEV_RESTART)

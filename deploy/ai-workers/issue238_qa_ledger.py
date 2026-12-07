@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import sqlite3
+import time
 from pathlib import Path
 
 from issue238_qa_permit import PermitDenied
@@ -30,9 +31,25 @@ def _connect(path: Path):
     if path.stat().st_mode & 0o077:
         con.close()
         raise PermitDenied("ledger_file_not_private")
-    con.execute("PRAGMA busy_timeout=2000")
-    con.execute("PRAGMA journal_mode=WAL")
-    con.execute("PRAGMA synchronous=FULL")
+    con.execute("PRAGMA busy_timeout=5000")
+    # Two first-openers can race while switching an empty ledger into WAL.
+    # Retry ONLY this bounded SQLite BUSY condition; a failed initializer
+    # never reserves a nonce or retries the reservation transaction.
+    try:
+        for attempt in range(8):
+            try:
+                mode = con.execute("PRAGMA journal_mode=WAL").fetchone()[0]
+                if mode.lower() != "wal":
+                    raise PermitDenied("ledger_wal_unavailable")
+                break
+            except sqlite3.OperationalError as exc:
+                if "locked" not in str(exc).lower() or attempt == 7:
+                    raise
+                time.sleep(min(0.025 * (2 ** attempt), 0.25))
+        con.execute("PRAGMA synchronous=FULL")
+    except BaseException:
+        con.close()
+        raise
     con.execute("""CREATE TABLE IF NOT EXISTS claims (
         nonce TEXT PRIMARY KEY,
         command_id TEXT UNIQUE NOT NULL,

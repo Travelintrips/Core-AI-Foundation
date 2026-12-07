@@ -41,6 +41,7 @@ export type Gpt02WorkerCustodyIssueInput = Readonly<{
   ownerId: number;
   credentialId: string;
   expectedCredentialBinding: string;
+  delivery?: "publisher_handoff_requested";
 }>;
 export type Gpt02WorkerCustodyEnvelope = Readonly<{
   receipt: Readonly<typeof GPT02_WORKER_ATTESTATION_TARGET & {
@@ -66,6 +67,7 @@ export type Gpt02WorkerCustodyIssuanceAudit = Readonly<{
   credentialBinding: string;
   workerAttestationSha256: string;
   attestorPublicKeySha256: string;
+  delivery?: "publisher_handoff_requested";
   notBefore: number;
   expiresAt: number;
 }>;
@@ -132,7 +134,7 @@ async function issuanceTransaction(
             attestorPublicKeySha256: audit.attestorPublicKeySha256,
             notBefore: audit.notBefore,
             expiresAt: audit.expiresAt,
-            delivery: "response_only",
+            delivery: audit.delivery ?? "response_only",
             activeProofPublished: false,
           },
         }).execute();
@@ -292,6 +294,7 @@ export function createGpt02ReaderCustodyWorkerIssuer(overrides: Partial<Gpt02Wor
             ownerId: owner.id, credentialId: credential.id, credentialBinding: binding,
             workerAttestationSha256: verified.digest, attestorPublicKeySha256: trust.fingerprint,
             notBefore, expiresAt,
+            ...(input.delivery === "publisher_handoff_requested" ? { delivery: input.delivery } : {}),
           });
           const afterAudit = deps.now();
           if (!validNow(afterAudit) || afterAudit < notBefore || afterAudit >= expiresAt) {

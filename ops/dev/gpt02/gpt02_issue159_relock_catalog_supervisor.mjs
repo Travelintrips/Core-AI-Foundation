@@ -231,9 +231,11 @@ export async function relockTask183WithExistingAuditor(client) {
 // Caller receives NO_GO on any failure; missing gates never count as PASS.
 // Keep diagnostics useful without disclosing raw DB/SQL errors or credentials.
 export function safeTask183FailureCode(error) {
-  const code = error instanceof Error ? error.message : '';
-  if (code === 'RELOCK_TASK183_UNVERIFIED_SCOPE_OR_GRANT') return code;
-  if (code === 'RELOCK_TASK183_UNTRUSTED_RESULT') return code;
+  try {
+    const code = error instanceof Error ? error.message : '';
+    if (code === 'RELOCK_TASK183_UNVERIFIED_SCOPE_OR_GRANT') return code;
+    if (code === 'RELOCK_TASK183_UNTRUSTED_RESULT') return code;
+  } catch { /* An error accessor is not trusted diagnostic data. */ }
   return 'RELOCK_TASK183_DATABASE_OR_RUNTIME_UNAVAILABLE';
 }
 export async function runCombinedRelockLanes(client,{
@@ -262,12 +264,93 @@ export async function runCombinedRelockLanes(client,{
   });
 }
 
+// Explicit scope selection does not repair SQL permissions. The catalog
+// auditor has the reviewed Task183-only grant, while the separate executor
+// owns the legacy writer/reader grants. Never broaden either role here.
+export function resolveRelockExecutionMode(env) {
+  if (env?.APP_ENV !== 'development') throw new Error('RELOCK_EXPLICIT_DEV_MODE_REQUIRED');
+  const mode = env.GPT02_RELOCK_EXECUTION_MODE ?? 'combined';
+  if (mode !== 'combined' && mode !== 'task183_only') throw new Error('RELOCK_EXECUTION_MODE_INVALID');
+  if (mode === 'task183_only' && env.GPT02_TASK183_RELOCK_REUSE_ENABLED !== 'true') {
+    throw new Error('RELOCK_TASK183_ONLY_EXPLICIT_OPT_IN_REQUIRED');
+  }
+  return Object.freeze({ mode, task183Enabled: env.GPT02_TASK183_RELOCK_REUSE_ENABLED === 'true' });
+}
+
+export async function runConfiguredRelockLanes(client, env, {
+  runCombined=runCombinedRelockLanes,
+  runTask183=relockTask183WithExistingAuditor,
+}={}) {
+  const policy=resolveRelockExecutionMode(env);
+  if (policy.mode === 'task183_only') {
+    let task183Relock;
+    try { task183Relock=await runTask183(client); }
+    catch (error) { throw new Error(safeTask183FailureCode(error)); }
+    // This is evidence about the single pinned preparer lane only. Do not
+    // invent successful legacy counts or imply #1782 reader-session closeout.
+    return Object.freeze({
+      ...result('RELOCK_TASK183_ONLY'),
+      executionMode:'task183_only', legacyRelockAttempted:false,
+      task183RelockEnabled:true, task183Relock,
+      connectedSessionTerminationProven:false,
+    });
+  }
+  const {readerInstalled,writerCounts,readerCounts,task183Relock,task183RelockEnabled}=
+    await runCombined(client,{task183Enabled:policy.task183Enabled});
+  // Preserve the existing combined lane's public evidence exactly.
+  return Object.freeze({
+    ...cleanupEvidence(writerCounts.phaseAWindowCount,writerCounts.phaseBCleanedWindowCount),
+    reason:readerInstalled?'RELOCK_CLEANUP_ONLY':'RELOCK_WRITER_ONLY_READER_NOT_INSTALLED',
+    readerPhaseAWindowCount:readerCounts?.phaseAWindowCount??0,
+    readerPhaseBCleanedWindowCount:readerCounts?.phaseBCleanedWindowCount??0,
+    readerLaneInstalled:readerInstalled,task183Relock,task183RelockEnabled,
+  });
+}
+
+// Only our exact bounded categories may enter public diagnostics. A database
+// error that happens to begin with RELOCK_ is still untrusted and may contain
+// connection details. Never copy its message or other error properties.
+const SAFE_AUDITOR_FAILURE_CODES = new Set([
+  'RELOCK_CREDENTIAL_SHAPE_INVALID',
+  'RELOCK_CREDENTIAL_FIELDS_INVALID',
+  'RELOCK_IDENTITY_OR_TLS_PIN_INVALID',
+  'RELOCK_PHASE_FUNCTIONS_NOT_INSTALLED',
+  'RELOCK_READER_CATALOG_UNKNOWN',
+  'RELOCK_READER_PARTIAL_INSTALL_DENIED',
+  'RELOCK_SCOPED_ROLE_EXISTS_WITHOUT_CLEANUP',
+  'RELOCK_TASK183_UNVERIFIED_SCOPE_OR_GRANT',
+  'RELOCK_TASK183_UNTRUSTED_RESULT',
+  'RELOCK_TASK183_DATABASE_OR_RUNTIME_UNAVAILABLE',
+  'RELOCK_MULTIPLE_LANES_FAILED',
+  'RELOCK_LEGACY_LANE_FAILED',
+  'RELOCK_EXPLICIT_DEV_MODE_REQUIRED',
+  'RELOCK_SYSTEMD_CREDENTIALS_REQUIRED',
+  'RELOCK_NATIVE_DATABASE_IDENTITY_INVALID',
+  'RELOCK_EXECUTION_MODE_INVALID',
+  'RELOCK_TASK183_ONLY_EXPLICIT_OPT_IN_REQUIRED',
+  ...['PHASE_A', 'PHASE_B', 'WRITER_A', 'WRITER_B', 'READER_A', 'READER_B']
+    .map((label) => 'RELOCK_' + label + '_RESULT_NOT_BOUNDED_INTEGER'),
+]);
+export function safeAuditorFailureCode(error) {
+  try {
+    const code = error instanceof Error ? error.message : '';
+    return SAFE_AUDITOR_FAILURE_CODES.has(code) ? code :
+      'RELOCK_DATABASE_OR_CUSTODY_UNAVAILABLE';
+  } catch {
+    // Error subclasses can expose throwing accessors. Diagnostics must still
+    // fail closed without reading their cause, detail, stack or SQL state.
+    return 'RELOCK_DATABASE_OR_CUSTODY_UNAVAILABLE';
+  }
+}
+
 export async function main() {
   let client;
   try {
     if (process.env.APP_ENV !== 'development') {
       throw new Error('RELOCK_EXPLICIT_DEV_MODE_REQUIRED');
     }
+    // Reject an invalid/new mode before reading custody or connecting.
+    resolveRelockExecutionMode(process.env);
     const directory = process.env.CREDENTIALS_DIRECTORY;
     if (!directory?.startsWith('/run/credentials/') ||
         directory.includes('..')) {
@@ -296,31 +379,12 @@ export async function main() {
         identity.rows[0].database !== 'postgres') {
       throw new Error('RELOCK_NATIVE_DATABASE_IDENTITY_INVALID');
     }
-    const {readerInstalled, writerCounts, readerCounts,
-      task183Relock,task183RelockEnabled} =
-      await runCombinedRelockLanes(client,{
-        task183Enabled:process.env.GPT02_TASK183_RELOCK_REUSE_ENABLED==='true'
-      });
-    // Preserve LIVE counts/evidence semantics: success is NOT proof that a
-    // connected client backend terminated, nor authority to issue/dispatch.
-    const evidence = cleanupEvidence(
-      writerCounts.phaseAWindowCount, writerCounts.phaseBCleanedWindowCount
-    );
-    console.log(JSON.stringify({
-      ...evidence,
-      reason: readerInstalled ? 'RELOCK_CLEANUP_ONLY' :
-        'RELOCK_WRITER_ONLY_READER_NOT_INSTALLED',
-      readerPhaseAWindowCount: readerCounts?.phaseAWindowCount ?? 0,
-      readerPhaseBCleanedWindowCount: readerCounts?.phaseBCleanedWindowCount ?? 0,
-      readerLaneInstalled: readerInstalled,
-      task183Relock,task183RelockEnabled,
-    }));
+    const evidence=await runConfiguredRelockLanes(client,process.env);
+    console.log(JSON.stringify(evidence));
     return 0;
   } catch (error) {
     // No SQL text, connection strings, passwords or raw DB errors in logs.
-    const reason = typeof error?.message === 'string' &&
-      error.message.startsWith('RELOCK_') ? error.message :
-      'RELOCK_DATABASE_OR_CUSTODY_UNAVAILABLE';
+    const reason = safeAuditorFailureCode(error);
     console.error(JSON.stringify(result(reason)));
     return 3;
   } finally {

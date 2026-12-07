@@ -29,6 +29,7 @@ vi.mock("node:fs/promises", () => ({
 
 // Deliberately real middleware/session service and the uninjected issuer router.
 import { issueSessionToken } from "../../services/internalAuthService.js";
+import { createGpt02CustodyHandoffMailbox } from "../../services/gpt02CustodyHandoffMailbox.js";
 import { createGpt02ReaderCustodyWorkerIssuerRouter } from "../gpt02-reader-custody-worker-issuer.js";
 import { gpt02CustodyCredentialBinding, verifyGpt02CustodyWorkerAttestation } from "../../services/gpt02ReaderCustodyAttestation.js";
 
@@ -100,12 +101,13 @@ function fixture() {
   const app = express();
   app.use(express.json());
   app.use(cookieParser());
-  app.use("/api", createGpt02ReaderCustodyWorkerIssuerRouter());
+  const mailbox = createGpt02CustodyHandoffMailbox();
+  app.use("/api", createGpt02ReaderCustodyWorkerIssuerRouter(undefined, mailbox));
   const post = (token: string | null = issueSessionToken(OWNER.id), url = URL) => {
     const pending = request(app).post(url).set("Host", HOST).set("Origin", ORIGIN);
     return token === null ? pending : pending.set("Cookie", "internal_session=" + token);
   };
-  return { app, post, state, tx, authLimit, shareLocks, auditExecute, privateDer, publicB64, fingerprint };
+  return { app, post, state, tx, authLimit, shareLocks, auditExecute, privateDer, publicB64, fingerprint, mailbox };
 }
 
 describe("GPT02 worker issuer HTTP boundary", () => {
@@ -114,6 +116,7 @@ describe("GPT02 worker issuer HTTP boundary", () => {
     vi.stubEnv("APP_ENV", "development"); vi.stubEnv("NODE_ENV", "development");
     vi.stubEnv("SESSION_SECRET", SESSION_SECRET);
     vi.stubEnv("GPT02_DEV_CUSTODY_WORKER_ISSUER_ENABLED", "true");
+    vi.stubEnv("GPT02_DEV_CUSTODY_HANDOFF_ENABLED", "false");
     vi.stubEnv("GPT02_DEV_CUSTODY_ISSUER_PUBLIC_KEY_SPKI_B64", undefined);
     vi.stubEnv("GPT02_DEV_CUSTODY_ISSUER_PUBLIC_KEY_SPKI_SHA256", undefined);
   });
@@ -289,5 +292,53 @@ describe("GPT02 worker issuer HTTP boundary", () => {
     expect(response.status).toBe(503);
     expect(response.body).toEqual({ error: "WORKER_CUSTODY_ISSUER_UNAVAILABLE" });
     expect(response.text).not.toContain(PRIVATE_MARKER); expect(mocks.transaction).not.toHaveBeenCalled();
+  });
+});
+
+describe("explicit Owner handoff pilot", () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    vi.stubEnv("APP_ENV", "development"); vi.stubEnv("NODE_ENV", "development");
+    vi.stubEnv("SESSION_SECRET", SESSION_SECRET);
+    vi.stubEnv("GPT02_DEV_CUSTODY_WORKER_ISSUER_ENABLED", "true");
+    vi.stubEnv("GPT02_DEV_CUSTODY_HANDOFF_ENABLED", "true");
+    vi.stubEnv("GPT02_DEV_CUSTODY_ISSUER_PUBLIC_KEY_SPKI_B64", undefined);
+    vi.stubEnv("GPT02_DEV_CUSTODY_ISSUER_PUBLIC_KEY_SPKI_SHA256", undefined);
+  });
+  afterEach(() => vi.unstubAllEnvs());
+  const automatic = { ...BODY, delivery: "publisher_handoff" };
+  it("rejects a disabled pilot before signing", async () => {
+    const f = fixture(); vi.stubEnv("GPT02_DEV_CUSTODY_HANDOFF_ENABLED", "false");
+    expect((await f.post().send(automatic)).status).toBe(404);
+    expect(mocks.readProtected).not.toHaveBeenCalled();
+    expect(f.mailbox.forWorker({ id: ID, binding: BINDING })).toBeNull();
+  });
+  it("does not enqueue an ordinary response-only issuance", async () => {
+    const f = fixture();
+    expect((await f.post().send(BODY)).status).toBe(201);
+    expect(f.mailbox.forWorker({ id: ID, binding: BINDING })).toBeNull();
+  });
+  it("queues only an audited Owner issuance and prevents a second pending issuance", async () => {
+    const f = fixture();
+    const result = await f.post().send(automatic);
+    expect(result.status).toBe(201);
+    expect(result.headers["x-gpt02-custody-handoff"]).toBe("pending_runtime_readback");
+    expect(f.state.committed[0]).toMatchObject({ details: { delivery: "publisher_handoff_requested", activeProofPublished: false } });
+    const item = f.mailbox.forWorker({ id: ID, binding: BINDING });
+    expect(item?.envelope).toEqual(result.body);
+    expect(f.mailbox.forWorker({ id: ID, binding: "b".repeat(64) })).toBeNull();
+    const ownerStatus = await request(f.app).get(URL+"/handoff").set("Host", HOST)
+      .set("Cookie", "internal_session="+issueSessionToken(OWNER.id));
+    expect(ownerStatus.body).toMatchObject({ enabled: true, status: { state: "PENDING_RUNTIME_READBACK", verifiedAt: null }, dispatchPermitted: false, readerE2eVerified: false });
+    expect((await f.post().send(automatic)).status).toBe(409);
+    expect(f.state.committed).toHaveLength(1);
+  });
+  it("does not queue on an ambiguous transaction failure, and blocks another issuance", async () => {
+    const f = fixture(); f.state.failCommit = true;
+    expect((await f.post().send(automatic)).status).toBe(503);
+    expect(f.mailbox.forWorker({ id: ID, binding: BINDING })).toBeNull();
+    f.state.failCommit = false;
+    expect((await f.post().send(automatic)).status).toBe(409);
+    expect(f.mailbox.forOwner(OWNER.id,ID)?.state).toBe("ISSUANCE_PENDING_OR_UNCERTAIN");
   });
 });

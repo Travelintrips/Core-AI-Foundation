@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { Router } from "express";
 import { z } from "zod";
+import { aiTaskDispatchExternalCommandIdSchema } from "./ai-task-dispatch-schema.js";
 import { codingBridgeCommandSchema } from "./coding-bridge-command-schema.js";
 import { getCodingTaskCompletionEvidence } from "../services/codingTaskCompletionEvidence.js";
 import { getCodingCommandLifecycleEvidence } from "../services/codingCommandLifecycleEvidence.js";
@@ -192,7 +193,7 @@ router.get("/ai/coding/bridge/cst-team-readiness", async (_req, res): Promise<vo
 });
 router.get("/ai/coding/bridge/ai-task-timeline",async(req,res):Promise<void>=>{
  const externalCommandId=String(req.query["externalCommandId"]??"");
- if(!/^ai-task:[a-zA-Z0-9_-]{1,100}:[1-9][0-9]*$/.test(externalCommandId)){res.status(400).json({error:"INVALID_EXTERNAL_COMMAND_ID"});return;}
+ if(!aiTaskDispatchExternalCommandIdSchema.safeParse(externalCommandId).success){res.status(400).json({error:"INVALID_EXTERNAL_COMMAND_ID"});return;}
  const timeline=await getAiTaskBridgeTimeline(externalCommandId);
  if(!timeline){res.status(404).json({error:"COMMAND_NOT_FOUND"});return;}
  res.json(timeline);
@@ -395,7 +396,7 @@ router.get("/ai/coding/bridge/ai-task-chatgpt-timeline",async(req,res):Promise<v
 });
 router.post("/ai/coding/bridge/ai-task-dispatch",async(req,res):Promise<void>=>{
  const p=z.object({
-  externalCommandId:z.string().regex(/^(?:ai-task:[a-zA-Z0-9_-]{1,100}:[1-9][0-9]*|batch:[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}:job:B[0-9]{3}-[0-9]{2})$/),
+  externalCommandId:aiTaskDispatchExternalCommandIdSchema,
   instruction:z.string().trim().min(1).max(50000),
   preferredClientId:z.string().trim().min(1).max(200).optional(),
   metadata:z.record(z.string(),z.unknown()).optional()

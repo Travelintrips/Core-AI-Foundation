@@ -16,7 +16,7 @@ from pathlib import Path
 import re
 import sys
 
-from gpt02_1782_close_only_fallback import GUARD, GUARD_SHA, read_root_file
+from gpt02_1782_close_only_fallback import GUARD, GUARD_SHA, MAX_GUARD, read_root_file, pinned_guard
 
 DEFAULT_SYSTEMD_ACCURACY_S = 60
 WINDOW_LIMIT_S = 90
@@ -135,10 +135,28 @@ def review_existing_guard_source(source: bytes) -> dict:
 
 def audit() -> dict:
     import hashlib
-    source = read_root_file(GUARD, 0o700, 20_000)
+    source = read_root_file(GUARD, 0o700, MAX_GUARD)
     if hashlib.sha256(source).hexdigest() != GUARD_SHA:
         raise ValueError("GUARD_SHA_DRIFT")
     return review_existing_guard_source(source)
+
+
+
+def generation_budget_observation():
+    """Strict active binding; a source model never asserts an armed timer."""
+    guard = pinned_guard()
+    module = guard["attempt_context"]()
+    context = module.resolve_active(purpose="inspect")
+    if context is None:
+        return {"generationId": None, "contextSha256": None,
+                "bound_primary_timer": None, "bound_fallback_timer": None,
+                "actual_timer_armed_or_verified": False}
+    guard["verify_generation_sources"](context)
+    gid = context.generation_id
+    return {"generationId": gid, "contextSha256": context.context_sha256,
+            "bound_primary_timer": guard["generation_unit"](gid) + ".timer",
+            "bound_fallback_timer": "gpt02-1782-close-only-fallback@" + gid + ".timer",
+            "actual_timer_armed_or_verified": False}
 
 
 def main() -> int:
@@ -146,7 +164,7 @@ def main() -> int:
         print('{"readiness":"BLOCKED","action":"RETAIN_NGINX_503"}')
         return 2
     try:
-        result = audit()
+        result = {**audit(), **generation_budget_observation()}
         print(json.dumps(result, sort_keys=True, separators=(",", ":")))
     except Exception:
         print('{"readiness":"BLOCKED","action":"RETAIN_NGINX_503"}')

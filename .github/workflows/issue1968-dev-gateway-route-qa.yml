@@ -1,0 +1,26 @@
+name: Issue1968 DEV Gateway Single-Route Offline QA
+
+on:
+  pull_request:
+    paths:
+      - "scripts/vps/issue1968_nginx_route_patch.py"
+      - "scripts/vps/test_issue1968_nginx_route_patch.py"
+      - ".github/workflows/issue1968-dev-gateway-route-qa.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  route-only-qa:
+    name: Verify no-deploy route patch and byte-exact rollback
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify offline fail-closed routing contract
+        run: |
+          set -euo pipefail
+          python3 -B scripts/vps/test_issue1968_nginx_route_patch.py
+          echo "ISSUE1968_ROUTE_CONTRACT_OFFLINE_QA_PASS"

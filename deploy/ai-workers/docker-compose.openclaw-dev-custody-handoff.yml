@@ -1,0 +1,13 @@
+# DEV-only opt-in overlay for the dedicated work consumer. Disabled by default.
+# Mount only the host's standard public CA bundle, never a Publisher private key.
+services:
+  dev-openclaw-work-consumer:
+    environment:
+      GPT02_DEV_CUSTODY_HANDOFF_ENABLED: "${GPT02_DEV_CUSTODY_HANDOFF_ENABLED:-false}"
+    volumes:
+      - type: bind
+        source: /etc/ssl/certs/ca-certificates.crt
+        target: /etc/ssl/certs/ca-certificates.crt
+        read_only: true
+        bind:
+          create_host_path: false

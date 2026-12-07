@@ -16,19 +16,23 @@ from gpt02_superadmin_reader_mount_gate import _public_key, _regular_root_file
 
 CONFIG_FILE = Path("/etc/gpt02-dev/reader-custodian.env")
 PREPARATION_FLAG = "GPT02_DEV_CUSTODY_DBA_PREPARATION_ENABLED"
+HANDOFF_ACK_FLAG = "GPT02_DEV_CUSTODY_DBA_REQUIRE_HANDOFF_ACK"
+PUBLISHER_PROOF = Path("/var/lib/gpt02-worker-proof-public-dev/worker-attestation.json")
+HANDOFF_MAILBOX = Path("/var/lib/gpt02-custody-handoff-dev/mailbox-v1.json")
 READER_LOADER_UNIT = "gpt02-owner-ledger-credential-loader.service"
 CUSTODIAN_UNIT = "gpt02-reader-custodian.service"
 CUSTODY_DIR = Path("/run/credentials/gpt02-reader-custody")
 WORKER_PROOF = CUSTODY_DIR / "worker-attestation.json"
 TRUST_CA = Path("/etc/gpt02-dev/supabase-root-ca-2021.crt")
 MAX_CONFIG_BYTES = 8192
-ALLOWED_KEYS = frozenset({
+REQUIRED_KEYS = frozenset({
     "APP_ENV", "NODE_ENV", "SUPABASE_URL_DEV", PREPARATION_FLAG,
     "GPT02_DEV_CUSTODY_ATTESTOR_PUBLIC_KEY_SPKI_B64",
     "GPT02_DEV_CUSTODY_ATTESTOR_PUBLIC_KEY_SPKI_SHA256",
     "GPT02_DEV_CUSTODY_ISSUER_PUBLIC_KEY_SPKI_B64",
     "GPT02_DEV_CUSTODY_ISSUER_PUBLIC_KEY_SPKI_SHA256",
 })
+ALLOWED_KEYS = REQUIRED_KEYS | {HANDOFF_ACK_FLAG}
 _CODES = frozenset({
     "CUSTODIAN_PREPARATION_ROOT_REQUIRED", "CUSTODIAN_PREPARATION_CONFIG_INVALID",
     "CUSTODIAN_PREPARATION_CONFIG_CHANGED",
@@ -114,7 +118,7 @@ def _validate_configuration(values: dict[str, str]) -> None:
     if flag != "true":
         raise LauncherDenied("CUSTODIAN_PREPARATION_DISABLED")
     if (
-        set(values) != ALLOWED_KEYS or values.get("APP_ENV") != "development"
+        not REQUIRED_KEYS <= set(values) <= ALLOWED_KEYS or values.get(HANDOFF_ACK_FLAG, "false") not in ("true", "false") or values.get("APP_ENV") != "development"
         or values.get("NODE_ENV") != "development"
         or values.get("SUPABASE_URL_DEV") != "https://xssrfshdrtdfupgqwfdw.supabase.co"
     ):
@@ -143,6 +147,21 @@ def _validate_public_inputs() -> None:
         raise LauncherDenied("CUSTODIAN_PREPARATION_CA_UNAVAILABLE")
 
 
+def _validate_handoff_metadata(values: dict[str, str]) -> None:
+    if values.get(HANDOFF_ACK_FLAG, "false") != "true":
+        return
+    try:
+        for path, size in ((PUBLISHER_PROOF, 8192), (HANDOFF_MAILBOX, 16384)):
+            for parent in (path.parent, *path.parent.parents):
+                _directory(parent.lstat())
+            if stat.S_IMODE(path.parent.lstat().st_mode) != 0o700:
+                raise ValueError()
+            if not _regular_root_file(path, mode=0o600, max_bytes=size):
+                raise ValueError()
+    except (OSError, ValueError, LauncherDenied):
+        raise LauncherDenied("CUSTODIAN_PREPARATION_PROOF_UNAVAILABLE") from None
+
+
 def prepare_custodian() -> None:
     if os.geteuid() != 0 or os.getegid() != 0:
         raise LauncherDenied("CUSTODIAN_PREPARATION_ROOT_REQUIRED")
@@ -151,6 +170,7 @@ def prepare_custodian() -> None:
     # Metadata only here; the isolated issuer verifies the worker signature
     # before reading the reader credential or performing the native DB probe.
     _validate_public_inputs()
+    _validate_handoff_metadata(configuration)
     try:
         subprocess.run(
             ["systemctl", "start", READER_LOADER_UNIT], check=True,
@@ -163,6 +183,7 @@ def prepare_custodian() -> None:
         if current != configuration:
             raise LauncherDenied("CUSTODIAN_PREPARATION_CONFIG_CHANGED")
         _validate_public_inputs()
+        _validate_handoff_metadata(current)
         subprocess.run(
             ["systemctl", "start", CUSTODIAN_UNIT], check=True,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=45,
