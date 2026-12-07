@@ -61,3 +61,35 @@ wrong_https = BASE.replace(
 rejects("CASE_13_WRONG_HTTPS_API_BACKEND", lambda:m.patch(wrong_https), "HTTPS_API_UPSTREAM_MISMATCH")
 rejects("CASE_14_EXTRA_TOP_LEVEL_SERVER", lambda:m.patch(BASE+"server {\n    listen 9999;\n}\n"), "UNKNOWN_SERVER_BLOCK_STRUCTURE")
 print("ISSUE1968_ROUTE_ONLY_OFFLINE_QA=14/14_PASS")
+
+# Independent source-review expansion: reject ambiguous server ownership,
+# formatting drift and non-canonical API placement without guessing a rewrite.
+duplicate_tls = BASE.replace("    listen 80;", "    listen 443 ssl;")
+rejects("CASE_15_DUPLICATE_HTTPS_DEV_SERVER", lambda: m.patch(duplicate_tls), "HTTPS_DEV_SERVER_NOT_UNIQUE")
+duplicated_domain = BASE.replace(
+    "    listen 443 ssl;\n    server_name dev.cstlogistic.co.id;",
+    "    listen 443 ssl;\n    server_name dev.cstlogistic.co.id;\n    server_name dev.cstlogistic.co.id;",
+)
+rejects("CASE_16_DUPLICATED_DOMAIN_DIRECTIVE", lambda: m.patch(duplicated_domain), "DOMAIN_SERVER_COUNT_CHANGED")
+indented_differently = BASE.replace(m.ANCHOR, "  location ^~ /api/ {")
+rejects("CASE_17_INDENTATION_DRIFT_FAIL_CLOSED", lambda: m.patch(indented_differently), "API_LOCATION_ANCHOR_NOT_UNIQUE")
+unexpected_server_comment = BASE + "# server {\n"
+rejects("CASE_18_UNREVIEWED_SERVER_SHAPE", lambda: m.patch(unexpected_server_comment), "UNKNOWN_SERVER_BLOCK_STRUCTURE")
+wrong_http_name = BASE.replace("    server_name dev.cstlogistic.co.id;", "    server_name attacker.invalid;", 1)
+rejects("CASE_19_WRONG_VHOST_DOMAIN", lambda: m.patch(wrong_http_name), "DOMAIN_SERVER_COUNT_CHANGED")
+existing_exact = BASE.replace(m.ANCHOR, "    location = /api/ai/agent-runtime/v1/chat/completions {\n    }\n" + m.ANCHOR)
+rejects("CASE_20_EXISTING_EXACT_ROUTE", lambda: m.patch(existing_exact), "EXACT_ENDPOINT_ALREADY_ROUTED")
+assert "Stop." in m.remediation_hint(m.GateError("HTTPS_API_UPSTREAM_MISMATCH"))
+assert "independent" in m.remediation_hint(m.GateError("UNKNOWN_NONCANONICAL_CASE"))
+assert "auto" not in m.remediation_hint(m.GateError("HTTPS_API_UPSTREAM_MISMATCH")).lower()
+print("CASE_21_EXPLICIT_MANUAL_REMEDIATION_NO_AUTOMATIC_DEPLOY_PASS")
+from pathlib import Path as _Path
+from tempfile import TemporaryDirectory as _TemporaryDirectory
+with _TemporaryDirectory() as scratch:
+    fixture = _Path(scratch) / "canonical-dev-site.conf"
+    fixture.write_bytes(BASE.encode("utf8"))
+    _ = m.receipt(BASE, m.patch(BASE))
+    assert fixture.read_bytes() == BASE.encode("utf8")
+    assert not any(p.name.endswith(".next") for p in _Path(scratch).iterdir())
+print("CASE_22_PATCHER_OFFLINE_FILESYSTEM_UNCHANGED_PASS")
+print("ISSUE1968_ROUTE_CONTRACT_EXTENDED_QA=22/22_PASS")

@@ -118,3 +118,27 @@ def receipt(original: str, patched: str) -> dict:
         "releaseAuthorized": False,
         "decision": "NO_GO",
     }
+
+
+# These are instructions for a human to repair drift in a reviewed deployment
+# candidate, NOT a mechanism for self-authorizing deployment. No guessed edits.
+_REMEDIATION = {
+    "DOMAIN_SERVER_COUNT_CHANGED": "Inspect the canonical DEV site: expected one HTTP and one HTTPS server_name line; refuse unknown virtual hosts.",
+    "UNKNOWN_SERVER_BLOCK_STRUCTURE": "Stop. Have an independent reviewer compare all top-level virtual hosts with the pinned canonical site before proceeding.",
+    "HTTPS_DEV_SERVER_NOT_UNIQUE": "Stop. Require exactly one explicit listen 443 ssl DEV server; do not pick an arbitrary matching block.",
+    "API_LOCATION_ANCHOR_NOT_UNIQUE": "Stop. The reviewed four-space API location anchor must appear exactly once; indentation drift requires a new reviewed candidate.",
+    "API_LOCATION_NOT_IN_HTTPS_DEV_SERVER": "Stop. Locate the /api/ route inside the unique DEV TLS server; never apply a textual patch to an unrelated virtual host.",
+    "HTTPS_API_DIRECT_CHILD_NOT_UNIQUE": "Stop. Restore the reviewed direct-child /api/ structure or obtain independent review of a new shape.",
+    "HTTPS_API_UPSTREAM_MISMATCH": "Stop. Verify that the existing DEV API upstream is exactly the pinned 127.0.0.1:18082 before proposing a cutover.",
+    "PATCHED_CONFIG_TAMPERED": "Stop. Candidate differs from the reviewed in-memory transform; do not attempt an automatic rollback from untrusted text.",
+}
+
+
+def remediation_hint(error: GateError) -> str:
+    """Return an explanatory review hint; never apply or authorize a fix."""
+    if not isinstance(error, GateError):
+        raise TypeError("EXPECTED_GATE_ERROR")
+    return _REMEDIATION.get(
+        str(error),
+        "Stop. Reject the unknown configuration or validation state and request independent review.",
+    )
