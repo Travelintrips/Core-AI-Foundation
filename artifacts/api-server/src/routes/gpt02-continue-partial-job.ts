@@ -33,7 +33,7 @@ export function createGpt02ContinuePartialRouter(deps: ContinuePartialDeps) {
   router.post("/", requireAgentServiceScope("agent:work"), async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
     if (req.hostname !== DEV_HOST || process.env["NODE_ENV"] === "production" ||
-        process.env["APP_ENV"] === "production") {
+        process.env["APP_ENV"] !== "development") {
       res.status(403).json({ error: "GPT02_DEV_ONLY" }); return;
     }
     const service = res.locals["aiAgentService"] as VerifiedService | undefined;

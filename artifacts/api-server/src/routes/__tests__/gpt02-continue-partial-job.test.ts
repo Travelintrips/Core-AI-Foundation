@@ -210,3 +210,60 @@ describe("GPT02 HTTP later atomic queue rejection, after valid optimistic prefli
     expect(res.body.assistantContinued).not.toBe(true);
   });
 });
+
+
+describe("GPT02 explicit DEV environment and strict proof return boundary", () => {
+  beforeEach(() => {
+    process.env.APP_ENV="development";
+    process.env.AI_CORE_DEV_GPT02_SIGNED_PARTIAL_WAKE_ENABLED="true";
+  });
+
+  it.each([undefined, null, 0, "true", {}, {verified:true}])(
+    "never enqueues when checkpoint reader returns anything except boolean true: %s",
+    async evidence => {
+      const r=rig();
+      r.readTrustedCheckpoint.mockResolvedValue(evidence);
+      const response=await request(r.app).post(route).set(auth).send(input);
+      expect(response.status).toBe(409);
+      expect(response.body).toMatchObject({
+        queued:false,error:"SIGNED_PARTIAL_CHECKPOINT_NOT_VERIFIED",
+      });
+      expect(r.enqueue).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["production", "staging", "test", "invalid"])(
+    "denies APP_ENV %s even with signed flag enabled",
+    async environment => {
+      process.env.APP_ENV=environment;
+      const r=rig();
+      const response=await request(r.app).post(route).set(auth).send(input);
+      expect(response.status).toBe(403);
+      expect(r.readTrustedCheckpoint).not.toHaveBeenCalled();
+      expect(r.enqueue).not.toHaveBeenCalled();
+    },
+  );
+
+  it("denies absent APP_ENV rather than treating it as DEV",async()=>{
+    delete process.env.APP_ENV;
+    const r=rig();
+    const response=await request(r.app).post(route).set(auth).send(input);
+    expect(response.status).toBe(403);
+    expect(r.enqueue).not.toHaveBeenCalled();
+  });
+
+  it("denies production NODE_ENV even when APP_ENV says development",async()=>{
+    const old=process.env.NODE_ENV;
+    try{
+      process.env.APP_ENV="development";
+      process.env.NODE_ENV="production";
+      const r=rig();
+      const response=await request(r.app).post(route).set(auth).send(input);
+      expect(response.status).toBe(403);
+      expect(r.enqueue).not.toHaveBeenCalled();
+    }finally{
+      if(old===undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV=old;
+    }
+  });
+});
