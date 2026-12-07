@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { gpt02PartialWakeEventId, type Gpt02AtomicWakeProof } from "./gpt02PersistedPartialCheckpoint.js";
 import { dispatchExternalAgentWork } from "./externalAgentDispatchService.js";
 import { deriveDevAssistantChallenge, devAssistantPublicKeyForWorker } from "./devAssistantAttestation.js";
 import { getExternalAgentRegistrySnapshot } from "./externalAgentRegistryService.js";
@@ -147,6 +148,8 @@ export type DevBrowserWakeInput = {
   requestHost?: string;
   expectedBindingFingerprint?: string;
   expectedWorkerId?: DevWakeWorker;
+  /** Server-only signed checkpoint reference; never grant from browser input. */
+  signedGpt02Partial?: Gpt02AtomicWakeProof;
 };
 
 /** Shared async preflight and send-time resolver; no independent owner/target lists. */
@@ -370,6 +373,30 @@ export async function queueDevBrowserWake(input: DevBrowserWakeInput): Promise<{
   }
   const targetConversationId = input.targetConversationId.toLowerCase();
   const eventId = input.eventId.toLowerCase();
+  const atomicPartial = input.signedGpt02Partial;
+  if (atomicPartial) {
+    const proof = atomicPartial;
+    // The existing server-selected worker and browser binding must be exactly
+    // the checkpoint identity. No mixed OneJob/watch modes on this lane.
+    if (process.env["APP_ENV"] !== "development" ||
+        process.env["NODE_ENV"] === "production" ||
+        input.requestHost !== "dev.cstlogistic.co.id" ||
+        process.env["AI_CORE_DEV_GPT02_SIGNED_PARTIAL_WAKE_ENABLED"] !== "true" ||
+        worker !== DEV_WAKE_DELL_WORKER || !wakeBinding ||
+        proof.pairing.ownerChannel !== input.ownerChannel ||
+        proof.pairing.targetConversationId !== targetConversationId ||
+        proof.pairing.workerId !== worker ||
+        proof.pairing.bindingFingerprint !== wakeBinding.bindingFingerprint ||
+        proof.intent.jobId !== input.jobAlias ||
+        !Number.isSafeInteger(proof.intent.checkpointRevision) ||
+        proof.intent.checkpointRevision < 1 ||
+        eventId !== gpt02PartialWakeEventId(proof.intent) ||
+        input.watchCommandId !== undefined || input.jobId !== undefined ||
+        input.executionJobId !== undefined || input.checkpointRevision !== undefined ||
+        input.expiresAt !== undefined) {
+      throw new Error("GPT02_PARTIAL_ATOMIC_CONTEXT_DENIED");
+    }
+  }
   const challenge = deriveDevAssistantChallenge({ ...input, targetConversationId, eventId,
     ...(wakeBinding ? { bindingFingerprint: wakeBinding.bindingFingerprint, browserProfile: wakeBinding.browserProfile } : {}),
   });
@@ -391,7 +418,10 @@ export async function queueDevBrowserWake(input: DevBrowserWakeInput): Promise<{
   // AI Task callers already own a prepared OneJob. For standalone DEV wakes,
   // create an idempotent OneJob only when there is no parent watch and no supplied
   // executionJobId. Watch children remain attached to their existing watch identity.
-  const shouldCreateStandaloneExecutionJob = !input.executionJobId && !input.watchCommandId &&
+  // A signed GPT02 PARTIAL must not create an orphan execution job before
+  // the proof is rechecked under the atomic bridge command+ACK transaction.
+  const shouldCreateStandaloneExecutionJob = !atomicPartial && !input.executionJobId &&
+    !input.watchCommandId &&
     (typeof input.correlationId === "string" || typeof input.jobAlias === "string");
   const standaloneExecutionJobId = shouldCreateStandaloneExecutionJob
     ? await ensureStandaloneWakeExecutionJob({
@@ -433,7 +463,9 @@ export async function queueDevBrowserWake(input: DevBrowserWakeInput): Promise<{
   let queued: { commandId: string; clientId: string; created: boolean };
   try {
     const dispatched = await dispatchExternalAgentWork({ clientId: worker, instruction,
-      source: "ai-core", externalCommandId, metadata });
+      source: "ai-core", externalCommandId, metadata,
+      ...(atomicPartial ? {gpt02AtomicProof:atomicPartial} : {}),
+    });
     if (dispatched.clientId !== worker) throw new Error("DEV_CHATGPT_WAKE_WORKER_MISMATCH");
     if (!dispatched.created && !matchesExistingWake(effectiveInput, instruction, worker, dispatched.command, wakeBinding)) {
       throw new Error("DEV_CHATGPT_WAKE_RECONCILIATION_UNVERIFIED");

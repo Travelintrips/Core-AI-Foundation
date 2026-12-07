@@ -1,4 +1,5 @@
 ﻿import { randomUUID } from "node:crypto";
+import { type Gpt02AtomicWakeProof } from "./gpt02PersistedPartialCheckpoint.js";
 import { AI_CORE_BLOCKER_SOP } from "./aiCoreOperationalSop.js";
 import { OPENCLAW_PC_CLIENT_IDS, selectOpenClawExecutor } from "./openClawFailoverSelectionService.js";
 import { chooseActivePc } from "./openClawPcLeaderService.js";
@@ -147,6 +148,8 @@ export async function dispatchExternalAgentWork(input: {
   metadata?: Record<string, unknown>;
   /** Stable server-derived ID; ensures each browser wake event is queued at most once. */
   externalCommandId?: string;
+  /** Server-side atomic GPT02 proof, never taken from metadata_json. */
+  gpt02AtomicProof?: Gpt02AtomicWakeProof;
 }) {
   // Preserve the public legacy OpenClaw alias while routing new work to a
   // healthy, host-specific executor. Only new jobs are redirected here;
@@ -286,10 +289,22 @@ export async function dispatchExternalAgentWork(input: {
   }
   const coldStart = !agent?.eligible;
 
+  // Defend against an unrelated internal caller giving the atomic proof to a
+  // generic worker; proof cannot elevate worker capability or authority.
+  if (input.gpt02AtomicProof && (
+      resolvedClientId !== "openclaw-dell-chatgpt-wake-dev" ||
+      input.source !== "ai-core" ||
+      input.metadata?.["capability"] !== "chatgpt:wake" ||
+      input.metadata?.["conversationId"] !== input.gpt02AtomicProof.pairing.ownerChannel ||
+      input.metadata?.["targetConversationId"] !== input.gpt02AtomicProof.pairing.targetConversationId ||
+      input.metadata?.["wakeBinding"] == null)) {
+    throw new ExternalAgentDispatchError("CAPABILITY_DENIED", "GPT02_PARTIAL_ATOMIC_DISPATCH_SCOPE_INVALID");
+  }
   const externalCommandId = input.externalCommandId ?? `ai-core-agent-${randomUUID()}`;
   const submitted = await submitCodingBridgeCommand({
     externalCommandId,
     instruction: input.instruction,
+    ...(input.gpt02AtomicProof ? {gpt02AtomicProof:input.gpt02AtomicProof} : {}),
     taskId: input.taskId ?? null,
     source: input.source ?? "ai-core",
     commandType: "EXTERNAL_AGENT_WORK",
