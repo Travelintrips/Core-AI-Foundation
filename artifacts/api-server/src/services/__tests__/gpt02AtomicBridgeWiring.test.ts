@@ -1,0 +1,42 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+
+/** Regression: the source-only GPT02 proof must reach the REAL command writer.
+ * This is static wiring assurance; real PostgreSQL locking is tested
+ * separately against a disposable concurrent two-session PG17 cluster.
+ */
+describe("GPT02 atomic bridge and browser-wake wiring", () => {
+  it("requires signed atomic admission inside the existing bridge transaction BEFORE command INSERT", () => {
+    const bridge = readFileSync(new URL("../localCodingControlBridgeService.ts", import.meta.url), "utf8");
+    const start = bridge.indexOf("const command = await db.transaction(async (tx) => {");
+    const guard = bridge.indexOf("await assertGpt02PartialAtomicQueueAdmission(tx, input.gpt02AtomicProof);");
+    const insert = bridge.indexOf(".insert(aiCodingBridgeCommandsTable)", start);
+    expect(start).toBeGreaterThan(0);
+    expect(guard).toBeGreaterThan(start);
+    expect(insert).toBeGreaterThan(guard);
+    expect(bridge).toContain("if (existing && !input.gpt02AtomicProof)");
+    expect(bridge).toContain(".insert(aiCodingBridgeResponsesTable)");
+    expect(bridge).toContain('stage = "GPT02_PARTIAL_ATOMIC_ADMISSION_FAILED"');
+  });
+
+  it("never places source-only proof in generic metadata as an authorization and disables prequeue orphan job", () => {
+    const wake = readFileSync(new URL("../devChatGptWakeService.ts", import.meta.url), "utf8");
+    const dispatch = readFileSync(new URL("../externalAgentDispatchService.ts", import.meta.url), "utf8");
+    const route = readFileSync(new URL("../../routes/gpt02-continue-partial-job.ts", import.meta.url), "utf8");
+    expect(route).toContain("signedGpt02Partial:");
+    expect(route).toContain("readTrustedCheckpoint");
+    expect(wake).toContain("const shouldCreateStandaloneExecutionJob = !atomicPartial");
+    expect(wake).toContain("gpt02AtomicProof:atomicPartial");
+    expect(dispatch).toContain("gpt02AtomicProof:input.gpt02AtomicProof");
+    expect(dispatch).toContain('input.metadata?.["capability"] !== "chatgpt:wake"');
+  });
+
+  it("refuses to authorize a wake without the DEV-only flag and two writer-conflicting locks", () => {
+    const reader = readFileSync(new URL("../gpt02PersistedPartialCheckpoint.ts", import.meta.url), "utf8");
+    expect(reader).toContain('process.env["AI_CORE_DEV_GPT02_SIGNED_PARTIAL_WAKE_ENABLED"] === "true"');
+    expect(reader).toContain("LOCK TABLE ai_platform.ai_coding_bridge_commands,");
+    expect(reader).toContain("ai_platform.ai_coding_bridge_responses IN SHARE MODE NOWAIT");
+    expect(reader).toContain("SET LOCAL lock_timeout = '1000ms'");
+    expect(reader).toContain("verifyCurrentGpt02Partial(executor, proof.intent, proof.pairing)");
+  });
+});

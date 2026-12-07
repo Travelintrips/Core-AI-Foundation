@@ -12,6 +12,7 @@ vi.mock("@workspace/db", () => ({
 }));
 import { isDevBrowserWakeAllowed, queueDevBrowserWake, resolveVerifiedDevWakeTarget } from "../devChatGptWakeService.js";
 import { deriveDevAssistantChallenge } from "../devAssistantAttestation.js";
+import { gpt02PartialWakeEventId } from "../gpt02PersistedPartialCheckpoint.js";
 
 const ownerChannel = "ai-engine-oauth:" + "a".repeat(64);
 const targetConversationId = "6ad3a9a6-97e4-83ec-af32-a0a5d580b649";
@@ -463,5 +464,93 @@ describe("new account dispatch uses the shared exact binding", () => {
     expect(await isDevBrowserWakeAllowed(newInput)).toBe(false);
     await queueDevBrowserWake(input);
     expect(mocks.dispatch.mock.calls[0]![0].metadata.wakeBinding).toBeUndefined();
+  });
+});
+
+describe("GPT02 PARTIAL signed atomic handoff in existing DEV browser wake",()=>{
+  const account={
+    accountAlias:"GPT02",ownerChannel:"ai-engine-oauth:"+"d".repeat(64),
+    targetConversationId:"22222222-2222-4222-8222-222222222222",
+    workerId:"openclaw-dell-chatgpt-wake-dev",
+    browserProfile:"travelincars-dev",enabled:true,
+  };
+  const intent={
+    jobId:"GPT02-1782",checkpointRevision:7,
+    reportSummary:"Verified partial is waiting for independent owner evidence.",
+    nextStep:"Inspect signed custody result and verify the next step.",
+  };
+  async function rig() {
+    vi.stubEnv("AI_CORE_DEV_BROWSER_WAKE_ACCOUNT_BINDINGS_JSON",
+      JSON.stringify({version:1,bindings:[account]}));
+    vi.stubEnv("AI_CORE_DEV_GPT02_SIGNED_PARTIAL_WAKE_ENABLED","true");
+    const target=await resolveVerifiedDevWakeTarget("GPT02","dev.cstlogistic.co.id",account.ownerChannel,
+      account.workerId,account.targetConversationId);
+    const proof={
+      intent,pairing:{
+        ownerChannel:target.ownerChannel,targetConversationId:target.targetConversationId,
+        workerId:target.workerId,bindingFingerprint:target.wakeBinding!.bindingFingerprint,
+      },
+    };
+    const input={
+      ownerChannel:target.ownerChannel,targetConversationId:target.targetConversationId,
+      eventId:gpt02PartialWakeEventId(intent),
+      jobAlias:intent.jobId,requestHost:"dev.cstlogistic.co.id",
+      instruction:"Continue signed GPT02 PARTIAL read-only verification",
+      expectedWorkerId:target.workerId,
+      expectedBindingFingerprint:target.wakeBinding!.bindingFingerprint,
+      signedGpt02Partial:proof,
+    };
+    mocks.dispatch.mockImplementation(async request=>({
+      clientId:request.clientId,created:true,
+      command:{id:childId,source:"ai-core",commandType:"EXTERNAL_AGENT_WORK",
+        instruction:request.instruction,metadataJson:{...request.metadata,
+          assignedClientId:request.clientId}},
+    }));
+    return {input,proof};
+  }
+
+  it("propagates the internal atomic proof to bridge dispatch without orphan OneJob writes",async()=>{
+    const {input,proof}=await rig();
+    const result=await queueDevBrowserWake(input);
+    expect(result).toMatchObject({clientId:account.workerId,created:true});
+    expect(mocks.dispatch).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        source:"ai-core",clientId:account.workerId,
+        gpt02AtomicProof:proof,
+        metadata:expect.objectContaining({
+          capability:"chatgpt:wake",devOnly:true,
+          conversationId:account.ownerChannel,
+          targetConversationId:account.targetConversationId,
+        }),
+      }));
+    expect(mocks.execute.mock.calls.every(call => !JSON.stringify(call[0]).includes("INSERT INTO public.ai_execution_jobs"))).toBe(true);
+    expect(mocks.transaction).not.toHaveBeenCalled();
+    expect(mocks.dispatch.mock.calls[0][0].metadata.executionJobId).toBeUndefined();
+  });
+
+  it("does not dispatch if flag OFF, owner binding changed, or eventId is forged",async()=>{
+    const {input}=await rig();
+    const bad=[
+      {...input,eventId:"b".repeat(64)},
+      {...input,signedGpt02Partial:{
+        ...input.signedGpt02Partial,
+        pairing:{...input.signedGpt02Partial.pairing,ownerChannel:"ai-engine-oauth:"+"c".repeat(64)},
+      }},
+    ];
+    for(const candidate of bad){
+      await expect(queueDevBrowserWake(candidate)).rejects.toThrow("GPT02_PARTIAL_ATOMIC_CONTEXT_DENIED");
+    }
+    vi.stubEnv("AI_CORE_DEV_GPT02_SIGNED_PARTIAL_WAKE_ENABLED","false");
+    await expect(queueDevBrowserWake(input)).rejects.toThrow("GPT02_PARTIAL_ATOMIC_CONTEXT_DENIED");
+    expect(mocks.dispatch).not.toHaveBeenCalled();
+    expect(mocks.execute.mock.calls.every(call => !JSON.stringify(call[0]).includes("INSERT INTO public.ai_execution_jobs"))).toBe(true);
+  });
+
+  it("atomic writer rejection cannot create an orphan job or claim a queued success",async()=>{
+    const {input}=await rig();
+    mocks.dispatch.mockRejectedValueOnce(new Error("GPT02_PARTIAL_ATOMIC_ADMISSION_FAILED"));
+    await expect(queueDevBrowserWake(input)).rejects.toThrow("GPT02_PARTIAL_ATOMIC_ADMISSION_FAILED");
+    expect(mocks.execute.mock.calls.every(call => !JSON.stringify(call[0]).includes("INSERT INTO public.ai_execution_jobs"))).toBe(true);
+    expect(mocks.dispatch).toHaveBeenCalledTimes(1);
   });
 });

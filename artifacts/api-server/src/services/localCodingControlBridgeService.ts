@@ -29,6 +29,7 @@ import {genericClaimNotGpt02RecoverySql,genericClaimNotReservedCandidateSql,
   from "./gpt02RecoveryGenericClaimQuarantine.js";
 import { genericClaimNotIssue238QaSql, isReservedIssue238GenericMetadata } from "./issue238GenericBridgeQuarantine.js";
 import { issueVerifiedDevSopCheckpoint, parseDevSopCheckpointIntent } from "./devSopCheckpointIssuer.js";
+import { assertGpt02PartialAtomicQueueAdmission, type Gpt02AtomicWakeProof } from "./gpt02PersistedPartialCheckpoint.js";
 import { assertNoSelfAttestedCheckpoint } from "./devCheckpointClaimGuard.js";
 import { codingBridgeTerminalEventPredicate, codingBridgeSignedCheckpointCandidatePredicate } from "./codingBridgeTerminalEventPredicate.js";
 
@@ -186,6 +187,8 @@ export async function submitCodingBridgeCommand(input: {
   assignedClientId?: string | null;
   authority?: Record<string, unknown>;
   metadata?: Record<string, unknown>;
+  /** Internal-only proof; never pass from request body or generic metadata. */
+  gpt02AtomicProof?: Gpt02AtomicWakeProof;
 }) {
   // Recovery cannot be submitted or re-notified by the generic bridge.
   // This guard runs before DB access, existing-command lookup or SSE fanout.
@@ -214,7 +217,10 @@ export async function submitCodingBridgeCommand(input: {
       ),
     )
     .limit(1);
-  if (existing) {
+  // A signed GPT02 replay cannot take the usual fast-path: a prior queued
+  // command does not justify waking an obsolete checkpoint. Always revalidate
+  // under the same transaction even if the command key already exists.
+  if (existing && !input.gpt02AtomicProof) {
     stage = "EXISTING_COMMAND_NOTIFICATION_FAILED";
     if (input.assignedClientId) await notifyExternalAgentWork(input.assignedClientId, existing.id);
     return { command: existing, created: false };
@@ -240,6 +246,18 @@ export async function submitCodingBridgeCommand(input: {
   };
 
   const command = await db.transaction(async (tx) => {
+  if (input.gpt02AtomicProof) {
+    if (source !== "ai-core" || input.commandType !== "EXTERNAL_AGENT_WORK" ||
+        input.assignedClientId !== "openclaw-dell-chatgpt-wake-dev" ||
+        input.metadata?.["capability"] !== "chatgpt:wake" ||
+        input.metadata?.["devOnly"] !== true) {
+      throw new Error("GPT02_PARTIAL_ATOMIC_WRITER_SCOPE_DENIED");
+    }
+    // Acquire writer-conflicting locks, verify the latest signed checkpoint,
+    // then INSERT command and ACK on THIS SAME tx/connection before commit.
+    stage = "GPT02_PARTIAL_ATOMIC_ADMISSION_FAILED";
+    await assertGpt02PartialAtomicQueueAdmission(tx, input.gpt02AtomicProof);
+  }
   stage = "COMMAND_INSERT_FAILED";
   const [command] = await tx
     .insert(aiCodingBridgeCommandsTable)

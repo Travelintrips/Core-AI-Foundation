@@ -3,7 +3,7 @@
  * checkpoint before a ChatGPT continuation. Read-only, no model calls/writes.
  */
 import { createHash } from "node:crypto";
-import { sql } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
 import { db } from "@workspace/db";
 import { verifyDevSopCheckpointReceipt } from "./devSopCheckpointIssuer.js";
 
@@ -15,6 +15,17 @@ export type VerifiedGpt02Pairing = {
   ownerChannel: string; targetConversationId: string;
   workerId: string; bindingFingerprint: string;
 };
+
+/** Internal-only queue admission, never sourced from client-supplied metadata. */
+export type Gpt02AtomicWakeProof = {
+  intent: Gpt02PartialIntent;
+  pairing: VerifiedGpt02Pairing;
+};
+
+/** QueryExecutor is shared by normal reads and the existing bridge transaction. */
+type CheckpointQueryExecutor = {
+  execute: (query: SQL) => Promise<{ rows?: unknown[] }>;
+};
 export type PersistedGpt02PartialRow = {
   command_id: unknown; response_kind: unknown;
   command_source: unknown; command_type: unknown; command_status: unknown;
@@ -23,6 +34,14 @@ export type PersistedGpt02PartialRow = {
 };
 
 const purpose = "CST_DEV_GPT02_PARTIAL_CHECKPOINT_V1";
+
+/** Preserve the previous job+revision idempotency identity exactly. */
+export function gpt02PartialWakeEventId(intent: Gpt02PartialIntent): string {
+  return createHash("sha256").update([
+    "CST-DEV/gpt02/partial-continuation/v1",
+    intent.jobId, String(intent.checkpointRevision),
+  ].join("|")).digest("hex");
+}
 const maxAgeMs = 15 * 60 * 1000;
 const futureSkewMs = 30 * 1000;
 const digest = /^[0-9a-f]{64}$/;
@@ -124,19 +143,22 @@ export function latestGpt02PartialCandidate(
   return latest;
 }
 
-/** Production reader: exactly one current signed row or fail closed.
- * No mutations and no new external API calls.
+function gpt02PartialFeatureAllowed(): boolean {
+  return process.env["APP_ENV"] === "development" &&
+    process.env["NODE_ENV"] !== "production" &&
+    process.env["AI_CORE_DEV_GPT02_SIGNED_PARTIAL_WAKE_ENABLED"] === "true" &&
+    Boolean(process.env["AI_CORE_DEV_CHECKPOINT_PRIVATE_KEY_PKCS8_DER_B64"]);
+}
+
+/** The same source query is used for preflight and the locked command insert.
+ * Never use a preflight boolean by itself to authorize command dispatch.
  */
-export async function readVerifiedGpt02PartialFromDb(
-  request:Gpt02PartialIntent, pairing:VerifiedGpt02Pairing,
-):Promise<boolean> {
-  if (process.env["APP_ENV"] !== "development" ||
-      process.env["NODE_ENV"] === "production" ||
-      process.env["AI_CORE_DEV_GPT02_SIGNED_PARTIAL_WAKE_ENABLED"] !== "true" ||
-      !process.env["AI_CORE_DEV_CHECKPOINT_PRIVATE_KEY_PKCS8_DER_B64"])
-    return false;
-  try {
-    const result=await db.execute(sql`
+async function verifyCurrentGpt02Partial(
+  executor: CheckpointQueryExecutor,
+  request: Gpt02PartialIntent,
+  pairing: VerifiedGpt02Pairing,
+): Promise<boolean> {
+    const result=await executor.execute(sql`
       SELECT r.command_id::text AS command_id, r.kind AS response_kind,
         r.created_at, r.checkpoint_json,
         r.metadata_json AS response_metadata,
@@ -172,5 +194,41 @@ export async function readVerifiedGpt02PartialFromDb(
         issuerPrivateKeyDerBase64:
           process.env["AI_CORE_DEV_CHECKPOINT_PRIVATE_KEY_PKCS8_DER_B64"],
       });
+}
+
+/** Read-only early preflight; not an authorization to enqueue on its own. */
+export async function readVerifiedGpt02PartialFromDb(
+  request:Gpt02PartialIntent, pairing:VerifiedGpt02Pairing,
+):Promise<boolean> {
+  if (!gpt02PartialFeatureAllowed()) return false;
+  try {
+    return await verifyCurrentGpt02Partial(db, request, pairing);
   } catch { return false; }
+}
+
+/**
+ * The *last* authorization check is performed INSIDE the transaction that
+ * atomically inserts the bridge command and ACK. SHARE table locks conflict
+ * with every concurrent INSERT/UPDATE/DELETE (ROW EXCLUSIVE) on either table,
+ * including an issuer inserting a superseding checkpoint. Locks are acquired
+ * NOWAIT and held through commit. On contention/error, fail closed.
+ *
+ * We intentionally lock both command and response tables so that source
+ * status, binding and checkpoint cannot change during queue admission. This
+ * is a narrowly scoped, default-OFF DEV operation; no global changes.
+ */
+export async function assertGpt02PartialAtomicQueueAdmission(
+  executor: CheckpointQueryExecutor,
+  proof: Gpt02AtomicWakeProof,
+): Promise<void> {
+  if (!gpt02PartialFeatureAllowed()) {
+    throw new Error("GPT02_PARTIAL_ATOMIC_DISABLED");
+  }
+  // Abort rather than waiting for a busy shared bridge table.
+  await executor.execute(sql`SET LOCAL lock_timeout = '1000ms'`);
+  await executor.execute(sql`LOCK TABLE ai_platform.ai_coding_bridge_commands,
+    ai_platform.ai_coding_bridge_responses IN SHARE MODE NOWAIT`);
+  if (!await verifyCurrentGpt02Partial(executor, proof.intent, proof.pairing)) {
+    throw new Error("GPT02_PARTIAL_ATOMIC_CHECKPOINT_DENIED");
+  }
 }

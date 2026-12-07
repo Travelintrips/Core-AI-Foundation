@@ -4,8 +4,9 @@ const { dbExecute } = vi.hoisted(() => ({ dbExecute:vi.fn() }));
 vi.mock("@workspace/db", () => ({ db:{execute:dbExecute} }));
 import { issueVerifiedDevSopCheckpoint } from "../devSopCheckpointIssuer.js";
 import {
-  gpt02PartialDigest, verifyPersistedGpt02PartialCheckpoint,
+  gpt02PartialDigest, gpt02PartialWakeEventId, verifyPersistedGpt02PartialCheckpoint,
   readVerifiedGpt02PartialFromDb, latestGpt02PartialCandidate,
+  assertGpt02PartialAtomicQueueAdmission,
   type Gpt02PartialIntent, type VerifiedGpt02Pairing,
   type PersistedGpt02PartialRow,
 } from "../gpt02PersistedPartialCheckpoint.js";
@@ -263,5 +264,91 @@ describe("GPT02 historical supersession cannot be defeated by age filtering", ()
     expect(verifyPersistedGpt02PartialCheckpoint(request,pairing,candidate,{
       nowMs:time,issuerPrivateKeyDerBase64:f.key,
     })).toBe(false);
+  });
+});
+
+describe("GPT02 atomic signed-checkpoint admission in bridge transaction", () => {
+  beforeEach(() => {
+    dbExecute.mockReset();
+    process.env.APP_ENV = "development";
+    process.env.NODE_ENV = "test";
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    delete process.env.APP_ENV;
+    delete process.env.AI_CORE_DEV_GPT02_SIGNED_PARTIAL_WAKE_ENABLED;
+    delete process.env.AI_CORE_DEV_CHECKPOINT_PRIVATE_KEY_PKCS8_DER_B64;
+  });
+  const admission = () => ({ intent: request, pairing });
+
+  it("uses the exact existing job+revision event hash", () => {
+    expect(gpt02PartialWakeEventId(request)).toBe(createHash("sha256")
+      .update(["CST-DEV/gpt02/partial-continuation/v1",
+        request.jobId, String(request.checkpointRevision)].join("|"))
+      .digest("hex"));
+  });
+
+  it("does not even acquire a table lock while the server-only flag is OFF", async () => {
+    const tx = {execute: vi.fn()};
+    await expect(assertGpt02PartialAtomicQueueAdmission(tx, admission()))
+      .rejects.toThrow("GPT02_PARTIAL_ATOMIC_DISABLED");
+    expect(tx.execute).not.toHaveBeenCalled();
+  });
+
+  it("locks both tables NOWAIT, then verifies the same signed row, before bridge INSERT", async () => {
+    const f = fixture();
+    vi.useFakeTimers();
+    vi.setSystemTime(time);
+    process.env.AI_CORE_DEV_GPT02_SIGNED_PARTIAL_WAKE_ENABLED = "true";
+    process.env.AI_CORE_DEV_CHECKPOINT_PRIVATE_KEY_PKCS8_DER_B64 = f.key;
+    const executed: string[] = [];
+    const tx = {execute: vi.fn(async (query: unknown) => {
+      const text = JSON.stringify((query as {queryChunks:unknown[]}).queryChunks);
+      executed.push(text);
+      if (text.includes("SELECT r.command_id")) return {rows:[f.row]};
+      return {rows:[]};
+    })};
+    await expect(assertGpt02PartialAtomicQueueAdmission(tx,admission()))
+      .resolves.toBeUndefined();
+    expect(tx.execute).toHaveBeenCalledTimes(3);
+    expect(executed[0]).toContain("SET LOCAL lock_timeout");
+    expect(executed[1]).toContain("LOCK TABLE ai_platform.ai_coding_bridge_commands");
+    expect(executed[1]).toContain("ai_platform.ai_coding_bridge_responses IN SHARE MODE NOWAIT");
+    expect(executed[2]).toContain("ORDER BY CASE");
+  });
+
+  it("rejects a superseded revision discovered after optimistic read, even if older proof was valid", async () => {
+    const f = fixture();
+    vi.useFakeTimers();vi.setSystemTime(time);
+    process.env.AI_CORE_DEV_GPT02_SIGNED_PARTIAL_WAKE_ENABLED="true";
+    process.env.AI_CORE_DEV_CHECKPOINT_PRIVATE_KEY_PKCS8_DER_B64=f.key;
+    const newer={...f.row,checkpoint_json:{...f.checkpoint,checkpointRevision:5}};
+    const tx={execute:vi.fn(async (query:unknown) =>
+      JSON.stringify((query as {queryChunks:unknown[]}).queryChunks).includes("SELECT r.command_id")
+        ? {rows:[newer,f.row]} : {rows:[]})};
+    await expect(assertGpt02PartialAtomicQueueAdmission(tx,admission()))
+      .rejects.toThrow("GPT02_PARTIAL_ATOMIC_CHECKPOINT_DENIED");
+    expect(tx.execute).toHaveBeenCalledTimes(3);
+  });
+
+  it("fails closed on concurrent table-write lock and on broken database query", async () => {
+    const f=fixture();
+    vi.useFakeTimers();vi.setSystemTime(time);
+    process.env.AI_CORE_DEV_GPT02_SIGNED_PARTIAL_WAKE_ENABLED="true";
+    process.env.AI_CORE_DEV_CHECKPOINT_PRIVATE_KEY_PKCS8_DER_B64=f.key;
+    const locked = {execute:vi.fn()
+      .mockResolvedValueOnce({rows:[]})
+      .mockRejectedValueOnce(Object.assign(new Error("synthetic concurrent checkpoint writer"),{code:"55P03"}))};
+    await expect(assertGpt02PartialAtomicQueueAdmission(locked,admission()))
+      .rejects.toThrow("synthetic concurrent checkpoint writer");
+    expect(locked.execute).toHaveBeenCalledTimes(2);
+
+    const broken={execute:vi.fn()
+      .mockResolvedValueOnce({rows:[]})
+      .mockResolvedValueOnce({rows:[]})
+      .mockRejectedValueOnce(new Error("synthetic SQL failure"))};
+    await expect(assertGpt02PartialAtomicQueueAdmission(broken,admission()))
+      .rejects.toThrow("synthetic SQL failure");
+    expect(broken.execute).toHaveBeenCalledTimes(3);
   });
 });

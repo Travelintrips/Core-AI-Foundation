@@ -22,9 +22,15 @@ vi.mock("../../services/devChatGptWakeService.js", () => ({
   queueDevBrowserWake: vi.fn(),
   resolveVerifiedDevWakeTarget: vi.fn(),
 }));
-vi.mock("../../services/gpt02PersistedPartialCheckpoint.js", () => ({
-  readVerifiedGpt02PartialFromDb: vi.fn(),
-}));
+vi.mock("../../services/gpt02PersistedPartialCheckpoint.js", async () => {
+  const {createHash}=await import("node:crypto");
+  return {
+    readVerifiedGpt02PartialFromDb: vi.fn(),
+    gpt02PartialWakeEventId: (intent:{jobId:string;checkpointRevision:number}) =>
+      createHash("sha256").update(["CST-DEV/gpt02/partial-continuation/v1",
+        intent.jobId,String(intent.checkpointRevision)].join("|")).digest("hex"),
+  };
+});
 import { createGpt02ContinuePartialRouter } from "../gpt02-continue-partial-job.js";
 const input = {
   action: "CONTINUE_PARTIAL_JOB",
@@ -95,6 +101,13 @@ describe("OpenClaw → ChatGPT GPT02 partial continuation, fail closed",()=>{
     const call=r.enqueue.mock.calls[0][0];
     expect(call.expectedWorkerId).toBe("openclaw-dell-chatgpt-wake-dev");
     expect(call.expectedBindingFingerprint).toBe("b".repeat(64));
+    expect(call.signedGpt02Partial).toEqual({
+      intent:{jobId:input.jobId,checkpointRevision:input.checkpointRevision,
+        reportSummary:input.reportSummary,nextStep:input.nextStep},
+      pairing:{ownerChannel:"ai-engine-oauth:"+"a".repeat(64),
+        targetConversationId:"c816f67b-d56b-4c27-8391-44c082c7e6a1",
+        workerId:"openclaw-dell-chatgpt-wake-dev",bindingFingerprint:"b".repeat(64)},
+    });
     expect(call.instruction).toContain("CONTINUE_PARTIAL_JOB");
     expect(call.instruction).toContain("not permission to access secrets");
     expect(call.eventId).toMatch(/^[a-f0-9]{64}$/);
@@ -176,5 +189,24 @@ describe("GPT02 PARTIAL default-OFF and durable evidence before browser wake",()
     expect(r.enqueue.mock.calls[0][0].eventId).toEqual(
       r.enqueue.mock.calls[1][0].eventId);
     expect(results.every(x=>x.body.assistantContinued===false)).toBe(true);
+  });
+});
+
+describe("GPT02 HTTP later atomic queue rejection, after valid optimistic preflight",()=>{
+  beforeEach(()=>{
+    process.env.APP_ENV="development";
+    process.env.AI_CORE_DEV_GPT02_SIGNED_PARTIAL_WAKE_ENABLED="true";
+  });
+  it("never reports queued or completed when a newly superseding checkpoint denies atomic insert",async()=>{
+    const r=rig();
+    r.readTrustedCheckpoint.mockResolvedValue(true);
+    r.enqueue.mockRejectedValue(new Error("Coding bridge submission failed at GPT02_PARTIAL_ATOMIC_ADMISSION_FAILED"));
+    const res=await request(r.app).post(route).set(auth).send(input);
+    expect(res.status).toBe(409);
+    expect(res.body).toMatchObject({queued:false,error:"CONTINUATION_QUEUE_UNAVAILABLE"});
+    expect(r.readTrustedCheckpoint).toHaveBeenCalledOnce();
+    expect(r.enqueue).toHaveBeenCalledOnce();
+    expect(r.enqueue.mock.calls[0][0].signedGpt02Partial.intent.checkpointRevision).toBe(7);
+    expect(res.body.assistantContinued).not.toBe(true);
   });
 });
