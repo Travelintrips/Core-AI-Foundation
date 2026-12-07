@@ -44,3 +44,28 @@ describe("GPT02 atomic bridge and browser-wake wiring", () => {
     expect(reader).toContain("verifyCurrentGpt02Partial(executor, proof.intent, proof.pairing)");
   });
 });
+
+
+describe("GPT02 PARTIAL issuer is only the existing attested SOP callback", () => {
+  it("produces the canonical PARTIAL row only after worker attestation and signing in one transaction", () => {
+    const bridge = readFileSync(new URL("../localCodingControlBridgeService.ts", import.meta.url),"utf8");
+    const callback = bridge.indexOf("export async function completeCodingBridgeCommand(");
+    const attested = bridge.indexOf("verifiedCheckpointWake = true;",callback);
+    const partial = bridge.indexOf("const partialClaimed = sopCheckpointIntent",callback);
+    const gate = bridge.indexOf("!gpt02PartialFeatureAllowed() || !verifiedCheckpointWake",partial);
+    const build = bridge.indexOf("buildGpt02PartialFromVerifiedSop(sopCheckpointIntent",gate);
+    const issue = bridge.indexOf("issueVerifiedDevSopCheckpoint({",build);
+    const insert = bridge.indexOf('kind: "CHECKPOINT"',issue);
+    expect(callback).toBeGreaterThan(0);
+    expect(attested).toBeGreaterThan(callback);
+    expect(partial).toBeGreaterThan(attested);
+    expect(gate).toBeGreaterThan(partial);
+    expect(build).toBeGreaterThan(gate);
+    expect(issue).toBeGreaterThan(build);
+    expect(insert).toBeGreaterThan(issue);
+    expect(bridge).toContain("checkpointJson: partialCheckpoint ?? {");
+    expect(bridge).toContain('input.clientId !== DEV_WAKE_DELL_WORKER');
+    expect(bridge).toContain('throw new Error("GPT02_PARTIAL_SOP_INTENT_INVALID")');
+    expect(bridge).toContain('input.status === "FAILED" ? parseDevSopCheckpointIntent(input.message) : null');
+  });
+});

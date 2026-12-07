@@ -4,7 +4,7 @@ const { dbExecute } = vi.hoisted(() => ({ dbExecute:vi.fn() }));
 vi.mock("@workspace/db", () => ({ db:{execute:dbExecute} }));
 import { issueVerifiedDevSopCheckpoint } from "../devSopCheckpointIssuer.js";
 import {
-  gpt02PartialDigest, gpt02PartialWakeEventId, verifyPersistedGpt02PartialCheckpoint,
+  gpt02PartialDigest, gpt02PartialWakeEventId, buildGpt02PartialFromVerifiedSop, verifyPersistedGpt02PartialCheckpoint,
   readVerifiedGpt02PartialFromDb, latestGpt02PartialCandidate,
   assertGpt02PartialAtomicQueueAdmission,
   type Gpt02PartialIntent, type VerifiedGpt02Pairing,
@@ -49,7 +49,7 @@ function fixture(){
   const row:PersistedGpt02PartialRow={
     command_id:commandId,response_kind:"CHECKPOINT",
     command_source:"ai-core",command_type:"EXTERNAL_AGENT_WORK",
-    command_status:"RECEIVED",created_at:new Date(time),
+    command_status:"FAILED",created_at:new Date(time),
     checkpoint_json:checkpoint,
     response_metadata:{
       verified:true,checkpointVerified:true,verifiedAssistantReply:true,
@@ -59,6 +59,7 @@ function fixture(){
     },
     command_metadata:{
       devOnly:true,capability:"chatgpt:wake",
+      completedBy:pairing.workerId,statusCode:"FAILED",
       assignedClientId:pairing.workerId,conversationId:pairing.ownerChannel,
       targetConversationId:pairing.targetConversationId,
       wakeBinding:{bindingFingerprint:pairing.bindingFingerprint},
@@ -111,8 +112,10 @@ describe("GPT02 persisted signed PARTIAL proof, no model or live DB",()=>{
     const f=fixture();
     for(const bad of [
       {response_kind:"COMPLETED"},{command_source:"untrusted"},
-      {command_type:"OTHER"},{command_status:"FAILED"},
-      {command_status:"COMPLETED"},
+      {command_type:"OTHER"},{command_status:"RECEIVED"},
+      {command_status:"PROCESSING"},{command_status:"COMPLETED"},
+      {command_metadata:{...(f.row.command_metadata as object),completedBy:"different-worker"}},
+      {command_metadata:{...(f.row.command_metadata as object),statusCode:"E2E_VERIFIED"}},
       {command_metadata:{...(f.row.command_metadata as object),assignedClientId:"fake-worker"}},
       {checkpoint_json:{...f.checkpoint,environment:"PROD"}},
       {checkpoint_json:{...f.checkpoint,reportStatus:"COMPLETED"}},
@@ -350,5 +353,49 @@ describe("GPT02 atomic signed-checkpoint admission in bridge transaction", () =>
     await expect(assertGpt02PartialAtomicQueueAdmission(broken,admission()))
       .rejects.toThrow("synthetic SQL failure");
     expect(broken.execute).toHaveBeenCalledTimes(3);
+  });
+});
+
+
+describe("GPT02 PARTIAL producer contract reuses attested SOP PAUSED", () => {
+  it("builds the exact signed PARTIAL checkpoint from canonical worker SOP fields", () => {
+    const f = fixture();
+    const sop = {...f.checkpoint, kind:"SOP_CHECKPOINT",status:"PAUSED"};
+    expect(buildGpt02PartialFromVerifiedSop(sop,pairing)).toEqual(f.checkpoint);
+    expect(inspect(f)).toBe(true); // terminal FAILED SOP is the real issuing path
+  });
+
+  it("fails closed for altered browser identity, report, revision, or status", () => {
+    const f = fixture();
+    const sop = {...f.checkpoint, kind:"SOP_CHECKPOINT",status:"PAUSED"};
+    for (const changes of [
+      {checkpointRevision:5},
+      {reportSummary:request.reportSummary+" tampered"},
+      {nextStep:request.nextStep+" tampered"},
+      {environment:"PROD"},
+      {reportStatus:"COMPLETED"},
+      {status:"COMPLETED"},
+      {kind:"SELF_ATTESTED"},
+      {checkpointId:"a".repeat(64)},
+      {sopVersion:"GPT02-LEGACY-V1"},
+      {nextStepId:"different-step"},
+      {nextStep:" too short "},
+    ]) {
+      expect(buildGpt02PartialFromVerifiedSop({...sop,...changes},pairing)).toBeNull();
+    }
+    expect(buildGpt02PartialFromVerifiedSop(sop,{...pairing,ownerChannel:"other-owner"})).toBeNull();
+    expect(buildGpt02PartialFromVerifiedSop(sop,{...pairing,workerId:"other-worker"})).toBeNull();
+    expect(buildGpt02PartialFromVerifiedSop(sop,{...pairing,bindingFingerprint:"d".repeat(64)})).toBeNull();
+    expect(buildGpt02PartialFromVerifiedSop({...sop,nextStepId:"../unsafe"},pairing)).toBeNull();
+  });
+
+  it("preserves legacy SOP unless the complete and valid PARTIAL contract is supplied", () => {
+    const f=fixture();
+    expect(buildGpt02PartialFromVerifiedSop({
+      kind:"SOP_CHECKPOINT",status:"PAUSED",jobId:request.jobId,
+      checkpointId:f.checkpoint.checkpointId,sopVersion:"legacy",nextStepId:"keep-working",
+    },pairing)).toBeNull();
+    const mixed={...f.checkpoint,kind:"SOP_CHECKPOINT",status:"PAUSED",reportStatus:"PARTIAL",checkpointRevision:4.5};
+    expect(buildGpt02PartialFromVerifiedSop(mixed,pairing)).toBeNull();
   });
 });

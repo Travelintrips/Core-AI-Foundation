@@ -45,6 +45,9 @@ export function gpt02PartialWakeEventId(intent: Gpt02PartialIntent): string {
 const maxAgeMs = 15 * 60 * 1000;
 const futureSkewMs = 30 * 1000;
 const digest = /^[0-9a-f]{64}$/;
+const partialJobId = /^[A-Za-z0-9][A-Za-z0-9_-]{2,79}$/;
+const sopStepId = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}$/;
+const noControl = (value: string) => !/[\u0000-\u001f\u007f]/.test(value);
 const record = (x: unknown): x is Record<string, unknown> =>
   x !== null && typeof x === "object" && !Array.isArray(x);
 
@@ -58,6 +61,57 @@ export function gpt02PartialDigest(
     pairing.ownerChannel, pairing.targetConversationId,
     pairing.workerId, pairing.bindingFingerprint,
   ])).digest("hex");
+}
+
+/** Accept a PARTIAL only as an extension of the existing, attested SOP PAUSED
+ * callback. Never construct a checkpoint from a client's HTTP request alone.
+ * The issuer signs checkpointId after verifying browser worker attestation.
+ */
+export function buildGpt02PartialFromVerifiedSop(
+  sopIntent: Record<string, unknown>,
+  pairing: VerifiedGpt02Pairing,
+): Record<string, unknown> | null {
+  if (sopIntent["kind"] !== "SOP_CHECKPOINT" ||
+      sopIntent["status"] !== "PAUSED" ||
+      sopIntent["action"] !== "CONTINUE_PARTIAL_JOB" ||
+      sopIntent["environment"] !== "CST_DEV" ||
+      sopIntent["reportStatus"] !== "PARTIAL" ||
+      sopIntent["sopVersion"] !== "GPT02-PARTIAL-V1" ||
+      typeof sopIntent["jobId"] !== "string" ||
+      !partialJobId.test(sopIntent["jobId"]) ||
+      typeof sopIntent["checkpointRevision"] !== "number" ||
+      !Number.isSafeInteger(sopIntent["checkpointRevision"]) ||
+      sopIntent["checkpointRevision"] < 1 ||
+      sopIntent["checkpointRevision"] > 1000000 ||
+      typeof sopIntent["reportSummary"] !== "string" ||
+      sopIntent["reportSummary"].length < 10 ||
+      sopIntent["reportSummary"].length > 650 ||
+      sopIntent["reportSummary"] !== sopIntent["reportSummary"].trim() ||
+      !noControl(sopIntent["reportSummary"]) ||
+      typeof sopIntent["nextStep"] !== "string" ||
+      sopIntent["nextStep"].length < 8 ||
+      sopIntent["nextStep"].length > 450 ||
+      sopIntent["nextStep"] !== sopIntent["nextStep"].trim() ||
+      !noControl(sopIntent["nextStep"]) ||
+      typeof sopIntent["nextStepId"] !== "string" ||
+      !sopStepId.test(sopIntent["nextStepId"]) ||
+      typeof sopIntent["checkpointId"] !== "string" ||
+      !digest.test(sopIntent["checkpointId"])) return null;
+  const request: Gpt02PartialIntent = {
+    jobId:sopIntent["jobId"],
+    checkpointRevision:sopIntent["checkpointRevision"],
+    reportSummary:sopIntent["reportSummary"],
+    nextStep:sopIntent["nextStep"],
+  };
+  if (sopIntent["checkpointId"] !== gpt02PartialDigest(
+    request, pairing, sopIntent["nextStepId"],
+  )) return null;
+  return {
+    kind:"GPT02_PARTIAL_CHECKPOINT_V1", action:"CONTINUE_PARTIAL_JOB",
+    environment:"CST_DEV", reportStatus:"PARTIAL", ...request,
+    checkpointId:sopIntent["checkpointId"],
+    sopVersion:sopIntent["sopVersion"],nextStepId:sopIntent["nextStepId"],
+  };
 }
 
 export function verifyPersistedGpt02PartialCheckpoint(
@@ -74,7 +128,11 @@ export function verifyPersistedGpt02PartialCheckpoint(
   if (row.response_kind !== "CHECKPOINT" ||
       row.command_source !== "ai-core" ||
       row.command_type !== "EXTERNAL_AGENT_WORK" ||
-      !["RECEIVED", "PROCESSING", "IN_PROGRESS", "ACKNOWLEDGED"].includes(String(row.command_status)) ||
+      // SOP PAUSED is persisted on a terminal FAILED worker callback, and
+      // only that authenticated worker can produce the signed PARTIAL record.
+      row.command_status !== "FAILED" ||
+      command["completedBy"] !== pairing.workerId ||
+      command["statusCode"] !== "FAILED" ||
       command["devOnly"] !== true || command["capability"] !== "chatgpt:wake" ||
       command["assignedClientId"] !== pairing.workerId ||
       command["conversationId"] !== pairing.ownerChannel ||
@@ -143,7 +201,7 @@ export function latestGpt02PartialCandidate(
   return latest;
 }
 
-function gpt02PartialFeatureAllowed(): boolean {
+export function gpt02PartialFeatureAllowed(): boolean {
   return process.env["APP_ENV"] === "development" &&
     process.env["NODE_ENV"] !== "production" &&
     process.env["AI_CORE_DEV_GPT02_SIGNED_PARTIAL_WAKE_ENABLED"] === "true" &&

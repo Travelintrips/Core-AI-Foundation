@@ -29,7 +29,7 @@ import {genericClaimNotGpt02RecoverySql,genericClaimNotReservedCandidateSql,
   from "./gpt02RecoveryGenericClaimQuarantine.js";
 import { genericClaimNotIssue238QaSql, isReservedIssue238GenericMetadata } from "./issue238GenericBridgeQuarantine.js";
 import { issueVerifiedDevSopCheckpoint, parseDevSopCheckpointIntent } from "./devSopCheckpointIssuer.js";
-import { assertGpt02PartialAtomicQueueAdmission, type Gpt02AtomicWakeProof } from "./gpt02PersistedPartialCheckpoint.js";
+import { assertGpt02PartialAtomicQueueAdmission, buildGpt02PartialFromVerifiedSop, gpt02PartialFeatureAllowed, type Gpt02AtomicWakeProof } from "./gpt02PersistedPartialCheckpoint.js";
 import { assertNoSelfAttestedCheckpoint } from "./devCheckpointClaimGuard.js";
 import { codingBridgeTerminalEventPredicate, codingBridgeSignedCheckpointCandidatePredicate } from "./codingBridgeTerminalEventPredicate.js";
 
@@ -1312,6 +1312,29 @@ export async function completeCodingBridgeCommand(input: {
           typeof commandMeta["correlationId"] !== "string") {
         throw new Error("DEV_SOP_CHECKPOINT_SOURCE_NOT_AUTHORIZED");
       }
+      // Only an authenticated, attested PAUSED SOP callback can issue a
+      // signed GPT02 PARTIAL. An ordinary FAILED command is never enough.
+      const partialClaimed = sopCheckpointIntent["action"] !== undefined ||
+        sopCheckpointIntent["reportStatus"] !== undefined ||
+        sopCheckpointIntent["checkpointRevision"] !== undefined;
+      let partialCheckpoint: Record<string, unknown> | null = null;
+      if (partialClaimed) {
+        const wakeBinding = readDevWakeBinding(commandMeta["wakeBinding"]);
+        if (!gpt02PartialFeatureAllowed() || !verifiedCheckpointWake ||
+            input.clientId !== DEV_WAKE_DELL_WORKER || !wakeBinding ||
+            typeof commandMeta["conversationId"] !== "string" ||
+            typeof commandMeta["targetConversationId"] !== "string" ||
+            commandMeta["assignedClientId"] !== input.clientId) {
+          throw new Error("GPT02_PARTIAL_SOP_ISSUER_SCOPE_DENIED");
+        }
+        partialCheckpoint = buildGpt02PartialFromVerifiedSop(sopCheckpointIntent, {
+          ownerChannel:commandMeta["conversationId"],
+          targetConversationId:commandMeta["targetConversationId"],
+          workerId:input.clientId,
+          bindingFingerprint:wakeBinding.bindingFingerprint,
+        });
+        if (!partialCheckpoint) throw new Error("GPT02_PARTIAL_SOP_INTENT_INVALID");
+      }
       const assistantAttestation = isRecord(details["attestation"]) ? details["attestation"] : {};
       const checkpointReceipt = issueVerifiedDevSopCheckpoint({
         message: input.message, intent: sopCheckpointIntent, verifiedAssistantReceipt: verifiedCheckpointWake,
@@ -1323,7 +1346,7 @@ export async function completeCodingBridgeCommand(input: {
       // A concurrent duplicate callback cannot claim the same PROCESSING command twice.
       const [checkpointInserted] = await tx.insert(aiCodingBridgeResponsesTable).values({
         commandId: input.commandId, taskId, kind: "CHECKPOINT", message: "Verified DEV SOP checkpoint",
-        checkpointJson: {
+        checkpointJson: partialCheckpoint ?? {
           jobId: checkpointReceipt.jobId, checkpointId: checkpointReceipt.checkpointId,
           nextStepId: checkpointReceipt.nextStepId, sopVersion: checkpointReceipt.sopVersion,
         },
