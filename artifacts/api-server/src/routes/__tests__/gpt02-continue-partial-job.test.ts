@@ -22,6 +22,9 @@ vi.mock("../../services/devChatGptWakeService.js", () => ({
   queueDevBrowserWake: vi.fn(),
   resolveVerifiedDevWakeTarget: vi.fn(),
 }));
+vi.mock("../../services/gpt02PersistedPartialCheckpoint.js", () => ({
+  readVerifiedGpt02PartialFromDb: vi.fn(),
+}));
 import { createGpt02ContinuePartialRouter } from "../gpt02-continue-partial-job.js";
 const input = {
   action: "CONTINUE_PARTIAL_JOB",
@@ -41,19 +44,20 @@ function rig(paired = true) {
       accountAlias: "GPT02", bindingFingerprint: "b".repeat(64)
     } : undefined,
   });
+  const readTrustedCheckpoint = vi.fn().mockResolvedValue(true);
   const enqueue = vi.fn().mockResolvedValue({
     created: true, clientId: "openclaw-dell-chatgpt-wake-dev",
     commandId: "deadbeef-1234-4234-9234-123456789abc",
   });
   const app=express(); app.use(express.json());
   app.use("/api/ai/agent-runtime/dev/gpt02/continue-partial",
-    createGpt02ContinuePartialRouter({resolveTarget,enqueue} as any));
-  return { app, resolveTarget, enqueue };
+    createGpt02ContinuePartialRouter({resolveTarget,readTrustedCheckpoint,enqueue} as any));
+  return { app, resolveTarget, readTrustedCheckpoint, enqueue };
 }
 const route = "/api/ai/agent-runtime/dev/gpt02/continue-partial";
 const auth = { Host:"dev.cstlogistic.co.id", Authorization:"Bearer scoped-test-token" };
 describe("OpenClaw → ChatGPT GPT02 partial continuation, fail closed",()=>{
-  beforeEach(()=>{ process.env.APP_ENV="development"; });
+  beforeEach(()=>{ process.env.APP_ENV="development";process.env.AI_CORE_DEV_GPT02_SIGNED_PARTIAL_WAKE_ENABLED="true"; });
   it("rejects unauthenticated sender",async()=>{
     const r=rig(); const res=await request(r.app).post(route).set({Host:"dev.cstlogistic.co.id"}).send(input);
     expect(res.status).toBe(401); expect(r.enqueue).not.toHaveBeenCalled();
@@ -95,11 +99,14 @@ describe("OpenClaw → ChatGPT GPT02 partial continuation, fail closed",()=>{
     expect(call.instruction).toContain("not permission to access secrets");
     expect(call.eventId).toMatch(/^[a-f0-9]{64}$/);
   });
-  it("same job/revision produces same idempotent event even if report text changes",async()=>{
+  it("a changed report for the same revision is denied without exact persisted proof",async()=>{
     const r=rig();
-    await request(r.app).post(route).set(auth).send(input);
-    await request(r.app).post(route).set(auth).send({...input,reportSummary:"Alternative partial summary text with same checkpoint revision."});
-    expect(r.enqueue.mock.calls[0][0].eventId).toBe(r.enqueue.mock.calls[1][0].eventId);
+    r.readTrustedCheckpoint.mockImplementation(async intent => intent.reportSummary===input.reportSummary);
+    const first=await request(r.app).post(route).set(auth).send(input);
+    const second=await request(r.app).post(route).set(auth).send({...input,reportSummary:"Alternative partial summary text with same checkpoint revision."});
+    expect(first.status).toBe(202);expect(second.status).toBe(409);
+    expect(second.body.queued).toBe(false);
+    expect(r.enqueue).toHaveBeenCalledTimes(1);
   });
   it("no claim of ChatGPT completion even when queue returns duplicate",async()=>{
     const r=rig();r.enqueue.mockResolvedValue({created:false,commandId:"deadbeef-1234-4234-9234-123456789abc"});
@@ -111,5 +118,63 @@ describe("OpenClaw → ChatGPT GPT02 partial continuation, fail closed",()=>{
     const r=rig();r.resolveTarget.mockRejectedValue(new Error("DEV_CHATGPT_ALIAS_TARGET_UNVERIFIED"));
     const res=await request(r.app).post(route).set(auth).send(input);
     expect(res.status).toBe(409);expect(res.body.queued).toBe(false);
+  });
+});
+
+describe("GPT02 PARTIAL default-OFF and durable evidence before browser wake",()=>{
+  beforeEach(()=>{process.env.APP_ENV="development";process.env.AI_CORE_DEV_GPT02_SIGNED_PARTIAL_WAKE_ENABLED="true";});
+  it("rejects by default before pairing or any queue/read operation",async()=>{
+    delete process.env.AI_CORE_DEV_GPT02_SIGNED_PARTIAL_WAKE_ENABLED;
+    const r=rig();
+    const response=await request(r.app).post(route).set(auth).send(input);
+    expect(response.status).toBe(409);
+    expect(response.body).toMatchObject({queued:false,error:"SIGNED_PARTIAL_CONTINUATION_DEFAULT_OFF"});
+    expect(r.resolveTarget).not.toHaveBeenCalled();
+    expect(r.readTrustedCheckpoint).not.toHaveBeenCalled();
+    expect(r.enqueue).not.toHaveBeenCalled();
+  });
+  it("rejects nonexistent or unverified persisted checkpoint",async()=>{
+    const r=rig();r.readTrustedCheckpoint.mockResolvedValue(false);
+    const response=await request(r.app).post(route).set(auth).send(input);
+    expect(response.status).toBe(409);
+    expect(response.body.error).toBe("SIGNED_PARTIAL_CHECKPOINT_NOT_VERIFIED");
+    expect(r.enqueue).not.toHaveBeenCalled();
+    expect(r.readTrustedCheckpoint).toHaveBeenCalledWith(
+      expect.objectContaining({jobId:input.jobId,checkpointRevision:7}),
+      expect.objectContaining({workerId:"openclaw-dell-chatgpt-wake-dev",
+        bindingFingerprint:"b".repeat(64)}));
+  });
+  it("fails closed on a database read error",async()=>{
+    const r=rig();r.readTrustedCheckpoint.mockRejectedValue(new Error("SYNTHETIC_DB_OFFLINE"));
+    const response=await request(r.app).post(route).set(auth).send(input);
+    expect(response.status).toBe(409);
+    expect(response.body.queued).toBe(false);
+    expect(r.enqueue).not.toHaveBeenCalled();
+  });
+  it("rejected revision spoof cannot enqueue a model wake",async()=>{
+    const r=rig();
+    r.readTrustedCheckpoint.mockImplementation(async intent =>
+      intent.checkpointRevision===input.checkpointRevision);
+    const spoof=await request(r.app).post(route).set(auth)
+      .send({...input,checkpointRevision:8});
+    expect(spoof.status).toBe(409);
+    expect(r.enqueue).not.toHaveBeenCalled();
+  });
+  it("concurrent same revision cannot create multiple queue identities",async()=>{
+    const r=rig();const seen=new Set<string>();
+    r.enqueue.mockImplementation(async item=>{
+      const created=!seen.has(item.eventId);seen.add(item.eventId);
+      return {created,commandId:"deadbeef-1234-4234-9234-123456789abc"};
+    });
+    const results=await Promise.all([
+      request(r.app).post(route).set(auth).send(input),
+      request(r.app).post(route).set(auth).send(input),
+    ]);
+    expect(results.map(x=>x.status).sort()).toEqual([200,202]);
+    expect(seen.size).toBe(1);
+    expect(r.readTrustedCheckpoint).toHaveBeenCalledTimes(2);
+    expect(r.enqueue.mock.calls[0][0].eventId).toEqual(
+      r.enqueue.mock.calls[1][0].eventId);
+    expect(results.every(x=>x.body.assistantContinued===false)).toBe(true);
   });
 });

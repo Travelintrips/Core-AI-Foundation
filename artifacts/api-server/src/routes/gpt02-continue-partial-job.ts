@@ -4,6 +4,7 @@ import { z } from "zod";
 import { requireAgentServiceScope } from "../middleware/agentServiceAuth.js";
 import { DEV_WAKE_DELL_WORKER } from "../services/devChatGptWakeBindingService.js";
 import { queueDevBrowserWake, resolveVerifiedDevWakeTarget } from "../services/devChatGptWakeService.js";
+import { readVerifiedGpt02PartialFromDb, type Gpt02PartialIntent, type VerifiedGpt02Pairing } from "../services/gpt02PersistedPartialCheckpoint.js";
 
 const PRINCIPAL_TOKEN_NAME = "openclaw-vps-dev-consumer";
 const ACCOUNT_ALIAS = "GPT02";
@@ -24,6 +25,7 @@ type Target = Awaited<ReturnType<typeof resolveVerifiedDevWakeTarget>>;
 type DispatchResult = Awaited<ReturnType<typeof queueDevBrowserWake>>;
 export type ContinuePartialDeps = {
   resolveTarget: () => Promise<Target>;
+  readTrustedCheckpoint: (intent: Gpt02PartialIntent, pairing: VerifiedGpt02Pairing) => Promise<boolean>;
   enqueue: (input: Parameters<typeof queueDevBrowserWake>[0]) => Promise<DispatchResult>;
 };
 
@@ -44,6 +46,10 @@ export function createGpt02ContinuePartialRouter(deps: ContinuePartialDeps) {
     if (!parsed.success) {
       res.status(400).json({ error: "INVALID_PARTIAL_CONTINUATION" }); return;
     }
+    // No persisted signed checkpoint means NO ChatGPT wake, even for a scoped worker.
+    if (process.env["AI_CORE_DEV_GPT02_SIGNED_PARTIAL_WAKE_ENABLED"] !== "true") {
+      res.status(409).json({error:"SIGNED_PARTIAL_CONTINUATION_DEFAULT_OFF",queued:false});return;
+    }
     const { jobId, checkpointRevision, reportSummary, nextStep } = parsed.data;
     try {
       // Exactly the already-approved GPT02/DELL browser pairing. No new or guessed chat ID.
@@ -51,6 +57,14 @@ export function createGpt02ContinuePartialRouter(deps: ContinuePartialDeps) {
       if (!target.wakeBinding || target.workerId !== DEV_WAKE_DELL_WORKER ||
           target.wakeBinding.accountAlias !== ACCOUNT_ALIAS) {
         res.status(409).json({ error: "VERIFIED_GPT02_DELL_SESSION_REQUIRED", queued: false }); return;
+      }
+      const verified=await deps.readTrustedCheckpoint(
+        {jobId,checkpointRevision,reportSummary,nextStep},
+        {ownerChannel:target.ownerChannel,targetConversationId:target.targetConversationId,
+          workerId:target.workerId,bindingFingerprint:target.wakeBinding.bindingFingerprint},
+      );
+      if (verified!==true) {
+        res.status(409).json({error:"SIGNED_PARTIAL_CHECKPOINT_NOT_VERIFIED",queued:false});return;
       }
       // Stable job+revision identity: retries cannot create duplicate messages.
       const eventId = createHash("sha256").update([
@@ -106,6 +120,7 @@ export function createGpt02ContinuePartialRouter(deps: ContinuePartialDeps) {
 export function createDefaultGpt02ContinuePartialRouter() {
   return createGpt02ContinuePartialRouter({
     resolveTarget: () => resolveVerifiedDevWakeTarget(ACCOUNT_ALIAS, DEV_HOST, undefined, DEV_WAKE_DELL_WORKER),
+    readTrustedCheckpoint: readVerifiedGpt02PartialFromDb,
     enqueue: queueDevBrowserWake,
   });
 }

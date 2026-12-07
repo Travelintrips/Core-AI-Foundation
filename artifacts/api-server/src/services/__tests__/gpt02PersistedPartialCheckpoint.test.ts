@@ -1,0 +1,157 @@
+import { createHash, generateKeyPairSync } from "node:crypto";
+import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
+const { dbExecute } = vi.hoisted(() => ({ dbExecute:vi.fn() }));
+vi.mock("@workspace/db", () => ({ db:{execute:dbExecute} }));
+import { issueVerifiedDevSopCheckpoint } from "../devSopCheckpointIssuer.js";
+import {
+  gpt02PartialDigest, verifyPersistedGpt02PartialCheckpoint,
+  readVerifiedGpt02PartialFromDb,
+  type Gpt02PartialIntent, type VerifiedGpt02Pairing,
+  type PersistedGpt02PartialRow,
+} from "../gpt02PersistedPartialCheckpoint.js";
+
+const time = Date.parse("2026-12-07T15:00:00.000Z");
+const sha = (x:string) => createHash("sha256").update(x).digest("hex");
+const request:Gpt02PartialIntent = {
+  jobId:"GPT02-1782",checkpointRevision:4,
+  reportSummary:"Persisted partial checkpoint awaiting read-only custody verification.",
+  nextStep:"Verify independently signed source before any browser continuation.",
+};
+const pairing:VerifiedGpt02Pairing = {
+  ownerChannel:"ai-engine-oauth:"+"a".repeat(64),
+  targetConversationId:"c816f67b-d56b-4c27-8391-44c082c7e6a1",
+  workerId:"openclaw-dell-chatgpt-wake-dev",bindingFingerprint:"b".repeat(64),
+};
+function fixture(){
+  const {privateKey} = generateKeyPairSync("ed25519");
+  const key=privateKey.export({type:"pkcs8",format:"der"}).toString("base64");
+  const commandId="22222222-2222-4222-8222-222222222222";
+  const correlationId="22222222-2222-4222-8222-333333333333";
+  const nextStepId="verify-custody";
+  const checkpoint = {
+    kind:"GPT02_PARTIAL_CHECKPOINT_V1",action:"CONTINUE_PARTIAL_JOB",
+    environment:"CST_DEV", reportStatus:"PARTIAL",
+    jobId:request.jobId,checkpointRevision:request.checkpointRevision,
+    reportSummary:request.reportSummary,nextStep:request.nextStep,
+    checkpointId:gpt02PartialDigest(request,pairing,nextStepId),
+    sopVersion:"GPT02-PARTIAL-V1",nextStepId,
+  };
+  const intent={kind:"SOP_CHECKPOINT",status:"PAUSED",jobId:request.jobId,
+    commandId,correlationId,checkpointId:checkpoint.checkpointId,
+    sopVersion:checkpoint.sopVersion,nextStepId};
+  const message=JSON.stringify(intent);
+  const receipt=issueVerifiedDevSopCheckpoint({
+    message,intent,verifiedAssistantReceipt:true,
+    assistantResponseHash:sha(message),commandId,correlationId,
+    privateKeyPkcs8DerBase64:key,issuedAt:new Date(time).toISOString(),
+  });
+  const row:PersistedGpt02PartialRow={
+    command_id:commandId,response_kind:"CHECKPOINT",
+    command_source:"ai-core",command_type:"EXTERNAL_AGENT_WORK",
+    command_status:"RECEIVED",created_at:new Date(time),
+    checkpoint_json:checkpoint,
+    response_metadata:{
+      verified:true,checkpointVerified:true,verifiedAssistantReply:true,
+      jobId:request.jobId,sopVersion:checkpoint.sopVersion,
+      checkpointReceipt:receipt,
+      attestation:{algorithm:"Ed25519",signature:receipt.signature},
+    },
+    command_metadata:{
+      devOnly:true,capability:"chatgpt:wake",
+      assignedClientId:pairing.workerId,conversationId:pairing.ownerChannel,
+      targetConversationId:pairing.targetConversationId,
+      wakeBinding:{bindingFingerprint:pairing.bindingFingerprint},
+    },
+  };
+  return {row,key,checkpoint,receipt};
+}
+const inspect=(f:ReturnType<typeof fixture>, overrides:Partial<PersistedGpt02PartialRow> = {},
+  req=request,pair=pairing,now=time,key=f.key) =>
+  verifyPersistedGpt02PartialCheckpoint(req,pair,{...f.row,...overrides},
+    {nowMs:now,issuerPrivateKeyDerBase64:key});
+
+describe("GPT02 persisted signed PARTIAL proof, no model or live DB",()=>{
+  beforeEach(()=>{dbExecute.mockReset();});
+  afterEach(()=>{
+    delete process.env.AI_CORE_DEV_GPT02_SIGNED_PARTIAL_WAKE_ENABLED;
+    delete process.env.AI_CORE_DEV_CHECKPOINT_PRIVATE_KEY_PKCS8_DER_B64;
+    delete process.env.APP_ENV;
+  });
+
+  it("accepts an exact fresh Ed25519 SOP-issued persisted checkpoint",()=>{
+    const f=fixture(); expect(inspect(f)).toBe(true);
+  });
+  it("binds the full report, revision, job and next step under signed digest",()=>{
+    const f=fixture();
+    for(const req of [
+      {...request,jobId:"GPT02-1783"},
+      {...request,checkpointRevision:3},
+      {...request,checkpointRevision:5},
+      {...request,reportSummary:request.reportSummary+" FORGED"},
+      {...request,nextStep:request.nextStep+" FORGED"},
+    ]) expect(inspect(f,{},req)).toBe(false);
+  });
+  it("binds browser pairing, worker and verified conversation",()=>{
+    const f=fixture();
+    for(const change of [
+      {ownerChannel:"ai-engine-oauth:"+"f".repeat(64)},
+      {targetConversationId:"44444444-4444-4444-8444-444444444444"},
+      {workerId:"different-worker"},
+      {bindingFingerprint:"c".repeat(64)},
+    ]) expect(inspect(f,{},request,{...pairing,...change})).toBe(false);
+  });
+  it("rejects stale/future checkpoints and uncorrelated issuer timestamps",()=>{
+    const f=fixture();
+    expect(inspect(f,{},request,pairing,time+15*60*1000+1)).toBe(false);
+    expect(inspect(f,{},request,pairing,time-30001)).toBe(false);
+    expect(inspect(f,{created_at:new Date(time-10*60*1000)})).toBe(false);
+  });
+  it("rejects wrong source, terminal command, forged worker and wrong environment",()=>{
+    const f=fixture();
+    for(const bad of [
+      {response_kind:"COMPLETED"},{command_source:"untrusted"},
+      {command_type:"OTHER"},{command_status:"FAILED"},
+      {command_status:"COMPLETED"},
+      {command_metadata:{...(f.row.command_metadata as object),assignedClientId:"fake-worker"}},
+      {checkpoint_json:{...f.checkpoint,environment:"PROD"}},
+      {checkpoint_json:{...f.checkpoint,reportStatus:"COMPLETED"}},
+      {checkpoint_json:{...f.checkpoint,checkpointRevision:9}},
+    ]) expect(inspect(f,bad)).toBe(false);
+  });
+  it("cannot trust an unsigned or self-asserted checkpoint",()=>{
+    const f=fixture();
+    for(const bad of [
+      {response_metadata:{...f.row.response_metadata as object,checkpointReceipt:null}},
+      {response_metadata:{...f.row.response_metadata as object,verifiedAssistantReply:false}},
+      {response_metadata:{...f.row.response_metadata as object,
+        attestation:{algorithm:"Ed25519",signature:"forged"}}},
+      {checkpoint_json:{...f.checkpoint,checkpointId:"f".repeat(64)}},
+    ]) expect(inspect(f,bad)).toBe(false);
+    expect(inspect(f,{},request,pairing,time,"")).toBe(false);
+    const wrongKey=generateKeyPairSync("ed25519").privateKey.export({type:"pkcs8",format:"der"}).toString("base64");
+    expect(inspect(f,{},request,pairing,time,wrongKey)).toBe(false);
+  });
+  it("defaults OFF and never reads database if disabled or issuer key absent",async()=>{
+    const f=fixture();
+    process.env.APP_ENV="development";
+    dbExecute.mockResolvedValue({rows:[f.row]});
+    expect(await readVerifiedGpt02PartialFromDb(request,pairing)).toBe(false);
+    expect(dbExecute).not.toHaveBeenCalled();
+    process.env.AI_CORE_DEV_GPT02_SIGNED_PARTIAL_WAKE_ENABLED="true";
+    expect(await readVerifiedGpt02PartialFromDb(request,pairing)).toBe(false);
+    expect(dbExecute).not.toHaveBeenCalled();
+  });
+  it("rejects empty, duplicated, mismatched, or unavailable DB readback",async()=>{
+    const f=fixture();
+    process.env.APP_ENV="development";
+    process.env.AI_CORE_DEV_GPT02_SIGNED_PARTIAL_WAKE_ENABLED="true";
+    process.env.AI_CORE_DEV_CHECKPOINT_PRIVATE_KEY_PKCS8_DER_B64=f.key;
+    for(const rows of [[],[f.row,f.row],[{...f.row,checkpoint_json:{...f.checkpoint,nextStep:"FORGED"}}]]){
+      dbExecute.mockResolvedValueOnce({rows});
+      expect(await readVerifiedGpt02PartialFromDb(request,pairing)).toBe(false);
+    }
+    dbExecute.mockRejectedValueOnce(Error("Synthetic DB inaccessible"));
+    expect(await readVerifiedGpt02PartialFromDb(request,pairing)).toBe(false);
+    expect(dbExecute).toHaveBeenCalledTimes(4);
+  });
+});
