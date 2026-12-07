@@ -1,5 +1,7 @@
 # GPT02 CST-DEV Host Publisher Bridge — DEV source candidate
 
+> Historical first bridge implementation (PR #1891). PR #1894 replaces the source candidate with a disabled proof-only isolated Publisher, independent TLS identity, durable mailbox and runtime ACK. The historical live evidence below is not a claim that the newer candidate is deployed. See gpt02-custody-automatic-handoff-pilot-20261201.md for the current release boundary.
+
 Status: source implementation and isolated tests only. The systemd unit is deliberately not enabled or installed by this change. No runtime proof was published.
 
 ## Boundary

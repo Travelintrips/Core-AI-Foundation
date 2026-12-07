@@ -168,6 +168,23 @@ type DynamicClientClaims = {
   jti: string;
 };
 
+/** A failed dependency lookup must not invalidate an otherwise valid OAuth grant. */
+export class McpOAuthUserLookupUnavailableError extends Error {
+  constructor() {
+    super("mcp_oauth_user_lookup_unavailable");
+    this.name = "McpOAuthUserLookupUnavailableError";
+  }
+}
+
+async function getTokenExchangeUser(userId: number) {
+  try {
+    return await getInternalUserById(userId);
+  } catch {
+    // Do not retain/log the database error: it may contain SQL or connection details.
+    throw new McpOAuthUserLookupUnavailableError();
+  }
+}
+
 const usedCodes = new Map<string, number>();
 
 function cleanupUsedCodes(): void {
@@ -238,7 +255,7 @@ export async function exchangeAuthorizationCode(input: {
   if (decoded.clientId !== input.clientId || decoded.redirectUri !== input.redirectUri) throw new Error("invalid_grant");
   if (decoded.resource !== input.resource || input.resource !== oauthResource()) throw new Error("invalid_target");
   if (!verifyCodeVerifier(input.codeVerifier, decoded.codeChallenge)) throw new Error("invalid_grant");
-  const user = await getInternalUserById(decoded.sub);
+  const user = await getTokenExchangeUser(decoded.sub);
   if (!user || user.status !== "active" || user.accountType !== "internal") throw new Error("invalid_grant");
   usedCodes.set(decoded.jti, Date.now() + CODE_TTL_SECONDS * 1000);
   const tokens = issueTokenPair(decoded.sub, decoded.clientId, decoded.scope.split(" "), decoded.resource);
@@ -259,7 +276,7 @@ export async function refreshAccessToken(input: {
   if (decoded.purpose !== "mcp_refresh") throw new Error("invalid_grant");
   if (decoded.clientId !== input.clientId) throw new Error("invalid_client");
   if (decoded.resource !== input.resource || input.resource !== oauthResource()) throw new Error("invalid_target");
-  const user = await getInternalUserById(decoded.sub);
+  const user = await getTokenExchangeUser(decoded.sub);
   if (!user || user.status !== "active" || user.accountType !== "internal") throw new Error("invalid_grant");
   const tokens = issueTokenPair(decoded.sub, decoded.clientId, decoded.scope.split(" "), decoded.resource);
   await auditSuccessfulMcpExchange("refresh_token_exchanged", decoded.sub, decoded.clientId);

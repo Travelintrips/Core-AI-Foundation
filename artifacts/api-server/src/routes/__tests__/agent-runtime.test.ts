@@ -13,12 +13,13 @@ vi.mock("../../services/aiSecretService.js", () => ({
 vi.mock("../../middleware/agentServiceAuth.js", () => ({
   requireAgentServiceScope:
     () =>
-    (_req: unknown, _res: unknown, next: () => void) =>
-      next(),
+    (_req: unknown, res: { locals: Record<string, unknown> }, next: () => void) =>
+      (res.locals["aiAgentService"] = { id: "11111111-1111-4111-8111-111111111111", name: "synthetic-regression", scopes: ["model:chat"] }, next()),
 }));
 
 vi.mock("../../lib/logger.js", () => ({
   logger: {
+    info: vi.fn(),
     warn: vi.fn(),
     error: vi.fn(),
   },
@@ -34,7 +35,12 @@ async function buildApp() {
 
 describe("agent runtime provider fallback", () => {
   beforeEach(() => {
+    // Explicitly allowlist one synthetic credential for legacy upstream
+    // regression tests; policy tests separately prove the default is OFF.
+    process.env["AI_AGENT_RUNTIME_OPENAI_APPROVAL_MODE"] = "dedicated-service";
+    process.env["AI_AGENT_RUNTIME_OPENAI_APPROVED_SERVICE_IDS"] = "11111111-1111-4111-8111-111111111111";
     vi.restoreAllMocks();
+    vi.clearAllMocks();
     mockGetProviderApiKey.mockReset();
     mockGetProviderApiKey.mockImplementation((slug: string) =>
       ["openai", "gemini", "mistral", "anthropic"].includes(slug)
@@ -314,6 +320,22 @@ describe("agent runtime provider fallback", () => {
     expect(res.headers["x-ai-core-model"]).toBe("claude-opus-4-8");
     expect(res.body.choices[0].message.content).toBe("AICORE_SMOKE_OK");
     expect(fetchMock).toHaveBeenCalledTimes(4);
+    const { logger } = await import("../../lib/logger.js");
+    expect(res.headers["x-ai-core-gateway-request-id"]).toMatch(/^[a-f0-9-]{36}$/);
+    expect(logger.info).toHaveBeenCalledTimes(4);
+    expect(logger.info).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        event: "agent_runtime_upstream_usage",
+        provider: "anthropic",
+        model: "claude-opus-4-8",
+        attempt: 4,
+        status: 200,
+        usage: { promptTokens: 2, completionTokens: 2, totalTokens: 4 },
+        usageReported: true,
+        clientJobVerified: false,
+      }),
+      "[agent-runtime] upstream usage audit",
+    );
 
     const [url, init] = fetchMock.mock.calls[3]!;
     expect(String(url)).toBe("https://api.anthropic.com/v1/chat/completions");

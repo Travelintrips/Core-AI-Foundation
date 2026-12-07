@@ -1,0 +1,162 @@
+name: CST DEV Owner OTP Standalone Isolation QA
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/cst-dev-issue1947-standalone-isolation-qa.yml"
+      - "artifacts/api-server/src/engineering-owner-otp-standalone.ts"
+      - "artifacts/api-server/src/engineering-owner-otp-runtime.ts"
+      - "artifacts/api-server/src/routes/engineering-owner-otp-http.ts"
+      - "artifacts/api-server/src/routes/engineering-owner-otp.ts"
+      - "artifacts/api-server/src/services/engineeringOwnerOtp*.ts"
+
+permissions:
+  contents: read
+
+jobs:
+  standalone-isolation:
+    name: DEV localhost-only OTP default-OFF isolated bundle
+    if: >-
+      github.repository == 'Travelintrips/Core-AI-Foundation' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (github.head_ref == 'review/issue1947-owner-preflight-draft-dev-20261204' ||
+       github.head_ref == 'review/issue1947-otp-isolation-followup-dev-20261205')
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Compile standalone bundle from pinned source without deploy
+        shell: bash
+        run: |
+          set -euo pipefail
+          corepack enable
+          corepack prepare pnpm@10.26.1 --activate
+          pnpm install --frozen-lockfile
+          ./artifacts/api-server/node_modules/.bin/esbuild artifacts/api-server/src/engineering-owner-otp-standalone.ts \
+            --bundle --platform=node --format=esm --packages=external \
+            --external:./engineering-owner-otp-runtime.js \
+            --outfile=artifacts/api-server/dist/engineering-owner-otp-standalone-qa.mjs \
+            --metafile=/tmp/issue1947-bootstrap-meta.json
+          ./artifacts/api-server/node_modules/.bin/esbuild artifacts/api-server/src/engineering-owner-otp-runtime.ts \
+            --bundle --platform=node --format=esm --packages=bundle \
+            --external:*.node \
+            --alias:@workspace/db/pg=./lib/db/src/pg.ts \
+            --alias:pg=./lib/db/node_modules/pg \
+            --banner:js='import { createRequire as __cstCreateRequire } from "node:module"; const require = __cstCreateRequire(import.meta.url);' \
+            --outfile=artifacts/api-server/dist/engineering-owner-otp-runtime.js \
+            --metafile=/tmp/issue1947-runtime-meta.json
+          node - <<'NODE'
+          const fs=require('node:fs');
+          const bootstrap=JSON.parse(fs.readFileSync('/tmp/issue1947-bootstrap-meta.json','utf8'));
+          const runtime=JSON.parse(fs.readFileSync('/tmp/issue1947-runtime-meta.json','utf8'));
+          const bootInputs=Object.keys(bootstrap.inputs);
+          const inputs=Object.keys(runtime.inputs);
+          const forbidden=[
+            /artifacts\/api-server\/src\/index\.ts$/,
+            /artifacts\/api-server\/src\/app\.ts$/,
+            /\/jobDispatcherService\.ts$/,
+            /\/aiSchedulerService\.ts$/,
+            /\/incidentWatcherService\.ts$/,
+            /\/localCodingAutonomousRepairService\.ts$/,
+            /\/repositoryAnalyzerWorker\.ts$/,
+            /\/internalAuthService\.ts$/,
+            /\/emailService\.ts$/,
+            /\/aiAuditService\.ts$/,
+            /lib\/db\/src\/index\.ts$/,
+            /lib\/db\/src\/env\.ts$/,
+            /lib\/db\/src\/schema\//,
+          ];
+          const offending=inputs.filter(file=>forbidden.some(rx=>rx.test(file)));
+          if(offending.length){console.error('FORBIDDEN_IMPORTS',offending);process.exit(1)}
+          if(bootInputs.length!==1 ||
+             !bootInputs[0].endsWith('engineering-owner-otp-standalone.ts')){
+            throw new Error('BOOTSTRAP_DEPENDENCY_LEAK');
+          }
+          if(!inputs.some(file=>file.endsWith('engineering-owner-otp-runtime.ts'))||
+             !inputs.some(file=>file.endsWith('engineering-owner-otp-http.ts'))){
+            throw new Error('STANDALONE_ROUTER_NOT_BUNDLED');
+          }
+          console.log('STANDALONE_BOOTSTRAP_ISOLATED_PASS');
+          console.log('STANDALONE_IMPORT_GRAPH_NO_PLATFORM_WORKERS_PASS inputs='+inputs.length);
+          NODE
+      - name: Default-OFF and invalid-binding negative startup tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd artifacts/api-server
+          entry=dist/engineering-owner-otp-standalone-qa.mjs
+          set +e
+          env -u ENGINEERING_OWNER_OTP_ENABLED -u ENGINEERING_OWNER_OTP_STANDALONE_ENABLED \
+            node "$entry" > /tmp/otp-standalone-off.log 2>&1
+          rc=$?
+          set -e
+          if [ "$rc" -ne 1 ] || ! grep -q 'CST_DEV_OWNER_OTP_STANDALONE_DISABLED' /tmp/otp-standalone-off.log; then
+            echo "::error::Default OFF failed (exit=$rc)"
+            tail -n 12 /tmp/otp-standalone-off.log
+            exit 1
+          fi
+          set +e
+          APP_ENV=development NODE_ENV=development \
+            ENGINEERING_OWNER_OTP_ENABLED=true ENGINEERING_OWNER_OTP_STANDALONE_ENABLED=true \
+            ENGINEERING_OWNER_OTP_PROJECT=xssrfshdrtdfupgqwfdw \
+            ENGINEERING_OWNER_OTP_BIND_HOST=0.0.0.0 \
+            ENGINEERING_OWNER_OTP_STANDALONE_PORT=34567 \
+            node "$entry" > /tmp/otp-standalone-bind.log 2>&1
+          rc=$?
+          set -e
+          if [ "$rc" -ne 1 ] || ! grep -q 'CST_DEV_OWNER_OTP_STANDALONE_DISABLED' /tmp/otp-standalone-bind.log; then
+            echo "::error::Public bind rejection failed (exit=$rc)"
+            tail -n 12 /tmp/otp-standalone-bind.log
+            exit 1
+          fi
+          # Positive flags must reach the runtime, but absent server-side secrets
+          # must stop before listening, authenticating or sending email.
+          set +e
+          APP_ENV=development NODE_ENV=development \
+            ENGINEERING_OWNER_OTP_ENABLED=true ENGINEERING_OWNER_OTP_STANDALONE_ENABLED=true \
+            ENGINEERING_OWNER_OTP_PROJECT=xssrfshdrtdfupgqwfdw \
+            ENGINEERING_OWNER_OTP_BIND_HOST=127.0.0.1 \
+            ENGINEERING_OWNER_OTP_STANDALONE_PORT=34567 \
+            node "$entry" > /tmp/otp-standalone-config.log 2>&1
+          rc=$?
+          set -e
+          if [ "$rc" -ne 1 ]; then
+            echo "::error::Missing secrets did not fail closed (exit=$rc)"
+            exit 1
+          fi
+          if grep -Eq 'ERR_MODULE_NOT_FOUND|ERR_UNSUPPORTED_DIR_IMPORT' /tmp/otp-standalone-config.log; then
+            echo "::error::Standalone packaging/import failed before config guard"
+            tail -n 10 /tmp/otp-standalone-config.log
+            exit 1
+          fi
+          if ! grep -q 'ENGINEERING_OWNER_OTP_OWNER_ID_NOT_PINNED' /tmp/otp-standalone-config.log; then
+            echo "::error::Runtime did not reach pinned Owner configuration guard"
+            tail -n 16 /tmp/otp-standalone-config.log
+            exit 1
+          fi
+          # With an Owner ID but NO SMTP credentials, loading the full
+          # standalone runtime must fail closed before any DB/email/HTTP action.
+          set +e
+          env -u SMTP_PASS -u SMTP_USER -u SMTP_FROM \
+            APP_ENV=development NODE_ENV=development \
+            ENGINEERING_OWNER_OTP_ENABLED=true ENGINEERING_OWNER_OTP_STANDALONE_ENABLED=true \
+            ENGINEERING_OWNER_OTP_PROJECT=xssrfshdrtdfupgqwfdw \
+            ENGINEERING_OWNER_OTP_BIND_HOST=127.0.0.1 \
+            ENGINEERING_OWNER_OTP_STANDALONE_PORT=34567 \
+            ENGINEERING_OWNER_OTP_INTERNAL_OWNER_ID=27 \
+            node "$entry" > /tmp/otp-standalone-no-smtp.log 2>&1
+          rc=$?
+          set -e
+          if [ "$rc" -ne 1 ] ||
+             ! grep -q 'CST_DEV_OWNER_OTP_SMTP_CONFIGURATION_DENIED' /tmp/otp-standalone-no-smtp.log; then
+            echo "::error::Full runtime did not reach isolated SMTP config gate"
+            tail -n 14 /tmp/otp-standalone-no-smtp.log
+            exit 1
+          fi
+          echo 'STANDALONE_SCOPED_RUNTIME_NO_SMTP_DENIED=PASS'
+          echo 'CONFIG_WITHOUT_SECRETS_DENIED=PASS'
+          echo 'DEFAULT_OFF_DENIED=PASS PUBLIC_BIND_DENIED=PASS'
+          echo 'NO_LIVE_DB_NO_SMTP_NO_OWNER_ACTION_NO_PROD_NO_DEPLOY'

@@ -161,6 +161,35 @@ describe("configured custody adapter preserves deployed inputs without accepting
     expect(s.readerContentsRead).not.toHaveBeenCalled();
   });
 
+  it("reads only the isolated public handoff proof and does not turn it into legacy DBA or reader authority", async () => {
+    const f=fixture();
+    vi.stubEnv("NODE_ENV","development");
+    vi.stubEnv("GPT02_DEV_CUSTODY_HANDOFF_ENABLED","true");
+    const handoff="/var/lib/gpt02-worker-proof-public-dev/worker-attestation.json";
+    f.documents[handoff]=f.documents[paths.worker];
+    delete f.documents[paths.worker];
+    const adapter=createConfiguredGpt02ReaderCustodyAdapter();
+    const proof=await adapter.readVerifiedWorkerProof(serviceId,principal,binding);
+    expect(proof?.credentialId).toBe(serviceId);
+    expect(io.open.mock.calls.map(c=>c[0])).toEqual([handoff]);
+    expect(await adapter.verifyWorkerAttestation(serviceId,principal,binding)).toEqual({
+      verified:false,reason:"CUSTODY_ATTESTATION_NOT_INSTALLED",
+    });
+    expect((await adapter.readDbaCustodyReceipt(serviceId,principal,binding)).verified).toBe(false);
+    expect(io.open.mock.calls.some(c=>c[0]===paths.dba||c[0]===paths.reader)).toBe(false);
+    delete f.documents[handoff];
+    f.documents[paths.worker]=f.legacyWorker;
+    expect(await adapter.readVerifiedWorkerProof(serviceId,principal,binding)).toBeNull();
+  });
+
+  it("does not inspect handoff proof when the DEV pilot is disabled",async()=>{
+    fixture();
+    vi.stubEnv("NODE_ENV","development");
+    vi.stubEnv("GPT02_DEV_CUSTODY_HANDOFF_ENABLED","false");
+    expect(await createConfiguredGpt02ReaderCustodyAdapter().readVerifiedWorkerProof(serviceId,principal,binding)).toBeNull();
+    expect(io.open).not.toHaveBeenCalled();
+  });
+
   it("rejects genuinely signed legacy V1 worker and DBA files with no compatibility fallback", async () => {
     const s = fixture();
     s.documents[paths.worker] = s.legacyWorker;

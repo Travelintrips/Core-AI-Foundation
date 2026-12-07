@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useInternalAuth } from "@/hooks/use-internal-auth";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -57,6 +57,65 @@ function publicEnvelope(value: unknown, id: string, binding: string): PublicEnve
   return value as PublicEnvelope;
 }
 
+type CanonicalReady = {
+  state: "READY";
+  nonce: string;
+  digest: string;
+  ackVerifiedAt: number;
+  expiresAt: number;
+  readerE2eVerified: false;
+  signingPermitted: false;
+  dispatchPermitted: false;
+};
+type CanonicalIntent = {
+  state: "AUTHORIZED";
+  intentId: string;
+  expiresAt: number;
+  readerE2eVerified: false;
+  signingPermitted: false;
+  dispatchPermitted: false;
+};
+
+function canonicalReadyResponse(value: unknown): CanonicalReady | null {
+  const now = Date.now();
+  if (!exactObject(value, ["state", "nonce", "digest", "ackVerifiedAt", "expiresAt",
+    "readerE2eVerified", "signingPermitted", "dispatchPermitted"]) ||
+    value.state !== "READY" || typeof value.nonce !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(value.nonce) ||
+    typeof value.digest !== "string" || !BINDING.test(value.digest) ||
+    typeof value.ackVerifiedAt !== "number" || !Number.isSafeInteger(value.ackVerifiedAt) ||
+    value.ackVerifiedAt < 0 || value.ackVerifiedAt > now || now - value.ackVerifiedAt > 60_000 ||
+    typeof value.expiresAt !== "number" || !Number.isSafeInteger(value.expiresAt) ||
+    value.expiresAt <= now || value.expiresAt > value.ackVerifiedAt + 60_000 ||
+    value.readerE2eVerified !== false || value.signingPermitted !== false || value.dispatchPermitted !== false) return null;
+  return value as CanonicalReady;
+}
+
+function canonicalIntentResponse(value: unknown): CanonicalIntent | null {
+  // The exact proof may receive a newer independent ACK between the explicit
+  // readiness check and authorization. The server fixes this intent's expiry;
+  // it must remain bounded, but need not equal the earlier READY deadline.
+  const now = Date.now();
+  if (!exactObject(value, ["state", "intentId", "expiresAt", "readerE2eVerified", "signingPermitted", "dispatchPermitted"]) ||
+    value.state !== "AUTHORIZED" || typeof value.intentId !== "string" || !UUID.test(value.intentId) ||
+    typeof value.expiresAt !== "number" || !Number.isSafeInteger(value.expiresAt) ||
+    value.expiresAt <= now || value.expiresAt > now + 60_000 ||
+    value.readerE2eVerified !== false || value.signingPermitted !== false || value.dispatchPermitted !== false) return null;
+  return value as CanonicalIntent;
+}
+
+function canonicalResponseHeaders(response: Response): boolean {
+  return /^application\/json(?:\s*;|$)/i.test(response.headers.get("content-type") ?? "") &&
+    response.headers.get("cache-control")?.split(",").some((value) => value.trim().toLowerCase() === "no-store") === true;
+}
+
+function canonicalFailure(status: number): string {
+  if (status === 401) return "Sesi Owner tidak berlaku. Masuk kembali melalui login internal.";
+  if (status === 403) return "Pemasangan canonical memerlukan sesi Owner internal yang aktif.";
+  if (status === 404) return "Pemasangan canonical belum diaktifkan di Core DEV.";
+  if (status === 409) return "Bukti atau readback belum siap, sudah berubah, kedaluwarsa, atau sudah digunakan. Periksa status sebelum melanjutkan.";
+  return "Pemasangan canonical belum tersedia. Periksa kesiapan layanan sebelum melanjutkan.";
+}
+
 function issuanceFailure(status: number): string {
   if (status === 401) return "Sesi Owner tidak berlaku. Masuk kembali melalui login internal.";
   if (status === 403) return "Penerbitan ditolak. Diperlukan sesi Owner internal yang aktif di Core DEV.";
@@ -73,7 +132,15 @@ export function Gpt02CustodyAttestationPanel({ credentials, credentialsReady }: 
   const [binding, setBinding] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [result, setResult] = useState<{ ownerId: number; envelope: PublicEnvelope } | null>(null);
+  const [result, setResult] = useState<{ ownerId: number; envelope: PublicEnvelope; automatic: boolean } | null>(null);
+  const [handoffStatus, setHandoffStatus] = useState("");
+  const [canonicalReady, setCanonicalReady] = useState<{ scope: string; value: CanonicalReady } | null>(null);
+  const [canonicalIntent, setCanonicalIntent] = useState<{ scope: string; value: CanonicalIntent } | null>(null);
+  const [canonicalStatus, setCanonicalStatus] = useState("");
+  const [canonicalError, setCanonicalError] = useState("");
+  const [canonicalUncertain, setCanonicalUncertain] = useState(false);
+  const [canonicalBusy, setCanonicalBusy] = useState(false);
+  const canonicalGeneration = useRef(0);
   const inFlight = useRef(false);
   const owner = !sessionLoading && user?.role === "owner" && user.accountType === "internal" &&
     user.status === "active" && user.mustChangePassword === false;
@@ -88,12 +155,123 @@ export function Gpt02CustodyAttestationPanel({ credentials, credentialsReady }: 
     result.envelope.receipt.credentialId === credential?.id &&
     result.envelope.receipt.credentialBinding === expectedBinding ? result.envelope : null;
 
-  async function issue() {
+  const canonicalScope = canIssue && user && credential ? `${user.id}|${credential.id}|${expectedBinding}` : "";
+  const ready = canonicalReady?.scope === canonicalScope ? canonicalReady.value : null;
+  const intent = canonicalIntent?.scope === canonicalScope ? canonicalIntent.value : null;
+
+  function clearCanonical() {
+    canonicalGeneration.current += 1;
+    setCanonicalReady(null);
+    setCanonicalIntent(null);
+    setCanonicalStatus("");
+    setCanonicalError("");
+    setCanonicalUncertain(false);
+  }
+
+  useEffect(() => {
+    clearCanonical();
+    return () => { canonicalGeneration.current += 1; };
+  }, [canonicalScope]);
+
+  // Expiry updates local controls only. It never polls, issues, or publishes.
+  useEffect(() => {
+    if (!ready) return;
+    const generation = canonicalGeneration.current;
+    const timer = window.setTimeout(() => {
+      if (generation !== canonicalGeneration.current) return;
+      setCanonicalReady(null);
+      setCanonicalStatus("Kesiapan pemasangan kedaluwarsa. Periksa kembali sebelum memberi izin.");
+    }, Math.max(0, ready.expiresAt - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [ready]);
+
+  async function checkCanonicalReadiness() {
+    if (!canIssue || !credential || !canonicalScope || inFlight.current || canonicalUncertain || intent) return;
+    clearCanonical();
+    const generation = canonicalGeneration.current;
+    const scope = canonicalScope;
+    inFlight.current = true;
+    setBusy(true);
+    setCanonicalBusy(true);
+    try {
+      const response = await fetch(`/api/ai/agent-runtime/credentials/${credential.id}/canonical-publication/ready?expectedCredentialBinding=${encodeURIComponent(expectedBinding)}`, {
+        method: "GET", credentials: "same-origin", cache: "no-store", redirect: "error",
+      });
+      if (generation !== canonicalGeneration.current) return;
+      if (response.status !== 200) { setCanonicalError(canonicalFailure(response.status)); return; }
+      if (!canonicalResponseHeaders(response)) {
+        setCanonicalError("Respons kesiapan canonical tidak sesuai kontrak. Izin belum tersedia."); return;
+      }
+      const value = canonicalReadyResponse(await response.json());
+      if (generation !== canonicalGeneration.current) return;
+      if (!value) { setCanonicalError("Respons kesiapan canonical tidak sesuai kontrak. Izin belum tersedia."); return; }
+      setCanonicalReady({ scope, value });
+      setCanonicalStatus("Bukti dan readback siap untuk izin pemasangan sekali pakai.");
+    } catch {
+      if (generation === canonicalGeneration.current) setCanonicalError("Kesiapan pemasangan belum dapat dipastikan. Tidak ada izin yang dikirim.");
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
+      setCanonicalBusy(false);
+    }
+  }
+
+  async function authorizeCanonicalPublication() {
+    if (!canIssue || !credential || !canonicalScope || !ready || inFlight.current || canonicalUncertain || intent) return;
+    if (!canonicalReadyResponse(ready)) {
+      setCanonicalReady(null);
+      setCanonicalStatus("Kesiapan pemasangan kedaluwarsa. Periksa kembali sebelum memberi izin.");
+      return;
+    }
+    const generation = canonicalGeneration.current;
+    const scope = canonicalScope;
+    inFlight.current = true;
+    setBusy(true);
+    setCanonicalBusy(true);
+    setCanonicalReady(null);
+    setCanonicalError("");
+    setCanonicalStatus("Mencatat izin pemasangan…");
+    try {
+      const response = await fetch(`/api/ai/agent-runtime/credentials/${credential.id}/canonical-publication/intent`, {
+        method: "POST", credentials: "same-origin", cache: "no-store", redirect: "error",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ expectedCredentialBinding: expectedBinding, nonce: ready.nonce,
+          digest: ready.digest, action: "PUBLISH_CANONICAL_WORKER_ATTESTATION" }),
+      });
+      if (generation !== canonicalGeneration.current) return;
+      if (response.status !== 201) {
+        setCanonicalStatus("");
+        setCanonicalError(canonicalFailure(response.status));
+        setCanonicalUncertain(true);
+        return;
+      }
+      if (!canonicalResponseHeaders(response)) throw new Error("CANONICAL_RESPONSE_INVALID");
+      const value = canonicalIntentResponse(await response.json());
+      if (generation !== canonicalGeneration.current) return;
+      if (!value) throw new Error("CANONICAL_RESPONSE_INVALID");
+      setCanonicalIntent({ scope, value });
+      setCanonicalStatus("Izin pemasangan tercatat. Pemasangan dan verifikasi DBA serta Reader E2E masih menunggu.");
+    } catch {
+      if (generation === canonicalGeneration.current) {
+        setCanonicalStatus("");
+        setCanonicalError("Hasil izin pemasangan belum dapat dipastikan. Periksa audit sebelum mencoba lagi.");
+        setCanonicalUncertain(true);
+      }
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
+      setCanonicalBusy(false);
+    }
+  }
+
+  async function issue(automatic = false) {
     if (!canIssue || !credential || !user || inFlight.current) return;
     inFlight.current = true;
     setBusy(true);
     setError("");
     setResult(null);
+    setHandoffStatus("");
+    clearCanonical();
     try {
       const response = await fetch(`/api/ai/agent-runtime/credentials/${credential.id}/custody-attestation`, {
         method: "POST",
@@ -101,10 +279,10 @@ export function Gpt02CustodyAttestationPanel({ credentials, credentialsReady }: 
         cache: "no-store",
         redirect: "error",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ expectedCredentialBinding: expectedBinding }),
+        body: JSON.stringify({ expectedCredentialBinding: expectedBinding, ...(automatic ? { delivery: "publisher_handoff" } : {}) }),
       });
       if (response.status !== 201) {
-        setError(issuanceFailure(response.status));
+        setError(automatic && response.status === 404 ? "Pengiriman otomatis DEV belum diaktifkan." : automatic && response.status === 409 ? "Handoff belum siap atau masih menunggu readback. Jangan terbitkan ulang." : issuanceFailure(response.status));
         return;
       }
       if (!/^application\/json(?:\s*;|$)/i.test(response.headers.get("content-type") ?? "") ||
@@ -117,9 +295,50 @@ export function Gpt02CustodyAttestationPanel({ credentials, credentialsReady }: 
         setError("Respons penerbit tidak sesuai kontrak bukti publik. Tidak ada berkas yang ditampilkan.");
         return;
       }
-      setResult({ ownerId: user.id, envelope: proof });
+      if (automatic && response.headers.get("X-GPT02-Custody-Handoff") !== "pending_runtime_readback") {
+        setError("Status handoff tidak terkonfirmasi. Jangan terbitkan ulang sebelum pemeriksaan.");
+        return;
+      }
+      setResult({ ownerId: user.id, envelope: proof, automatic });
+      if (automatic) setHandoffStatus("Handoff tercatat; menunggu readback runtime. Belum PASS.");
     } catch {
       setError("Hasil penerbitan belum dapat dipastikan. Periksa audit penerbit sebelum mengirim ulang.");
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
+    }
+  }
+
+  async function checkHandoff() {
+    if (!owner || !isDev || !credential || !credentialsReady || inFlight.current) return;
+    inFlight.current = true;
+    setBusy(true);
+    try {
+      const response = await fetch(`/api/ai/agent-runtime/credentials/${credential.id}/custody-attestation/handoff`, {
+        credentials: "same-origin", cache: "no-store", redirect: "error",
+      });
+      if (!response.ok) throw new Error("HANDOFF_STATUS_UNAVAILABLE");
+      const body = await response.json();
+      if (body?.readerE2eVerified !== false || body?.dispatchPermitted !== false || body?.enabled !== true ||
+          !body?.status || !Number.isSafeInteger(body.status.expiresAt) || body.status.expiresAt <= Date.now() ||
+          (envelope && result?.automatic && (body.status.nonce !== envelope.receipt.nonce ||
+           body.status.expiresAt !== envelope.receipt.expiresAt))) {
+        setHandoffStatus("Status handoff tidak tersedia atau kedaluwarsa. Belum PASS.");
+      } else if (body.status.state === "ISSUANCE_PENDING_OR_UNCERTAIN") {
+        setHandoffStatus("Hasil penerbitan belum pasti. Jangan terbitkan ulang.");
+      } else if (body.status.state === "RUNTIME_READBACK_VERIFIED" && Number.isSafeInteger(body.status.verifiedAt) &&
+                 typeof body.status.nonce === "string" && /^[A-Za-z0-9_-]{43}$/.test(body.status.nonce) &&
+                 body.status.verifiedAt <= Date.now() && Date.now() - body.status.verifiedAt <= 60_000 &&
+                 body.status.verifiedAt < body.status.expiresAt &&
+                 (!envelope || body.status.verifiedAt >= envelope.receipt.notBefore)) {
+        setHandoffStatus("Readback runtime terakhir terverifikasi. DBA, Reader E2E dan dispatch tetap terpisah.");
+      } else if (body.status.state === "RUNTIME_READBACK_LOST" || body.status.state === "RUNTIME_READBACK_STALE") {
+        setHandoffStatus("Readback tidak lagi terverifikasi. Hentikan percobaan ulang; belum PASS.");
+      } else {
+        setHandoffStatus("Menunggu readback runtime. Belum PASS.");
+      }
+    } catch {
+      setHandoffStatus("Status handoff belum dapat dipastikan. Jangan terbitkan ulang.");
     } finally {
       inFlight.current = false;
       setBusy(false);
@@ -169,20 +388,44 @@ export function Gpt02CustodyAttestationPanel({ credentials, credentialsReady }: 
             <Input id="gpt02-custody-binding" value={binding} maxLength={64} autoComplete="off" spellCheck={false}
               disabled={busy || !credentialsReady || !credential}
               aria-describedby="gpt02-custody-binding-help"
-              onChange={(event) => { setBinding(event.target.value); setResult(null); setError(""); }} />
+              onChange={(event) => { setBinding(event.target.value); setResult(null); setError(""); setHandoffStatus(""); clearCanonical(); }} />
             <p id="gpt02-custody-binding-help" className="text-xs text-muted-foreground">
               Tempel nilai credentialBinding dari paket unsigned worker.
             </p>
           </div>
           <Button type="button" disabled={!canIssue || busy} onClick={() => void issue()}>
-            {busy ? "Menerbitkan bukti…" : "Terbitkan bukti custody worker"}
+            {busy && !canonicalBusy ? "Menerbitkan bukti…" : "Terbitkan bukti custody worker"}
           </Button>
+          <Button type="button" disabled={!canIssue || busy} onClick={() => void issue(true)}>
+            Terbitkan &amp; kirim otomatis (DEV pilot)
+          </Button>
+          <p className="text-xs text-muted-foreground">Pilot hanya berjalan setelah diaktifkan di DEV. Satu klik meminta penerbitan dan pengiriman bukti; tidak mengaktifkan reader, DBA, atau dispatch.</p>
+          <Button type="button" variant="outline" disabled={busy || !credentialsReady || !credential} onClick={() => void checkHandoff()}>
+            Periksa status handoff terakhir
+          </Button>
+          {handoffStatus && !result?.automatic && <p role="status">{handoffStatus}</p>}
+          <div className="space-y-2 rounded-md border p-3" aria-labelledby="gpt02-canonical-heading">
+            <h4 id="gpt02-canonical-heading" className="text-sm font-semibold">Pemasangan bukti canonical</h4>
+            <p className="text-xs text-muted-foreground">Periksa bukti dan readback, lalu berikan izin pemasangan sekali pakai. DBA dan Reader E2E tetap memerlukan verifikasi.</p>
+            <Button type="button" variant="outline" disabled={!canIssue || busy || canonicalUncertain || !!intent}
+              onClick={() => void checkCanonicalReadiness()}>Periksa kesiapan pemasangan</Button>
+            {ready && <Button type="button" disabled={busy} onClick={() => void authorizeCanonicalPublication()}>
+              Izinkan pemasangan bukti canonical
+            </Button>}
+            {canonicalStatus && <p role="status" className="text-sm">{canonicalStatus}</p>}
+            {intent && <p className="text-xs text-muted-foreground">Izin {intent.intentId} berlaku sampai {new Date(intent.expiresAt).toLocaleString()}.</p>}
+            {canonicalError && <p role="alert" className="text-sm text-destructive">{canonicalError}</p>}
+          </div>
           {envelope && (
             <div className="space-y-3 rounded-md border p-3">
               <div role="status" className="space-y-1 text-sm">
                 <p>Bukti publik diterbitkan. Berlaku sampai {new Date(envelope.receipt.expiresAt).toLocaleString()}.</p>
                 <p>Verifikasi reader E2E masih belum dilakukan. Pemasangan bukti dan verifikasi DBA merupakan langkah terpisah.</p>
               </div>
+              {result?.automatic && <div className="space-y-2">
+                <p role="status">{handoffStatus}</p>
+                <Button type="button" variant="outline" disabled={busy} onClick={() => void checkHandoff()}>Periksa readback handoff</Button>
+              </div>}
               <Button type="button" variant="outline" disabled={busy} onClick={download}>Unduh bukti publik JSON</Button>
               <details>
                 <summary className="cursor-pointer text-sm">Lihat bukti publik JSON</summary>

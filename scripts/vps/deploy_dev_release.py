@@ -15,9 +15,13 @@ from urllib.error import HTTPError
 from urllib.request import urlopen
 
 from gpt02_superadmin_reader_mount_gate import (
+    CANONICAL_PUBLICATION_FLAG,
+    get_canonical_publication_mounts,
     get_custody_mounts,
     get_reader_mounts,
     get_worker_issuer_mounts,
+    validate_canonical_publication_configuration,
+    validate_canonical_publication_environment,
     validate_custody_configuration,
     validate_release_environment,
     validate_worker_issuer_configuration,
@@ -40,6 +44,9 @@ GPT02_READER_IPV6_SUBNET = "fd76:190:ac:53::/64"
 GPT02_READER_IPV4_SUBNET = "192.168.96.0/20"
 GPT02_OWNER_PAGE_SOURCE = Path("/opt/gpt02-owner-approval-page-20261125.html")
 EXPECTED_DEV_PROJECT = "xssrfshdrtdfupgqwfdw"
+HANDOFF_DIR = Path("/var/lib/gpt02-custody-handoff-dev")
+HANDOFF_PROOF_DIR = Path("/var/lib/gpt02-worker-proof-public-dev")
+HANDOFF_FLAG = "GPT02_DEV_CUSTODY_HANDOFF_ENABLED"
 
 
 def command(*args, output=False, cwd=None):
@@ -99,6 +106,8 @@ def env_guard():
             # activation and public trust exact so the loader and API cannot
             # disagree about whether issuance is enabled with valid pins.
             literal_custody_keys = {
+                HANDOFF_FLAG,
+                CANONICAL_PUBLICATION_FLAG,
                 "GPT02_DEV_CUSTODY_WORKER_ISSUER_ENABLED",
                 "GPT02_DEV_CUSTODY_ATTESTOR_PUBLIC_KEY_SPKI_B64",
                 "GPT02_DEV_CUSTODY_ATTESTOR_PUBLIC_KEY_SPKI_SHA256",
@@ -190,15 +199,91 @@ def preserve_gpt02_worker_approval_ui(staged_static):
         raise RuntimeError("GPT02_OWNER_UI_COPY_FAILED")
 
 
+def prepare_handoff_state(values, name):
+    # The canary and historical containers never share the writable mailbox.
+    # Provisioning the private directory is an explicit separate DEV action.
+    flag = values.get(HANDOFF_FLAG, "false")
+    if flag not in ("true", "false"):
+        raise RuntimeError("GPT02_HANDOFF_FLAG_INVALID")
+    if flag != "true" or name != DEV:
+        return ("-e", HANDOFF_FLAG + "=false")
+    if values.get("SUPABASE_URL_DEV", "").rstrip("/") != "https://" + EXPECTED_DEV_PROJECT + ".supabase.co":
+        raise RuntimeError("GPT02_HANDOFF_PROJECT_INVALID")
+    if values.get("GPT02_DEV_CUSTODY_WORKER_ISSUER_ENABLED") != "true":
+        raise RuntimeError("GPT02_HANDOFF_ISSUER_NOT_READY")
+    try:
+        for root in (HANDOFF_DIR, HANDOFF_PROOF_DIR):
+            for path in (root, *root.parents):
+                meta = path.lstat()
+                if not stat.S_ISDIR(meta.st_mode) or meta.st_uid != 0 or meta.st_gid != 0 or meta.st_mode & 0o022:
+                    raise ValueError()
+                if path == root and stat.S_IMODE(meta.st_mode) != 0o700:
+                    raise ValueError()
+    except (OSError, ValueError):
+        raise RuntimeError("GPT02_HANDOFF_STATE_UNAVAILABLE") from None
+    return ("--mount", f"type=bind,source={HANDOFF_DIR},target={HANDOFF_DIR}",
+            "--mount", f"type=bind,source={HANDOFF_PROOF_DIR},target={HANDOFF_PROOF_DIR},readonly",
+            "-e", HANDOFF_FLAG + "=true")
+
+
+
+def prepare_canonical_publication_state(values, name):
+    # This validates public custody only, before either existing key/credential
+    # loader can run. Canary/rollback containers never gain canonical authority.
+    enabled = validate_canonical_publication_environment(values)
+    if not enabled or name != DEV:
+        return ("-e", CANONICAL_PUBLICATION_FLAG + "=false")
+    validate_canonical_publication_configuration(values)
+    return get_canonical_publication_mounts(
+        enabled=True, environment="development", production=False,
+    ) + ("-e", CANONICAL_PUBLICATION_FLAG + "=true")
+
+
+def deduplicate_exact_mounts(options, existing):
+    """Drop only identical bind options; never broaden/replace another mount."""
+    existing_mounts = {
+        existing[index + 1] for index, value in enumerate(existing[:-1])
+        if value == "--mount"
+    }
+    result = []
+    for index in range(0, len(options), 2):
+        flag, value = options[index:index + 2]
+        if flag != "--mount" or value not in existing_mounts:
+            result.extend((flag, value))
+    return tuple(result)
+
+
+def dispatcher_flags_for_container(name, sha):
+    """Forbid a second DEV dispatcher during release canary smoke tests.
+
+    The existing deployed DEV container already runs with dispatcher enabled;
+    the isolated canary must not claim jobs or start safe workers in parallel.
+    Reject every unrecognized target before reading any protected host config.
+    """
+    if (type(name) is not str or type(sha) is not str or
+            re.fullmatch(r"[a-f0-9]{40}", sha) is None):
+        raise RuntimeError("DEV_RELEASE_TARGET_INVALID")
+    if name == DEV:
+        return ("AI_DEV_SAFE_WORKERS_ENABLED=true", "AI_DISPATCHER_ENABLED=true")
+    if name == "cst-dev-canary-" + sha[:12]:
+        return ("AI_DEV_SAFE_WORKERS_ENABLED=false", "AI_DISPATCHER_ENABLED=false")
+    raise RuntimeError("DEV_RELEASE_CONTAINER_NOT_ALLOWLISTED")
+
+
 def start(name, port, image, sha):
+    # Select the exact DEV/canary role BEFORE touching protected config.
+    safe_worker_flag, dispatcher_flag = dispatcher_flags_for_container(name, sha)
     # Revalidate immediately before both canary and live container creation.
     # Loader units only consume separately authorized, externally sealed inputs.
     values = env_guard()
     reader_ipv6 = validate_release_environment(values)
     if reader_ipv6:
         verify_gpt02_reader_ipv6_network()
+    handoff_state = prepare_handoff_state(values, name)
+    canonical_state = prepare_canonical_publication_state(values, name)
     worker_issuer_mounts = prepare_worker_issuer_mounts(values)
     reader_mounts = prepare_reader_mounts(values)
+    canonical_state = deduplicate_exact_mounts(canonical_state, reader_mounts)
     command("docker", "run", "-d", "--name", name,
             "--restart", "unless-stopped",
             "--network", DEV_NETWORK,
@@ -209,13 +294,15 @@ def start(name, port, image, sha):
             "--cpus", "0.8", "--pids-limit", "256",
             "--security-opt", "no-new-privileges", "--cap-drop", "ALL",
             "--env-file", ENV,
+            *handoff_state,
+            *canonical_state,
             "-e", "APP_ENV=development", "-e", "NODE_ENV=development",
             "-e", "PORT=3000", "-e", "SERVE_STATIC_FRONTEND=true",
             "-e", "PUBLIC_APP_URL=https://" + DOMAIN,
             "-e", "ALLOWED_ORIGINS=https://" + DOMAIN,
             "-e", "AI_PRODUCTION_WORKERS_ALLOWED=false",
-            "-e", "AI_DEV_SAFE_WORKERS_ENABLED=true",
-            "-e", "AI_DISPATCHER_ENABLED=true",
+            "-e", safe_worker_flag,
+            "-e", dispatcher_flag,
             "-e", "AI_SCHEDULER_ENABLED=false",
             "-e", "AI_INCIDENT_WATCHER_ENABLED=false",
             "-e", "AI_PROVIDER_BILLING_MONITOR_ENABLED=false",

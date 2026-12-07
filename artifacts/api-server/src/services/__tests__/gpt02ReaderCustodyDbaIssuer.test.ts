@@ -16,7 +16,7 @@ vi.mock("node:fs/promises", () => ({
 
 import {
   createGpt02ReaderCustodyDbaIssuer, Gpt02DbaCustodianError,
-  GPT02_DBA_CUSTODIAN_PATHS as PATHS, GPT02_DBA_PREPARATION_FLAG,
+  GPT02_DBA_CUSTODIAN_PATHS as PATHS, GPT02_DBA_PREPARATION_FLAG, GPT02_DBA_REQUIRE_HANDOFF_ACK_FLAG,
   GPT02_DBA_PROBE_IDENTITY_SQL, GPT02_DBA_PROBE_PRIVILEGES_SQL,
   GPT02_DBA_PROBE_CHALLENGE_COLUMNS_SQL, GPT02_DBA_PROBE_DECISION_COLUMNS_SQL,
   type Gpt02DbaCustodianDeps, type Gpt02DbaCustodyAudit, type Gpt02DbaCustodyEnvelope,
@@ -147,6 +147,50 @@ async function denied(promise: Promise<unknown>, code: string) {
 describe("separate host DBA custody issuer", () => {
   beforeEach(() => vi.resetAllMocks());
   afterEach(() => vi.unstubAllEnvs());
+
+  function handoffFixture() {
+    const f = fixture();
+    f.env[GPT02_DBA_REQUIRE_HANDOFF_ACK_FLAG] = "true";
+    const doc = f.replaceWorker({ nonce: Buffer.alloc(32, 7).toString("base64url"), expiresAt: NOW + 3_500_000 });
+    const digest = createHash("sha256").update(JSON.stringify(doc.receipt)).digest("hex");
+    const mailbox = { version: 1, reservation: null, pending: { ownerId: 1, envelope: doc, digest }, verifiedAt: NOW - 500, readbackLost: false };
+    f.files.set(PATHS.publisherWorker, Buffer.from(JSON.stringify(doc)));
+    f.files.set(PATHS.handoffMailbox, Buffer.from(JSON.stringify(mailbox)));
+    return { ...f, mailbox, digest };
+  }
+  it("binds an independently signed DBA receipt to the acknowledged and canonical Publisher lineage", async () => {
+    const f = handoffFixture();
+    await f.issuer.issueAndPublish();
+    expect(f.state.published).toHaveLength(1);
+    expect(f.state.published[0].receipt.workerAttestationSha256).toBe(f.digest);
+    expect(f.verify(f.state.published[0]).verified).toBe(true);
+    expect(f.state.audits[0]).toMatchObject({ credentialGenerationChecked: false, readerE2eVerified: false, authorizationGranted: false, dispatchPermitted: false });
+  });
+  it("rejects missing, stale or mismatched Publisher evidence before reading the reader credential", async () => {
+    for (const variant of ["missing","stale","mismatch","lost"]) {
+      const f = handoffFixture();
+      if (variant === "missing") f.files.delete(PATHS.publisherWorker);
+      if (variant === "stale") f.files.set(PATHS.handoffMailbox, Buffer.from(JSON.stringify({...f.mailbox,verifiedAt: NOW - 60_001})));
+      if (variant === "lost") f.files.set(PATHS.handoffMailbox, Buffer.from(JSON.stringify({...f.mailbox,readbackLost:true})));
+      if (variant === "mismatch") f.replaceWorker({nonce:Buffer.alloc(32,8).toString("base64url")});
+      await denied(f.issuer.issueAndPublish(), "CUSTODY_DBA_HANDOFF_LINEAGE_UNVERIFIED");
+      expect(f.state.readBuffers.some(x=>x.path===PATHS.reader||x.path===PATHS.privateKey)).toBe(false);
+      expect(f.deps.createPool).not.toHaveBeenCalled();
+      expect(f.state.published).toHaveLength(0);
+    }
+  });
+  it("never substitutes the Publisher file when the canonical worker proof is absent", async () => {
+    const f = handoffFixture();
+    f.files.delete(PATHS.worker);
+    await denied(f.issuer.issueAndPublish(), "CUSTODY_DBA_WORKER_PROOF_INVALID");
+    expect(f.deps.createPool).not.toHaveBeenCalled();
+  });
+  it("denies publication if acknowledged lineage changes after the independent DB probe", async () => {
+    const f = handoffFixture();
+    f.state.afterAudit = () => f.files.set(PATHS.handoffMailbox, Buffer.from(JSON.stringify({...f.mailbox,readbackLost:true})));
+    await denied(f.issuer.issueAndPublish(), "CUSTODY_DBA_HANDOFF_LINEAGE_UNVERIFIED");
+    expect(f.state.published).toHaveLength(0);
+  });
 
   it("probes the exact readonly TLS role, durably audits and publishes a real V2 proof without granting execution", async () => {
     const f = fixture();

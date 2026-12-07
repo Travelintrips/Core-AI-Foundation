@@ -1,0 +1,117 @@
+# Source-only PR advisory evidence check. NEVER authorizes Stage2 OTP, merge,
+# worker dispatch or deployment. Must be made required using GitHub rulesets.
+# The PR author can edit its own review packet; it is NOT cryptographically
+# authenticated OpenClaw evidence. Sensitive diffs additionally require an
+# authenticated, distinct current-head GitHub human approval.
+name: OpenClaw Advisory Review
+
+on:
+  pull_request:
+    branches: [develop, main]
+    types: [opened, reopened, synchronize, ready_for_review, edited]
+  pull_request_review:
+    types: [submitted, dismissed]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: openclaw-pr-advisory-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  advisory-evidence:
+    name: OpenClaw Advisory Evidence
+    # Never skip a required-check candidate. Draft PRs must fail closed,
+    # not emit the GitHub "Skipped => Success" conclusion.
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Checkout pinned immutable checker (not untrusted PR code)
+        uses: actions/checkout@v7
+        with:
+          ref: 75250c944d4f0cefd14e4092f2c6248a3ac6c724
+          persist-credentials: false
+
+      - name: Verify immutable checker checkout SHA
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = "75250c944d4f0cefd14e4092f2c6248a3ac6c724"
+
+      - name: Test advisory checker offline
+        shell: bash
+        run: PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest -q scripts/dev/test_openclaw_pr_advisory_gate.py
+
+      - name: Fetch complete current PR scope and GitHub human reviews
+        uses: actions/github-script@v8
+        with:
+          script: |
+            const fs = require('fs');
+            const path = require('path');
+            const {owner, repo} = context.repo;
+            const pr = context.payload.pull_request;
+            if (!pr || !Number.isInteger(pr.number)) {
+              core.setFailed('PR_CONTEXT_MISSING');
+              return;
+            }
+            const current = (await github.rest.pulls.get({
+              owner, repo, pull_number: pr.number
+            })).data;
+            if (current.state !== 'open' ||
+                current.head.sha !== pr.head.sha ||
+                current.base.ref !== pr.base.ref) {
+              core.setFailed('PR_CONTEXT_STALE_OR_CHANGED');
+              return;
+            }
+            const files = await github.paginate(github.rest.pulls.listFiles, {
+              owner, repo, pull_number: pr.number, per_page: 100
+            });
+            // GitHub REST paginates complete paths only within its API limit.
+            // Any very large diff fails closed; do not accept a partial list.
+            if (files.length === 0 || files.length > 500 ||
+                current.changed_files !== files.length) {
+              core.setFailed('PR_CHANGED_FILE_LIST_INCOMPLETE');
+              return;
+            }
+            const reviews = await github.paginate(github.rest.pulls.listReviews, {
+              owner, repo, pull_number: pr.number, per_page: 100
+            });
+            if (reviews.length > 500) {
+              core.setFailed('PR_REVIEW_LIST_UNBOUNDED');
+              return;
+            }
+            const snapshot = {
+              headSha: current.head.sha,
+              baseRef: current.base.ref,
+              authorLogin: current.user.login,
+              draft: current.draft,
+              body: current.body || '',
+              files: files.map(file => file.filename),
+              reviews: reviews.map(review => ({
+                login: review.user?.login || '',
+                userType: review.user?.type || '',
+                authorAssociation: review.author_association || 'NONE',
+                state: review.state,
+                commitId: review.commit_id || '',
+                submittedAt: review.submitted_at || ''
+              }))
+            };
+            const dest = path.join(process.env.RUNNER_TEMP, 'openclaw-pr.json');
+            fs.writeFileSync(dest, JSON.stringify(snapshot), {mode: 0o600});
+            fs.appendFileSync(process.env.GITHUB_ENV, 'CST_OPENCLAW_PR_INPUT=' + dest + '\n');
+            core.info('PR_SCOPE_RETRIEVED_REVIEW_AUTHORITY_NOT_INFERRED');
+
+      - name: Check exact-SHA advisory receipt, plus human review for sensitive paths
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "${CST_OPENCLAW_PR_INPUT:-}"
+          python3 -B scripts/dev/openclaw_pr_advisory_gate.py --input "$CST_OPENCLAW_PR_INPUT"
+
+      - name: Clarify non-authorizing verdict
+        if: always()
+        shell: bash
+        run: |
+          echo "This job validates advisory packet shape and current GitHub review state."
+          echo "It does NOT authenticate OpenClaw agent provenance or grant Owner Stage2 approval."
+          echo "It does NOT protect develop from merges until a required GitHub ruleset is configured."

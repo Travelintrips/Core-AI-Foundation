@@ -1,5 +1,4 @@
 import { useState, useEffect, useCallback } from "react";
-import { Layout } from "@/components/layout";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -430,6 +429,7 @@ export default function Workforce() {
   const [employees,   setEmployees]   = useState<Employee[]>([]);
   const [departments, setDepartments] = useState<Department[]>([]);
   const [loading,     setLoading]     = useState(true);
+  const [loadError,   setLoadError]   = useState(false);
   const [seeding,     setSeeding]     = useState(false);
   const [view,        setView]        = useState<"card" | "table">("card");
   const [selected,    setSelected]    = useState<Employee | null>(null);
@@ -442,15 +442,19 @@ export default function Workforce() {
 
   const fetchData = useCallback(async () => {
     setLoading(true);
+    setLoadError(false);
     try {
       const [empRes, deptRes] = await Promise.all([
         fetch(`${API}/api/ai/workforce/employees`, { headers: ADMIN_HEADERS }),
         fetch(`${API}/api/ai/workforce/departments`, { headers: ADMIN_HEADERS }),
       ]);
+      if (!empRes.ok || !deptRes.ok) throw new Error("Workforce request failed");
       const [empData, deptData] = await Promise.all([empRes.json(), deptRes.json()]);
-      setEmployees(Array.isArray(empData) ? empData : []);
-      setDepartments(Array.isArray(deptData) ? deptData : []);
+      if (!Array.isArray(empData) || !Array.isArray(deptData)) throw new Error("Invalid workforce response");
+      setEmployees(empData);
+      setDepartments(deptData);
     } catch {
+      setLoadError(true);
       toast({ title: "Error", description: "Failed to load workforce data", variant: "destructive" });
     } finally {
       setLoading(false);
@@ -502,7 +506,7 @@ export default function Workforce() {
   const totalJobsToday = employees.reduce((s, e) => s + (e.workload?.completedToday ?? 0), 0);
 
   return (
-    <Layout>
+    <>
       <div className="flex h-full">
 
         {/* Main area */}
@@ -525,7 +529,7 @@ export default function Workforce() {
                   <RefreshCw className={cn("size-3.5 mr-1", loading && "animate-spin")} />
                   Refresh
                 </Button>
-                {employees.length === 0 && (
+                {!loading && !loadError && employees.length === 0 && (
                   <Button size="sm" onClick={handleSeed} disabled={seeding}>
                     {seeding ? <RefreshCw className="size-3.5 mr-1 animate-spin" /> : <Zap className="size-3.5 mr-1" />}
                     Seed Workforce
@@ -547,7 +551,7 @@ export default function Workforce() {
                     <s.icon className={cn("size-3", s.color)} />
                     <span className="text-[10px] text-muted-foreground uppercase tracking-wider">{s.label}</span>
                   </div>
-                  <p className={cn("text-xl font-bold mt-0.5 font-mono", s.color)}>{s.value}</p>
+                  <p className={cn("text-xl font-bold mt-0.5 font-mono", s.color)}>{loading || loadError ? "—" : s.value}</p>
                 </div>
               ))}
             </div>
@@ -619,6 +623,12 @@ export default function Workforce() {
               <div className="flex items-center justify-center h-48 text-muted-foreground">
                 <RefreshCw className="size-5 animate-spin mr-2" />
                 Loading workforce...
+              </div>
+            ) : loadError ? (
+              <div role="alert" className="flex flex-col items-center justify-center h-64 gap-3 text-center">
+                <AlertCircle className="size-8 text-destructive" />
+                <p>Unable to load workforce data. Counts are unavailable.</p>
+                <Button variant="outline" size="sm" onClick={fetchData}>Retry</Button>
               </div>
             ) : filtered.length === 0 ? (
               <div className="flex flex-col items-center justify-center h-64 text-center">
@@ -713,6 +723,6 @@ export default function Workforce() {
           </div>
         )}
       </div>
-    </Layout>
+    </>
   );
 }

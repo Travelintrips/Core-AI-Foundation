@@ -1,0 +1,15 @@
+# DEV-only opt-in overlay for the already installed dedicated consumer.
+# The worker pulls only an explicit, current Owner canonical-publication intent.
+# It reuses its in-process identity; no new credential or generic work command.
+# This overlay does not rebuild or reconfigure the OpenClaw gateway.
+services:
+  dev-openclaw-work-consumer:
+    environment:
+      GPT02_DEV_CANONICAL_PUBLICATION_ENABLED: "${GPT02_DEV_CANONICAL_PUBLICATION_ENABLED:-false}"
+    volumes:
+      - type: bind
+        source: /etc/ssl/certs/ca-certificates.crt
+        target: /etc/ssl/certs/ca-certificates.crt
+        read_only: true
+        bind:
+          create_host_path: false

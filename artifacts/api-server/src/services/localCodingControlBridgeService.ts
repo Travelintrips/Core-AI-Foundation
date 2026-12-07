@@ -229,7 +229,7 @@ export async function submitCodingBridgeCommand(input: {
     typeof input.metadata?.["chatSubmissionOwnerId"] === "string"
       ? process.env.CST_BUNDLED_DEV_SOP
       : undefined;
-  const metadataJson = {
+  const metadataJson: Record<string, unknown> = {
     ...(input.metadata ?? {}),
     operationalSop,
     operationalSopSource,
@@ -240,6 +240,14 @@ export async function submitCodingBridgeCommand(input: {
   };
 
   const command = await db.transaction(async (tx) => {
+  // Bind the transaction to the owner conversation before any RLS-guarded
+  // bridge write. Transaction-local scope prevents pooled-connection leakage.
+  const mcpChannel = typeof metadataJson["conversationId"] === "string"
+    ? metadataJson["conversationId"].trim()
+    : "";
+  if (mcpChannel) {
+    await tx.execute(sql`SELECT set_config('app.ai_core_mcp_channel', ${mcpChannel}::text, true)`);
+  }
   stage = "COMMAND_INSERT_FAILED";
   const [command] = await tx
     .insert(aiCodingBridgeCommandsTable)
