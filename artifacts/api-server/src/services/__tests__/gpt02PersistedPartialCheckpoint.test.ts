@@ -313,7 +313,7 @@ describe("GPT02 atomic signed-checkpoint admission in bridge transaction", () =>
     expect(tx.execute).toHaveBeenCalledTimes(3);
     expect(executed[0]).toContain("SET LOCAL lock_timeout");
     expect(executed[1]).toContain("LOCK TABLE ai_platform.ai_coding_bridge_commands");
-    expect(executed[1]).toContain("ai_platform.ai_coding_bridge_responses IN SHARE MODE NOWAIT");
+    expect(executed[1]).toContain("ai_platform.ai_coding_bridge_responses IN SHARE ROW EXCLUSIVE MODE NOWAIT");
     expect(executed[2]).toContain("ORDER BY CASE");
   });
 

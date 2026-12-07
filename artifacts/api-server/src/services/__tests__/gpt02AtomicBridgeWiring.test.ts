@@ -35,7 +35,7 @@ describe("GPT02 atomic bridge and browser-wake wiring", () => {
     const reader = readFileSync(new URL("../gpt02PersistedPartialCheckpoint.ts", import.meta.url), "utf8");
     expect(reader).toContain('process.env["AI_CORE_DEV_GPT02_SIGNED_PARTIAL_WAKE_ENABLED"] === "true"');
     expect(reader).toContain("LOCK TABLE ai_platform.ai_coding_bridge_commands,");
-    expect(reader).toContain("ai_platform.ai_coding_bridge_responses IN SHARE MODE NOWAIT");
+    expect(reader).toContain("ai_platform.ai_coding_bridge_responses IN SHARE ROW EXCLUSIVE MODE NOWAIT");
     expect(reader).toContain("SET LOCAL lock_timeout = '1000ms'");
     expect(reader).toContain("verifyCurrentGpt02Partial(executor, proof.intent, proof.pairing)");
   });

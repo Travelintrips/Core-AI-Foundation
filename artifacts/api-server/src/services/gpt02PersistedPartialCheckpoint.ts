@@ -208,10 +208,11 @@ export async function readVerifiedGpt02PartialFromDb(
 
 /**
  * The *last* authorization check is performed INSIDE the transaction that
- * atomically inserts the bridge command and ACK. SHARE table locks conflict
- * with every concurrent INSERT/UPDATE/DELETE (ROW EXCLUSIVE) on either table,
- * including an issuer inserting a superseding checkpoint. Locks are acquired
- * NOWAIT and held through commit. On contention/error, fail closed.
+ * atomically inserts the bridge command and ACK. SHARE ROW EXCLUSIVE locks
+ * conflict with concurrent INSERT/UPDATE/DELETE and with other queue
+ * admissions; plain SHARE would let two readers enter before deadlocking on
+ * their own INSERTs. NOWAIT rejects contention before any command is written.
+ * Locks are held through commit; on contention/error, fail closed.
  *
  * We intentionally lock both command and response tables so that source
  * status, binding and checkpoint cannot change during queue admission. This
@@ -227,7 +228,7 @@ export async function assertGpt02PartialAtomicQueueAdmission(
   // Abort rather than waiting for a busy shared bridge table.
   await executor.execute(sql`SET LOCAL lock_timeout = '1000ms'`);
   await executor.execute(sql`LOCK TABLE ai_platform.ai_coding_bridge_commands,
-    ai_platform.ai_coding_bridge_responses IN SHARE MODE NOWAIT`);
+    ai_platform.ai_coding_bridge_responses IN SHARE ROW EXCLUSIVE MODE NOWAIT`);
   if (!await verifyCurrentGpt02Partial(executor, proof.intent, proof.pairing)) {
     throw new Error("GPT02_PARTIAL_ATOMIC_CHECKPOINT_DENIED");
   }

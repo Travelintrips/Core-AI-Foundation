@@ -69,14 +69,14 @@ def main():
                 creationflags=0x08000000 if os.name=="nt" else 0)
             active.append(proc)
             return proc
-        def wait_for_share(name, relation_count=2):
+        def wait_for_queue_lock(name, relation_count=2):
             # Deterministic barrier: confirm BOTH relation locks granted in
             # the other backend, not just a fragile elapsed-time sleep.
             for _ in range(100):
                 count=int(val(f"""SELECT count(*) FROM pg_locks l
                   JOIN pg_stat_activity a ON a.pid=l.pid
                   WHERE a.application_name='{name}'
-                    AND l.mode='ShareLock' AND l.granted
+                    AND l.mode='ShareRowExclusiveLock' AND l.granted
                     AND l.relation IN (
                       'ai_platform.ai_coding_bridge_commands'::regclass,
                       'ai_platform.ai_coding_bridge_responses'::regclass
@@ -114,6 +114,30 @@ def main():
               kind text NOT NULL, created_at timestamptz NOT NULL DEFAULT NOW(),
               checkpoint_json jsonb, metadata_json jsonb);
             """)
+            # Mirror the current CST-DEV application role's essential grants
+            # (SELECT/INSERT/UPDATE, no DELETE/TRUNCATE/superuser/bypass RLS).
+            val("""CREATE ROLE gpt02_atomic_app LOGIN NOINHERIT NOSUPERUSER
+              NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION;
+              CREATE ROLE gpt02_atomic_reader LOGIN NOINHERIT NOSUPERUSER
+              NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION;
+              GRANT USAGE ON SCHEMA ai_platform
+                TO gpt02_atomic_app,gpt02_atomic_reader;
+              GRANT SELECT,INSERT,UPDATE ON
+                ai_platform.ai_coding_bridge_commands,
+                ai_platform.ai_coding_bridge_responses TO gpt02_atomic_app;
+              GRANT SELECT ON ai_platform.ai_coding_bridge_commands,
+                ai_platform.ai_coding_bridge_responses TO gpt02_atomic_reader;""")
+            role_lock="""BEGIN;
+                LOCK TABLE ai_platform.ai_coding_bridge_commands,
+                ai_platform.ai_coding_bridge_responses IN SHARE ROW EXCLUSIVE MODE NOWAIT;
+                ROLLBACK;"""
+            app_role_result=call(args(role_lock,user="gpt02_atomic_app"))
+            pass_if(app_role_result.returncode==0,
+                "runtime_equivalent_update_grants_allow_atomic_lock")
+            read_only_result=call(args(role_lock,user="gpt02_atomic_reader"))
+            pass_if(read_only_result.returncode!=0 and
+                "permission denied" in read_only_result.stderr.lower(),
+                "select_only_role_cannot_acquire_writer_conflicting_lock")
             source_command="11111111-1111-4111-8111-111111111111"
             queue_command="22222222-2222-4222-8222-222222222222"
             queue_ack="33333333-3333-4333-8333-333333333333"
@@ -123,22 +147,40 @@ def main():
             rollback_command="77777777-7777-4777-8777-777777777777"
             val(f"""INSERT INTO ai_platform.ai_coding_bridge_commands
               VALUES ('{source_command}','ai-core','EXTERNAL_AGENT_WORK','RECEIVED','{{}}')""")
-            # Holder models the exact bridge transaction: acquire share locks,
+            # Holder models the exact bridge transaction: acquire self-exclusive writer-conflicting locks,
             # read the source, INSERT new command+ACK in same transaction.
             holder_sql=f"""
               BEGIN;
               SET LOCAL lock_timeout='1000ms';
               LOCK TABLE ai_platform.ai_coding_bridge_commands,
-                ai_platform.ai_coding_bridge_responses IN SHARE MODE NOWAIT;
-              SELECT pg_sleep(3);
+                ai_platform.ai_coding_bridge_responses IN SHARE ROW EXCLUSIVE MODE NOWAIT;
+              SELECT pg_sleep(4);
               INSERT INTO ai_platform.ai_coding_bridge_commands
                 VALUES ('{queue_command}','ai-core','EXTERNAL_AGENT_WORK','RECEIVED','{{}}');
               INSERT INTO ai_platform.ai_coding_bridge_responses
                 VALUES ('{queue_ack}','{queue_command}','ACK',NOW(),'{{}}','{{}}');
               COMMIT;"""
             holder=background(holder_sql,"gpt02_atomic_holder")
-            pass_if(wait_for_share("gpt02_atomic_holder"),
+            pass_if(wait_for_queue_lock("gpt02_atomic_holder"),
                 "both_tables_locked_during_queue_transaction")
+
+            # A second concurrent admission cannot also get the queue lock
+            # and then deadlock with the first transaction's INSERT.
+            rival_id="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+            rival=query(f"""BEGIN;
+              SET LOCAL lock_timeout='450ms';
+              LOCK TABLE ai_platform.ai_coding_bridge_commands,
+                ai_platform.ai_coding_bridge_responses IN SHARE ROW EXCLUSIVE MODE NOWAIT;
+              INSERT INTO ai_platform.ai_coding_bridge_commands
+                VALUES('{rival_id}','ai-core','EXTERNAL_AGENT_WORK','RECEIVED','{{}}');
+              COMMIT;""")
+            pass_if(rival.returncode!=0 and
+                ("could not obtain lock" in rival.stderr.lower() or
+                 "lock timeout" in rival.stderr.lower()),
+                "parallel_second_queue_rejected_at_lock_not_deadlocked")
+            pass_if(val(f"""SELECT count(*) FROM ai_platform.ai_coding_bridge_commands
+              WHERE id='{rival_id}'""")=="0",
+                "denied_parallel_queue_never_inserts_bridge_command")
             insert_superseding=f"""
               BEGIN;
               SET LOCAL lock_timeout='450ms';
@@ -152,7 +194,7 @@ def main():
                 "concurrent_checkpoint_insert_blocked_until_queue_commit")
             h_out,h_err=holder.communicate(timeout=20)
             pass_if(holder.returncode==0,
-                "self_insert_command_and_ack_succeeds_with_share_locks")
+                "self_insert_command_and_ack_succeeds_with_writer_conflicting_locks")
             pass_if(val(f"""SELECT (SELECT count(*) FROM ai_platform.ai_coding_bridge_commands
               WHERE id='{queue_command}')::text || '|' ||
               (SELECT count(*) FROM ai_platform.ai_coding_bridge_responses
@@ -178,7 +220,7 @@ def main():
               BEGIN;
               SET LOCAL lock_timeout='1000ms';
               LOCK TABLE ai_platform.ai_coding_bridge_commands,
-                ai_platform.ai_coding_bridge_responses IN SHARE MODE NOWAIT;
+                ai_platform.ai_coding_bridge_responses IN SHARE ROW EXCLUSIVE MODE NOWAIT;
               INSERT INTO ai_platform.ai_coding_bridge_commands
                 VALUES('{blocked_command}','ai-core','EXTERNAL_AGENT_WORK','RECEIVED','{{}}');
               COMMIT;""")
@@ -199,7 +241,7 @@ def main():
             failed=query(f"""
               BEGIN;
               LOCK TABLE ai_platform.ai_coding_bridge_commands,
-                ai_platform.ai_coding_bridge_responses IN SHARE MODE NOWAIT;
+                ai_platform.ai_coding_bridge_responses IN SHARE ROW EXCLUSIVE MODE NOWAIT;
               INSERT INTO ai_platform.ai_coding_bridge_commands
                 VALUES('{rollback_command}','ai-core','EXTERNAL_AGENT_WORK','RECEIVED','{{}}');
               INSERT INTO ai_platform.ai_coding_bridge_responses
