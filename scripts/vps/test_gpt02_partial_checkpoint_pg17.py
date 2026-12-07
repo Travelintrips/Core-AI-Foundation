@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Isolated PostgreSQL17 GPT02 PARTIAL SELECT/RLS QA. Not a deployment."""
 from pathlib import Path
-import os, socket, subprocess, tempfile
+import json, os, socket, subprocess, tempfile
 
 BIN=Path(r"C:\Program Files\PostgreSQL\17\bin")
 passed=0
@@ -89,20 +89,35 @@ def main():
               JOIN ai_platform.ai_coding_bridge_commands c ON c.id=r.command_id
               WHERE r.kind='CHECKPOINT' AND c.source='ai-core'
                 AND c.command_type='EXTERNAL_AGENT_WORK'
+                AND r.checkpoint_json->>'kind'='GPT02_PARTIAL_CHECKPOINT_V1'
                 AND r.checkpoint_json->>'jobId'='GPT02-1782'
-                AND r.checkpoint_json->>'checkpointRevision'='4'
+                AND c.metadata_json->>'conversationId'='OWNER_01'
+                AND c.metadata_json->>'targetConversationId'='SESSION_01'
+                AND c.metadata_json->>'assignedClientId'='WORKER_01'
+                AND c.metadata_json #>> '{wakeBinding,bindingFingerprint}'='PIN_01'
                 AND r.created_at>=clock_timestamp()-interval '15 minutes'
-              ORDER BY r.created_at DESC,r.id DESC LIMIT 2"""
+              ORDER BY CASE
+                WHEN r.checkpoint_json->>'checkpointRevision' ~ '^[1-9][0-9]{0,6}$'
+                THEN (r.checkpoint_json->>'checkpointRevision')::integer
+                ELSE 0 END DESC,
+                r.created_at DESC,r.id DESC LIMIT 2"""
             check(ok(select,"gpt02_partial_qa_reader")=="","missing_checkpoint_no_match")
             c="11111111-1111-4111-8111-111111111111"
             a="22222222-2222-4222-8222-222222222222"
             b="33333333-3333-4333-8333-333333333333"
+            valid_binding = json.dumps({
+                'conversationId':'OWNER_01','targetConversationId':'SESSION_01',
+                'assignedClientId':'WORKER_01',
+                'wakeBinding':{'bindingFingerprint':'PIN_01'},
+            },separators=(',',':'))
             ok(f"""INSERT INTO ai_platform.ai_coding_bridge_commands VALUES
-                ('{c}','ai-core','EXTERNAL_AGENT_WORK','RECEIVED','{{}}')""")
-            def seed(identifier):
+                ('{c}','ai-core','EXTERNAL_AGENT_WORK','RECEIVED','{valid_binding}'::jsonb)""")
+            def seed(identifier, revision=4, command_id=c):
+                cp=json.dumps({'kind':'GPT02_PARTIAL_CHECKPOINT_V1',
+                  'jobId':'GPT02-1782','checkpointRevision':revision},separators=(',',':'))
                 ok(f"""INSERT INTO ai_platform.ai_coding_bridge_responses VALUES
-                  ('{identifier}','{c}','CHECKPOINT',clock_timestamp(),
-                   '{{"jobId":"GPT02-1782","checkpointRevision":4}}','{{}}')""")
+                  ('{identifier}','{command_id}','CHECKPOINT',clock_timestamp(),
+                   '{cp}'::jsonb,'{{}}'::jsonb)""")
             seed(a)
             check(ok(select,"gpt02_partial_qa_reader")==a,"exact_checkpoint_selected")
             seed(b)
@@ -114,6 +129,24 @@ def main():
             ok(f"""UPDATE ai_platform.ai_coding_bridge_responses
               SET kind='COMPLETED' WHERE id='{a}'""")
             check(ok(select,"gpt02_partial_qa_reader")=="","noncheckpoint_kind_excluded")
+            ok(f"UPDATE ai_platform.ai_coding_bridge_responses SET kind='CHECKPOINT' WHERE id='{a}'")
+            newer='44444444-4444-4444-8444-444444444444'
+            seed(newer,revision=5)
+            ordered=ok(select,'gpt02_partial_qa_reader').splitlines()
+            check(ordered[0]==newer and ordered[1]==a,
+                  'newer_revision_has_precedence_over_old_request')
+            check(ok(select.replace("'PIN_01'","'WRONG_BINDING'"),
+                  'gpt02_partial_qa_reader')=='','other_browser_binding_not_visible')
+            other_cmd='55555555-5555-4555-8555-555555555555'
+            other_binding=json.dumps({'conversationId':'OTHER_OWNER','targetConversationId':'OTHER_CHAT',
+                 'assignedClientId':'OTHER_WORKER','wakeBinding':{'bindingFingerprint':'OTHER_PIN'}},
+                 separators=(',',':'))
+            ok(f"""INSERT INTO ai_platform.ai_coding_bridge_commands VALUES
+                ('{other_cmd}','ai-core','EXTERNAL_AGENT_WORK','RECEIVED','{other_binding}'::jsonb)""")
+            foreign='66666666-6666-4666-8666-666666666666'
+            seed(foreign,revision=6,command_id=other_cmd)
+            check(ok(select,'gpt02_partial_qa_reader').splitlines()==ordered,
+                  'foreign_owner_newer_revision_is_ignored')
             print(f"LOCAL_GPT02_PARTIAL_POSTGRES17_QA={passed}/{passed}_PASS",flush=True)
             print("MODEL_CALLS=0 DATABASE_DEV_PROD_CONNECTIONS=0 WAKE_CALLS=0",flush=True)
         finally:

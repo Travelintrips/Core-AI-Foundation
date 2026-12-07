@@ -5,7 +5,7 @@ vi.mock("@workspace/db", () => ({ db:{execute:dbExecute} }));
 import { issueVerifiedDevSopCheckpoint } from "../devSopCheckpointIssuer.js";
 import {
   gpt02PartialDigest, verifyPersistedGpt02PartialCheckpoint,
-  readVerifiedGpt02PartialFromDb,
+  readVerifiedGpt02PartialFromDb, latestGpt02PartialCandidate,
   type Gpt02PartialIntent, type VerifiedGpt02Pairing,
   type PersistedGpt02PartialRow,
 } from "../gpt02PersistedPartialCheckpoint.js";
@@ -153,5 +153,68 @@ describe("GPT02 persisted signed PARTIAL proof, no model or live DB",()=>{
     dbExecute.mockRejectedValueOnce(Error("Synthetic DB inaccessible"));
     expect(await readVerifiedGpt02PartialFromDb(request,pairing)).toBe(false);
     expect(dbExecute).toHaveBeenCalledTimes(4);
+  });
+});
+
+
+describe("newest signed GPT02 checkpoint admission, no model requests", () => {
+  beforeEach(() => {
+    dbExecute.mockReset();
+    process.env.APP_ENV = "development";
+    process.env.NODE_ENV = "test";
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    delete process.env.AI_CORE_DEV_GPT02_SIGNED_PARTIAL_WAKE_ENABLED;
+    delete process.env.AI_CORE_DEV_CHECKPOINT_PRIVATE_KEY_PKCS8_DER_B64;
+    delete process.env.APP_ENV;
+  });
+
+  it("rejects a valid older checkpoint when a newer revision has been recorded", () => {
+    const f = fixture();
+    const newer = {...f.row, checkpoint_json: {...f.checkpoint, checkpointRevision: 5}};
+    const older = {...f.row, checkpoint_json: {...f.checkpoint, checkpointRevision: 3}};
+    expect(latestGpt02PartialCandidate(request, [newer, f.row])).toBeUndefined();
+    expect(latestGpt02PartialCandidate(request, [f.row, older])).toBe(f.row);
+    expect(latestGpt02PartialCandidate(request, [f.row, newer])).toBeUndefined();
+  });
+
+  it("denies duplicate and ambiguous latest-revision evidence", () => {
+    const f = fixture();
+    expect(latestGpt02PartialCandidate(request, [])).toBeUndefined();
+    expect(latestGpt02PartialCandidate(request, [f.row,f.row])).toBeUndefined();
+    expect(latestGpt02PartialCandidate(request, [f.row,f.row,f.row])).toBeUndefined();
+    expect(latestGpt02PartialCandidate(request, [
+      f.row,
+      {...f.row,checkpoint_json:{...f.checkpoint,checkpointRevision:"not-an-integer"}},
+    ])).toBeUndefined();
+  });
+
+  it("fails closed if a newly stored revision supersedes the signed old one", async () => {
+    const f = fixture();
+    vi.useFakeTimers(); vi.setSystemTime(time);
+    process.env.AI_CORE_DEV_GPT02_SIGNED_PARTIAL_WAKE_ENABLED = "true";
+    process.env.AI_CORE_DEV_CHECKPOINT_PRIVATE_KEY_PKCS8_DER_B64 = f.key;
+    const newest = {...f.row, checkpoint_json:{...f.checkpoint,checkpointRevision:5}};
+    dbExecute.mockResolvedValueOnce({rows:[newest,f.row]});
+    expect(await readVerifiedGpt02PartialFromDb(request,pairing)).toBe(false);
+    expect(dbExecute).toHaveBeenCalledTimes(1);
+  });
+
+  it("accepts one signed current revision when an older one also exists", async () => {
+    const f = fixture();
+    vi.useFakeTimers(); vi.setSystemTime(time);
+    process.env.AI_CORE_DEV_GPT02_SIGNED_PARTIAL_WAKE_ENABLED = "true";
+    process.env.AI_CORE_DEV_CHECKPOINT_PRIVATE_KEY_PKCS8_DER_B64 = f.key;
+    const older = {...f.row,checkpoint_json:{...f.checkpoint,checkpointRevision:3}};
+    dbExecute.mockResolvedValueOnce({rows:[f.row,older]});
+    expect(await readVerifiedGpt02PartialFromDb(request,pairing)).toBe(true);
+    expect(dbExecute).toHaveBeenCalledTimes(1);
+    const queryObject = dbExecute.mock.calls[0][0] as {queryChunks: unknown[]};
+    const sqlSource = JSON.stringify(queryObject.queryChunks);
+    expect(sqlSource).toContain("ORDER BY CASE");
+    expect(sqlSource).toContain("checkpointRevision");
+    expect(sqlSource).toContain("bindingFingerprint");
+    expect(sqlSource).not.toContain("AND r.checkpoint_json->>'checkpointRevision' =");
   });
 });

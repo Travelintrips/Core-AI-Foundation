@@ -101,7 +101,30 @@ export function verifyPersistedGpt02PartialCheckpoint(
   });
 }
 
-/** Production reader: exactly one fresh signed row or fail closed.
+/** Select only the newest revision for this exact pairing. The SQL orders
+ * by numeric revision DESC, created_at DESC and id DESC. Never accept an older
+ * revision simply because a caller provided its exact revision number.
+ * A same-revision second row is ambiguous even if its digest is valid.
+ */
+export function latestGpt02PartialCandidate(
+  request: Gpt02PartialIntent,
+  rows: readonly PersistedGpt02PartialRow[],
+): PersistedGpt02PartialRow | undefined {
+  if (!Array.isArray(rows) || rows.length < 1 || rows.length > 2) return undefined;
+  const latest = rows[0];
+  if (!latest || !record(latest.checkpoint_json) ||
+      latest.checkpoint_json["checkpointRevision"] !== request.checkpointRevision) return undefined;
+  if (rows.length === 2) {
+    const earlier = rows[1];
+    if (!earlier || !record(earlier.checkpoint_json) ||
+        !Number.isSafeInteger(earlier.checkpoint_json["checkpointRevision"]) ||
+        Number(earlier.checkpoint_json["checkpointRevision"]) >= request.checkpointRevision)
+      return undefined;
+  }
+  return latest;
+}
+
+/** Production reader: exactly one current signed row or fail closed.
  * No mutations and no new external API calls.
  */
 export async function readVerifiedGpt02PartialFromDb(
@@ -124,14 +147,25 @@ export async function readVerifiedGpt02PartialFromDb(
       WHERE r.kind = 'CHECKPOINT'
         AND c.source = 'ai-core'
         AND c.command_type = 'EXTERNAL_AGENT_WORK'
+        AND r.checkpoint_json->>'kind' = 'GPT02_PARTIAL_CHECKPOINT_V1'
         AND r.checkpoint_json->>'jobId' = ${request.jobId}
-        AND r.checkpoint_json->>'checkpointRevision' = ${String(request.checkpointRevision)}
+        AND c.metadata_json->>'conversationId' = ${pairing.ownerChannel}
+        AND c.metadata_json->>'targetConversationId' = ${pairing.targetConversationId}
+        AND c.metadata_json->>'assignedClientId' = ${pairing.workerId}
+        AND c.metadata_json #>> '{wakeBinding,bindingFingerprint}' = ${pairing.bindingFingerprint}
         AND r.created_at >= clock_timestamp() - interval '15 minutes'
-      ORDER BY r.created_at DESC, r.id DESC LIMIT 2
+      ORDER BY CASE
+        WHEN r.checkpoint_json->>'checkpointRevision' ~ '^[1-9][0-9]{0,6}$'
+        THEN (r.checkpoint_json->>'checkpointRevision')::integer
+        ELSE 0 END DESC,
+        r.created_at DESC, r.id DESC LIMIT 2
     `);
-    if (result.rows?.length !== 1) return false;
+    const candidate = latestGpt02PartialCandidate(
+      request, result.rows as PersistedGpt02PartialRow[] ?? [],
+    );
+    if (!candidate) return false;
     return verifyPersistedGpt02PartialCheckpoint(request,pairing,
-      result.rows[0] as PersistedGpt02PartialRow,{
+      candidate,{
         nowMs:Date.now(),
         issuerPrivateKeyDerBase64:
           process.env["AI_CORE_DEV_CHECKPOINT_PRIVATE_KEY_PKCS8_DER_B64"],
