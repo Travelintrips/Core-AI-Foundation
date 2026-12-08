@@ -43,7 +43,7 @@ function template(e=evidence()){
     user:{login:"github-actions[bot]"}
   },
   rules:{
-    enforcement:"active",conditions:{ref_name:{include:["refs/heads/develop"]}},
+    enforcement:"active",conditions:{ref_name:{include:["refs/heads/develop"],exclude:[]}},
     bypass_actors:[],
     rules:[{type:"pull_request",parameters:{}},{
       type:"required_status_checks",
@@ -149,6 +149,9 @@ reject("OpenClaw document not in reviewed paths",r=>{const p=packet(evidence());
 reject("OpenClaw additional unknown metadata refused",r=>{const p=packet(evidence());p.ownerApproved=true;r.pr.body=wrapPacket(p)});
 reject("active ruleset removed",r=>{r.rules.enforcement="disabled"});
 reject("develop branch target removed",r=>{r.rules.conditions.ref_name.include=["refs/heads/main"]});
+reject("develop excluded by ruleset",r=>{r.rules.conditions.ref_name.exclude=["refs/heads/develop"]});
+reject("ruleset excludes unrelated branch also refused by strict protection contract",r=>{r.rules.conditions.ref_name.exclude=["refs/heads/main"]});
+reject("ruleset omits exclusion list",r=>{delete r.rules.conditions.ref_name.exclude});
 reject("bypass actor registered",r=>{r.rules.bypass_actors=[{actor_id:199649970}]});
 reject("no PR requirement on protected develop",r=>{r.rules.rules=r.rules.rules.filter(x=>x.type!=="pull_request")});
 reject("OpenClaw check missing from ruleset",r=>{r.rules.rules[1].parameters.required_status_checks.pop()});

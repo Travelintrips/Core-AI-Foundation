@@ -334,6 +334,25 @@ test("readback mismatch Owner session doesn't disclose receipt",async()=>{
  const x=await f.core.readback({...f.session,sessionToken:"untrusted_new_session_".repeat(8)},i.challengeId);
  assert.equal(x.code,"CSRF_INVALID");assert.equal(x.ownerPolicyApprovalRecorded,false);
 });
+test("readback restores REVISE and REJECTED receipts without granting consent",async()=>{
+  for(const decision of ["REVISE","REJECTED"]){
+    const f=setup();
+    const issued=await f.core.issue(f.session,decision,true);
+    assert.equal(issued.code,"OTP_SENT");
+    const confirmed=await f.core.confirm(f.session,issued.challengeId,
+      decision,f.state.sent[0].otp);
+    assert.equal(confirmed.code,"RECEIPT_RECORDED");
+    assert.equal(confirmed.decision,decision);
+    assert.equal(confirmed.ownerPolicyApprovalRecorded,false);
+    assertNoRelease(confirmed);
+    const read=await f.core.readback(f.session,issued.challengeId);
+    assert.equal(read.code,"RECEIPT_FOUND");
+    assert.equal(read.decision,decision);
+    assert.equal(read.receiptSha256,confirmed.receiptSha256);
+    assert.equal(read.ownerPolicyApprovalRecorded,false);
+    assertNoRelease(read);
+  }
+});
 test("readback invalid receipt MAC remains NO_GO",async()=>{
  const f=setup();const i=await issueApproved(f);
  await f.core.confirm(f.session,i.challengeId,ACCEPT,f.state.sent[0].otp);
