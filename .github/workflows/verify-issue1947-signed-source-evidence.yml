@@ -7,7 +7,7 @@ on:
       - "scripts/vps/issue1947_dev_release_authorization.py"
       - "scripts/vps/test_issue1947_dev_release_authorization.py"
       - "scripts/vps/test_issue1947_release_gate_integration.py"
-      - ".github/workflows/cst-dev-issue1947-signed-release-source-qa.yml"
+      - ".github/workflows/verify-issue1947-signed-source-evidence.yml"
 
 permissions:
   contents: read

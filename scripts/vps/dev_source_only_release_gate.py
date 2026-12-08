@@ -23,6 +23,12 @@ SAFE_EXACT = frozenset((
     "scripts/vps/dev_source_only_release_gate.py",
     "scripts/vps/test_dev_source_only_release_gate.py",
     "scripts/vps/test_dev_ci_watcher_source_only.py",
+    # Issue1947 signed evidence INSPECTION ONLY: never lifts OTP/Stage2 holds
+    # or grants shared-container release. Exact files; not directory prefixes.
+    ".github/workflows/verify-issue1947-signed-source-evidence.yml",
+    "scripts/vps/issue1947_dev_release_authorization.py",
+    "scripts/vps/test_issue1947_dev_release_authorization.py",
+    "scripts/vps/test_issue1947_release_gate_integration.py",
 ))
 SAFE_STATUSES = frozenset(("added", "modified", "removed"))
 DECISION_SKIP = "SKIP_DEV_RESTART"
