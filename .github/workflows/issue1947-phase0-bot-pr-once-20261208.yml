@@ -1,0 +1,232 @@
+# One-shot, Owner-pushed GitHub Actions bot PR publisher for CST-DEV Issue #1947.
+# This workflow only exists in its staging branch. Never merge this file.
+# It copies Git-blobs of the exact reviewed source onto protected develop,
+# preserving separate newer develop files, and creates a DRAFT source-only PR.
+# Never deploy, merge, issue OTP, start a worker, or change a database.
+name: CST DEV Issue1947 Phase0 one-time bot PR publisher
+
+on:
+  push:
+    branches:
+      - stage/issue1947-phase0-bot-publisher-20261208
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: cst-dev-issue1947-phase0-bot-publisher-once
+  cancel-in-progress: false
+
+jobs:
+  source-only-pr:
+    if: >-
+      github.repository == 'Travelintrips/Core-AI-Foundation' &&
+      github.actor == 'Travelintrips' &&
+      github.ref == 'refs/heads/stage/issue1947-phase0-bot-publisher-20261208'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Verify exact reviewed source and create one bot-authored DRAFT
+        uses: actions/github-script@v8
+        with:
+          script: |
+            const {owner,repo}=context.repo;
+            const SOURCE='846e483a815e67dd926e2fa623fb197e111838ba';
+            const DEVELOP='4531ed63b8daa865ad84cdd2c5b10c4226ae9117';
+            const BASELINE='0f387e403d13fb46a31a036b86569d105da70a82';
+            const PRIOR='ff55e2b9a5303a1773f2124871a809234ffdf377';
+            const SOURCE_TREE='7b1ac3649e315f6dee55b0894575aff5ec825cdd';
+            const MERGED_TREE='42e77917cbd9ba123073e9a77db9754826d071b7';
+            const STAGE='stage/issue1947-phase0-bot-publisher-20261208';
+            const BOT='bot/issue1947-phase0-source-reviewed-20261208';
+            const SOURCE_PR=1971, PRIOR_PR=1964;
+            const APP=15368;
+            const WORKFLOW='.github/workflows/issue1947-phase0-bot-pr-once-20261208.yml';
+            const TEST='scripts/dev/test_issue1947_phase0_bot_publisher_20261208.mjs';
+            const newFiles=new Set([
+              'artifacts/api-server/src/engineering-owner-otp-phase0-candidate-runtime.ts',
+              'artifacts/api-server/src/engineering-owner-otp-phase0-candidate-standalone.ts',
+              'artifacts/api-server/src/services/engineeringOwnerOtpPhase0PoolHandoff.ts',
+              'scripts/dev/issue1947_policy_b_phase0_github_current_source.mjs',
+              'scripts/dev/test_issue1947_phase0_candidate_entrypoint.mjs',
+              'scripts/dev/test_issue1947_phase0_existing_pool_handoff.mjs',
+              'scripts/dev/test_issue1947_policy_b_phase0_github_current_source.mjs'
+            ]);
+            const deny=(reason)=>{throw Error('ISSUE1947_BOT_SOURCE_NO_GO_'+reason)};
+            const sha=/^[0-9a-f]{40}$/;
+            if(context.repo.owner!=='Travelintrips' ||
+               context.repo.repo!=='Core-AI-Foundation' ||
+               context.actor!=='Travelintrips' ||
+               context.eventName!=='push' ||
+               context.ref!=='refs/heads/'+STAGE)deny('ACTOR_OR_REF');
+            const stage=(await github.rest.git.getCommit({
+              owner,repo,commit_sha:context.sha
+            })).data;
+            if(stage.parents?.length!==1 ||
+               stage.parents[0].sha!==SOURCE)deny('STAGE_PARENT_CHANGED');
+            const delta=(await github.rest.repos.compareCommits({
+              owner,repo,base:SOURCE,head:context.sha
+            })).data;
+            if(delta.ahead_by!==1 || delta.behind_by!==0 ||
+               delta.files?.length!==2 ||
+               !delta.files.every(f=>f.status==='added' &&
+                 [WORKFLOW,TEST].includes(f.filename)) ||
+               !delta.files.some(f=>f.filename===WORKFLOW) ||
+               !delta.files.some(f=>f.filename===TEST))
+               deny('STAGING_NOT_EXACT_TWO_FILE_ADD');
+            const protectedDev=(await github.rest.repos.getBranch({
+              owner,repo,branch:'develop'
+            })).data;
+            if(protectedDev.commit.sha!==DEVELOP ||
+               protectedDev.protected!==true)deny('DEVELOP_MOVED_OR_UNPROTECTED');
+            const pr=(await github.rest.pulls.get({
+              owner,repo,pull_number:SOURCE_PR
+            })).data;
+            if(pr.state!=='open'||pr.draft!==false||pr.merged!==false||
+               pr.user.login!=='Travelintrips' ||
+               pr.head.sha!==SOURCE ||
+               pr.head.repo?.full_name!==owner+'/'+repo||
+               pr.base.ref!=='develop')deny('SOURCE_PR_CHANGED');
+            const prior=(await github.rest.pulls.get({
+              owner,repo,pull_number:PRIOR_PR
+            })).data;
+            if(prior.user?.login!=='github-actions[bot]' ||
+               prior.head?.sha!==PRIOR||prior.base?.ref!=='develop')
+               deny('PREVIOUS_REVIEW_SCOPE_CHANGED');
+            const reviews=(await github.rest.pulls.listReviews({
+              owner,repo,pull_number:SOURCE_PR,per_page:100
+            })).data;
+            if(reviews.length===100 ||
+               !reviews.some(r=>r.user?.login==='bizportal' &&
+                 r.user?.type==='User' &&
+                 r.author_association==='COLLABORATOR' &&
+                 r.state==='APPROVED' &&
+                 r.commit_id===SOURCE))
+               deny('DISTINCT_SOURCE_REVIEW_MISSING');
+            const checks=(await github.rest.checks.listForRef({
+              owner,repo,ref:SOURCE,per_page:100
+            })).data.check_runs||[];
+            if(checks.length>=100)deny('CHECKS_TRUNCATED');
+            for(const name of ['Finalize CI Verify','OpenClaw Advisory Evidence']){
+              const matches=checks.filter(c=>c.name===name&&
+                c.head_sha===SOURCE&&c.app?.id===APP);
+              if(!matches.length)deny('REQUIRED_SOURCE_CHECK_MISSING');
+              const latest=matches.sort((a,b)=>
+                Date.parse(b.started_at)-Date.parse(a.started_at))[0];
+              if(latest.status!=='completed' ||
+                 latest.conclusion!=='success')deny('LATEST_SOURCE_CHECK_NOT_PASS');
+            }
+            const sourceCommit=(await github.rest.git.getCommit({
+              owner,repo,commit_sha:SOURCE
+            })).data;
+            const baseCommit=(await github.rest.git.getCommit({
+              owner,repo,commit_sha:DEVELOP
+            })).data;
+            if(sourceCommit.tree.sha!==SOURCE_TREE)deny('SOURCE_TREE_DRIFT');
+            const candidate=(await github.rest.repos.compareCommits({
+              owner,repo,base:BASELINE,head:SOURCE
+            })).data;
+            const baseChanges=(await github.rest.repos.compareCommits({
+              owner,repo,base:BASELINE,head:DEVELOP
+            })).data;
+            if(candidate.files?.length!==57 ||
+               baseChanges.files?.length!==23||
+               candidate.behind_by!==0||
+               candidate.files.some(f=>f.status!=='added') ||
+               candidate.files.some(f=>
+                 !/^(artifacts\/api-server\/(src\/|scripts\/security\/)|docs\/dev\/issue1947-|scripts\/dev\/)/.test(f.filename)))
+               deny('SOURCE_DIFF_NOT_EXACT');
+            const filenames=new Set(candidate.files.map(f=>f.filename));
+            if(new Set(filenames).size!==57 ||
+               [...newFiles].some(f=>!filenames.has(f)) ||
+               baseChanges.files.some(f=>filenames.has(f.filename)))
+               deny('MISSING_NEW_FILE_OR_BASE_OVERLAP');
+            const sourceTree=(await github.rest.git.getTree({
+              owner,repo,tree_sha:SOURCE_TREE,recursive:'1'
+            })).data;
+            if(sourceTree.truncated || !Array.isArray(sourceTree.tree))
+               deny('SOURCE_TREE_TRUNCATED');
+            const byName=new Map(sourceTree.tree.map(x=>[x.path,x]));
+            const toWrite=candidate.files.map(f=>{
+              const t=byName.get(f.filename);
+              if(!t || t.type!=='blob'||t.mode!=='100644'||
+                 t.sha!==f.sha||!sha.test(f.sha))
+                 deny('SOURCE_FILE_BLOB_OR_MODE_INVALID');
+              return {path:f.filename,mode:t.mode,type:'blob',sha:f.sha};
+            });
+            if(toWrite.length!==57)deny('SOURCE_TREE_WRITE_SCOPE');
+            // Refuse duplicates or prior attempts BEFORE generating Git objects.
+            let exists=false;
+            try{
+              await github.rest.git.getRef({
+                owner,repo,ref:'heads/'+BOT
+              });
+              exists=true;
+            }catch(error){if(error.status!==404)throw error;}
+            if(exists)deny('BOT_BRANCH_EXISTS');
+            const previous=(await github.rest.pulls.list({
+              owner,repo,head:owner+':'+BOT,state:'all',per_page:100
+            })).data;
+            if(previous.length)deny('BOT_PR_ALREADY_EXISTS');
+            const merged=(await github.rest.git.createTree({
+              owner,repo,base_tree:baseCommit.tree.sha,tree:toWrite
+            })).data;
+            if(merged.sha!==MERGED_TREE)deny('MERGED_TREE_MISMATCH');
+            const botIdentity={
+              name:'github-actions[bot]',
+              email:'41898282+github-actions[bot]@users.noreply.github.com'
+            };
+            const commit=(await github.rest.git.createCommit({
+              owner,repo,
+              message:'test(dev): Issue1947 Phase0 reviewed source, no release',
+              tree:MERGED_TREE,parents:[DEVELOP],
+              author:botIdentity,committer:botIdentity
+            })).data;
+            if(commit.tree?.sha!==MERGED_TREE ||
+               commit.parents?.length!==1||
+               commit.parents[0].sha!==DEVELOP ||
+               commit.author?.name!=='github-actions[bot]' ||
+               commit.committer?.name!=='github-actions[bot]')
+               deny('BOT_COMMIT_PARENT_OR_TREE');
+            const liveDevelop=(await github.rest.repos.getBranch({
+              owner,repo,branch:'develop'
+            })).data;
+            if(liveDevelop.commit.sha!==DEVELOP)
+               deny('DEVELOP_MOVED_DURING_ISSUE');
+            await github.rest.git.createRef({
+              owner,repo,ref:'refs/heads/'+BOT,sha:commit.sha
+            });
+            const body=[
+              'CST-DEV Issue #1947 Phase0 combined source-only bot-authored PR.',
+              '',
+              'CURRENT HEAD: '+commit.sha,
+              'Reviewed original source SHA: '+SOURCE+' (PR #1971).',
+              'Previous 50 unchanged PR #1964 source files; 7 changed Phase0',
+              'source/test paths; Git blob identity and tree verified.',
+              'Parent exact develop SHA: '+DEVELOP,
+              'Git merge tree exact SHA: '+MERGED_TREE,
+              '57 changed source paths preserved, plus all 23 newer develop files.',
+              'Local 193/193 Node tests PASS, TypeScript PASS;',
+              'pinned esbuild 0.27.3 standalone import graph 0 forbidden imports.',
+              'Original source GitHub CI and OpenClaw advisory checks SUCCESS;',
+              'new bot SHA needs its own exact-SHA source review and CI.',
+              '',
+              '**DRAFT / SOURCE ONLY / NO_GO.**',
+              'Owner Travelintrips must review exact new bot SHA independently;',
+              'reviewer source evidence must be renewed for this SHA.',
+              'No authenticated CST-DEV Owner-purpose OTP or release consent.',
+              'No merge, schema change, DEV deploy, worker action or PROD.'
+            ].join('\n');
+            const draft=(await github.rest.pulls.create({
+              owner,repo,head:BOT,base:'develop',draft:true,
+              title:'[CST-DEV][BOT][DRAFT NO_GO] Issue1947 Phase0 Owner OTP source candidate',
+              body
+            })).data;
+            if(draft.user?.login!=='github-actions[bot]' ||
+               draft.head?.sha!==commit.sha||
+               draft.base?.ref!=='develop'||draft.draft!==true)
+               deny('DRAFT_IDENTITY_INVALID');
+            core.notice('ISSUE1947_BOT_SOURCE_DRAFT_CREATED #'+draft.number+
+              ' sha='+commit.sha+' tree='+MERGED_TREE);
+            core.notice('NO_MERGE_NO_OTP_NO_DEPLOY_NO_PROD');
