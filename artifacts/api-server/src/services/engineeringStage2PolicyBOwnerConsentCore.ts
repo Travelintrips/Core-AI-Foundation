@@ -333,29 +333,32 @@ export function createStage2PolicyBOwnerConsent(
     if(!owner)return failure(denyCode(input));
     if(typeof challengeId!=="string" || !UUID.test(challengeId))
       return failure("INPUT_INVALID");
-    const expected:PolicyBReadbackInput={challengeId:challengeId.toLowerCase(),
-      ownerId:owner.id,purpose:POLICY_B_PURPOSE,project:POLICY_B_PROJECT,
-      proposalSha256:evidence.proposalDigestSha256,prHeadSha:evidence.prHeadSha,
-      sessionSha256:sha(input.sessionToken),emailHmac:mac(key,owner.email.toLowerCase().trim()),
-      contextSha256:canonicalContext(evidence,"ACCEPT_REDUCED_REVIEWER_PROVENANCE")};
-    if(!await reviewValid("ACCEPT_REDUCED_REVIEWER_PROVENANCE"))
-      return failure("CONTEXT_INVALID");
-    let proof:PolicyBStoreReceipt;
-    try{proof=await ports.store.receiptReadback(expected)}
-    catch{report("RECEIPT_READBACK_FAILED");return failure("STORE_UNAVAILABLE")}
-    if(!receiptAuthentic(proof,{
-      challengeId:expected.challengeId,ownerId:expected.ownerId,
-      decision:"ACCEPT_REDUCED_REVIEWER_PROVENANCE",
-      contextSha256:expected.contextSha256,
-      sessionSha256:expected.sessionSha256,emailHmac:expected.emailHmac,
-    })){
-      return failure(proof.code==="CONTEXT_MISMATCH"?"CONTEXT_MISMATCH":
-        proof.code==="EXPIRED_OR_REPLAYED"?"EXPIRED_OR_REPLAYED":"STORE_UNAVAILABLE");
+    // Read back each exact, bound decision; never infer approval from challenge ID.
+    // Store must match the original context before a signed receipt is accepted.
+    for(const decision of decisions){
+      if(!await reviewValid(decision))return failure("CONTEXT_INVALID");
+      const expected:PolicyBReadbackInput={challengeId:challengeId.toLowerCase(),
+        ownerId:owner.id,purpose:POLICY_B_PURPOSE,project:POLICY_B_PROJECT,
+        proposalSha256:evidence.proposalDigestSha256,prHeadSha:evidence.prHeadSha,
+        sessionSha256:sha(input.sessionToken),
+        emailHmac:mac(key,owner.email.toLowerCase().trim()),
+        contextSha256:canonicalContext(evidence,decision)};
+      let proof:PolicyBStoreReceipt;
+      try{proof=await ports.store.receiptReadback(expected)}
+      catch{report("RECEIPT_READBACK_FAILED");return failure("STORE_UNAVAILABLE")}
+      if(proof.code==="CONTEXT_MISMATCH")continue;
+      if(proof.code!=="RECORDED")
+        return failure(proof.code==="EXPIRED_OR_REPLAYED"?"EXPIRED_OR_REPLAYED":"STORE_UNAVAILABLE");
+      if(!receiptAuthentic(proof,{
+        challengeId:expected.challengeId,ownerId:expected.ownerId,decision,
+        contextSha256:expected.contextSha256,
+        sessionSha256:expected.sessionSha256,emailHmac:expected.emailHmac,
+      }))return failure("STORE_UNAVAILABLE");
+      if(!await reviewValid(decision))return failure("CONTEXT_INVALID");
+      return failure("RECEIPT_FOUND",{receiptId:proof.receiptId,
+        receiptSha256:proof.receiptSha256,decision:proof.decision});
     }
-    if(!await reviewValid("ACCEPT_REDUCED_REVIEWER_PROVENANCE"))
-      return failure("CONTEXT_INVALID");
-    return failure("RECEIPT_FOUND",{receiptId:proof.receiptId,
-      receiptSha256:proof.receiptSha256,decision:proof.decision});
+    return failure("CONTEXT_MISMATCH");
   }
   return Object.freeze({issue,confirm,readback,csrfForSession,
     summary:()=>failure(ports.enabled?"CONTEXT_INVALID":"DISABLED")});

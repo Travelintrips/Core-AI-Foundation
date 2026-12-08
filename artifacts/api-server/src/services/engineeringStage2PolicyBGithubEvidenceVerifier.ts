@@ -96,7 +96,8 @@ function allowedRuleset(r:Json):boolean {
   if(r["enforcement"]!=="active")return false;
   const ref=object(r["conditions"])?r["conditions"]["ref_name"]:null;
   if(!object(ref)||!Array.isArray(ref["include"]) ||
-    ref["include"].length!==1||ref["include"][0]!=="refs/heads/develop")
+    ref["include"].length!==1||ref["include"][0]!=="refs/heads/develop"||
+    !Array.isArray(ref["exclude"])||ref["exclude"].length!==0)
     return false;
   if(!Array.isArray(r["bypass_actors"])||r["bypass_actors"].length!==0)
     return false;
