@@ -38,7 +38,7 @@ const wrapPacket=p=>"<!-- CST_OPENCLAW_REVIEW_V1\n"+JSON.stringify(p)+"\n-->";
 function template(e=evidence()){
  return {
   pr:{
-    number:2100,state:"open",draft:false,merged:false,body:wrapPacket(packet(e)),
+    number:2100,state:"open",draft:false,merged:false,changed_files:2,body:wrapPacket(packet(e)),
     head:{sha:SHA},base:{ref:"develop"},
     user:{login:"github-actions[bot]"}
   },
@@ -70,23 +70,32 @@ function setup(patch,opts={}){
  const e=evidence(),responses=template(e),calls=[];
  patch?.(responses,e);
  const fetcher=async(url,arg)=>{
-   calls.push({url,arg});
-   if(opts.throwNetwork)throw Error("synthetic GitHub network unavailable");
-   const p=url.slice(URI.length);
-   const target=p==="/pulls/2100"?responses.pr:
-     p==="/rulesets/28858616"?responses.rules:
-     p==="/pulls/2100/reviews?per_page=100"?responses.reviews:
-     p==="/commits/"+SHA+"/check-runs?per_page=100"?responses.check_runs:
-     p==="/pulls/2100/files?per_page=100"?responses.files:null;
-   if(target===null)return new Response("not-found",{status:404});
-   const value=JSON.stringify(target);
-   const headers={"content-type":opts.badContentType?"text/html":"application/json",
-     "content-length":String(Buffer.byteLength(value))};
-   if(opts.paginated && p.endsWith("/reviews?per_page=100")){
-     headers.link='<https://api.github.com/repos/Travelintrips/Core-AI-Foundation/pulls/2100/reviews?per_page=100&page=2>; rel="next"';
-   }
-   return new Response(value,{status:opts.httpStatus??200,headers});
- };
+    calls.push({url,arg});
+    if(opts.throwNetwork)throw Error("synthetic GitHub network unavailable");
+    const p=url.slice(URI.length);
+    const isFilePage=p.includes("/files?");
+    const page=isFilePage?Number(new URL(url).searchParams.get("page")):0;
+    const filePage=isFilePage?responses.files.slice((page-1)*10,page*10):null;
+    if(isFilePage&&opts.shortFilePage===page)filePage.pop();
+    const target=p==="/pulls/2100"?
+      (opts.stalePrSecondRead && calls.filter(x=>x.url.endsWith("/pulls/2100")).length>1?
+        {...responses.pr,head:{...responses.pr.head,sha:"c".repeat(40)}}:responses.pr):
+      p==="/rulesets/28858616"?responses.rules:
+      p==="/pulls/2100/reviews?per_page=100"?responses.reviews:
+      p==="/commits/"+SHA+"/check-runs?per_page=100"?responses.check_runs:
+      isFilePage?filePage:null;
+    if(target===null)return new Response("not-found",{status:404});
+    const value=opts.largePage===page?"x".repeat(150001):JSON.stringify(target);
+    const headers={"content-type":opts.badContentType?"text/html":"application/json",
+      "content-length":String(Buffer.byteLength(value))};
+    const next=isFilePage&&page*10<responses.files.length;
+    if((opts.paginated && p.endsWith("/reviews?per_page=100"))||
+       (next&&!opts.omitNextLink)||
+       (isFilePage&&opts.extraLastLink&&page*10>=responses.files.length)){
+      headers.link='<https://api.github.com/repos/Travelintrips/Core-AI-Foundation/pulls/2100/files?per_page=10&page=99>; rel="next"';
+    }
+    return new Response(value,{status:opts.httpStatus??200,headers});
+  };
  const create=()=>createStage2PolicyBGithubReviewVerifier({
    enabled:true,prNumber:2100,bearer:TOKEN,fetcher,
    requiredSourceFiles:opts.requiredSourceFiles
@@ -96,7 +105,7 @@ function setup(patch,opts={}){
 test("trusted read-only GitHub API current PR SHA, Owner approval, checks and advisory packet verify",async()=>{
  const q=setup(),v=q.create();
  assert.equal(await v.verifyCurrentSourceReview(q.e),true);
- assert.equal(q.calls.length,5);
+ assert.equal(q.calls.length,6);
  assert.ok(q.calls.every(call=>call.url.startsWith(URI)));
  assert.ok(q.calls.every(call=>call.arg.method==="GET"));
  assert.ok(q.calls.every(call=>call.arg.redirect==="error"));
@@ -247,10 +256,11 @@ test("real GitHub changed file list can prove reviewed bootstrap source scope",a
    const p=packet(e);
    p.reviewedPaths=[DOC,SENSITIVE,...BOOTSTRAP_FILES];
    r.pr.body=wrapPacket(p);
+   r.pr.changed_files=r.files.length;
  },{requiredSourceFiles:BOOTSTRAP_FILES});
  const verifier=q.create();
  assert.equal(await verifier.verifyCurrentSourceReview(q.e),true);
- assert.equal(q.calls.length,5);
+ assert.equal(q.calls.length,6);
 });
 test("duplicate or traversing required source paths rejected before network",()=>{
  for(const list of [[BOOTSTRAP_FILES[0],BOOTSTRAP_FILES[0]],
@@ -260,3 +270,63 @@ test("duplicate or traversing required source paths rejected before network",()=
    assert.equal(q.calls.length,0);
  }
 });
+
+test("pretty-printed six-field current PR packet from GitHub is accepted",async()=>{
+  const q=setup(r=>{r.pr.body="<!-- CST_OPENCLAW_REVIEW_V1\n"+
+    JSON.stringify(packet(evidence()),null,2)+"\n-->";});
+  assert.equal(await q.create().verifyCurrentSourceReview(q.e),true);
+});
+reject("pretty-printed packet containing duplicate JSON fields denied",r=>{
+  const raw=JSON.stringify(packet(evidence()),null,2);
+  r.pr.body="<!-- CST_OPENCLAW_REVIEW_V1\n"+
+    raw.replace('"verdict":','"verdict":"REVISE",\n  "verdict":')+"\n-->";
+});
+reject("PR changed_files absent denies all file GETs",r=>{
+  delete r.pr.changed_files;
+});
+reject("PR file count underreports actual files",r=>{
+  r.pr.changed_files=1;
+});
+test("57-file Policy B review uses bounded six pages, never uncontrolled links",async()=>{
+ const q=setup((r,e)=>{
+  for(let i=r.files.length;i<57;i++)r.files.push({
+    filename:"docs/dev/issue1947-synthetic-page-"+i+".md",status:"added"});
+  r.pr.changed_files=r.files.length;
+  const pp=packet(e);
+  pp.reviewedPaths=r.files.map(f=>f.filename);
+  r.pr.body="<!-- CST_OPENCLAW_REVIEW_V1\n"+JSON.stringify(pp,null,2)+"\n-->";
+ });
+ assert.equal(await q.create().verifyCurrentSourceReview(q.e),true);
+ assert.equal(q.calls.length,11);
+ const files=q.calls.filter(x=>x.url.includes("/files?"));
+ assert.equal(files.length,6);
+ for(let i=1;i<=6;i++){
+  assert.ok(files[i-1].url.endsWith("/files?per_page=10&page="+i));
+ }
+ assert.equal(q.calls.filter(x=>x.url.endsWith("/pulls/2100")).length,2);
+});
+for(const [label,mutator,opt] of [
+ ["bad 57 file count",r=>{r.pr.changed_files=101}],
+ ["missing last file metadata",r=>{r.pr.changed_files=56}],
+ ["duplicate file",r=>{r.files[11]={...r.files[0]};}],
+ ["changed source during pagination",()=>{}, {stalePrSecondRead:true}],
+ ["short first file page",()=>{}, {shortFilePage:1}],
+ ["missing required Link next",()=>{}, {omitNextLink:true}],
+ ["extra Link last page",()=>{}, {extraLastLink:true}],
+ ["a page exceeds original 150KB bound",()=>{}, {largePage:2}],
+ ["aggregate pages exceed 1MB",r=>{
+   for(const f of r.files)f.patch="P".repeat(20000);
+ }]
+]){
+ test("57-file fail-closed: "+label,async()=>{
+  const q=setup((r,e)=>{
+    for(let i=r.files.length;i<57;i++)r.files.push({
+     filename:"docs/dev/issue1947-synthetic-page-"+i+".md",status:"added"});
+    r.pr.changed_files=r.files.length;
+    const pp=packet(e);pp.reviewedPaths=r.files.map(f=>f.filename);
+    r.pr.body=wrapPacket(pp);
+    mutator(r,e);
+  },opt);
+  assert.equal(await q.create().verifyCurrentSourceReview(q.e),false);
+ });
+}

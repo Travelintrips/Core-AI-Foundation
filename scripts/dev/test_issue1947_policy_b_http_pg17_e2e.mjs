@@ -80,7 +80,7 @@ const reviewMarker={
 const apiReadMock=async(url)=>{
   const p=url.replace("https://api.github.com/repos/Travelintrips/Core-AI-Foundation","");
   const result=p==="/pulls/2100"?{
-    state:"open",draft:false,merged:false,
+    state:"open",draft:false,merged:false,changed_files:1,
     head:{sha:evidence.prHeadSha},base:{ref:"develop"},
     user:{login:"github-actions[bot]"},
     body:"<!-- CST_OPENCLAW_REVIEW_V1\n"+JSON.stringify(reviewMarker)+"\n-->"
@@ -103,7 +103,7 @@ const apiReadMock=async(url)=>{
        status:"completed",conclusion:state.reviewValid?"success":"failure",
        app:{id:15368},completed_at:"2026-12-06T11:06:00Z"}
     ]
-  }:p==="/pulls/2100/files?per_page=100"?[{
+  }:p==="/pulls/2100/files?per_page=10&page=1"?[{
     filename:"docs/dev/issue1947-stage2-policy-b-design-candidate-20261206.md",
     status:"added"
   }]:null;

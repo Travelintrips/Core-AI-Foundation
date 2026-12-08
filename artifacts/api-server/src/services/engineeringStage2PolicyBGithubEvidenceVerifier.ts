@@ -21,6 +21,9 @@ const HUMAN="Travelintrips";
 const REQUIRED=new Set(["Finalize CI Verify","OpenClaw Advisory Evidence"]);
 const POLICY_DOC="docs/dev/issue1947-stage2-policy-b-design-candidate-20261206.md";
 const MAX_RESPONSE_BYTES=150_000;
+const FILE_PAGE_SIZE=10;
+const MAX_PR_FILES=99;
+const MAX_FILES_AGGREGATE_BYTES=1_000_000;
 
 export interface PolicyBGithubReviewOptions {
   enabled:boolean;
@@ -54,7 +57,10 @@ function parsedAdvisory(
   // CST_OPENCLAW_REVIEW_V1 packet. The server's separate report hash is
   // trusted configuration data, not a seventh untrusted PR-body field.
   if((body.match(/CST_OPENCLAW_REVIEW_V1/g)??[]).length!==1)return false;
-  const marker=/<!--\s*CST_OPENCLAW_REVIEW_V1\s*\n(\{[^\r\n]*\})\n\s*-->/g;
+  // GitHub's source-review packet may be compact or pretty-printed JSON.
+  // Either form must be byte-for-byte canonical: duplicated fields,
+  // inserted aliases, and arbitrary JSON formatting still fail closed.
+  const marker=/<!--\s*CST_OPENCLAW_REVIEW_V1\s*\r?\n([\s\S]*?)\r?\n\s*-->/g;
   const matches=[...body.matchAll(marker)];
   if(matches.length!==1)return false;
   const json=matches[0]![1]!;
@@ -66,7 +72,8 @@ function parsedAdvisory(
   ]))return false;
   // Canonical compact JSON rejects duplicate keys and ambiguous aliases.
   // Unlike a regex-only parser, this does not silently accept duplicate JSON.
-  if(JSON.stringify(packet)!==json)return false;
+  if(JSON.stringify(packet)!==json &&
+     JSON.stringify(packet,null,2)!==json)return false;
   const p=packet as Json;
   const paths=p["reviewedPaths"];
   return p["reviewerAgent"]==="cst-engineering-reviewer" &&
@@ -170,9 +177,13 @@ export function createStage2PolicyBGithubReviewVerifier(options:PolicyBGithubRev
   const pr=options.prNumber;
   const bearer=options.bearer;
   const transport=options.fetcher??fetch;
-  async function api(path:string):Promise<unknown> {
-    if(!/^\/[A-Za-z0-9/_-]+(?:\?per_page=100)?$/.test(path))
+  async function api(path:string,allowPageNext=false):
+    Promise<unknown> {
+    if(!/^\/[A-Za-z0-9/_-]+(?:\?per_page=100|\?per_page=10&page=[1-9][0-9]?)?$/.test(path))
       throw Error("POLICY_B_GITHUB_PATH_DENIED");
+    if(allowPageNext &&
+       !/^\/pulls\/[1-9][0-9]*\/files\?per_page=10&page=[1-9][0-9]?$/.test(path))
+      throw Error("POLICY_B_GITHUB_FILES_PATH_DENIED");
     const response=await transport(API+path,{
       method:"GET",redirect:"error",cache:"no-store",
       headers:{
@@ -186,7 +197,8 @@ export function createStage2PolicyBGithubReviewVerifier(options:PolicyBGithubRev
     if(!response.ok || (response.status!==200))throw Error("GITHUB_READ_UNAVAILABLE");
     if(!/application\/json/i.test(response.headers.get("content-type")??""))
       throw Error("GITHUB_RESPONSE_NOT_JSON");
-    if(/\brel="?next\b/i.test(response.headers.get("link")??""))
+    const next=/\brel\s*=\s*"?next\b/i.test(response.headers.get("link")??"");
+    if(next && !allowPageNext)
       throw Error("GITHUB_PAGINATION_INCOMPLETE");
     const length=Number(response.headers.get("content-length"));
     if(Number.isFinite(length)&&length>MAX_RESPONSE_BYTES)
@@ -206,7 +218,36 @@ export function createStage2PolicyBGithubReviewVerifier(options:PolicyBGithubRev
         bufs.push(Buffer.from(value));
       }
     }finally{reader.releaseLock()}
-    return JSON.parse(Buffer.concat(bufs).toString("utf8"));
+    const parsed=JSON.parse(Buffer.concat(bufs).toString("utf8"));
+    return allowPageNext?{json:parsed,next,bytes:total}:parsed;
+  }
+  // Preserve 150KB PER API response. Do not follow attacker-supplied Link
+  // URLs. Derive each page URL from the immutable PR number + count, and
+  // reject missing/extra/duplicate pages or more than 1MB aggregate bytes.
+  async function allPrFiles(expected:number):Promise<unknown[]> {
+    if(!Number.isSafeInteger(expected)||expected<1||expected>MAX_PR_FILES)
+      throw Error("POLICY_B_GITHUB_CHANGED_FILE_COUNT_DENIED");
+    const pages=Math.ceil(expected/FILE_PAGE_SIZE);
+    let total=0;
+    const files:unknown[]=[];
+    for(let page=1;page<=pages;page++){
+      const r=await api("/pulls/"+pr+"/files?per_page="+
+        FILE_PAGE_SIZE+"&page="+page,true) as {
+          json:unknown;next:boolean;bytes:number
+        };
+      const expectedOnPage=Math.min(FILE_PAGE_SIZE,expected-files.length);
+      if(!Array.isArray(r.json)||r.json.length!==expectedOnPage||
+         r.next!==(page<pages))
+        throw Error("POLICY_B_GITHUB_FILE_PAGE_TRUNCATED");
+      total+=r.bytes;
+      if(total>MAX_FILES_AGGREGATE_BYTES)
+        throw Error("POLICY_B_GITHUB_FILE_PAGES_OVERSIZED");
+      files.push(...r.json);
+    }
+    if(files.length!==expected || new Set(files.map(x=>
+      object(x)?x["filename"]:undefined)).size!==expected)
+      throw Error("POLICY_B_GITHUB_FILE_SCOPE_NOT_UNIQUE");
+    return files;
   }
   const verifyCurrentSourceReview=async(evidence:PolicyBEvidence):Promise<boolean>=>{
     // NO network, OAuth, Owner action, OTP, or PR changes in this method.
@@ -222,15 +263,30 @@ export function createStage2PolicyBGithubReviewVerifier(options:PolicyBGithubRev
       return false;
     const sha=evidence.prHeadSha;
     try{
-      const [rawPr,rawRules,rawReviews,rawChecks,rawFiles]=await Promise.all([
+      const [rawPr,rawRules,rawReviews,rawChecks]=await Promise.all([
         api("/pulls/"+pr),
         api("/rulesets/"+RULESET),
         api("/pulls/"+pr+"/reviews?per_page=100"),
-        api("/commits/"+sha+"/check-runs?per_page=100"),
-        api("/pulls/"+pr+"/files?per_page=100")
+        api("/commits/"+sha+"/check-runs?per_page=100")
       ]);
       if(!object(rawPr)||!object(rawRules)||!object(rawChecks) ||
-        !Array.isArray(rawReviews)||!Array.isArray(rawFiles))return false;
+         !Array.isArray(rawReviews)||!Number.isSafeInteger(rawPr["changed_files"])||
+         (rawPr["changed_files"] as number)<1 ||
+         (rawPr["changed_files"] as number)>MAX_PR_FILES)return false;
+      // A bogus or stale head never starts paging.
+      if(!object(rawPr["head"])||rawPr["head"]["sha"]!==sha)return false;
+      const rawFiles=await allPrFiles(rawPr["changed_files"] as number);
+      // Fail closed on source/body/count drift across page requests.
+      const latest=await api("/pulls/"+pr);
+      if(!object(latest)||!object(latest["head"])||
+         latest["head"]["sha"]!==sha||
+         latest["body"]!==rawPr["body"]||
+         latest["changed_files"]!==rawPr["changed_files"]||
+         latest["state"]!==rawPr["state"]||
+         latest["draft"]!==rawPr["draft"]||
+         latest["merged"]!==rawPr["merged"]||
+         !object(latest["base"])||!object(rawPr["base"])||
+         latest["base"]["ref"]!==rawPr["base"]["ref"])return false;
       if(rawPr["state"]!=="open"||rawPr["draft"]!==false ||
         rawPr["merged"]===true || !object(rawPr["head"]) ||
         rawPr["head"]["sha"]!==sha || !object(rawPr["base"]) ||
