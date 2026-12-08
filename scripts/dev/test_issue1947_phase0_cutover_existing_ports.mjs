@@ -151,9 +151,11 @@ test("re-review must match exact source + bundle digest",async()=>{
 test("actual cutover core accepts existing ports and creates ONLY local receipt",async()=>{
   const dir=await mkdtemp(join(tmpdir(),"issue1947-port-e2e-"));
   try{
+    const auditSecret=randomBytes(32).toString("base64url");
     const secret=randomBytes(32).toString("base64url");
     const disk=await createPhase0CutoverPrivateStore({
-      directory:dir,secretBase64url:secret});
+      directory:dir,secretBase64url:auditSecret,
+      receiptSecretBase64url:secret});
     let code="";
     const trusted=fixture({existingDelivery:async msg=>{
       code=msg.text.match(/: ([0-9]{8})/)?.[1]??"";return {ok:true}

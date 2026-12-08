@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {randomBytes,createHash} from "node:crypto";
+import {randomBytes,createHash,createHmac} from "node:crypto";
 import {mkdtemp,rm,readdir,readFile,writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
@@ -9,7 +9,8 @@ import {createPhase0CutoverIntent,CUTOVER_ORIGIN,CUTOVER_ACTION} from
 import {createPhase0CutoverPrivateStore} from
   "./issue1947_phase0_cutover_private_store.mjs";
 const sha=x=>createHash("sha256").update(x,"utf8").digest("hex");
-const key=randomBytes(32).toString("base64url");
+const auditKey=randomBytes(32).toString("base64url");
+const receiptKey=randomBytes(32).toString("base64url");
 const tok="a".repeat(40)+"."+"b".repeat(40)+"."+"c".repeat(40);
 const owner={identitySource:"VERIFIED_CST_HUB_GOOGLE_SUPERADMIN",
   ownerLinked:true,role:"owner",accountType:"internal",status:"active",
@@ -22,9 +23,10 @@ async function setup() {
   const dir=await mkdtemp(join(tmpdir(),"cst-phase0-cutover-"));
   let now=1796730000000,mail=null,enabled=true;
   const store=await createPhase0CutoverPrivateStore({
-    directory:dir,secretBase64url:key,clock:()=>now});
+    directory:dir,secretBase64url:auditKey,
+    receiptSecretBase64url:receiptKey,clock:()=>now});
   const core=createPhase0CutoverIntent({
-    enabled:true,secretBase64url:key,expectedOwnerId:27,
+    enabled:true,secretBase64url:receiptKey,expectedOwnerId:27,
     buildDigestSha256:digest,clock:()=>now,
     verifyHubOwner:async()=>({...owner,verifiedAtMs:now}),
     verifyCurrentGithubReview:async()=>enabled,
@@ -124,7 +126,8 @@ test("revoked GitHub review prevents writing a file challenge",async()=>{
 test("invalid store root must not be auto-created",async()=>{
   const p=join(tmpdir(),"does-not-exist-issue1947-"+randomBytes(8).toString("hex"));
   await assert.rejects(createPhase0CutoverPrivateStore({
-    directory:p,secretBase64url:key}),/ENOENT|CUTOVER_PRIVATE_STORE_UNAVAILABLE/);
+    directory:p,secretBase64url:auditKey,
+    receiptSecretBase64url:receiptKey}),/ENOENT|CUTOVER_PRIVATE_STORE_UNAVAILABLE/);
 });
 
 test("durable receipt readback expires after 15 minutes and cannot be reused",async()=>{
@@ -137,5 +140,47 @@ test("durable receipt readback expires after 15 minutes and cannot be reused",as
     assert.equal((await x.store.receiptReadback(check)).code,"RECORDED");
     x.tick(900_001);
     assert.equal((await x.store.receiptReadback(check)).code,"CONTEXT_MISMATCH");
+  }finally{await x.cleanup()}
+});
+
+test("separate receipt signing key is required and cannot be audit key",async()=>{
+  const dir=await mkdtemp(join(tmpdir(),"cst-phase0-keys-"));
+  try {
+    for(const args of [
+      {directory:dir,secretBase64url:auditKey},
+      {directory:dir,secretBase64url:auditKey,receiptSecretBase64url:auditKey},
+      {directory:dir,secretBase64url:auditKey,receiptSecretBase64url:""},
+      {directory:dir,secretBase64url:auditKey,receiptSecretBase64url:"x".repeat(43)},
+    ]){
+      await assert.rejects(createPhase0CutoverPrivateStore(args),
+        /CUTOVER_PRIVATE_STORE_UNAVAILABLE/);
+    }
+  }finally{await rm(dir,{recursive:true,force:true})}
+});
+test("real file receipt MAC uses distinct intent key, never audit key",async()=>{
+  const x=await setup();
+  try {
+    const issued=await x.core.issue(input());
+    assert.equal(issued.code,"CUTOVER_OTP_SENT");
+    const confirmed=await x.core.confirm(input({
+      challengeId:issued.challengeId,otp:x.mail().otp
+    }));
+    assert.equal(confirmed.code,"CUTOVER_INTENT_RECORDED");
+    const doc=JSON.parse(await readFile(
+      join(x.dir,"receipt-"+issued.challengeId+".json"),"utf8"));
+    const values=[
+      "CST_DEV_PHASE0_CUTOVER_RECEIPT_V1",doc.row.challengeId,
+      doc.row.ownerId,doc.row.purpose,doc.row.sourceSha,
+      doc.row.buildDigestSha256,doc.row.contextSha256,
+      doc.row.sessionSha256,doc.row.emailHmac,
+      doc.receipt.receiptId,doc.receipt.receiptSha256
+    ];
+    const sign=(secret)=>createHmac("sha256",Buffer.from(secret,"base64url"))
+      .update(JSON.stringify(values),"utf8").digest("hex");
+    assert.equal(doc.receipt.receiptMacSha256,sign(receiptKey));
+    assert.notEqual(doc.receipt.receiptMacSha256,sign(auditKey));
+    assert.equal(confirmed.releaseAuthorized,false);
+    assert.equal(confirmed.workerDispatchAuthorized,false);
+    assert.equal(confirmed.prodAuthorized,false);
   }finally{await x.cleanup()}
 });
