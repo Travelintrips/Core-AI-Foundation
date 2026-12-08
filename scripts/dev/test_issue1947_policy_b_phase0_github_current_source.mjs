@@ -267,3 +267,55 @@ test("Phase-0 actual core denies GitHub approval revoked between issue and confi
  assert.equal(denied.canApplySchema,false);
  assert.equal(receipts,0);
 });
+
+// Issue1947 recovery: a later genuine GitHub Actions SUCCESS can supersede
+// earlier failures, but only with unambiguous, complete, nonoverlapping time
+// evidence. The original negative test for an unproven prior failure remains.
+function realCheck(id,conclusion,from,to,overrides={}){
+ return {
+  name:"OpenClaw Advisory Evidence",id,
+  status:"completed",conclusion,head_sha:SHA,
+  app:{id:15368},started_at:from,completed_at:to,
+  ...overrides
+ };
+}
+const OLD=realCheck(147260917242,"failure",
+ "2026-12-08T06:28:45Z","2026-12-08T06:28:54Z");
+const NEW=realCheck(147262364966,"success",
+ "2026-12-08T06:31:57Z","2026-12-08T06:32:05Z");
+const LATEST=realCheck(147262568263,"success",
+ "2026-12-08T06:32:25Z","2026-12-08T06:32:33Z");
+const recovered=(fn)=>fixture(r=>{
+ r.checks.check_runs.splice(1,1,OLD,NEW,LATEST);
+ fn?.(r);
+});
+test("real GH exact-SHA failed then successful retries admit only newest",async()=>{
+ const f=recovered();
+ assert.equal(await f.create().verifyCurrentGithubReview(INPUT),true);
+ assert.equal(f.transport.length,5);
+});
+for(const [label,mutate] of [
+ ["latest failure",r=>{r.checks.check_runs[3].conclusion="failure"}],
+ ["latest in progress",r=>{r.checks.check_runs[3].status="in_progress"}],
+ ["latest wrong app",r=>{r.checks.check_runs[3].app={id:999}}],
+ ["prior wrong app",r=>{r.checks.check_runs[1].app={id:999}}],
+ ["prior wrong SHA",r=>{r.checks.check_runs[1].head_sha=OTHER}],
+ ["duplicate check ID",r=>{r.checks.check_runs[3].id=NEW.id}],
+ ["same start time tie",r=>{
+   r.checks.check_runs[2].started_at=LATEST.started_at
+ }],
+ ["overlapping previous failure",r=>{
+   r.checks.check_runs[1].completed_at="2026-12-08T06:34:00Z"
+ }],
+ ["invalid latest timestamp",r=>{
+   r.checks.check_runs[3].completed_at="not-a-date"
+ }],
+ ["latest skipped",r=>{r.checks.check_runs[3].conclusion="skipped"}],
+ ["older still in progress",r=>{r.checks.check_runs[1].status="in_progress"}],
+ ["revoked current owner review",r=>{r.reviews[0].state="DISMISSED"}],
+]){
+ test("recovered checks "+label+" => NO_GO",async()=>{
+  const f=recovered(mutate);
+  assert.equal(await f.create().verifyCurrentGithubReview(INPUT),false,label);
+ });
+}

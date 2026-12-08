@@ -99,16 +99,45 @@ function goodReviews(reviews,sha){
   }
   return accepted;
 }
+// A trusted GitHub Actions retry does not erase the prior failed check-run.
+// For duplicates only, require a completely ordered, nonoverlapping history
+// and trust ONLY the latest completed run from the pinned GitHub Actions app.
+// Never accept a current failure, pending run, ambiguous tie, forged app, or
+// wrong commit. Single-run behavior remains identical to the approved gate.
+function effectiveCheckSuccess(matches,sha){
+  if(!matches.length || matches.some(c=>
+    c?.head_sha!==sha || c?.app?.id!==CHECK_APP_ID))return false;
+  if(matches.length===1)return matches[0].status==="completed" &&
+    matches[0].conclusion==="success";
+  const timeOk=value=>typeof value==="string" &&
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(value) &&
+    Number.isFinite(Date.parse(value)) &&
+    new Date(value).toISOString()===value.replace("Z",".000Z");
+  const seen=new Set();
+  const history=[];
+  for(const run of matches){
+    if(!Number.isSafeInteger(run.id)||run.id<=0||seen.has(run.id)||
+       run.status!=="completed"||
+       !["success","failure","cancelled","skipped","timed_out",
+         "neutral","action_required","startup_failure"].includes(run.conclusion)||
+       !timeOk(run.started_at)||!timeOk(run.completed_at))return false;
+    seen.add(run.id);
+    const start=Date.parse(run.started_at),end=Date.parse(run.completed_at);
+    if(start>end)return false;
+    history.push({start,end,ok:run.conclusion==="success"});
+  }
+  history.sort((a,b)=>b.start-a.start);
+  const newest=history[0];
+  return newest.ok && history.slice(1).every((old,i)=>
+    old.start<newest.start && old.end<newest.start &&
+    (i===0 || old.start<history[i].start));
+}
 function goodChecks(checks,sha){
   if(!record(checks)||!Array.isArray(checks.check_runs)||
      checks.check_runs.length===0||checks.check_runs.length>=100)return false;
   const required=["Finalize CI Verify","OpenClaw Advisory Evidence"];
-  return required.every(name=>{
-    const matches=checks.check_runs.filter(c=>c?.name===name);
-    return matches.length>0 && matches.every(c=>
-      c.status==="completed"&&c.conclusion==="success"&&
-      c.head_sha===sha&&c.app?.id===CHECK_APP_ID);
-  });
+  return required.every(name=>effectiveCheckSuccess(
+    checks.check_runs.filter(c=>c?.name===name),sha));
 }
 function goodFiles(files){
   if(!Array.isArray(files)||files.length===0||files.length>=100)return false;
