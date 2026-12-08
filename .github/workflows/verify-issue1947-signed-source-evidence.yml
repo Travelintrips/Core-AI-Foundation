@@ -1,0 +1,38 @@
+name: CST DEV Issue1947 signed release source-only QA
+
+on:
+  pull_request:
+    paths:
+      - "scripts/vps/dev_source_only_release_gate.py"
+      - "scripts/vps/issue1947_dev_release_authorization.py"
+      - "scripts/vps/test_issue1947_dev_release_authorization.py"
+      - "scripts/vps/test_issue1947_release_gate_integration.py"
+      - ".github/workflows/verify-issue1947-signed-source-evidence.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  signed-grant-source-only:
+    name: Inspect grant evidence without authorizing release
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install isolated signature verifier dependency
+        run: python -m pip install cryptography==50.0.2
+      - name: Test synthetic cryptographic evidence and unchanged NO-GO fence
+        run: |
+          set -euo pipefail
+          PYTHONPATH=scripts/vps python -B -m unittest -q \
+            test_issue1947_dev_release_authorization \
+            test_issue1947_release_gate_integration \
+            test_dev_source_only_release_gate
+          echo "ISSUE1947_SIGNED_SOURCE_EVIDENCE_QA=PASS"
+          echo "DEV_CUTOVER_AUTHORIZED=FALSE"
+          echo "WORKER_PROD_AUTHORIZED=FALSE"

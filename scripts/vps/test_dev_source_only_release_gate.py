@@ -45,6 +45,49 @@ class GateTests(unittest.TestCase):
         self.assertFalse(v["prod_permitted"])
         self.assertFalse(v["worker_dispatch_permitted"])
 
+    def test_issue1947_signed_source_only_files_skip_dev_restart(self):
+        paths = [
+            ".github/workflows/verify-issue1947-signed-source-evidence.yml",
+            "scripts/vps/dev_source_only_release_gate.py",
+            "scripts/vps/issue1947_dev_release_authorization.py",
+            "scripts/vps/test_issue1947_dev_release_authorization.py",
+            "scripts/vps/test_issue1947_release_gate_integration.py",
+        ]
+        result = classify_compare(make_compare(paths), BASE, HEAD)
+        self.assertEqual(result["decision"], DECISION_SKIP)
+        self.assertFalse(result["worker_dispatch_permitted"])
+        self.assertFalse(result["prod_permitted"])
+        self.assertFalse(result["changes_made"])
+
+    def test_issue1947_signed_source_never_bypasses_otp_or_stage2_hold(self):
+        evidence = "scripts/vps/issue1947_dev_release_authorization.py"
+        held = (
+            "artifacts/api-server/src/engineering-owner-otp-runtime.ts",
+            "artifacts/api-server/src/services/engineeringStage2PolicyBOwnerConsentCore.ts",
+        )
+        for path in held:
+            for order in ([evidence, path], [path, evidence]):
+                with self.subTest(order=order):
+                    result = classify_compare(make_compare(order), BASE, HEAD)
+                    self.assertEqual(result["decision"], DECISION_BLOCK)
+
+    def test_issue1947_signed_source_sibling_paths_are_not_allowlisted(self):
+        for path in (
+            "scripts/vps/issue1947_dev_release_authorization.py.evil",
+            "scripts/vps/issue1947_dev_release_authorization_extra.py",
+            ".github/workflows/verify-issue1947-signed-source-evidence-copy.yml",
+        ):
+            with self.subTest(path=path):
+                result = classify_compare(make_compare([path]), BASE, HEAD)
+                self.assertEqual(result["decision"], DECISION_RELEASE)
+
+    def test_old_issue1947_workflow_prefix_stays_held(self):
+        path = ".github/workflows/cst-dev-issue1947-signed-release-source-qa.yml"
+        result = classify_compare(make_compare([path]), BASE, HEAD)
+        self.assertEqual(result["decision"], DECISION_BLOCK)
+        self.assertEqual(result["reason"],
+                         "ISSUE1947_OWNER_OTP_RELEASE_AUTH_UNVERIFIED")
+
     def test_release_gate_source_code_eligible_under_strict_review(self):
         d = make_compare([
             "scripts/vps/dev_ci_watcher.py",

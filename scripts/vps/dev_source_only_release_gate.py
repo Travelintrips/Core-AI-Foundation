@@ -23,6 +23,12 @@ SAFE_EXACT = frozenset((
     "scripts/vps/dev_source_only_release_gate.py",
     "scripts/vps/test_dev_source_only_release_gate.py",
     "scripts/vps/test_dev_ci_watcher_source_only.py",
+    # Issue1947 signed evidence INSPECTION ONLY: never lifts OTP/Stage2 holds
+    # or grants shared-container release. Exact files; not directory prefixes.
+    ".github/workflows/verify-issue1947-signed-source-evidence.yml",
+    "scripts/vps/issue1947_dev_release_authorization.py",
+    "scripts/vps/test_issue1947_dev_release_authorization.py",
+    "scripts/vps/test_issue1947_release_gate_integration.py",
 ))
 SAFE_STATUSES = frozenset(("added", "modified", "removed"))
 DECISION_SKIP = "SKIP_DEV_RESTART"
@@ -249,6 +255,13 @@ def main():
     parser.add_argument("--baseline-sha", required=True)
     parser.add_argument("--target-sha", required=True)
     parser.add_argument("--compare-json-file", type=Path, help="offline contract test only")
+    # Signed-grant inspection is diagnostic-only until an independently
+    # reviewed infrastructure authority and deployment admission exist.
+    # It NEVER changes BLOCK_UNVERIFIED to NORMAL_DEV_RELEASE.
+    parser.add_argument("--release-grant-file", type=Path)
+    parser.add_argument("--release-signature-file", type=Path)
+    parser.add_argument("--release-public-key-file", type=Path)
+    parser.add_argument("--owner-receipt-sha256")
     options = parser.parse_args()
     try:
         if options.compare_json_file:
@@ -258,6 +271,32 @@ def main():
             result = compare_remote(options.baseline_sha, options.target_sha)
     except (ComparisonError, OSError, ValueError, TypeError, KeyError) as exc:
         result = verdict(DECISION_BLOCK, str(exc)[:110])
+    # Optional inspection may show a signed grant matches the SHA and intent,
+    # but cannot attest the public-key custodian or grant deployment access.
+    # Keep the original classification unmodified, even on inspection PASS.
+    grant_parts = (options.release_grant_file, options.release_signature_file,
+                   options.release_public_key_file, options.owner_receipt_sha256)
+    if any(part is not None for part in grant_parts):
+        result["release_grant_evidence"] = "NO_GO"
+        if all(part is not None for part in grant_parts):
+            try:
+                from issue1947_dev_release_authorization import verify_release_grant
+                grant_file, signature_file, public_key_file, receipt_sha = grant_parts
+                if (grant_file.is_symlink() or signature_file.is_symlink()
+                        or public_key_file.is_symlink()):
+                    raise ComparisonError("symlink grant evidence denied")
+                grant = verify_release_grant(
+                    payload_bytes=grant_file.read_bytes(),
+                    signature_b64url=signature_file.read_text(encoding="ascii").strip(),
+                    pinned_public_key=public_key_file.read_bytes(),
+                    target_source_sha=options.target_sha,
+                    current_baseline_sha=options.baseline_sha,
+                    owner_intent_receipt_sha256=receipt_sha)
+                if grant["verified"] is True:
+                    result["release_grant_evidence"] = "SIGNATURE_VALID_SOURCE_ONLY"
+            except Exception:
+                # Never expose receipts, keys, signatures or path information.
+                result["release_grant_evidence"] = "NO_GO"
     print(json.dumps(result, sort_keys=True))
     if result["decision"] == DECISION_BLOCK:
         raise SystemExit(2)
