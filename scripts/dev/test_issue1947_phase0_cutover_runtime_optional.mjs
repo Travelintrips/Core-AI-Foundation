@@ -220,7 +220,9 @@ test("source+GitHub+bundle review composes only existing shared pool",async()=>{
 });
 test("real durable receipt store opens with distinct existing HMAC keys",async()=>{
   const f=sourceFixture(),m=sourceModules(f,{realStore:true});
-  mkdirSync(join(f.dir,"audits"));
+  // The real store requires a private 0700 directory on POSIX;
+  // a default mkdir mode (0755 under common Linux umask) must fail closed.
+  mkdirSync(join(f.dir,"audits"),{mode:0o700});
   const r=await prepare(input(f,valid(f),m));
   assert.equal(typeof r,"function");
   assert.ok(m.calls.includes("store"));
