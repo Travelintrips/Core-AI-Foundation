@@ -13,6 +13,9 @@ const API="https://api.github.com/repos/Travelintrips/Core-AI-Foundation";
 const RULESET_ID=28858616;
 const CHECK_APP_ID=15368;
 const MAX_SIZE=250_000;
+const FILE_PAGE_SIZE=10;
+const MAX_FILES=100;
+const MAX_FILES_TOTAL_BYTES=1_000_000;
 const HEAD=/^[a-f0-9]{40}$/;
 const TOKEN=/^[A-Za-z0-9_.-]{40,512}$/;
 export const PHASE0_REVIEW_REQUIRED_FILES=Object.freeze([
@@ -34,7 +37,7 @@ export const PHASE0_REVIEW_REQUIRED_FILES=Object.freeze([
 ]);
 const record=x=>x!==null&&typeof x==="object"&&!Array.isArray(x);
 const fail=()=>false;
-async function boundedJson(fetcher,token,suffix){
+async function boundedJson(fetcher,token,suffix,allowFilesLink=false){
   const response=await fetcher(API+suffix,{
     method:"GET",redirect:"error",cache:"no-store",
     headers:{
@@ -45,9 +48,10 @@ async function boundedJson(fetcher,token,suffix){
     },
     signal:AbortSignal.timeout(5000)
   });
+  const hasNext=/\brel\s*=\s*"?next\b/i.test(response?.headers?.get("link")??"");
   if(!response||response.status!==200||
      !/application\/json/i.test(response.headers.get("content-type")??"")||
-     /\brel\s*=\s*"?next\b/i.test(response.headers.get("link")??""))
+     (hasNext&&!allowFilesLink))
     throw Error("PHASE0_SOURCE_NOT_AVAILABLE");
   const declared=Number(response.headers.get("content-length"));
   if(Number.isFinite(declared)&&declared>MAX_SIZE)
@@ -67,7 +71,38 @@ async function boundedJson(fetcher,token,suffix){
       parts.push(Buffer.from(value));
     }
   }finally{reader.releaseLock()}
-  return JSON.parse(Buffer.concat(parts).toString("utf8"));
+  const parsed=JSON.parse(Buffer.concat(parts).toString("utf8"));
+  return allowFilesLink?{data:parsed,hasNext,bytes}:parsed;
+}
+/**
+ * GitHub's files endpoint returns PATCH DATA as well as file metadata.
+ * A PR with 57 harmless source files may exceed the 250KB single-response
+ * bound. Preserve that bound for EACH response instead of weakening it.
+ * Only follow deterministic GET page numbers; never follow Link URLs.
+ * Reject missing/extra pages, duplicate/malformed status metadata, changed
+ * PR count, or aggregate response over 1MB. No schema/release authority.
+ */
+async function boundedPullFiles(fetcher,token,prNumber,expected){
+  if(!Number.isSafeInteger(expected)||expected<1||expected>=MAX_FILES)
+    throw Error("PHASE0_PR_FILE_COUNT_INVALID");
+  const pages=Math.ceil(expected/FILE_PAGE_SIZE);
+  let all=[],totalBytes=0;
+  for(let page=1;page<=pages;page++){
+    const suffix="/pulls/"+prNumber+"/files?per_page="+FILE_PAGE_SIZE+
+      "&page="+page;
+    const result=await boundedJson(fetcher,token,suffix,true);
+    const needed=Math.min(FILE_PAGE_SIZE,expected-all.length);
+    if(!Array.isArray(result.data)||result.data.length!==needed||
+       result.hasNext!==(page<pages))
+      throw Error("PHASE0_FILE_PAGINATION_INCOMPLETE");
+    totalBytes+=result.bytes;
+    if(totalBytes>MAX_FILES_TOTAL_BYTES)
+      throw Error("PHASE0_FILES_TOTAL_BYTES_EXCEEDED");
+    all.push(...result.data);
+  }
+  if(all.length!==expected||new Set(all.map(x=>x?.filename)).size!==expected)
+    throw Error("PHASE0_FILES_DUPLICATED_OR_TRUNCATED");
+  return all;
 }
 function goodRuleset(ruleset){
   const parameters=ruleset?.rules;
@@ -187,16 +222,29 @@ export function createPhase0CurrentGithubReview({
         return fail();
       const sha=reviewedHeadSha;
       try{
-        const [pr,ruleset,reviews,checks,files]=await Promise.all([
+        const [pr,ruleset,reviews,checks]=await Promise.all([
           boundedJson(fetcher,readonlyToken,"/pulls/"+prNumber),
           boundedJson(fetcher,readonlyToken,"/rulesets/"+RULESET_ID),
           boundedJson(fetcher,readonlyToken,
             "/pulls/"+prNumber+"/reviews?per_page=100"),
           boundedJson(fetcher,readonlyToken,
-            "/commits/"+sha+"/check-runs?per_page=100"),
-          boundedJson(fetcher,readonlyToken,
-            "/pulls/"+prNumber+"/files?per_page=100")
+            "/commits/"+sha+"/check-runs?per_page=100")
         ]);
+        // Do not trust the count if GitHub is unavailable or PR moved.
+        if(!record(pr)||pr.head?.sha!==sha||
+           !Number.isSafeInteger(pr.changed_files)||
+           pr.changed_files<1||pr.changed_files>=MAX_FILES)return fail();
+        const files=await boundedPullFiles(fetcher,readonlyToken,
+          prNumber,pr.changed_files);
+        // Fail closed if head/base, file-count, or reviewer packet changed
+        // while pages were fetched, instead of combining distinct PR states.
+        const current=await boundedJson(fetcher,readonlyToken,
+          "/pulls/"+prNumber);
+        if(!record(current)||current.head?.sha!==pr.head?.sha||
+           current.base?.ref!==pr.base?.ref||
+           current.changed_files!==pr.changed_files||
+           current.state!==pr.state||current.draft!==pr.draft||
+           current.merged!==pr.merged||current.body!==pr.body)return fail();
         return record(pr)&&pr.state==="open"&&pr.draft===false&&
           pr.merged===false&&pr.head?.sha===sha&&
           pr.head?.repo?.full_name==="Travelintrips/Core-AI-Foundation"&&

@@ -27,7 +27,7 @@ function fixture(mutate){
   filename,status:"added"
  }));
  const responses={
-  pr:{state:"open",draft:false,merged:false,
+  pr:{state:"open",draft:false,merged:false,changed_files:files.length,
     head:{sha:SHA,repo:{full_name:"Travelintrips/Core-AI-Foundation"}},
     base:{ref:"develop"},user:{login:"github-actions[bot]",type:"Bot"},
     body:wrap(pack(files.map(f=>f.filename)))},
@@ -56,16 +56,30 @@ function fixture(mutate){
  mutate?.(responses,settings);
  const fetcher=async(url,args)=>{
   transport.push({url,args});
-  let data=url.includes("/rulesets/")?responses.ruleset:
+  const isFilePage=url.includes("/files?");
+  const page=isFilePage?Number(new URL(url).searchParams.get("page")):0;
+  const pageData=isFilePage?responses.files.slice(
+    (page-1)*10,page*10):null;
+  if(isFilePage&&settings.truncatePage===page)pageData.pop();
+  const data=url.includes("/rulesets/")?responses.ruleset:
    url.includes("/reviews?")?responses.reviews:
    url.includes("/check-runs?")?responses.checks:
-   url.includes("/files?")?responses.files:responses.pr;
+   isFilePage?pageData:
+   settings.staleReadback&&transport.filter(
+     x=>x.url.endsWith("/pulls/"+PR)).length>1?
+    {...responses.pr,head:{...responses.pr.head,sha:OTHER}}:
+   responses.pr;
   if(settings.blocked)return new Response("unauthorized",{status:403});
-  const str=JSON.stringify(data);
+  const str=settings.largePage===page?"x".repeat(250001):JSON.stringify(data);
+  let next=isFilePage && page*10<responses.files.length;
+  if(settings.omitFileNext && isFilePage)next=false;
+  if(settings.extraLastFileNext && isFilePage && page*10>=responses.files.length)
+    next=true;
+  const linked=settings.paginated || next;
   return new Response(str,{status:200,
    headers:{
     "Content-Type":settings.contentType??"application/json",
-    ...(settings.paginated?{"Link":'<https://api.github.com/next>; rel="next"'}:{})
+    ...(linked?{"Link":'<https://api.github.com/next>; rel="next"'}:{})
    }});
  };
  const create=()=>createPhase0CurrentGithubReview({
@@ -77,7 +91,7 @@ function fixture(mutate){
 test("positive complete independent current-source review and read-only GitHub API",async()=>{
  const f=fixture(),p=f.create();
  assert.equal(await p.verifyCurrentGithubReview(INPUT),true);
- assert.equal(f.transport.length,5);
+ assert.equal(f.transport.length,7);
  assert.ok(f.transport.every(x=>x.url.startsWith(
    "https://api.github.com/repos/Travelintrips/Core-AI-Foundation/")));
  assert.ok(f.transport.every(x=>x.args.method==="GET"));
@@ -219,7 +233,7 @@ test("Phase-0 actual intent core consumes fresh source verification twice",async
  });
  const challenge=await core.issue({bearerToken:TOKEN2,origin:PHASE0_HOST});
  assert.equal(challenge.code,"PHASE0_CHALLENGE_ISSUED");
- assert.equal(fixtureObj.transport.length,5);
+ assert.equal(fixtureObj.transport.length,7);
  const confirmed=await core.confirm({
   bearerToken:TOKEN2,origin:PHASE0_HOST,
   nonce:challenge.nonce,csrf:challenge.csrf,
@@ -230,7 +244,7 @@ test("Phase-0 actual intent core consumes fresh source verification twice",async
  assert.equal(confirmed.canApplySchema,false);
  assert.equal(confirmed.policyBOtpRecorded,false);
  assert.equal(confirmed.releaseAuthorized,false);
- assert.equal(fixtureObj.transport.length,10);
+ assert.equal(fixtureObj.transport.length,14);
  assert.equal(calls.length,1);
 });
 test("Phase-0 actual core denies GitHub approval revoked between issue and confirm",async()=>{
@@ -292,7 +306,7 @@ const recovered=(fn)=>fixture(r=>{
 test("real GH exact-SHA failed then successful retries admit only newest",async()=>{
  const f=recovered();
  assert.equal(await f.create().verifyCurrentGithubReview(INPUT),true);
- assert.equal(f.transport.length,5);
+ assert.equal(f.transport.length,7);
 });
 for(const [label,mutate] of [
  ["latest failure",r=>{r.checks.check_runs[3].conclusion="failure"}],
@@ -317,5 +331,51 @@ for(const [label,mutate] of [
  test("recovered checks "+label+" => NO_GO",async()=>{
   const f=recovered(mutate);
   assert.equal(await f.create().verifyCurrentGithubReview(INPUT),false,label);
+ });
+}
+
+// GitHub REST PR files returns "patch" content in each list entry.
+// The real PR #1972 has 57 files and a ~565 KB unpaginated response.
+// Test 10-file deterministic pages while retaining the 250 KB per page cap.
+function largeFileFixture(mutate=()=>{}){
+ return fixture((r,settings)=>{
+  for(let i=r.files.length;i<57;i++)
+   r.files.push({filename:"docs/dev/issue1947-synthetic-extra-"+i+".md",
+     status:"added"});
+  r.pr.changed_files=r.files.length;
+  r.pr.body=wrap(pack(r.files.map(f=>f.filename)));
+  mutate(r,settings);
+ });
+}
+test("57-file GitHub API pagination must remain bounded and complete",async()=>{
+ const f=largeFileFixture();
+ assert.equal(await f.create().verifyCurrentGithubReview(INPUT),true);
+ const urls=f.transport.map(x=>x.url);
+ assert.equal(urls.length,11);
+ const pages=urls.filter(u=>u.includes("/files?"));
+ assert.equal(pages.length,6);
+ for(let i=1;i<=6;i++){
+  assert.ok(pages[i-1].endsWith("/files?per_page=10&page="+i));
+ }
+ assert.ok(f.transport.every(x=>x.args.method==="GET" &&
+  x.args.redirect==="error"&&x.args.cache==="no-store"));
+});
+for(const [name,mutate] of [
+ ["wrong PR changed_files bound",(r)=>{r.pr.changed_files=101}],
+ ["file count underreported",(r)=>{r.pr.changed_files=56}],
+ ["first page is short",(_r,s)=>{s.truncatePage=1}],
+ ["missing first page next link",(_r,s)=>{s.omitFileNext=true}],
+ ["extra final next link",(_r,s)=>{s.extraLastFileNext=true}],
+ ["a page exceeds 250 KB",(_r,s)=>{s.largePage=2}],
+ ["source HEAD changes during pages",(_r,s)=>{s.staleReadback=true}],
+ ["duplicate file across pages",(r)=>{
+    r.files[12]={...r.files[0]};}],
+ ["aggregate files response exceeds 1 MB",(r)=>{
+    r.files.forEach(f=>{f.patch="P".repeat(18000)});
+ }]
+]){
+ test("pagination "+name+" => NO_GO",async()=>{
+  const f=largeFileFixture(mutate);
+  assert.equal(await f.create().verifyCurrentGithubReview(INPUT),false,name);
  });
 }
