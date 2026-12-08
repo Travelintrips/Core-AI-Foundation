@@ -66,8 +66,7 @@ const env=()=>({
   APP_ENV:"development",NODE_ENV:"test",
   CST_PHASE0_CUTOVER_ENABLED:"true",
   CST_PHASE0_PROJECT:"xssrfshdrtdfupgqwfdw",
-  CST_PHASE0_REVIEWED_HEAD_SHA:"d1c294bc29984f4fdfb99ea45240514e5bd785e6",
-  CST_PHASE0_BUILT_SOURCE_SHA:"d1c294bc29984f4fdfb99ea45240514e5bd785e6"
+  CST_PHASE0_CUTOVER_TARGET_SOURCE_SHA:"d1c294bc29984f4fdfb99ea45240514e5bd785e6"
 });
 const scope=()=>({
   purpose:"CST_DEV_ISSUE1947_PHASE0_RUNTIME_CUTOVER_V1",
@@ -94,7 +93,7 @@ test("production and missing per-purpose flag deny construction",()=>{
   assert.throws(()=>fixture({env:{...env(),CST_PHASE0_CUTOVER_ENABLED:"false"}}),/CUTOVER_TRUST_BOUNDARY_DENIED/);
 });
 test("stale source pin denies configuration",()=>{
-  assert.throws(()=>fixture({env:{...env(),CST_PHASE0_REVIEWED_HEAD_SHA:"0".repeat(40)}}),/CUTOVER_TRUST_BOUNDARY_DENIED/);
+  assert.throws(()=>fixture({env:{...env(),CST_PHASE0_CUTOVER_TARGET_SOURCE_SHA:"0".repeat(40)}}),/CUTOVER_TRUST_BOUNDARY_DENIED/);
 });
 test("a second Owner pool or broad writer pool is refused",()=>{
   assert.throws(()=>fixture({restrictedLegacyOwnerPool:{options:{max:2},query:async()=>null}}),/CUTOVER_TRUST_BOUNDARY_DENIED/);

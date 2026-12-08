@@ -23,6 +23,9 @@ export function serveEngineeringOwnerOtpPhase0Candidate(port: number): void {
   // trusted identity lookup callback can pass the same object to Phase-0
   // only after a real pinned Owner lookup (never a second database Pool).
   const ownerId=Number(process.env["ENGINEERING_OWNER_OTP_INTERNAL_OWNER_ID"]??"");
+  // Construct only ONE existing SMTP sender; both purposes use its same
+  // transport callback, but never the same OTP challenge or purpose.
+  const delivery=createEngineeringOwnerOtpStandaloneDelivery();
   const phase0=createPhase0OtpPoolHandoff({
     enabled:process.env["CST_PHASE0_ENABLED"]==="true",
     expectedOwnerId:ownerId,
@@ -31,16 +34,31 @@ export function serveEngineeringOwnerOtpPhase0Candidate(port: number): void {
     prepare:async(pool)=>{
       const {preparePhase0RouterOnExistingOwnerOtpPool}=await import(
         "./services/engineeringOwnerOtpPhase0Optional.js");
-      return preparePhase0RouterOnExistingOwnerOtpPool({
+      const bootstrap=await preparePhase0RouterOnExistingOwnerOtpPool({
         legacyOwnerPool:pool,expectedOwnerId:ownerId
       });
+      if(process.env["CST_PHASE0_CUTOVER_ENABLED"]!=="true")return bootstrap;
+      if(!bootstrap)throw Error("CUTOVER_CANNOT_MOUNT_WITHOUT_PHASE0");
+      const {preparePhase0CutoverRouterOnExistingOtpPool}=await import(
+        "./services/engineeringPhase0CutoverOptional.js");
+      const cutover=await preparePhase0CutoverRouterOnExistingOtpPool({
+        legacyOwnerPool:pool,expectedOwnerId:ownerId,
+        existingDelivery:delivery
+      });
+      if(!cutover)throw Error("CUTOVER_SOURCE_OR_AUTH_NOT_VERIFIED");
+      // Still unmounted in active DEV. The runtime cannot approve its own
+      // deployment; authenticated independent release consent stays required.
+      const combined=express.Router();
+      combined.use("/cutover",cutover);
+      combined.use("/",bootstrap);
+      return combined;
     },
   });
   const router=createEngineeringOwnerOtpHttpRouter({
     verifyInternalCookie:verifyEngineeringOwnerCookie,
     lookupOwnerById:phase0.lookupOwnerById,
     lookupOwnerByEmail:phase0.lookupOwnerByEmail,
-    deliverOtp:createEngineeringOwnerOtpStandaloneDelivery(),
+    deliverOtp:delivery,
   });
   const app=express();
   app.disable("x-powered-by");

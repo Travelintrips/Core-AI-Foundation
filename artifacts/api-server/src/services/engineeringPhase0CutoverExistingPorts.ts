@@ -63,8 +63,10 @@ export function createPhase0CutoverExistingPorts(
      env["NODE_ENV"]==="production"||
      env["CST_PHASE0_CUTOVER_ENABLED"]!=="true"||
      env["CST_PHASE0_PROJECT"]!==PROJECT||
-     env["CST_PHASE0_REVIEWED_HEAD_SHA"]!==SOURCE_SHA||
-     env["CST_PHASE0_BUILT_SOURCE_SHA"]!==SOURCE_SHA||
+     // This SHA is the intended Phase-0 candidate to authorize. The
+     // runtime's reviewed/built HEAD is checked independently by its source
+     // gate; new code on top of the candidate cannot impersonate that HEAD.
+     env["CST_PHASE0_CUTOVER_TARGET_SOURCE_SHA"]!==SOURCE_SHA||
      !Number.isSafeInteger(input.expectedOwnerId)||
      input.expectedOwnerId<=0||input.expectedOwnerId>999_999_999||
      input.restrictedLegacyOwnerPool?.options?.max!==1||
