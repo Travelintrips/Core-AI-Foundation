@@ -37,7 +37,9 @@ export interface Phase0CutoverOptionalInput {
   /** Test injector is forbidden unless NODE_ENV=test. */
   moduleLoader?:(name:string)=>Promise<any>;
 }
-const deny=():never=>{throw Error("CUTOVER_OPTIONAL_RUNTIME_NOT_AUTHORIZED")};
+function deny():never{
+  throw Error("CUTOVER_OPTIONAL_RUNTIME_NOT_AUTHORIZED");
+}
 const envVal=(env:NodeJS.ProcessEnv,k:string)=>env[k]??"";
 function sourceRoot(env:NodeJS.ProcessEnv){
   const raw=envVal(env,"CST_PHASE0_SOURCE_ROOT");
@@ -83,11 +85,18 @@ export async function preparePhase0CutoverRouterOnExistingOtpPool(
      typeof input.existingDelivery!=="function"||
      (!!input.moduleLoader&&envVal(env,"NODE_ENV")!=="test"))deny();
   const key=envVal(env,"CST_PHASE0_CUTOVER_INTENT_KEY");
-  if(!NAME.test(key)||[
+  // Reuse the pinned bootstrap audit key solely for purpose-prefixed
+  // private-file HMACs. The distinct cutover intent key signs receipts.
+  // Never silently accept a missing/reused storage or receipt secret.
+  const storageAuditKey=envVal(env,"CST_PHASE0_AUDIT_KEY");
+  if(!NAME.test(key)||!NAME.test(storageAuditKey)||[
     envVal(env,"CST_PHASE0_INTENT_KEY"),
-    envVal(env,"CST_PHASE0_AUDIT_KEY"),
+    storageAuditKey,
     envVal(env,"ENGINEERING_OWNER_OTP_PEPPER")
-  ].includes(key))deny();
+  ].includes(key)||[
+    envVal(env,"CST_PHASE0_INTENT_KEY"),
+    envVal(env,"ENGINEERING_OWNER_OTP_PEPPER")
+  ].includes(storageAuditKey))deny();
   const {root,sha}=sourceRoot(env);
   const load=async(name:string)=>{
     if(!FILES.includes(name))deny();
@@ -127,7 +136,8 @@ export async function preparePhase0CutoverRouterOnExistingOtpPool(
        attested.releaseAuthorized!==false)deny();
     const store=await storage.createPhase0CutoverPrivateStore({
       directory:envVal(env,"CST_PHASE0_CUTOVER_RECEIPT_DIRECTORY"),
-      secretBase64url:key
+      secretBase64url:storageAuditKey,
+      receiptSecretBase64url:key
     });
     const trusted=createPhase0CutoverExistingPorts({
       enabled:true,expectedOwnerId:input.expectedOwnerId,

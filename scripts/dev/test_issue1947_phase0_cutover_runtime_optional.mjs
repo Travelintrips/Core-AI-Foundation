@@ -6,7 +6,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {createRequire} from "node:module";
 import {execFileSync} from "node:child_process";
-import {mkdtempSync,mkdirSync,readFileSync,writeFileSync,rmSync} from "node:fs";
+import {mkdtempSync,mkdirSync,readFileSync,readdirSync,writeFileSync,rmSync} from "node:fs";
+import {createPhase0CutoverPrivateStore} from "./issue1947_phase0_cutover_private_store.mjs";
 import {join,dirname,resolve} from "node:path";
 import {tmpdir} from "node:os";
 import {pathToFileURL,fileURLToPath} from "node:url";
@@ -99,8 +100,12 @@ function sourceModules(f,flags={}){
     },
     "issue1947_phase0_cutover_private_store.mjs":{
       createPhase0CutoverPrivateStore:async args=>{
-        calls.push("store");assert.equal(args.secretBase64url,secret(4));
-        return {issue(){},invalidate(){},receiptReadback(){}};
+        calls.push("store");
+        assert.equal(args.secretBase64url,secret(3));
+        assert.equal(args.receiptSecretBase64url,secret(4));
+        return flags.realStore?
+          createPhase0CutoverPrivateStore(args):
+          {issue(){},invalidate(){},receiptReadback(){}};
       }
     },
     "issue1947_phase0_cutover_bundle_attestation.mjs":{
@@ -155,6 +160,18 @@ test("production runtime and shared writer pool are denied",async()=>{
     legacyOwnerPool:{options:{max:10},query:async()=>({})}}),denied);
   assert.equal(m.calls.length,0);
 });
+test("storage and intent HMAC keys must be complete and separated",async()=>{
+  const f=sourceFixture(),m=sourceModules(f);
+  for(const overrides of [
+    {CST_PHASE0_AUDIT_KEY:""},
+    {CST_PHASE0_AUDIT_KEY:secret(4)},
+    {CST_PHASE0_AUDIT_KEY:secret(2)},
+    {CST_PHASE0_AUDIT_KEY:secret(5)}
+  ]){
+    await assert.rejects(prepare(input(f,valid(f,overrides),m)),denied);
+  }
+  assert.equal(m.calls.length,0);
+});
 test("cutover key must be distinct from legacy and bootstrap keys",async()=>{
   const f=sourceFixture(),m=sourceModules(f);
   await assert.rejects(prepare(input(f,valid(f,{
@@ -200,6 +217,15 @@ test("source+GitHub+bundle review composes only existing shared pool",async()=>{
   assert.equal(globalThis.__cutoverRouteInput.enabled,true);
   assert.ok(m.calls.includes("core"));assert.ok(m.calls.includes("store"));
   assert.equal(m.calls.filter(x=>x==="review-checked").length,1);
+});
+test("real durable receipt store opens with distinct existing HMAC keys",async()=>{
+  const f=sourceFixture(),m=sourceModules(f,{realStore:true});
+  mkdirSync(join(f.dir,"audits"));
+  const r=await prepare(input(f,valid(f),m));
+  assert.equal(typeof r,"function");
+  assert.ok(m.calls.includes("store"));
+  // Constructor is verified, but has no challenge, mail or receipt side effects.
+  assert.deepEqual(readdirSync(join(f.dir,"audits")),[]);
 });
 test("source runtime only wires cutover when explicit flag is true",()=>{
   const runtime=readFileSync(join(api,"src",
