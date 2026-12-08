@@ -1,0 +1,61 @@
+name: Verify Issue1947 isolated Phase0 cutover source
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/verify-issue1947-phase0-cutover-source.yml"
+      - "artifacts/api-server/src/engineering-owner-otp-phase0-candidate-runtime.ts"
+      - "artifacts/api-server/src/routes/engineeringPhase0CutoverHttpCandidate.ts"
+      - "artifacts/api-server/src/services/engineeringPhase0Cutover*.ts"
+      - "scripts/dev/issue1947_phase0_cutover*.mjs"
+      - "scripts/dev/test_issue1947_phase0_cutover*.mjs"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: issue1947-cutover-source-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  offline-qa:
+    name: Isolated Phase0 consent tests, NO activation
+    if: >-
+      github.repository == 'Travelintrips/Core-AI-Foundation' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout exact reviewed PR head, without stored credentials
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+        with:
+          run_install: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: pnpm
+      - name: Verify exact PR commit
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+      - name: Install exact lockfile dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Run purpose-bound offline Owner consent and receipt suites
+        run: |
+          set -euo pipefail
+          node --test \
+            scripts/dev/test_issue1947_phase0_cutover_intent.mjs \
+            scripts/dev/test_issue1947_phase0_cutover_private_store.mjs \
+            scripts/dev/test_issue1947_phase0_cutover_bundle_attestation.mjs \
+            scripts/dev/test_issue1947_phase0_cutover_runtime_optional.mjs \
+            scripts/dev/test_issue1947_phase0_cutover_existing_ports.mjs \
+            scripts/dev/test_issue1947_phase0_cutover_http_local.mjs
+          echo "ISSUE1947_PHASE0_CUTOVER_SOURCE_QA=PASS"
+          echo "CORE_DEV_CUTOVER_AUTHORIZED=FALSE"
+          echo "WORKER_DB_PROD_AUTHORIZED=FALSE"
