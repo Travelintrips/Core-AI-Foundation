@@ -14,7 +14,7 @@ vi.mock("../../middleware/agentServiceAuth.js", () => ({
   requireAgentServiceScope:
     () =>
     (_req: unknown, res: { locals: Record<string, unknown> }, next: () => void) =>
-      (res.locals["aiAgentService"] = { id: "11111111-1111-4111-8111-111111111111", name: "synthetic-regression", scopes: ["model:chat"] }, next()),
+      (res.locals["aiAgentService"] = { id: "11111111-1111-4111-8111-111111111111", name: "openclaw-pc-worker-413", scopes: ["model:chat"], createdAt: new Date(Date.now() - 60_000), expiresAt: new Date(Date.now() + 9 * 60_000) }, next()),
 }));
 
 vi.mock("../../lib/logger.js", () => ({
