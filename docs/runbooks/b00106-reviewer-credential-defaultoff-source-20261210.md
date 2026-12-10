@@ -20,21 +20,35 @@ provider activation, OpenClaw review, deployment, OTP, event13 replay, or worker
 - Provider admission additionally requires exact server-owned UUID allowlist
   and `AI_AGENT_RUNTIME_OPENAI_APPROVAL_MODE=dedicated-service`.
 - Model aliases, claimed job labels, and client headers cannot grant admission.
-- **Critical remaining gate:** one-time credential *issuance* does not make
-  `POST /chat/completions` a single-use operation. During the credential's
-  validity window, the bearer token can make repeated model requests; the
-  `candidateSha` metadata is **not** an enforced source-SHA or job binding.
-  Therefore this candidate MUST NOT be treated as a live review-only lease
-  without independent per-job/nonce/source checks and verified credential
-  custody at the trusted OpenClaw invocation boundary.
+- A *database-atomic* request budget is enforced before any paid upstream
+  dispatch. It grants a maximum of **four** POST model calls for this exact
+  unexpired service ID, scope, purpose and pinned candidate SHA metadata.
+  PostgreSQL performs compare-and-increment inside one UPDATE; concurrent
+  callers cannot all pass. The fourth permitted request makes `is_active=false`
+  and blocks subsequent access. DB failure or budget exhaustion fails closed
+  without upstream retry/fallback. Errors consume credit rather than refund it.
+- This is a bounded **request budget**, NOT a one-use review session or
+  proof of what source was actually submitted. OpenClaw tool use typically
+  needs multiple model turns. The `candidateSha` DB metadata is trusted only
+  as an issuance fact, not as independent proof of prompt/source contents.
+- **Critical remaining gate:** Bind one trusted OpenClaw host invocation to a
+  pinned SHA, nonce and review receipt, hold the credential exclusively in
+  that process, and verify authenticated one-review provenance before any
+  live exception. Do not treat request-budget PASS as formal approval.
 - This policy **does not** validate review receipts, Owner consent, or OTP.
 
 ## Evidence
 
-Local DELL worktree; four synthetic HTTP/policy test files: **35/35 PASS**,
-no provider network request or real database mutation. The separate B001-06
-OTP source candidate remains `700ee8ecb121c56dc830cf0d8552277b1a3f4aa5`
-and still requires a real OpenClaw review.
+Local DELL worktree: **47/47 PASS** across six suites, including five
+integration tests against a temporary isolated PostgreSQL **17.12** instance
+on `127.0.0.1:55491`. Twelve simultaneous simulated requests produced
+**exactly four approvals**, followed by inactive-token replay denial.
+Bad SHA metadata, extra scopes, expired credentials and invalid counters
+were also rejected. HTTP/provider tests used synthetic requests and mocked
+cloud responses; **no paid AI API calls and no CST-DEV database mutation**.
+The separate B001-06 OTP source candidate remains
+`700ee8ecb121c56dc830cf0d8552277b1a3f4aa5` and still requires a
+real OpenClaw review.
 
 ## Release and rollback — not yet authorized or performed
 

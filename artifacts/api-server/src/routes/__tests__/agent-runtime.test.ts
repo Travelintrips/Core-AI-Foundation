@@ -2,6 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import express from "express";
 import request from "supertest";
 
+vi.mock("../b00106ReviewerModelBudget.js", () => ({
+  B00106_REVIEWER_SOURCE_COMMIT: "700ee8ecb121c56dc830cf0d8552277b1a3f4aa5",
+  consumeB00106ReviewerModelRequest: vi.fn(async () => true),
+}));
+
 const { mockGetProviderApiKey } = vi.hoisted(() => ({
   mockGetProviderApiKey: vi.fn(),
 }));
