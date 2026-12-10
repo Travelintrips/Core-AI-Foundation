@@ -4,6 +4,7 @@ import { PgDialect } from "drizzle-orm/pg-core";
 import {
   B00106_REVIEWER_MAX_MODEL_REQUESTS,
   B00106_REVIEWER_SOURCE_COMMIT,
+  B00106_REVIEWER_SOURCE_BUNDLE_SHA256,
   consumeB00106ReviewerModelRequest,
 } from "../b00106ReviewerModelBudget.js";
 
@@ -71,8 +72,10 @@ describe("B001-06 atomic model-request budget (synthetic DB, source only)", () =
     expect(whereSql).toContain("ARRAY['model:chat']::text[]");
     expect(whereSql).toContain("b00106_model_requests_used");
     expect(whereSql).toContain("candidateSha");
+    expect(whereSql).toContain("sourceBundleSha256");
     expect(whereSql).toContain("BETWEEN 0 AND");
     expect(where.params).toContain(B00106_REVIEWER_SOURCE_COMMIT);
+    expect(where.params).toContain(B00106_REVIEWER_SOURCE_BUNDLE_SHA256);
     expect(where.params).toContain(B00106_REVIEWER_MAX_MODEL_REQUESTS - 1);
 
     const values = seen.values!;

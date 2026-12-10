@@ -14,6 +14,8 @@ import { B00106_REVIEWER_NAME } from "./agentRuntimeOpenAiPolicy.js";
 
 export const B00106_REVIEWER_SOURCE_COMMIT =
   "700ee8ecb121c56dc830cf0d8552277b1a3f4aa5";
+export const B00106_REVIEWER_SOURCE_BUNDLE_SHA256 =
+  "3788683299d5a9d037b69170d225e0a87a283c3e7b0f7a7a8dd27594c674a963";
 export const B00106_REVIEWER_MAX_MODEL_REQUESTS = 4;
 export const B00106_REVIEWER_COUNTER_KEY = "b00106_model_requests_used";
 
@@ -48,6 +50,7 @@ export async function consumeB00106ReviewerModelRequest(
     sql`${t.metadata}->>'source' = 'owner-b00106-one-time-issuance'`,
     sql`${t.metadata}->>'purpose' = 'source-only-review'`,
     sql`${t.metadata}->>'candidateSha' = ${B00106_REVIEWER_SOURCE_COMMIT}`,
+    sql`${t.metadata}->>'sourceBundleSha256' = ${B00106_REVIEWER_SOURCE_BUNDLE_SHA256}`,
     sql`${priorCount} BETWEEN 0 AND ${B00106_REVIEWER_MAX_MODEL_REQUESTS - 1}`,
   )).returning({ id: t.id });
 

@@ -3,6 +3,7 @@ import express from "express";
 import request from "supertest";
 import { db } from "@workspace/db";
 import { B00106_REVIEWER_NAME } from "../agentRuntimeOpenAiPolicy.js";
+import { B00106_REVIEWER_SOURCE_BUNDLE_SHA256 } from "../b00106ReviewerModelBudget.js";
 
 vi.mock("../../middleware/internalAuth.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../middleware/internalAuth.js")>();
@@ -122,7 +123,10 @@ describe("B001-06 one-time-issuance reviewer credential HTTP (synthetic DB + aut
       name: B00106_REVIEWER_NAME,
       scopes: ["model:chat"],
       isActive: true,
-      metadata: { purpose: "source-only-review" },
+      metadata: {
+        purpose: "source-only-review",
+        sourceBundleSha256: B00106_REVIEWER_SOURCE_BUNDLE_SHA256,
+      },
     });
     const expiry = recorded?.["expiresAt"];
     expect(expiry).toBeInstanceOf(Date);
