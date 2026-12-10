@@ -1,13 +1,15 @@
 import { randomBytes } from "node:crypto";
 import { and, eq, desc, sql } from "drizzle-orm";
 import { aiAgentServiceTokensTable, db } from "@workspace/db";
-import { requireAuth, requireInternalRole } from "../middleware/internalAuth.js";
+import { requireAuth, requireInternalRole, requirePasswordChanged } from "../middleware/internalAuth.js";
 import { hashAgentServiceToken } from "../middleware/agentServiceAuth.js";
 import { Router } from "express";
 import { z } from "zod";
 import { getProviderApiKey } from "../services/aiSecretService.js";
 import { requireAgentServiceScope } from "../middleware/agentServiceAuth.js";
 import { logger } from "../lib/logger.js";
+import { allowOpenAiForAuthenticatedService, B00106_REVIEWER_NAME } from "./agentRuntimeOpenAiPolicy.js";
+import { B00106_REVIEWER_SOURCE_COMMIT, B00106_REVIEWER_SOURCE_BUNDLE_SHA256, consumeB00106ReviewerModelRequest } from "./b00106ReviewerModelBudget.js";
 import { ExternalAgentRegistryError, getExternalAgentRegistrySnapshot, heartbeatExternalAgent } from "../services/externalAgentRegistryService.js";
 import { claimCodingBridgeCommand, completeCodingBridgeCommand, renewCodingBridgeCommandClaim, recordClaimedCodingBridgeProgress, getCodingBridgeCommandExecutionState } from "../services/localCodingControlBridgeService.js";
 import { OPENCLAW_PC_CLIENT_IDS } from "../services/openClawFailoverSelectionService.js";
@@ -57,6 +59,11 @@ router.get("/ai/agent-runtime/credentials", ...credentialAdmin, async (_req, res
 router.post("/ai/agent-runtime/credentials", ...credentialAdmin, requireSameOrigin, async (req, res): Promise<void> => {
   const parsed = CredentialCreate.safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: "Invalid worker name or scopes" }); return; }
+  // The B001-06 reviewer must never use the generic, non-expiring worker issuer.
+  if (parsed.data.name === B00106_REVIEWER_NAME) {
+    res.status(403).json({ error: "Use the Owner-only expiring B001-06 reviewer issuer." });
+    return;
+  }
   const existing = await db.select({ id: aiAgentServiceTokensTable.id })
     .from(aiAgentServiceTokensTable).where(eq(aiAgentServiceTokensTable.name, parsed.data.name)).limit(1);
   if (existing.length) {
@@ -84,6 +91,54 @@ router.post("/ai/agent-runtime/credentials", ...credentialAdmin, requireSameOrig
   res.setHeader("Cache-Control", "no-store");
   res.status(201).json({ ...row, token });
 });
+
+// B001-06 reviewer credential is a one-time, expiring DEV-only principal.
+router.post(
+  "/ai/agent-runtime/credentials/b00106-reviewer",
+  requireAuth,
+  requireInternalRole("owner"),
+  requirePasswordChanged,
+  requireSameOrigin,
+  async (_req, res): Promise<void> => {
+    if (process.env["APP_ENV"] !== "development") {
+      res.status(403).json({ error: "B001-06 reviewer credentials are DEV only." });
+      return;
+    }
+    if (process.env["B00106_REVIEWER_ISSUANCE_ENABLED"] !== "true") {
+      res.status(403).json({ error: "B001-06 reviewer issuance is not authorized." });
+      return;
+    }
+
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + 10 * 60_000);
+    const token = randomBytes(48).toString("base64url");
+    const [issued] = await db.insert(aiAgentServiceTokensTable).values({
+      name: B00106_REVIEWER_NAME,
+      tokenHash: hashAgentServiceToken(token),
+      scopes: ["model:chat"],
+      isActive: true,
+      expiresAt,
+      metadata: {
+        source: "owner-b00106-one-time-issuance",
+        purpose: "source-only-review",
+        candidateSha: B00106_REVIEWER_SOURCE_COMMIT,
+        sourceBundleSha256: B00106_REVIEWER_SOURCE_BUNDLE_SHA256,
+      },
+    }).onConflictDoNothing({ target: aiAgentServiceTokensTable.name })
+      .returning({
+        id: aiAgentServiceTokensTable.id,
+        name: aiAgentServiceTokensTable.name,
+        expiresAt: aiAgentServiceTokensTable.expiresAt,
+      });
+
+    if (!issued) {
+      res.status(409).json({ error: "B001-06 one-shot reviewer has already been issued." });
+      return;
+    }
+    res.setHeader("Cache-Control", "no-store");
+    res.status(201).json({ ...issued, token });
+  },
+);
 
 router.post("/ai/agent-runtime/credentials/:id/revoke", ...credentialAdmin, requireSameOrigin, async (req, res): Promise<void> => {
   const id = z.string().uuid().safeParse(req.params["id"]);
@@ -832,16 +887,26 @@ router.get(
   "/ai/agent-runtime/health",
   requireAgentServiceScope("model:chat"),
   (_req, res) => {
+    const service = res.locals["aiAgentService"];
+    const serviceName = (service as { name?: unknown } | undefined)?.name;
+    const reviewerOnly = serviceName === B00106_REVIEWER_NAME;
+    const openAiAuthorized = allowOpenAiForAuthenticatedService(service);
     const upstreams = configuredUpstreams();
+    // Routine services retain non-OpenAI providers; only the dedicated,
+    // expiring B001-06 principal can see OpenAI, and it cannot fall back.
+    const allowedUpstreams = upstreams.filter(item =>
+      item.provider === "openai" ? openAiAuthorized : !reviewerOnly,
+    );
     res.json({
-      status: upstreams.length > 0 ? "ok" : "degraded",
+      status: allowedUpstreams.length > 0 ? "ok" : "degraded",
       service: "ai-core-agent-runtime",
       model: AGENT_MODEL_ID,
-      providers: upstreams.map((item) => ({
+      providers: allowedUpstreams.map((item) => ({
         provider: item.provider,
         model: item.model,
       })),
       upstreamConfigured: upstreams.length > 0,
+      upstreamAuthorized: allowedUpstreams.length > 0,
     });
   },
 );
@@ -896,15 +961,57 @@ router.post(
       return;
     }
 
-    const upstreams = configuredUpstreams();
+    const service = res.locals["aiAgentService"];
+    const serviceName = (service as { name?: unknown } | undefined)?.name;
+    const reviewerOnly = serviceName === B00106_REVIEWER_NAME;
+    const openAiAuthorized = allowOpenAiForAuthenticatedService(service);
+    const configured = configuredUpstreams();
+    // Routine identities may use non-OpenAI providers but never OpenAI.
+    // The dedicated reviewer may use OpenAI only and cannot fall back.
+    const upstreams = configured.filter(item =>
+      item.provider === "openai" ? openAiAuthorized : !reviewerOnly,
+    );
     if (upstreams.length === 0) {
-      res.status(503).json({
+      const deniedByPolicy =
+        (reviewerOnly && !openAiAuthorized) ||
+        (!reviewerOnly && configured.length > 0 && configured.every(item => item.provider === "openai"));
+      res.status(deniedByPolicy ? 403 : 503).json({
         error: {
-          message: "AI Core agent runtime has no configured provider.",
-          type: "provider_unavailable",
+          message: deniedByPolicy
+            ? "Cloud OpenAI access is disabled for this service."
+            : "AI Core agent runtime has no available provider.",
+          type: deniedByPolicy ? "provider_not_authorized" : "provider_unavailable",
         },
       });
       return;
+    }
+
+    // Spend one atomic request credit before the dedicated reviewer can
+    // reach a paid upstream. DB failure and exhausted budgets fail closed.
+    if (reviewerOnly && openAiAuthorized) {
+      let claimed = false;
+      try {
+        claimed = await consumeB00106ReviewerModelRequest(
+          (service as { id?: unknown } | undefined)?.id,
+        );
+      } catch {
+        res.status(503).json({
+          error: {
+            message: "Reviewer request budget is temporarily unavailable.",
+            type: "reviewer_request_budget_unavailable",
+          },
+        });
+        return;
+      }
+      if (!claimed) {
+        res.status(403).json({
+          error: {
+            message: "Reviewer request budget is exhausted or invalid.",
+            type: "reviewer_request_budget_denied",
+          },
+        });
+        return;
+      }
     }
 
     let lastStatus = 503;

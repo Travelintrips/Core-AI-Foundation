@@ -2,8 +2,15 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import express from "express";
 import request from "supertest";
 
-const { mockGetProviderApiKey } = vi.hoisted(() => ({
+const { mockGetProviderApiKey, mockBudgetClaim, mockService } = vi.hoisted(() => ({
   mockGetProviderApiKey: vi.fn(),
+  mockBudgetClaim: vi.fn(),
+  mockService: { current: null as Record<string, unknown> | null },
+}));
+vi.mock("../b00106ReviewerModelBudget.js", () => ({
+  B00106_REVIEWER_SOURCE_COMMIT: "700ee8ecb121c56dc830cf0d8552277b1a3f4aa5",
+  B00106_REVIEWER_SOURCE_BUNDLE_SHA256: "3788683299d5a9d037b69170d225e0a87a283c3e7b0f7a7a8dd27594c674a963",
+  consumeB00106ReviewerModelRequest: mockBudgetClaim,
 }));
 
 vi.mock("../../services/aiSecretService.js", () => ({
@@ -13,8 +20,10 @@ vi.mock("../../services/aiSecretService.js", () => ({
 vi.mock("../../middleware/agentServiceAuth.js", () => ({
   requireAgentServiceScope:
     () =>
-    (_req: unknown, _res: unknown, next: () => void) =>
-      next(),
+    (_req: unknown, res: { locals: Record<string, unknown> }, next: () => void) => {
+      res.locals["aiAgentService"] = mockService.current;
+      next();
+    },
 }));
 
 vi.mock("../../lib/logger.js", () => ({
@@ -32,10 +41,27 @@ async function buildApp() {
   return app;
 }
 
+function authorizeReviewerOpenAi() {
+  process.env["AI_AGENT_RUNTIME_OPENAI_APPROVAL_MODE"] = "dedicated-service";
+  process.env["AI_AGENT_RUNTIME_OPENAI_APPROVED_SERVICE_IDS"] = "11111111-1111-4111-8111-111111111111";
+  mockService.current = {
+    id: "11111111-1111-4111-8111-111111111111",
+    name: "openclaw-pc-worker-413",
+    scopes: ["model:chat"],
+    createdAt: new Date(Date.now() - 60_000),
+    expiresAt: new Date(Date.now() + 9 * 60_000),
+  };
+}
+
 describe("agent runtime provider fallback", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
     mockGetProviderApiKey.mockReset();
+    mockBudgetClaim.mockReset();
+    mockBudgetClaim.mockResolvedValue(true);
+    mockService.current = null;
+    delete process.env["AI_AGENT_RUNTIME_OPENAI_APPROVAL_MODE"];
+    delete process.env["AI_AGENT_RUNTIME_OPENAI_APPROVED_SERVICE_IDS"];
     mockGetProviderApiKey.mockImplementation((slug: string) =>
       ["openai", "gemini", "mistral", "anthropic"].includes(slug)
         ? "key-" + slug
@@ -79,6 +105,7 @@ describe("agent runtime provider fallback", () => {
   });
 
   it("strips OpenClaw tools for marked CHAT work even on the legacy model alias", async () => {
+    authorizeReviewerOpenAi();
     const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
       new Response(
         JSON.stringify({
@@ -183,6 +210,7 @@ describe("agent runtime provider fallback", () => {
   });
 
   it("accepts the tool-free OpenClaw chat model alias", async () => {
+    authorizeReviewerOpenAi();
     const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
       new Response(
         JSON.stringify({
@@ -224,6 +252,7 @@ describe("agent runtime provider fallback", () => {
   });
 
   it("returns bounded sanitized upstream rejection details", async () => {
+    authorizeReviewerOpenAi();
     mockGetProviderApiKey.mockImplementation((slug: string) =>
       slug === "openai" ? "key-openai" : null,
     );
@@ -273,10 +302,9 @@ describe("agent runtime provider fallback", () => {
     expect(JSON.stringify(res.body)).not.toContain("must-not-leak");
   });
 
-  it("falls back to Anthropic when earlier providers are rate limited", async () => {
+  it("falls back to Anthropic across non-OpenAI providers when they are rate limited", async () => {
     const fetchMock = vi
       .spyOn(globalThis, "fetch")
-      .mockResolvedValueOnce(new Response("{}", { status: 429 }))
       .mockResolvedValueOnce(new Response("{}", { status: 429 }))
       .mockResolvedValueOnce(new Response("{}", { status: 429 }))
       .mockResolvedValueOnce(
@@ -313,9 +341,9 @@ describe("agent runtime provider fallback", () => {
     expect(res.headers["x-ai-core-provider"]).toBe("anthropic");
     expect(res.headers["x-ai-core-model"]).toBe("claude-opus-4-8");
     expect(res.body.choices[0].message.content).toBe("AICORE_SMOKE_OK");
-    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
 
-    const [url, init] = fetchMock.mock.calls[3]!;
+    const [url, init] = fetchMock.mock.calls[2]!;
     expect(String(url)).toBe("https://api.anthropic.com/v1/chat/completions");
     expect(init?.headers).toMatchObject({
       authorization: "Bearer key-anthropic",

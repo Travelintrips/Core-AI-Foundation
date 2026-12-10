@@ -143,13 +143,15 @@ describe("OpenAI default-off HTTP enforcement with synthetic service identity", 
     expect(globalThis.fetch).not.toHaveBeenCalled();
   });
 
-  it("health denies non-OpenAI upstreams without authorization", async () => {
+  it("keeps non-OpenAI upstreams available for routine services", async () => {
     mockGetProviderApiKey.mockImplementation((provider: string) =>
       ["openai", "gemini"].includes(provider) ? "synthetic-key" : null);
     const response = await request(await app()).get("/ai/agent-runtime/health");
     expect(response.status).toBe(200);
-    expect(response.body).toMatchObject({ status: "degraded", upstreamAuthorized: false });
-    expect(response.body.providers).toEqual([]);
+    expect(response.body).toMatchObject({ status: "ok", upstreamConfigured: true, upstreamAuthorized: true });
+    expect(response.body.providers).toEqual([
+      expect.objectContaining({ provider: "gemini" }),
+    ]);
     expect(globalThis.fetch).not.toHaveBeenCalled();
   });
 
@@ -209,13 +211,29 @@ describe("OpenAI default-off HTTP enforcement with synthetic service identity", 
     expect(globalThis.fetch).not.toHaveBeenCalled();
   });
 
-  it("denies a configured non-OpenAI provider before fetch", async () => {
+  it("allows a non-OpenAI provider for routine services without authorizing OpenAI", async () => {
     mockGetProviderApiKey.mockImplementation((provider: string) =>
       ["openai", "gemini"].includes(provider) ? "synthetic-key" : null);
     const spy = vi.fn().mockResolvedValueOnce(upstreamResponse());
     vi.stubGlobal("fetch", spy);
     const res = await request(await app()).post(endpoint).send(body);
-    expect(res.status).toBe(403);
-    expect(spy).not.toHaveBeenCalled();
+    expect(res.status).toBe(200);
+    expect(res.headers["x-ai-core-provider"]).toBe("gemini");
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(mockBudgetClaim).not.toHaveBeenCalled();
+  });
+
+  it("does not fall back from the dedicated reviewer OpenAI request", async () => {
+    process.env["AI_AGENT_RUNTIME_OPENAI_APPROVAL_MODE"] = "dedicated-service";
+    process.env["AI_AGENT_RUNTIME_OPENAI_APPROVED_SERVICE_IDS"] = APPROVED;
+    mockService.current = service(APPROVED);
+    mockGetProviderApiKey.mockImplementation((provider: string) =>
+      ["openai", "gemini"].includes(provider) ? "synthetic-key" : null);
+    const spy = vi.fn().mockResolvedValueOnce(new Response("{}", { status: 429 }));
+    vi.stubGlobal("fetch", spy);
+    const res = await request(await app()).post(endpoint).send(body);
+    expect(res.status).toBe(429);
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(mockBudgetClaim).toHaveBeenCalledExactlyOnceWith(APPROVED);
   });
 });
