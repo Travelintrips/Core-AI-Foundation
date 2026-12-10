@@ -36,7 +36,7 @@ EXPECTED_MANUAL_RECEIPT_KEYS = frozenset({
     "containerCleanupVerified", "containerRemainingCount", "tokensReported",
     "billingVerified", "nativeGatewayNonceReceiptVerified",
     "reviewerProvenanceVerified", "reviewerSignatureVerified",
-    "selfAssertedByPrAuthor", "releaseAuthorized", "ownerOtpIssued",
+    "selfAssertedInPrBody", "releaseAuthorized", "ownerOtpIssued",
     "workerDispatchAuthorized", "prodAuthorized",
 })
 EXPECTED_INPUT_KEYS = frozenset({
@@ -259,7 +259,7 @@ def _manual_openclaw_source_evidence(
         "nativeGatewayNonceReceiptVerified": False,
         "reviewerProvenanceVerified": False,
         "reviewerSignatureVerified": False,
-        "selfAssertedByPrAuthor": True,
+        "selfAssertedInPrBody": True,
         "releaseAuthorized": False,
         "ownerOtpIssued": False,
         "workerDispatchAuthorized": False,
