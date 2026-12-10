@@ -1,11 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import express from "express";
 import request from "supertest";
-import { allowOpenAiForAuthenticatedService } from "../agentRuntimeOpenAiPolicy.js";
+import { allowOpenAiForAuthenticatedService, B00106_REVIEWER_NAME } from "../agentRuntimeOpenAiPolicy.js";
 
 const APPROVED = "11111111-1111-4111-8111-111111111111";
 const OTHER = "22222222-2222-4222-8222-222222222222";
-const service = (id: string = APPROVED, scopes: string[] = ["model:chat"]) => ({ id, scopes });
+const service = (id: string = APPROVED, scopes: string[] = ["model:chat"]) => ({
+  id, name: B00106_REVIEWER_NAME, scopes,
+  createdAt: new Date(Date.now() - 60_000),
+  expiresAt: new Date(Date.now() + 9 * 60_000),
+});
 
 describe("OpenAI default-off policy contract", () => {
   it("denies by default even for a service holding model:chat", () => {
@@ -28,6 +32,31 @@ describe("OpenAI default-off policy contract", () => {
     expect(allowOpenAiForAuthenticatedService(service(), "dedicated-service", APPROVED + "," + APPROVED)).toBe(false);
     expect(allowOpenAiForAuthenticatedService(service(), "dedicated-service", " ")).toBe(false);
     expect(allowOpenAiForAuthenticatedService(service(), "dedicated-service", APPROVED + ";anything")).toBe(false);
+  });
+  it("rejects a shared worker even when its UUID is allowlisted", () => {
+    expect(allowOpenAiForAuthenticatedService(
+      { ...service(), name: "gpt02-dell-dev-20261103" }, "dedicated-service", APPROVED,
+    )).toBe(false);
+    expect(allowOpenAiForAuthenticatedService(
+      service(APPROVED, ["model:chat", "agent:work"]), "dedicated-service", APPROVED,
+    )).toBe(false);
+  });
+  it("rejects expiry missing, expired, or exceeding the one-shot lease", () => {
+    const now = Date.now();
+    const s = service();
+    expect(allowOpenAiForAuthenticatedService(
+      { ...s, expiresAt: null }, "dedicated-service", APPROVED, now,
+    )).toBe(false);
+    expect(allowOpenAiForAuthenticatedService(
+      { ...s, expiresAt: new Date(now - 1) }, "dedicated-service", APPROVED, now,
+    )).toBe(false);
+    expect(allowOpenAiForAuthenticatedService(
+      { ...s, createdAt: new Date(now - 60_000), expiresAt: new Date(now + 16 * 60_000) },
+      "dedicated-service", APPROVED, now,
+    )).toBe(false);
+    expect(allowOpenAiForAuthenticatedService(
+      { ...s, createdAt: new Date(now + 1) }, "dedicated-service", APPROVED, now,
+    )).toBe(false);
   });
 });
 
@@ -91,7 +120,7 @@ describe("OpenAI default-off HTTP enforcement with synthetic service identity", 
   it("health is ok only for an allowlisted authenticated service", async () => {
     process.env["AI_AGENT_RUNTIME_OPENAI_APPROVAL_MODE"] = "dedicated-service";
     process.env["AI_AGENT_RUNTIME_OPENAI_APPROVED_SERVICE_IDS"] = APPROVED;
-    mockService.current = { id: APPROVED, name: "dedicated-review", scopes: ["model:chat"] };
+    mockService.current = service(APPROVED);
     const response = await request(await app()).get("/ai/agent-runtime/health");
     expect(response.status).toBe(200);
     expect(response.body).toMatchObject({
@@ -141,7 +170,7 @@ describe("OpenAI default-off HTTP enforcement with synthetic service identity", 
   it("allows a separately configured, verified service identity without client override", async () => {
     process.env["AI_AGENT_RUNTIME_OPENAI_APPROVAL_MODE"] = "dedicated-service";
     process.env["AI_AGENT_RUNTIME_OPENAI_APPROVED_SERVICE_IDS"] = APPROVED;
-    mockService.current = { id: APPROVED, name: "dedicated-review", scopes: ["model:chat"] };
+    mockService.current = service(APPROVED);
     const spy = vi.fn().mockResolvedValueOnce(upstreamResponse());
     vi.stubGlobal("fetch", spy);
     const res = await request(await app()).post(endpoint).send(body);

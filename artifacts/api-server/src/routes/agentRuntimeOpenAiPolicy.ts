@@ -5,26 +5,44 @@
  * and an independent Owner release gate remain prerequisites for live activation.
  */
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+export const B00106_REVIEWER_NAME = "openclaw-pc-worker-413";
+export const B00106_REVIEWER_MAX_LEASE_MINUTES = 15;
 
 export interface AuthenticatedService {
   id?: unknown;
+  name?: unknown;
   scopes?: unknown;
+  createdAt?: unknown;
+  expiresAt?: unknown;
 }
 
+// Approval is only for the exact one-use reviewer principal. Service UUID
+// is authenticated from the token DB, never accepted from client headers.
 export function allowOpenAiForAuthenticatedService(
   service: unknown,
   mode: unknown = process.env["AI_AGENT_RUNTIME_OPENAI_APPROVAL_MODE"],
   ids: unknown = process.env["AI_AGENT_RUNTIME_OPENAI_APPROVED_SERVICE_IDS"],
+  nowMs: number = Date.now(),
 ): boolean {
   if (mode !== "dedicated-service" ||
       typeof ids !== "string" || !ids || ids.length > 512 ||
-      !service || typeof service !== "object" || Array.isArray(service)) return false;
+      !service || typeof service !== "object" || Array.isArray(service) ||
+      !Number.isSafeInteger(nowMs) || nowMs <= 0) return false;
 
   const record = service as AuthenticatedService;
   const serviceId = record.id;
   if (typeof serviceId !== "string" || !UUID.test(serviceId) ||
+      record.name !== B00106_REVIEWER_NAME ||
       !Array.isArray(record.scopes) ||
-      !record.scopes.includes("model:chat")) return false;
+      record.scopes.length !== 1 || record.scopes[0] !== "model:chat" ||
+      !(record.createdAt instanceof Date) || !(record.expiresAt instanceof Date)) return false;
+
+  const createdAtMs = record.createdAt.getTime();
+  const expiresAtMs = record.expiresAt.getTime();
+  if (!Number.isFinite(createdAtMs) || !Number.isFinite(expiresAtMs) ||
+      createdAtMs > nowMs || expiresAtMs <= nowMs ||
+      expiresAtMs <= createdAtMs ||
+      expiresAtMs - createdAtMs > B00106_REVIEWER_MAX_LEASE_MINUTES * 60_000) return false;
 
   const parsed = ids.split(",").map(x => x.trim());
   if (!parsed.length || parsed.length > 8 ||

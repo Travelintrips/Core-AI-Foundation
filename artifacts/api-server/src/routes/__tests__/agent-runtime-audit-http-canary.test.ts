@@ -13,7 +13,7 @@ vi.mock("../../services/aiSecretService.js", () => ({
 }));
 vi.mock("../../middleware/agentServiceAuth.js", () => ({
   requireAgentServiceScope: () => (_req: unknown, res: { locals: Record<string, unknown> }, next: () => void) => {
-    res.locals["aiAgentService"] = { id: "11111111-1111-4111-8111-111111111111", name: "canary-readonly", scopes: ["model:chat"] };
+    res.locals["aiAgentService"] = { id: "11111111-1111-4111-8111-111111111111", name: "openclaw-pc-worker-413", scopes: ["model:chat"], createdAt: new Date(Date.now() - 60_000), expiresAt: new Date(Date.now() + 9 * 60_000) };
     next();
   },
 }));
@@ -75,7 +75,7 @@ describe("isolated HTTP usage telemetry canary", () => {
       gatewayRequestId: response.headers["x-ai-core-gateway-request-id"],
       upstreamRequestId: "req_synthetic_01",
       provider: "openai", model: "gpt-4o",
-      attempt: 1, status: 200, service: "canary-readonly",
+      attempt: 1, status: 200, service: "openclaw-pc-worker-413",
       clientJobClaim: "B001-06", clientJobVerified: false,
       usageReported: true,
       usage: { promptTokens: 1234, completionTokens: 7, totalTokens: 1241 },
