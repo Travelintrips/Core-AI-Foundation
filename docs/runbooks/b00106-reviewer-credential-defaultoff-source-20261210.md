@@ -22,15 +22,18 @@ provider activation, OpenClaw review, deployment, OTP, event13 replay, or worker
 - Model aliases, claimed job labels, and client headers cannot grant admission.
 - A *database-atomic* request budget is enforced before any paid upstream
   dispatch. It grants a maximum of **four** POST model calls for this exact
-  unexpired service ID, scope, purpose and pinned candidate SHA metadata.
+  unexpired service ID, scope, purpose, pinned Git commit SHA-1 and frozen
+  review-diff SHA-256 recorded in the server-owned issuance metadata.
   PostgreSQL performs compare-and-increment inside one UPDATE; concurrent
   callers cannot all pass. The fourth permitted request makes `is_active=false`
   and blocks subsequent access. DB failure or budget exhaustion fails closed
   without upstream retry/fallback. Errors consume credit rather than refund it.
 - This is a bounded **request budget**, NOT a one-use review session or
   proof of what source was actually submitted. OpenClaw tool use typically
-  needs multiple model turns. The `candidateSha` DB metadata is trusted only
-  as an issuance fact, not as independent proof of prompt/source contents.
+  needs multiple model turns. The `candidateSha` and
+  `sourceBundleSha256` DB metadata are issuance constraints, **not** proof
+  that the model actually read those bytes or that the request originated
+  in one trusted OpenClaw host session.
 - **Critical remaining gate:** Bind one trusted OpenClaw host invocation to a
   pinned SHA, nonce and review receipt, hold the credential exclusively in
   that process, and verify authenticated one-review provenance before any
@@ -47,8 +50,16 @@ Bad SHA metadata, extra scopes, expired credentials and invalid counters
 were also rejected. HTTP/provider tests used synthetic requests and mocked
 cloud responses; **no paid AI API calls and no CST-DEV database mutation**.
 The separate B001-06 OTP source candidate remains
-`700ee8ecb121c56dc830cf0d8552277b1a3f4aa5` and still requires a
-real OpenClaw review.
+`700ee8ecb121c56dc830cf0d8552277b1a3f4aa5`. Its exact 3-file
+Git diff is frozen locally as **9,183 bytes** with SHA-256
+`3788683299d5a9d037b69170d225e0a87a283c3e7b0f7a7a8dd27594c674a963`.
+Local independent preflight and tamper tests passed, and the existing
+AI Task Hub Gateway source-only verification module passed **39/39** tests.
+The actual frozen diff also passed synthetic HMAC/nonce/replay verification
+with **zero real model calls and no database writes**.
+A genuine OpenClaw review with trusted nonce custody is **still required**.
+The AI Core reviewer-guard implementation itself requires separate
+independent technical review before it can be used as the exception path.
 
 ## Release and rollback — not yet authorized or performed
 

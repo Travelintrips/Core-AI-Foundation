@@ -5,6 +5,7 @@ import request from "supertest";
 const { mockBudgetClaim } = vi.hoisted(() => ({ mockBudgetClaim: vi.fn() }));
 vi.mock("../b00106ReviewerModelBudget.js", () => ({
   B00106_REVIEWER_SOURCE_COMMIT: "700ee8ecb121c56dc830cf0d8552277b1a3f4aa5",
+  B00106_REVIEWER_SOURCE_BUNDLE_SHA256: "3788683299d5a9d037b69170d225e0a87a283c3e7b0f7a7a8dd27594c674a963",
   consumeB00106ReviewerModelRequest: mockBudgetClaim,
 }));
 import { allowOpenAiForAuthenticatedService, B00106_REVIEWER_NAME } from "../agentRuntimeOpenAiPolicy.js";

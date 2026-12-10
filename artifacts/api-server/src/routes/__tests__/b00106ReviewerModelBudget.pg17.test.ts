@@ -6,6 +6,7 @@ const requireForDb = createRequire(new globalThis.URL("../../../../../lib/db/pac
 const { Pool } = requireForDb("pg") as { Pool: new (...args: any[]) => any };
 import {
   B00106_REVIEWER_SOURCE_COMMIT,
+  B00106_REVIEWER_SOURCE_BUNDLE_SHA256,
   B00106_REVIEWER_MAX_MODEL_REQUESTS,
   consumeB00106ReviewerModelRequest,
 } from "../b00106ReviewerModelBudget.js";
@@ -40,6 +41,7 @@ const validMetadata = () => ({
   source: "owner-b00106-one-time-issuance",
   purpose: "source-only-review",
   candidateSha: B00106_REVIEWER_SOURCE_COMMIT,
+  sourceBundleSha256: B00106_REVIEWER_SOURCE_BUNDLE_SHA256,
 });
 
 describe.skipIf(!enabled)("B001-06 atomic budget against isolated local PostgreSQL 17", () => {
@@ -98,6 +100,9 @@ describe.skipIf(!enabled)("B001-06 atomic budget against isolated local PostgreS
 
   it("fails closed for a mismatched SHA or shared service scope", async () => {
     await insert({ ...validMetadata(), candidateSha: "f".repeat(40) });
+    expect(await consumeB00106ReviewerModelRequest(ID, database)).toBe(false);
+    await pool.query(`TRUNCATE TABLE ${table}`);
+    await insert({ ...validMetadata(), sourceBundleSha256: "f".repeat(64) });
     expect(await consumeB00106ReviewerModelRequest(ID, database)).toBe(false);
     await pool.query(`TRUNCATE TABLE ${table}`);
     await insert(validMetadata(), { scopes: ["model:chat", "agent:work"] });
