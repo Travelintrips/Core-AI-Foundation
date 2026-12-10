@@ -68,6 +68,7 @@ EXPECTED_PR_FILES = {
 }
 DEV_DOMAIN = "dev.cstlogistic.co.id"
 PROD_DOMAIN = "aicore.cstlogistic.co.id"
+TASK_PROD_DOMAIN = "ai-task.cstlogistic.co.id"
 DEV_VPS_IP = "72.61.210.205"
 SOURCE_ROOT = Path("/opt/cst-vps-b00106-backport")
 RECEIPT_ROOT = Path("/var/lib/cst-b00106-backport-release/receipts")
@@ -106,6 +107,20 @@ def github_json(path: str) -> object:
     except (OSError, ValueError, TypeError) as error:
         raise GateError("GitHub read failed: " + type(error).__name__) from None
 
+
+
+def validate_task_prod_health(container: dict, public_status: int, public_body: dict) -> dict:
+    state = container.get("State") or {}
+    health = (state.get("Health") or {}).get("Status")
+    if not state.get("Running") or state.get("Status") != "running" or health != "healthy":
+        raise GateError("AI Task PROD container must be running and Docker-healthy")
+    if public_status != 200 or not isinstance(public_body, dict) or public_body.get("status") != "ok":
+        raise GateError("AI Task PROD public health endpoint is not healthy")
+    return {
+        "containerHealth": health,
+        "publicStatus": public_status,
+        "publicHealth": public_body.get("status"),
+    }
 
 def validate_pr_snapshot(pr: dict, reviews: list) -> dict:
     if not isinstance(pr, dict) or not isinstance(reviews, list):
@@ -383,8 +398,12 @@ def preflight() -> dict:
     task_item = release.inspect("ai-task-production")
     if not prod_item["State"]["Running"] or not release.check_prod():
         raise GateError("PROD AI Core is not healthy before DEV release")
-    if not task_item["State"]["Running"]:
-        raise GateError("AI Task PROD is not running")
+    task_public_status, _, task_public_body = read_health(
+        "https://" + TASK_PROD_DOMAIN + "/api/healthz"
+    )
+    task_prod_health = validate_task_prod_health(
+        task_item, task_public_status, task_public_body
+    )
     prod_status, prod_headers, prod_body = read_health("https://" + PROD_DOMAIN + "/api/healthz")
     if prod_status != 200 or prod_body.get("status") != "ok":
         raise GateError("Public PROD health check failed")
@@ -403,6 +422,7 @@ def preflight() -> dict:
         "devContainerId": dev_item["Id"],
         "policyContainerId": policy_item["Id"],
         "taskProdContainerId": task_item["Id"],
+        "taskProdHealth": task_prod_health,
         "prodContainerId": prod_item["Id"],
         "prodSha": prod_sha,
         "baselineWorkerFlags": baseline_worker_flags,
@@ -716,7 +736,7 @@ def execute() -> None:
             # Recheck PR approval, CI, public/local baseline, and PROD identity
             # after the canary but immediately before the live-container swap.
             latest = preflight()
-            for key in ("devContainerId", "policyContainerId", "prodContainerId", "taskProdContainerId", "prodSha", "baselineWorkerFlags"):
+            for key in ("devContainerId", "policyContainerId", "prodContainerId", "taskProdContainerId", "taskProdHealth", "prodSha", "baselineWorkerFlags"):
                 if latest[key] != report[key]:
                     raise GateError("Release baseline changed during canary: " + key)
 
@@ -764,6 +784,10 @@ def execute() -> None:
 
             after_prod = release.inspect(release.PROD)
             after_task = release.inspect("ai-task-production")
+            task_public_status, _, task_public_body = read_health(
+                "https://" + TASK_PROD_DOMAIN + "/api/healthz"
+            )
+            validate_task_prod_health(after_task, task_public_status, task_public_body)
             if after_prod["Id"] != report["prodContainerId"] or not release.check_prod():
                 raise GateError("PROD AI Core identity or health changed during DEV release")
             if after_task["Id"] != report["taskProdContainerId"]:

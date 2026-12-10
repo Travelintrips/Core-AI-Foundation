@@ -22,6 +22,7 @@ from deploy_b00106_backport_dev import (
     validate_artifacts,
     validate_baseline_candidate_diff,
     validate_live_baseline_identity,
+    validate_task_prod_health,
     validate_b00106_flags,
     validate_compare,
     validate_pr_snapshot,
@@ -145,6 +146,48 @@ class LiveBaselineIdentityTests(unittest.TestCase):
         actual.pop(next(iter(actual)))
         with self.assertRaisesRegex(GateError, "eleven-file baseline allowlist"):
             validate_baseline_candidate_diff(10, actual)
+
+
+class TaskProdHealthTests(unittest.TestCase):
+    def test_running_healthy_container_and_public_endpoint_pass(self):
+        container = {
+            "Id": "task-prod-id",
+            "State": {
+                "Running": True,
+                "Status": "running",
+                "Health": {"Status": "healthy"},
+            },
+        }
+        result = validate_task_prod_health(container, 200, {"status": "ok"})
+        self.assertEqual(result["containerHealth"], "healthy")
+        self.assertEqual(result["publicHealth"], "ok")
+
+    def test_rejects_unhealthy_task_prod_container(self):
+        container = {
+            "State": {
+                "Running": True,
+                "Status": "running",
+                "Health": {"Status": "unhealthy"},
+            },
+        }
+        with self.assertRaisesRegex(GateError, "Docker-healthy"):
+            validate_task_prod_health(container, 200, {"status": "ok"})
+
+    def test_rejects_task_prod_container_without_healthcheck(self):
+        container = {"State": {"Running": True, "Status": "running"}}
+        with self.assertRaisesRegex(GateError, "Docker-healthy"):
+            validate_task_prod_health(container, 200, {"status": "ok"})
+
+    def test_rejects_public_task_prod_health_failure(self):
+        container = {
+            "State": {
+                "Running": True,
+                "Status": "running",
+                "Health": {"Status": "healthy"},
+            },
+        }
+        with self.assertRaisesRegex(GateError, "public health endpoint"):
+            validate_task_prod_health(container, 503, {"status": "error"})
 
 
 class IndependentApprovalTests(unittest.TestCase):
