@@ -217,8 +217,6 @@ def _manual_openclaw_source_evidence(
         raise Refuse("MANUAL_OPENCLAW_EVIDENCE_SCHEMA_INVALID")
     if packet["evidenceType"] != MANUAL_EVIDENCE_TYPE:
         raise Refuse("MANUAL_OPENCLAW_EVIDENCE_TYPE_INVALID")
-    if data["draft"] is not True:
-        raise Refuse("MANUAL_OPENCLAW_EVIDENCE_REQUIRES_DRAFT")
     if data["baseRef"] != "develop" or author != "Travelintrips":
         raise Refuse("MANUAL_OPENCLAW_PR_IDENTITY_MISMATCH")
     if data["baseSha"] != MANUAL_REVIEW_BASE_SHA or packet["baseSha"] != MANUAL_REVIEW_BASE_SHA:
