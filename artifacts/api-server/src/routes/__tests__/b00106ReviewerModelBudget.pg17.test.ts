@@ -111,6 +111,14 @@ describe.skipIf(!enabled)("B001-06 atomic budget against isolated local PostgreS
 
   it("fails closed on malformed counter, no free retry", async () => {
     await insert({ ...validMetadata(), b00106_model_requests_used: "not-an-integer" });
-    await expect(consumeB00106ReviewerModelRequest(ID, database)).rejects.toThrow();
+    expect(await consumeB00106ReviewerModelRequest(ID, database)).toBe(false);
+  });
+
+  it("does not treat explicit JSON null or numeric strings as a fresh budget", async () => {
+    await insert({ ...validMetadata(), b00106_model_requests_used: null });
+    expect(await consumeB00106ReviewerModelRequest(ID, database)).toBe(false);
+    await pool.query(`TRUNCATE TABLE ${table}`);
+    await insert({ ...validMetadata(), b00106_model_requests_used: "1" });
+    expect(await consumeB00106ReviewerModelRequest(ID, database)).toBe(false);
   });
 });

@@ -21,7 +21,13 @@ export const B00106_REVIEWER_COUNTER_KEY = "b00106_model_requests_used";
 
 const t = aiAgentServiceTokensTable;
 // Malformed counter makes the UPDATE fail closed rather than resetting credit.
-const priorCount = sql<number>`COALESCE((${t.metadata}->>'b00106_model_requests_used')::integer, 0)`;
+const priorCount = sql<number | null>`CASE
+  WHEN NOT (${t.metadata} ? ${B00106_REVIEWER_COUNTER_KEY}) THEN 0
+  WHEN jsonb_typeof(${t.metadata}->${B00106_REVIEWER_COUNTER_KEY}) = 'number'
+    AND (${t.metadata}->>${B00106_REVIEWER_COUNTER_KEY}) ~ '^(0|[1-9][0-9]*)$'
+    THEN (${t.metadata}->>${B00106_REVIEWER_COUNTER_KEY})::integer
+  ELSE NULL
+END`;
 
 export async function consumeB00106ReviewerModelRequest(
   serviceId: unknown,

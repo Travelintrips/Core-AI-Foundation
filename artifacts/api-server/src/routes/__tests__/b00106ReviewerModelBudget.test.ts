@@ -70,7 +70,9 @@ describe("B001-06 atomic model-request budget (synthetic DB, source only)", () =
     expect(whereSql).toContain("expires_at");
     expect(whereSql).toContain("created_at");
     expect(whereSql).toContain("ARRAY['model:chat']::text[]");
-    expect(whereSql).toContain("b00106_model_requests_used");
+    expect(whereSql).toContain("CASE");
+    expect(whereSql).toContain("jsonb_typeof");
+    expect(where.params).toContain("b00106_model_requests_used");
     expect(whereSql).toContain("candidateSha");
     expect(whereSql).toContain("sourceBundleSha256");
     expect(whereSql).toContain("BETWEEN 0 AND");
