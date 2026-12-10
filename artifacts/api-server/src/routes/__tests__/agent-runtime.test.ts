@@ -264,76 +264,10 @@ describe("agent runtime single authorized provider", () => {
     expect(JSON.stringify(res.body)).not.toContain("must-not-leak");
   });
 
-<<<<<<< HEAD
-  it("falls back to Anthropic when earlier providers are rate limited", async () => {
-    const fetchMock = vi
-      .spyOn(globalThis, "fetch")
-      .mockResolvedValueOnce(new Response("{}", { status: 429 }))
-      .mockResolvedValueOnce(new Response("{}", { status: 429 }))
-      .mockResolvedValueOnce(new Response("{}", { status: 429 }))
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            id: "chatcmpl-test",
-            object: "chat.completion",
-            choices: [
-              {
-                index: 0,
-                finish_reason: "stop",
-                message: { role: "assistant", content: "AICORE_SMOKE_OK" },
-              },
-            ],
-            usage: { prompt_tokens: 2, completion_tokens: 2, total_tokens: 4 },
-          }),
-          {
-            status: 200,
-            headers: { "content-type": "application/json" },
-          },
-        ),
-      );
-
-    const app = await buildApp();
-    const res = await request(app)
-      .post("/ai/agent-runtime/v1/chat/completions")
-      .send({
-        model: "ai-core-agent",
-        messages: [{ role: "user", content: "Reply exactly AICORE_SMOKE_OK" }],
-        stream: false,
-      });
-
-    expect(res.status).toBe(200);
-    expect(res.headers["x-ai-core-provider"]).toBe("anthropic");
-    expect(res.headers["x-ai-core-model"]).toBe("claude-opus-4-8");
-    expect(res.body.choices[0].message.content).toBe("AICORE_SMOKE_OK");
-    expect(fetchMock).toHaveBeenCalledTimes(4);
-    const { logger } = await import("../../lib/logger.js");
-    expect(res.headers["x-ai-core-gateway-request-id"]).toMatch(/^[a-f0-9-]{36}$/);
-    expect(logger.info).toHaveBeenCalledTimes(4);
-    expect(logger.info).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        event: "agent_runtime_upstream_usage",
-        provider: "anthropic",
-        model: "claude-opus-4-8",
-        attempt: 4,
-        status: 200,
-        usage: { promptTokens: 2, completionTokens: 2, totalTokens: 4 },
-        usageReported: true,
-        clientJobVerified: false,
-      }),
-      "[agent-runtime] upstream usage audit",
-    );
-
-    const [url, init] = fetchMock.mock.calls[3]!;
-    expect(String(url)).toBe("https://api.anthropic.com/v1/chat/completions");
-    expect(init?.headers).toMatchObject({
-      authorization: "Bearer key-anthropic",
-      "content-type": "application/json",
-=======
   it.each([402, 429, 500, 503])("does not fall back after HTTP %i", async (status) => {
     const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response("{}", { status }));
     const res = await request(await buildApp()).post("/ai/agent-runtime/v1/chat/completions").send({
       model: "ai-core-agent", messages: [{ role: "user", content: "synthetic" }], stream: false,
->>>>>>> 62c1fed6 (fix(dev): disable non-authorized gateway providers and fallback)
     });
     expect(res.status).toBe(status);
     expect(fetchMock).toHaveBeenCalledTimes(1);
