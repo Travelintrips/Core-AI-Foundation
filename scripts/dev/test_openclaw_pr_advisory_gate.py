@@ -119,7 +119,7 @@ def manual_packet():
         "nativeGatewayNonceReceiptVerified": False,
         "reviewerProvenanceVerified": False,
         "reviewerSignatureVerified": False,
-        "selfAssertedByPrAuthor": True,
+        "selfAssertedInPrBody": True,
         "releaseAuthorized": False,
         "ownerOtpIssued": False,
         "workerDispatchAuthorized": False,
