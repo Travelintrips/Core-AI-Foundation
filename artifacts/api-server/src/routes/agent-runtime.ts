@@ -10,6 +10,7 @@ import { requireAgentServiceScope } from "../middleware/agentServiceAuth.js";
 import { logger } from "../lib/logger.js";
 import { extractAgentRuntimeUsage, sanitizeClientJobClaim, sanitizeUpstreamRequestId } from "./agentRuntimeUsageAudit.js";
 import { allowOpenAiForAuthenticatedService, B00106_REVIEWER_NAME } from "./agentRuntimeOpenAiPolicy.js";
+import { B00106_REVIEWER_SOURCE_COMMIT, consumeB00106ReviewerModelRequest } from "./b00106ReviewerModelBudget.js";
 import { ExternalAgentRegistryError, getExternalAgentRegistrySnapshot, heartbeatExternalAgent } from "../services/externalAgentRegistryService.js";
 import { claimCodingBridgeCommand, completeCodingBridgeCommand, renewCodingBridgeCommandClaim, recordClaimedCodingBridgeProgress, getCodingBridgeCommandExecutionState } from "../services/localCodingControlBridgeService.js";
 import { OPENCLAW_PC_CLIENT_IDS } from "../services/openClawFailoverSelectionService.js";
@@ -122,7 +123,7 @@ router.post(
       metadata: {
         source: "owner-b00106-one-time-issuance",
         purpose: "source-only-review",
-        candidateSha: "700ee8ecb121c56dc830cf0d8552277b1a3f4aa5",
+        candidateSha: B00106_REVIEWER_SOURCE_COMMIT,
       },
     }).onConflictDoNothing({ target: aiAgentServiceTokensTable.name })
       .returning({
@@ -979,6 +980,30 @@ router.post(
         error: {
           message: "AI Core agent runtime has no configured provider.",
           type: "provider_unavailable",
+        },
+      });
+      return;
+    }
+
+    // Consume credit atomically *before* any paid upstream request.
+    // A missing/invalid DB receipt must not fall back to unmetered access.
+    let claimed = false;
+    try {
+      claimed = await consumeB00106ReviewerModelRequest(res.locals["aiAgentService"]?.id);
+    } catch {
+      res.status(503).json({
+        error: {
+          message: "Reviewer request budget is temporarily unavailable.",
+          type: "reviewer_request_budget_unavailable",
+        },
+      });
+      return;
+    }
+    if (!claimed) {
+      res.status(403).json({
+        error: {
+          message: "Reviewer request budget is exhausted or invalid.",
+          type: "reviewer_request_budget_denied",
         },
       });
       return;

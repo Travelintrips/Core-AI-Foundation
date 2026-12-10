@@ -1,6 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import express from "express";
 import request from "supertest";
+
+const { mockBudgetClaim } = vi.hoisted(() => ({ mockBudgetClaim: vi.fn() }));
+vi.mock("../b00106ReviewerModelBudget.js", () => ({
+  B00106_REVIEWER_SOURCE_COMMIT: "700ee8ecb121c56dc830cf0d8552277b1a3f4aa5",
+  consumeB00106ReviewerModelRequest: mockBudgetClaim,
+}));
 import { allowOpenAiForAuthenticatedService, B00106_REVIEWER_NAME } from "../agentRuntimeOpenAiPolicy.js";
 
 const APPROVED = "11111111-1111-4111-8111-111111111111";
@@ -96,6 +102,8 @@ describe("OpenAI default-off HTTP enforcement with synthetic service identity", 
     delete process.env["AI_AGENT_RUNTIME_OPENAI_APPROVAL_MODE"];
     delete process.env["AI_AGENT_RUNTIME_OPENAI_APPROVED_SERVICE_IDS"];
     mockService.current = { id: OTHER, name: "routine-automated", scopes: ["model:chat"] };
+    mockBudgetClaim.mockReset();
+    mockBudgetClaim.mockResolvedValue(true);
     mockGetProviderApiKey.mockImplementation((provider: string) => provider === "openai" ? "synthetic-key" : null);
     vi.stubGlobal("fetch", vi.fn(() => { throw new Error("UNEXPECTED_UPSTREAM_NETWORK"); }));
   });
@@ -177,6 +185,29 @@ describe("OpenAI default-off HTTP enforcement with synthetic service identity", 
     expect(res.status).toBe(200);
     expect(res.headers["x-ai-core-provider"]).toBe("openai");
     expect(spy).toHaveBeenCalledTimes(1);
+    expect(mockBudgetClaim).toHaveBeenCalledExactlyOnceWith(APPROVED);
+  });
+
+  it("refuses upstream invocation when atomic reviewer budget is denied", async () => {
+    process.env["AI_AGENT_RUNTIME_OPENAI_APPROVAL_MODE"] = "dedicated-service";
+    process.env["AI_AGENT_RUNTIME_OPENAI_APPROVED_SERVICE_IDS"] = APPROVED;
+    mockService.current = service(APPROVED);
+    mockBudgetClaim.mockResolvedValue(false);
+    const res = await request(await app()).post(endpoint).send(body);
+    expect(res.status).toBe(403);
+    expect(res.body.error.type).toBe("reviewer_request_budget_denied");
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
+
+  it("fails closed on database claim error, never sending to provider", async () => {
+    process.env["AI_AGENT_RUNTIME_OPENAI_APPROVAL_MODE"] = "dedicated-service";
+    process.env["AI_AGENT_RUNTIME_OPENAI_APPROVED_SERVICE_IDS"] = APPROVED;
+    mockService.current = service(APPROVED);
+    mockBudgetClaim.mockRejectedValue(new Error("DB_IS_DOWN"));
+    const res = await request(await app()).post(endpoint).send(body);
+    expect(res.status).toBe(503);
+    expect(res.body.error.type).toBe("reviewer_request_budget_unavailable");
+    expect(globalThis.fetch).not.toHaveBeenCalled();
   });
 
   it("can use a separately configured non-OpenAI provider without authorizing OpenAI", async () => {
