@@ -105,15 +105,13 @@ describe("OpenAI default-off HTTP enforcement with synthetic service identity", 
     expect(globalThis.fetch).not.toHaveBeenCalled();
   });
 
-  it("health reports non-OpenAI upstreams as available without OpenAI authorization", async () => {
+  it("health denies non-OpenAI upstreams without authorization", async () => {
     mockGetProviderApiKey.mockImplementation((provider: string) =>
       ["openai", "gemini"].includes(provider) ? "synthetic-key" : null);
     const response = await request(await app()).get("/ai/agent-runtime/health");
     expect(response.status).toBe(200);
-    expect(response.body).toMatchObject({ status: "ok", upstreamAuthorized: true });
-    expect(response.body.providers).toEqual([
-      expect.objectContaining({ provider: "gemini" }),
-    ]);
+    expect(response.body).toMatchObject({ status: "degraded", upstreamAuthorized: false });
+    expect(response.body.providers).toEqual([]);
     expect(globalThis.fetch).not.toHaveBeenCalled();
   });
 
@@ -150,14 +148,13 @@ describe("OpenAI default-off HTTP enforcement with synthetic service identity", 
     expect(spy).toHaveBeenCalledTimes(1);
   });
 
-  it("can use a separately configured non-OpenAI provider without authorizing OpenAI", async () => {
+  it("denies a configured non-OpenAI provider before fetch", async () => {
     mockGetProviderApiKey.mockImplementation((provider: string) =>
       ["openai", "gemini"].includes(provider) ? "synthetic-key" : null);
     const spy = vi.fn().mockResolvedValueOnce(upstreamResponse());
     vi.stubGlobal("fetch", spy);
     const res = await request(await app()).post(endpoint).send(body);
-    expect(res.status).toBe(200);
-    expect(res.headers["x-ai-core-provider"]).toBe("gemini");
-    expect(String(spy.mock.calls[0]?.[0])).not.toContain("api.openai.com");
+    expect(res.status).toBe(403);
+    expect(spy).not.toHaveBeenCalled();
   });
 });

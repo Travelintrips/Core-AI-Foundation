@@ -334,20 +334,6 @@ function safeUpstreamFailure(
   };
 }
 
-function shouldFallback(status: number): boolean {
-  return (
-    status === 400 ||
-    status === 401 ||
-    status === 403 ||
-    status === 404 ||
-    status === 408 ||
-    status === 429 ||
-    status === 500 ||
-    status === 502 ||
-    status === 503 ||
-    status === 504
-  );
-}
 
 async function proxyUpstream(
   upstream: AgentUpstream,
@@ -837,7 +823,7 @@ router.get(
     const upstreams = configuredUpstreams();
     const openAiAuthorized = allowOpenAiForAuthenticatedService(res.locals["aiAgentService"]);
     const allowedUpstreams = upstreams.filter(
-      item => item.provider !== "openai" || openAiAuthorized,
+      item => item.provider === "openai" && openAiAuthorized,
     );
     res.json({
       status: allowedUpstreams.length > 0 ? "ok" : "degraded",
@@ -905,17 +891,17 @@ router.post(
 
     const openAiAuthorized = allowOpenAiForAuthenticatedService(res.locals["aiAgentService"]);
     const upstreams = configuredUpstreams().filter(
-      provider => provider.provider !== "openai" || openAiAuthorized,
+      provider => provider.provider === "openai" && openAiAuthorized,
     );
     if (upstreams.length === 0 && !openAiAuthorized) {
       logger.info({
         event: "agent_runtime_openai_policy_denied",
         service: res.locals["aiAgentService"]?.name ?? null,
-        reason: "NO_AUTHORIZED_NON_OPENAI_UPSTREAM",
+        reason: "NO_AUTHORIZED_CLOUD_UPSTREAM",
       }, "[agent-runtime] OpenAI default off");
       res.status(403).json({
         error: {
-          message: "Cloud OpenAI access is disabled for this service.",
+          message: "Cloud AI access is disabled for this service.",
           type: "provider_not_authorized",
         },
       });
@@ -995,11 +981,6 @@ router.post(
             },
             "[agent-runtime] upstream provider request failed",
           );
-
-          const hasFallback = index < upstreams.length - 1;
-          if (hasFallback && shouldFallback(upstream.status)) {
-            continue;
-          }
 
           res.status(upstream.status).json(safeUpstreamFailure(upstream.status, {
             provider: upstreamConfig.provider,
