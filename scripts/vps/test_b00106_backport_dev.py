@@ -8,6 +8,7 @@ from deploy_b00106_backport_dev import (
     CANDIDATE_SHA,
     CI_RUNS,
     EXPECTED_FILES,
+    EXPECTED_PR_FILES,
     PR_BASE_SHA,
     PR_BRANCH,
     PR_NUMBER,
@@ -19,6 +20,8 @@ from deploy_b00106_backport_dev import (
     validate_dev_worker_flags_off,
     truthy,
     validate_artifacts,
+    validate_baseline_candidate_diff,
+    validate_live_baseline_identity,
     validate_b00106_flags,
     validate_compare,
     validate_pr_snapshot,
@@ -29,15 +32,15 @@ from deploy_b00106_backport_dev import (
 def compare_fixture():
     return {
         "status": "ahead",
-        "ahead_by": 10,
+        "ahead_by": 7,
         "behind_by": 0,
-        "total_commits": 10,
-        "base_commit": {"sha": BASELINE_SHA},
-        "merge_base_commit": {"sha": BASELINE_SHA},
-        "commits": [{"sha": f"{i:040x}"} for i in range(9)] + [{"sha": CANDIDATE_SHA}],
+        "total_commits": 7,
+        "base_commit": {"sha": PR_BASE_SHA},
+        "merge_base_commit": {"sha": PR_BASE_SHA},
+        "commits": [{"sha": f"{i:040x}"} for i in range(6)] + [{"sha": CANDIDATE_SHA}],
         "files": [
             {"filename": path, "status": status}
-            for path, status in EXPECTED_FILES.items()
+            for path, status in EXPECTED_PR_FILES.items()
         ],
     }
 
@@ -63,11 +66,12 @@ def approval_fixture(state="APPROVED", sha=CANDIDATE_SHA):
 
 
 class ExactCandidateCompareTests(unittest.TestCase):
-    def test_exact_baseline_candidate_and_allowlist_pass(self):
+    def test_exact_pr_base_candidate_and_allowlist_pass(self):
         result = validate_compare(compare_fixture())
-        self.assertEqual(result["baselineSha"], BASELINE_SHA)
+        self.assertEqual(result["prBaseSha"], PR_BASE_SHA)
         self.assertEqual(result["candidateSha"], CANDIDATE_SHA)
-        self.assertEqual(result["changedFileCount"], 11)
+        self.assertEqual(result["aheadBy"], 7)
+        self.assertEqual(result["changedFileCount"], 10)
 
     def test_rejects_truncated_file_list(self):
         data = compare_fixture()
@@ -81,7 +85,7 @@ class ExactCandidateCompareTests(unittest.TestCase):
         with self.assertRaisesRegex(GateError, "exact B001-06 allowlist"):
             validate_compare(data)
 
-    def test_rejects_wrong_baseline(self):
+    def test_rejects_wrong_pr_base(self):
         data = compare_fixture()
         data["base_commit"]["sha"] = "1" * 40
         with self.assertRaises(GateError):
@@ -104,6 +108,42 @@ class ExactCandidateCompareTests(unittest.TestCase):
         data["files"][0]["previous_filename"] = "old-name"
         with self.assertRaisesRegex(GateError, "renamed"):
             validate_compare(data)
+
+
+class LiveBaselineIdentityTests(unittest.TestCase):
+    def test_exact_live_baseline_identity_passes(self):
+        result = validate_live_baseline_identity(BASELINE_SHA, "", "commit")
+        self.assertEqual(result["baselineSha"], BASELINE_SHA)
+        self.assertTrue(result["clean"])
+        self.assertEqual(result["objectType"], "commit")
+
+    def test_rejects_wrong_live_baseline_head(self):
+        with self.assertRaisesRegex(GateError, "exact live DEV baseline"):
+            validate_live_baseline_identity("1" * 40, "", "commit")
+
+    def test_rejects_dirty_live_baseline_checkout(self):
+        with self.assertRaisesRegex(GateError, "checkout is dirty"):
+            validate_live_baseline_identity(BASELINE_SHA, " M tracked-file", "commit")
+
+    def test_rejects_missing_live_baseline_commit_object(self):
+        with self.assertRaisesRegex(GateError, "commit object is unavailable"):
+            validate_live_baseline_identity(BASELINE_SHA, "", "missing")
+
+    def test_exact_baseline_to_candidate_diff_passes(self):
+        result = validate_baseline_candidate_diff(10, dict(EXPECTED_FILES))
+        self.assertEqual(result["commitCount"], 10)
+        self.assertEqual(result["changedFileCount"], 11)
+        self.assertEqual(result["baselineSha"], BASELINE_SHA)
+
+    def test_rejects_wrong_baseline_to_candidate_commit_count(self):
+        with self.assertRaisesRegex(GateError, "exactly ten commits"):
+            validate_baseline_candidate_diff(9, dict(EXPECTED_FILES))
+
+    def test_rejects_incomplete_baseline_to_candidate_file_list(self):
+        actual = dict(EXPECTED_FILES)
+        actual.pop(next(iter(actual)))
+        with self.assertRaisesRegex(GateError, "eleven-file baseline allowlist"):
+            validate_baseline_candidate_diff(10, actual)
 
 
 class IndependentApprovalTests(unittest.TestCase):

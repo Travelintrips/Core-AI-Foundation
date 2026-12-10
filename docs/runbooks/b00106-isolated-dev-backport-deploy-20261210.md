@@ -19,7 +19,7 @@ It does not merge the candidate to `develop`, does not deploy the current `devel
 2. The latest review from `bizportal` on that exact SHA must be `APPROVED`. An approval on another SHA is rejected.
 3. CI Verify, PostgreSQL 17 QA, and Task 189 delegation runs must all be completed-success on the exact candidate SHA.
 4. The CI build artifact must exist, be unexpired, and match its pinned artifact ID and SHA-256 digest.
-5. GitHub Compare must prove the exact baseline-to-candidate ancestry, ten commits, and the exact eleven changed paths. The VPS repeats the ancestry and changed-path checks against a clean isolated checkout.
+5. GitHub Compare must prove the exact PR-base-to-candidate scope: seven commits and the exact ten PR paths. Before execution, the VPS validates its root-owned, clean live source checkout at the exact deployed baseline, imports that baseline commit into the isolated candidate checkout, then verifies baseline-to-candidate ancestry of exactly ten commits and the exact eleven-file allowlist.
 6. Public and local DEV health must still report the exact rollback baseline before deployment.
 7. PROD AI Core and AI Task PROD must be healthy before the deployment; their container identities and public PROD SHA must remain unchanged afterwards.
 8. OpenAI approval must be explicitly disabled in the new DEV container; approved service IDs must be empty; B001-06 reviewer credential issuance must be explicitly false.
@@ -53,11 +53,12 @@ The script has no user-supplied SHA parameter. It cannot be redirected to anothe
 ## Execution and rollback
 
 - A shared deployment lock prevents overlap with the normal DEV release.
-- Source is fetched into a separate root-owned path under `/opt/cst-vps-b00106-backport/`; the existing DEV source checkout is not modified.
+- The exact live baseline commit is imported from the root-owned, clean `/opt/cst-vps-dev-release/source` checkout using a shallow-aware local fetch before the PR head is fetched. The isolated candidate checkout then verifies the ten-commit ancestry and eleven-file baseline diff. The existing DEV source checkout is not modified.
+- Source is prepared in a separate root-owned path under `/opt/cst-vps-b00106-backport/`.
 - The image is built from the exact candidate SHA using the VPS's existing pinned offline Corepack cache and constrained Docker builder.
 - The image must contain the exact `.cst-build-sha` marker.
 - A no-dispatch canary is started and checked before the current DEV container is renamed.
-- The live container receives explicit OpenAI/reviewer default-OFF overrides. Existing general DEV worker/dispatcher flags are preserved from the live baseline.
+- The live container receives explicit OpenAI/reviewer default-OFF overrides and sets both `AI_DEV_SAFE_WORKERS_ENABLED=false` and `AI_DISPATCHER_ENABLED=false`. Previous DEV worker/dispatcher values are recorded for audit only; they are not preserved in the replacement container.
 - Existing DEV static approval pages are retained.
 - The prior DEV container and static tree are kept as rollback snapshots; this path does not prune them.
 - Any failure after the live swap automatically restores the prior container and static tree.
@@ -65,4 +66,4 @@ The script has no user-supplied SHA parameter. It cannot be redirected to anothe
 
 ## Current status
 
-The source and unit tests are prepared locally. This path is not installed on the VPS and has not been executed. PR #1982 approval remains a separate mandatory gate. No DEV or PROD runtime changes are made by creating or reviewing this path.
+The source and unit tests are prepared locally. This path is not installed at `/usr/local/sbin` and has not been executed in deployment mode. PR #1982 has an exact-head `bizportal` approval and its required CI/QA runs are PASS; that evidence does not replace the Owner's separate release authorization. No DEV or PROD runtime changes are made by creating or reviewing this path.

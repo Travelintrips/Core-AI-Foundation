@@ -2,7 +2,7 @@
 """One-shot, fail-closed deployment path for the isolated B001-06 DEV backport.
 
 This is intentionally NOT the normal develop watcher. It accepts one immutable
-candidate only, verifies independent GitHub approval/CI/provenance, checks the
+candidate only, verifies exact GitHub approval/CI/artifact evidence and the
 currently deployed baseline, then uses the existing VPS canary/rollback engine.
 No database migration, OTP activation, reviewer issuance, OpenAI approval, or
 new worker/dispatcher activation is performed.
@@ -33,6 +33,7 @@ sys.dont_write_bytecode = True
 REPO = "Travelintrips/Core-AI-Foundation"
 REPO_URL = "https://github.com/" + REPO + ".git"
 API = "https://api.github.com"
+BASELINE_SOURCE = Path("/opt/cst-vps-dev-release/source")
 CANDIDATE_SHA = "9edff4826b402a6413af43277fb3cd159399a58f"
 BASELINE_SHA = "387c802f8b2d6e92d6653b88ccb72496fec16510"
 PR_NUMBER = 1982
@@ -60,6 +61,10 @@ EXPECTED_FILES = {
     "artifacts/api-server/src/routes/agentRuntimeOpenAiPolicy.ts": "added",
     "artifacts/api-server/src/routes/b00106ReviewerModelBudget.ts": "added",
     "docs/runbooks/b00106-reviewer-credential-defaultoff-source-20261210.md": "added",
+}
+EXPECTED_PR_FILES = {
+    path: status for path, status in EXPECTED_FILES.items()
+    if path != ".github/workflows/b00106-dev-backport-pg17-qa.yml"
 }
 DEV_DOMAIN = "dev.cstlogistic.co.id"
 PROD_DOMAIN = "aicore.cstlogistic.co.id"
@@ -145,18 +150,18 @@ def validate_compare(data: dict) -> dict:
     files = data.get("files")
     if (
         data.get("status") != "ahead"
-        or data.get("ahead_by") != 10
+        or data.get("ahead_by") != 7
         or data.get("behind_by") != 0
-        or data.get("total_commits") != 10
-        or base.get("sha") != BASELINE_SHA
-        or merge_base.get("sha") != BASELINE_SHA
+        or data.get("total_commits") != 7
+        or base.get("sha") != PR_BASE_SHA
+        or merge_base.get("sha") != PR_BASE_SHA
         or not isinstance(commits, list)
-        or len(commits) != 10
+        or len(commits) != 7
         or (commits[-1] or {}).get("sha") != CANDIDATE_SHA
         or not isinstance(files, list)
-        or len(files) != len(EXPECTED_FILES)
+        or len(files) != len(EXPECTED_PR_FILES)
     ):
-        raise GateError("Candidate ancestry or changed-file list is incomplete")
+        raise GateError("PR-base ancestry or changed-file list is incomplete")
     actual = {}
     for entry in files:
         if not isinstance(entry, dict):
@@ -165,12 +170,12 @@ def validate_compare(data: dict) -> dict:
         if not isinstance(path, str) or path in actual or entry.get("previous_filename"):
             raise GateError("Invalid, duplicate, or renamed changed path")
         actual[path] = entry.get("status")
-    if actual != EXPECTED_FILES:
-        raise GateError("Candidate changed paths do not match the exact B001-06 allowlist")
+    if actual != EXPECTED_PR_FILES:
+        raise GateError("PR changed paths do not match the exact B001-06 allowlist")
     return {
-        "baselineSha": BASELINE_SHA,
+        "prBaseSha": PR_BASE_SHA,
         "candidateSha": CANDIDATE_SHA,
-        "aheadBy": 10,
+        "aheadBy": 7,
         "changedFileCount": len(actual),
         "changedFiles": sorted(actual),
     }
@@ -319,8 +324,12 @@ def preflight() -> dict:
     pr = github_json(f"/repos/{REPO}/pulls/{PR_NUMBER}")
     reviews = github_json(f"/repos/{REPO}/pulls/{PR_NUMBER}/reviews")
     approval = validate_pr_snapshot(pr, reviews)
+    baseline_source = validate_live_baseline_source()
 
-    compare = github_json(f"/repos/{REPO}/compare/{BASELINE_SHA}...{CANDIDATE_SHA}")
+    # The PR base ref is available to GitHub Compare. The deployed live
+    # baseline is verified separately from the root-owned VPS source checkout
+    # and again against the exact candidate tree during execution.
+    compare = github_json(f"/repos/{REPO}/compare/{PR_BASE_SHA}...{CANDIDATE_SHA}")
     comparison = validate_compare(compare)
 
     runs = [
@@ -388,6 +397,7 @@ def preflight() -> dict:
         "baselineSha": BASELINE_SHA,
         "approval": approval,
         "comparison": comparison,
+        "baselineSource": baseline_source,
         "ci": runs,
         "artifact": artifact,
         "devContainerId": dev_item["Id"],
@@ -409,6 +419,52 @@ def git_run(*args, cwd: Path | None = None) -> str:
     return result.stdout.strip()
 
 
+def validate_live_baseline_identity(head: str, status: str, object_type: str) -> dict:
+    if head != BASELINE_SHA:
+        raise GateError("Existing VPS source checkout is not the exact live DEV baseline")
+    if status:
+        raise GateError("Existing VPS source checkout is dirty")
+    if object_type != "commit":
+        raise GateError("Exact live DEV baseline commit object is unavailable")
+    return {
+        "sourcePath": str(BASELINE_SOURCE),
+        "baselineSha": BASELINE_SHA,
+        "clean": True,
+        "objectType": "commit",
+    }
+
+
+def validate_live_baseline_source() -> dict:
+    if BASELINE_SOURCE.is_symlink():
+        raise GateError("Existing VPS source checkout is a symlink")
+    metadata = BASELINE_SOURCE.lstat()
+    if (
+        not stat.S_ISDIR(metadata.st_mode)
+        or metadata.st_uid != 0
+        or metadata.st_gid != 0
+        or metadata.st_mode & 0o022
+    ):
+        raise GateError("Existing VPS source checkout ownership or permissions are unsafe")
+    head = git_run("-C", str(BASELINE_SOURCE), "rev-parse", "HEAD")
+    status = git_run("-C", str(BASELINE_SOURCE), "status", "--porcelain")
+    object_type = git_run("-C", str(BASELINE_SOURCE), "cat-file", "-t", BASELINE_SHA)
+    return validate_live_baseline_identity(head, status, object_type)
+
+
+def validate_baseline_candidate_diff(commit_count: int, actual: dict) -> dict:
+    if commit_count != 10:
+        raise GateError("Live baseline to candidate ancestry must contain exactly ten commits")
+    if actual != EXPECTED_FILES:
+        raise GateError("Local candidate tree does not match the exact eleven-file baseline allowlist")
+    return {
+        "baselineSha": BASELINE_SHA,
+        "candidateSha": CANDIDATE_SHA,
+        "commitCount": commit_count,
+        "changedFileCount": len(actual),
+        "changedFiles": sorted(actual),
+    }
+
+
 def prepare_candidate_source() -> Path:
     if SOURCE_ROOT.is_symlink():
         raise GateError("Isolated candidate source root is a symlink")
@@ -416,22 +472,46 @@ def prepare_candidate_source() -> Path:
     root_meta = SOURCE_ROOT.lstat()
     if not stat.S_ISDIR(root_meta.st_mode) or root_meta.st_uid != 0 or root_meta.st_gid != 0 or root_meta.st_mode & 0o077:
         raise GateError("Isolated candidate source root ownership or permissions are unsafe")
+    validate_live_baseline_source()
     source = SOURCE_ROOT / CANDIDATE_SHA
-    if source.exists():
+    if source.is_symlink():
+        raise GateError("Isolated candidate source path is a symlink")
+    new_source = not source.exists()
+    if new_source:
+        source.mkdir(mode=0o700)
+        git_run("init", str(source))
+        git_run("-C", str(source), "remote", "add", "origin", REPO_URL)
+    else:
         source_meta = source.lstat()
-        if source.is_symlink() or not stat.S_ISDIR(source_meta.st_mode) or source_meta.st_uid != 0 or source_meta.st_gid != 0 or source_meta.st_mode & 0o077 or not (source / ".git").is_dir():
+        if not stat.S_ISDIR(source_meta.st_mode) or source_meta.st_uid != 0 or source_meta.st_gid != 0 or source_meta.st_mode & 0o077 or not (source / ".git").is_dir():
             raise GateError("Isolated candidate source path is not a safe root-owned Git worktree")
         if git_run("-C", str(source), "rev-parse", "HEAD") != CANDIDATE_SHA:
             raise GateError("Existing isolated candidate source has a different SHA")
         if git_run("-C", str(source), "status", "--porcelain"):
             raise GateError("Existing isolated candidate source is dirty")
-    else:
-        source.mkdir(mode=0o700)
-        git_run("init", str(source))
-        git_run("-C", str(source), "remote", "add", "origin", REPO_URL)
-        git_run("-C", str(source), "fetch", "--depth=20", "origin", "refs/pull/1982/head")
+        if git_run("-C", str(source), "remote", "get-url", "origin") != REPO_URL:
+            raise GateError("Existing isolated candidate source has an unexpected origin")
+
+    # GitHub's shallow PR ref omits the deployed baseline commit object.
+    # Import that exact object from the already-validated live DEV checkout
+    # before fetching the PR head. --update-shallow is required because the
+    # live checkout itself is shallow at the deployed baseline.
+    git_run(
+        "-C", str(source), "fetch", "--update-shallow", "--no-tags",
+        str(BASELINE_SOURCE), "HEAD:refs/remotes/cst/live-baseline",
+    )
+    if git_run("-C", str(source), "rev-parse", "refs/remotes/cst/live-baseline") != BASELINE_SHA:
+        raise GateError("Imported live baseline ref does not match the deployed DEV SHA")
+    git_run("-C", str(source), "cat-file", "-e", BASELINE_SHA + "^{commit}")
+
+    git_run("-C", str(source), "fetch", "--depth=20", "origin", "refs/pull/1982/head")
+    if new_source:
         git_run("-C", str(source), "checkout", "--detach", CANDIDATE_SHA)
+    elif git_run("-C", str(source), "rev-parse", "HEAD") != CANDIDATE_SHA:
+        raise GateError("Existing isolated candidate source has a different SHA")
+
     git_run("-C", str(source), "merge-base", "--is-ancestor", BASELINE_SHA, CANDIDATE_SHA)
+    commit_count = int(git_run("-C", str(source), "rev-list", "--count", BASELINE_SHA + ".." + CANDIDATE_SHA))
     changed = git_run("-C", str(source), "diff", "--name-status", BASELINE_SHA, CANDIDATE_SHA)
     actual = {}
     for line in changed.splitlines():
@@ -439,8 +519,7 @@ def prepare_candidate_source() -> Path:
         if len(parts) != 2:
             raise GateError("Local Git diff contains a rename or malformed entry")
         actual[parts[1]] = {"A": "added", "M": "modified"}.get(parts[0], parts[0])
-    if actual != EXPECTED_FILES:
-        raise GateError("Local candidate tree does not match the approved exact file list")
+    validate_baseline_candidate_diff(commit_count, actual)
     if git_run("-C", str(source), "status", "--porcelain"):
         raise GateError("Isolated candidate source is not clean")
     return source
