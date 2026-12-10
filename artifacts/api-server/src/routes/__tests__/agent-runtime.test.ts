@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import express from "express";
 import request from "supertest";
 
@@ -33,7 +33,7 @@ async function buildApp() {
   return app;
 }
 
-describe("agent runtime provider fallback", () => {
+describe("agent runtime single authorized provider", () => {
   beforeEach(() => {
     // Explicitly allowlist one synthetic credential for legacy upstream
     // regression tests; policy tests separately prove the default is OFF.
@@ -41,6 +41,7 @@ describe("agent runtime provider fallback", () => {
     process.env["AI_AGENT_RUNTIME_OPENAI_APPROVED_SERVICE_IDS"] = "11111111-1111-4111-8111-111111111111";
     vi.restoreAllMocks();
     vi.clearAllMocks();
+    vi.stubGlobal("fetch", vi.fn(() => { throw new Error("UNMOCKED_NETWORK_BLOCKED"); }));
     mockGetProviderApiKey.mockReset();
     mockGetProviderApiKey.mockImplementation((slug: string) =>
       ["openai", "gemini", "mistral", "anthropic"].includes(slug)
@@ -54,34 +55,12 @@ describe("agent runtime provider fallback", () => {
     delete process.env["AI_AGENT_RUNTIME_ANTHROPIC_MODEL"];
   });
 
-  it("uses the proven Codestral model as the default Mistral fallback", async () => {
-    const app = await buildApp();
-    const res = await request(app).get("/ai/agent-runtime/health");
+  afterEach(() => vi.unstubAllGlobals());
 
+  it("health reports only authorized OpenAI even with all provider keys configured", async () => {
+    const res = await request(await buildApp()).get("/ai/agent-runtime/health");
     expect(res.status).toBe(200);
-    expect(res.body.providers).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          provider: "mistral",
-          model: "codestral-latest",
-        }),
-      ]),
-    );
-  });
-
-  it("reports Anthropic as a configured fallback", async () => {
-    const app = await buildApp();
-    const res = await request(app).get("/ai/agent-runtime/health");
-
-    expect(res.status).toBe(200);
-    expect(res.body.providers).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          provider: "anthropic",
-          model: "claude-opus-4-8",
-        }),
-      ]),
-    );
+    expect(res.body.providers).toEqual([{ provider: "openai", model: "gpt-4o" }]);
   });
 
   it("strips OpenClaw tools for marked CHAT work even on the legacy model alias", async () => {
@@ -279,6 +258,7 @@ describe("agent runtime provider fallback", () => {
     expect(JSON.stringify(res.body)).not.toContain("must-not-leak");
   });
 
+<<<<<<< HEAD
   it("falls back to Anthropic when earlier providers are rate limited", async () => {
     const fetchMock = vi
       .spyOn(globalThis, "fetch")
@@ -342,9 +322,15 @@ describe("agent runtime provider fallback", () => {
     expect(init?.headers).toMatchObject({
       authorization: "Bearer key-anthropic",
       "content-type": "application/json",
+=======
+  it.each([402, 429, 500, 503])("does not fall back after HTTP %i", async (status) => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response("{}", { status }));
+    const res = await request(await buildApp()).post("/ai/agent-runtime/v1/chat/completions").send({
+      model: "ai-core-agent", messages: [{ role: "user", content: "synthetic" }], stream: false,
+>>>>>>> 62c1fed6 (fix(dev): disable non-authorized gateway providers and fallback)
     });
-
-    const body = JSON.parse(String(init?.body)) as { model: string };
-    expect(body.model).toBe("claude-opus-4-8");
+    expect(res.status).toBe(status);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(String(fetchMock.mock.calls[0]?.[0])).toContain("api.openai.com");
   });
 });

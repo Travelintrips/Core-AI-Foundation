@@ -100,7 +100,7 @@ describe("isolated HTTP usage telemetry canary", () => {
     ]);
   });
 
-  it("accounts each fallback attempt without inventing tokens for rejected requests", async () => {
+  it("records a rejected request without falling back or inventing tokens", async () => {
     mockGetProviderApiKey.mockImplementation((provider: string) =>
       ["openai", "gemini"].includes(provider) ? "synthetic-test-key-not-real" : null);
     const fetchMock = vi.fn()
@@ -110,18 +110,15 @@ describe("isolated HTTP usage telemetry canary", () => {
       .mockResolvedValueOnce(success(true));
     vi.stubGlobal("fetch", fetchMock);
     const response = await request(await app()).post(url).send(sample());
-    expect(response.status).toBe(200);
-    expect(response.headers["x-ai-core-provider"]).toBe("gemini");
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(response.status).toBe(429);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
     const { logger } = await import("../../lib/logger.js");
     const rows = auditRows(vi.mocked(logger.info).mock.calls);
-    expect(rows).toHaveLength(2);
+    expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({
       provider: "openai", attempt: 1, status: 429, usageReported: false,
       usage: { promptTokens: null, completionTokens: null, totalTokens: null },
     });
-    expect(rows[1]).toMatchObject({ provider: "gemini", attempt: 2, status: 200, usageReported: true });
-    expect(rows[0].gatewayRequestId).toBe(rows[1].gatewayRequestId);
   });
 
   it("forwards streaming output while reporting token usage as unknown", async () => {
