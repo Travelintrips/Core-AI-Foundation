@@ -26,8 +26,56 @@ EXPECTED_RECEIPT_KEYS = frozenset({
     "reviewerAgent", "executorAgent", "sourceSha", "runId",
     "verdict", "reviewedPaths",
 })
+MANUAL_EVIDENCE_TYPE = "MANUAL_OPENCLAW_SOURCE_ONLY_V1"
+EXPECTED_MANUAL_RECEIPT_KEYS = frozenset({
+    "evidenceType", "runner", "provider", "model", "sourceSha", "baseSha",
+    "sourceDiffSha256", "sourceDiffBytes", "promptSha256", "promptBytes",
+    "responseSha256", "sessionId", "requestId", "reviewedAtUtc", "verdict",
+    "findings", "reviewedPaths", "unreviewedPaths", "invocationCount",
+    "assistantTurns", "launcherRetries", "fallbacks",
+    "containerCleanupVerified", "containerRemainingCount", "tokensReported",
+    "billingVerified", "nativeGatewayNonceReceiptVerified",
+    "reviewerProvenanceVerified", "reviewerSignatureVerified",
+    "selfAssertedByPrAuthor", "releaseAuthorized", "ownerOtpIssued",
+    "workerDispatchAuthorized", "prodAuthorized",
+})
 EXPECTED_INPUT_KEYS = frozenset({
-    "headSha", "baseRef", "authorLogin", "draft", "body", "files", "reviews",
+    "headSha", "baseSha", "commits", "baseRef", "authorLogin",
+    "draft", "body", "files", "reviews",
+})
+MAX_COMMITS = 250
+HEX64 = re.compile(r"^[a-f0-9]{64}$")
+HEX32 = re.compile(r"^[a-f0-9]{32}$")
+
+# One narrowly scoped, Owner-authorized manual OpenClaw source-only run.
+# These values are pinned to the VPS audit record and cannot be generalized
+# to another PR or review. The PR body remains author-editable, so this is
+# an advisory format assertion only, never cryptographic provenance.
+MANUAL_REVIEW_SOURCE_SHA = "4e44241606c4fe21647d67497eff1f4101f36784"
+MANUAL_REVIEW_BASE_SHA = "ae8866bb57029c7990b0bba74ce490fc914ebbda"
+MANUAL_REVIEW_DIFF_SHA256 = "cdc7ecac4911ec777e68ac942e08c70d749e1cf4cc0e15fb087ae4064db4ee40"
+MANUAL_REVIEW_PROMPT_SHA256 = "8abaa08f2d0c6e92dab257a9565b7580251b0fcfd625c7650d567f9a03900b23"
+MANUAL_REVIEW_RESPONSE_SHA256 = "96a3fd371548f3cf1accb78e01d61dd6bd717d0610be61ae02b9c27da23b4355"
+MANUAL_REVIEW_SESSION_ID = "fd544b36-38f6-4dad-9c07-4f951265edfa"
+MANUAL_REVIEW_REQUEST_ID = "85eb61262fd049419f59410c9a8285ce"
+MANUAL_REVIEWED_AT_UTC = "2026-12-10T11:34:48.206147+00:00"
+MANUAL_REVIEWED_PATHS = frozenset({
+    "artifacts/api-server/src/middleware/agentServiceAuth.ts",
+    "artifacts/api-server/src/routes/__tests__/agent-runtime-audit-http-canary.test.ts",
+    "artifacts/api-server/src/routes/__tests__/agent-runtime-b00106-credential.test.ts",
+    "artifacts/api-server/src/routes/__tests__/agent-runtime-openai-policy.test.ts",
+    "artifacts/api-server/src/routes/__tests__/agent-runtime.test.ts",
+    "artifacts/api-server/src/routes/__tests__/b00106ReviewerModelBudget.pg17.test.ts",
+    "artifacts/api-server/src/routes/__tests__/b00106ReviewerModelBudget.test.ts",
+    "artifacts/api-server/src/routes/agent-runtime.ts",
+    "artifacts/api-server/src/routes/agentRuntimeOpenAiPolicy.ts",
+    "artifacts/api-server/src/routes/b00106ReviewerModelBudget.ts",
+    "docs/runbooks/b00106-reviewer-credential-defaultoff-source-20261210.md",
+})
+MANUAL_UNREVIEWED_PATHS = frozenset({
+    ".github/workflows/cst-openclaw-advisory-review.yml",
+    "scripts/dev/openclaw_pr_advisory_gate.py",
+    "scripts/dev/test_openclaw_pr_advisory_gate.py",
 })
 ALLOWED_BASES = frozenset(("main", "develop"))
 MAX_FILES = 500
@@ -103,7 +151,9 @@ def _receipt(body: str) -> dict[str, object]:
         packet = json.loads(matches[0].group(1), object_pairs_hook=_no_duplicate_fields)
     except (ValueError, TypeError) as exc:
         raise Refuse("OPENCLAW_RECEIPT_JSON_INVALID") from exc
-    if not isinstance(packet, dict) or set(packet) != EXPECTED_RECEIPT_KEYS:
+    if not isinstance(packet, dict) or frozenset(packet) not in {
+        EXPECTED_RECEIPT_KEYS, EXPECTED_MANUAL_RECEIPT_KEYS,
+    }:
         raise Refuse("OPENCLAW_RECEIPT_SCHEMA_INVALID")
     return packet
 
@@ -154,14 +204,125 @@ def _distinct_current_human_approval(reviews: list[object], author: str, sha: st
     )
 
 
+def _manual_openclaw_source_evidence(
+    packet: dict[str, object],
+    data: dict[str, object],
+    paths: list[str],
+    reviews: list[object],
+    author: str,
+    current_sha: str,
+) -> dict[str, object]:
+    """Accept only this pinned manual run as non-cryptographic advisory evidence."""
+    if frozenset(packet) != EXPECTED_MANUAL_RECEIPT_KEYS:
+        raise Refuse("MANUAL_OPENCLAW_EVIDENCE_SCHEMA_INVALID")
+    if packet["evidenceType"] != MANUAL_EVIDENCE_TYPE:
+        raise Refuse("MANUAL_OPENCLAW_EVIDENCE_TYPE_INVALID")
+    if data["draft"] is not True:
+        raise Refuse("MANUAL_OPENCLAW_EVIDENCE_REQUIRES_DRAFT")
+    if data["baseRef"] != "develop" or author != "Travelintrips":
+        raise Refuse("MANUAL_OPENCLAW_PR_IDENTITY_MISMATCH")
+    if data["baseSha"] != MANUAL_REVIEW_BASE_SHA or packet["baseSha"] != MANUAL_REVIEW_BASE_SHA:
+        raise Refuse("MANUAL_OPENCLAW_BASE_SHA_MISMATCH")
+    if packet["sourceSha"] != MANUAL_REVIEW_SOURCE_SHA:
+        raise Refuse("MANUAL_OPENCLAW_SOURCE_SHA_MISMATCH")
+    commits = data["commits"]
+    if (
+        not isinstance(commits, list)
+        or MANUAL_REVIEW_SOURCE_SHA not in commits
+        or current_sha not in commits
+        or current_sha == MANUAL_REVIEW_SOURCE_SHA
+    ):
+        raise Refuse("MANUAL_OPENCLAW_SOURCE_NOT_IN_CURRENT_PR_HISTORY")
+
+    pinned_values = {
+        "runner": "existing_pinned_cst_openclaw_manual_dev_launcher",
+        "provider": "openai",
+        "model": "gpt-4o-mini",
+        "sourceDiffSha256": MANUAL_REVIEW_DIFF_SHA256,
+        "sourceDiffBytes": 55846,
+        "promptSha256": MANUAL_REVIEW_PROMPT_SHA256,
+        "promptBytes": 58371,
+        "responseSha256": MANUAL_REVIEW_RESPONSE_SHA256,
+        "sessionId": MANUAL_REVIEW_SESSION_ID,
+        "requestId": MANUAL_REVIEW_REQUEST_ID,
+        "reviewedAtUtc": MANUAL_REVIEWED_AT_UTC,
+        "verdict": "PASS_SOURCE_ONLY",
+        "findings": [],
+        "invocationCount": 1,
+        "assistantTurns": 1,
+        "launcherRetries": 0,
+        "fallbacks": [],
+        "containerCleanupVerified": True,
+        "containerRemainingCount": 0,
+        "tokensReported": 17464,
+        "billingVerified": False,
+        "nativeGatewayNonceReceiptVerified": False,
+        "reviewerProvenanceVerified": False,
+        "reviewerSignatureVerified": False,
+        "selfAssertedByPrAuthor": True,
+        "releaseAuthorized": False,
+        "ownerOtpIssued": False,
+        "workerDispatchAuthorized": False,
+        "prodAuthorized": False,
+    }
+    if any(packet.get(key) != value for key, value in pinned_values.items()):
+        raise Refuse("MANUAL_OPENCLAW_EVIDENCE_PIN_MISMATCH")
+    if not isinstance(packet["sourceDiffSha256"], str) or not HEX64.fullmatch(packet["sourceDiffSha256"]):
+        raise Refuse("MANUAL_OPENCLAW_SOURCE_HASH_INVALID")
+    if not isinstance(packet["promptSha256"], str) or not HEX64.fullmatch(packet["promptSha256"]):
+        raise Refuse("MANUAL_OPENCLAW_PROMPT_HASH_INVALID")
+    if not isinstance(packet["responseSha256"], str) or not HEX64.fullmatch(packet["responseSha256"]):
+        raise Refuse("MANUAL_OPENCLAW_RESPONSE_HASH_INVALID")
+    if not isinstance(packet["sessionId"], str) or not UUID.fullmatch(packet["sessionId"]):
+        raise Refuse("MANUAL_OPENCLAW_SESSION_ID_INVALID")
+    if not isinstance(packet["requestId"], str) or not HEX32.fullmatch(packet["requestId"]):
+        raise Refuse("MANUAL_OPENCLAW_REQUEST_ID_INVALID")
+
+    reviewed = packet["reviewedPaths"]
+    unreviewed = packet["unreviewedPaths"]
+    for value, expected, reason in (
+        (reviewed, MANUAL_REVIEWED_PATHS, "MANUAL_OPENCLAW_REVIEWED_PATHS_INVALID"),
+        (unreviewed, MANUAL_UNREVIEWED_PATHS, "MANUAL_OPENCLAW_UNREVIEWED_PATHS_INVALID"),
+    ):
+        if (
+            not isinstance(value, list)
+            or any(not _path_ok(path) for path in value)
+            or len(value) != len(set(value))
+            or set(value) != set(expected)
+        ):
+            raise Refuse(reason)
+    if set(reviewed) & set(unreviewed) or set(reviewed) | set(unreviewed) != set(paths):
+        raise Refuse("MANUAL_OPENCLAW_PATH_COVERAGE_MISMATCH")
+    if not _distinct_current_human_approval(reviews, author, current_sha):
+        raise Refuse("SENSITIVE_DISTINCT_GITHUB_REVIEW_REQUIRED")
+    return {
+        "decision": "PASS_MANUAL_OPENCLAW_SOURCE_EVIDENCE_FORMAT_ONLY",
+        "sensitive": True,
+        "manualEvidenceSelfAsserted": True,
+        "manualReviewedPathCount": len(reviewed),
+        "unreviewedPathsCoveredByCurrentHumanApproval": True,
+    }
+
+
 def check(data: object) -> dict[str, object]:
     """Validate syntactic advisory evidence, not cryptographic reviewer identity."""
     if not isinstance(data, dict) or set(data) != EXPECTED_INPUT_KEYS:
         raise Refuse("PR_CONTEXT_SCHEMA_INVALID")
     sha, base, author = data["headSha"], data["baseRef"], data["authorLogin"]
+    base_sha, commits = data["baseSha"], data["commits"]
     paths, reviews, body = data["files"], data["reviews"], data["body"]
     if not isinstance(sha, str) or not SHA40.fullmatch(sha):
         raise Refuse("PR_HEAD_SHA_INVALID")
+    if not isinstance(base_sha, str) or not SHA40.fullmatch(base_sha):
+        raise Refuse("PR_BASE_SHA_INVALID")
+    if (
+        not isinstance(commits, list)
+        or not 0 < len(commits) <= MAX_COMMITS
+        or any(not isinstance(item, str) or not SHA40.fullmatch(item) for item in commits)
+        or len(set(commits)) != len(commits)
+        or sha not in commits
+    ):
+        raise Refuse("PR_COMMIT_LIST_INVALID")
     if base not in ALLOWED_BASES:
         raise Refuse("PR_TARGET_BRANCH_UNSUPPORTED")
     # GitHub Actions publishes automation PRs as this one exact platform
@@ -183,11 +344,17 @@ def check(data: object) -> dict[str, object]:
 
     # Nothing here can grant merge, deploy, Owner approval or Stage2 release.
     sensitive = any(_is_sensitive(p) for p in paths)
-    if data["draft"]:
-        raise Refuse("DRAFT_IS_NOT_REVIEWED_FOR_MERGE")
     if _is_docs_only(paths):
+        if data["draft"]:
+            raise Refuse("DRAFT_IS_NOT_REVIEWED_FOR_MERGE")
         return {"decision": "PASS_DOCS_ONLY", "sensitive": False}
     packet = _receipt(body)
+    if packet.get("evidenceType") == MANUAL_EVIDENCE_TYPE:
+        return _manual_openclaw_source_evidence(
+            packet, data, paths, reviews, author, sha
+        )
+    if data["draft"]:
+        raise Refuse("DRAFT_IS_NOT_REVIEWED_FOR_MERGE")
     if packet["reviewerAgent"] != "cst-engineering-reviewer":
         raise Refuse("WRONG_REVIEW_AGENT")
     if packet["executorAgent"] != "gpt02-dev":
@@ -238,6 +405,7 @@ def main() -> int:
         "workerDispatchAuthorized": False,
         "prodAuthorized": False,
         "branchProtectionExternallyRequired": True,
+        "manualEvidenceSelfAsserted": bool(result.get("manualEvidenceSelfAsserted", False)),
     }, separators=(",", ":"), sort_keys=True))
     return exit_code
 
