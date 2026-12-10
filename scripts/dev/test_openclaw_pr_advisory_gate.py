@@ -505,8 +505,13 @@ class AdvisoryGateTests(unittest.TestCase):
         d["body"] = comment(packet_data)
         fail(d, "MANUAL_OPENCLAW_EVIDENCE_PIN_MISMATCH")
 
-    def test_manual_openclaw_evidence_is_draft_only(self):
-        fail(manual_sample(draft=False), "MANUAL_OPENCLAW_EVIDENCE_REQUIRES_DRAFT")
+    def test_manual_openclaw_evidence_survives_ready_transition(self):
+        result = gate.check(manual_sample(draft=False))
+        self.assertEqual(result["decision"], "PASS_MANUAL_OPENCLAW_SOURCE_EVIDENCE_FORMAT_ONLY")
+        self.assertTrue(result["manualEvidenceSelfAsserted"])
+
+    def test_manual_openclaw_still_requires_human_approval_when_ready(self):
+        fail(manual_sample(approval=False, draft=False), "SENSITIVE_DISTINCT_GITHUB_REVIEW_REQUIRED")
 
     def test_manual_openclaw_cannot_claim_native_receipt_or_release_authority(self):
         for key in ("nativeGatewayNonceReceiptVerified", "reviewerProvenanceVerified",
