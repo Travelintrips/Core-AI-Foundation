@@ -1,0 +1,770 @@
+#!/usr/bin/env python3
+"""One-shot, fail-closed deployment path for the isolated B001-06 DEV backport.
+
+This is intentionally NOT the normal develop watcher. It accepts one immutable
+candidate only, verifies independent GitHub approval/CI/provenance, checks the
+currently deployed baseline, then uses the existing VPS canary/rollback engine.
+No database migration, OTP activation, reviewer issuance, OpenAI approval, or
+new worker/dispatcher activation is performed.
+"""
+from __future__ import annotations
+
+import argparse
+try:
+    import fcntl
+except ImportError:  # Windows DELL can run the pure policy tests.
+    fcntl = None
+import importlib.util
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+sys.dont_write_bytecode = True
+
+REPO = "Travelintrips/Core-AI-Foundation"
+REPO_URL = "https://github.com/" + REPO + ".git"
+API = "https://api.github.com"
+CANDIDATE_SHA = "9edff4826b402a6413af43277fb3cd159399a58f"
+BASELINE_SHA = "387c802f8b2d6e92d6653b88ccb72496fec16510"
+PR_NUMBER = 1982
+PR_BASE_SHA = "49b44c3cb6b17b7141678e8c6df2db068f4e1353"
+PR_BRANCH = "feat/b00106-dev-backport-387c802f"
+REVIEWER_LOGIN = "bizportal"
+CI_RUNS = {
+    48576027434: "CI Verify",
+    48576027627: "B001-06 DEV Backport PostgreSQL 17 QA",
+    48576027427: "Task 189 DEV delegation",
+}
+ARTIFACT_RUN_ID = 48576027434
+ARTIFACT_ID = 16419671628
+ARTIFACT_NAME = "core-ai-foundation-build"
+ARTIFACT_DIGEST = "sha256:8572ffaef6bfd77ecba84def8fcb7b3159713f42b1f5d164f5c990717a59ba8a"
+EXPECTED_FILES = {
+    ".github/workflows/b00106-dev-backport-pg17-qa.yml": "added",
+    "artifacts/api-server/src/middleware/agentServiceAuth.ts": "modified",
+    "artifacts/api-server/src/routes/__tests__/agent-runtime-b00106-credential.test.ts": "added",
+    "artifacts/api-server/src/routes/__tests__/agent-runtime-openai-policy.test.ts": "added",
+    "artifacts/api-server/src/routes/__tests__/agent-runtime.test.ts": "modified",
+    "artifacts/api-server/src/routes/__tests__/b00106ReviewerModelBudget.pg17.test.ts": "added",
+    "artifacts/api-server/src/routes/__tests__/b00106ReviewerModelBudget.test.ts": "added",
+    "artifacts/api-server/src/routes/agent-runtime.ts": "modified",
+    "artifacts/api-server/src/routes/agentRuntimeOpenAiPolicy.ts": "added",
+    "artifacts/api-server/src/routes/b00106ReviewerModelBudget.ts": "added",
+    "docs/runbooks/b00106-reviewer-credential-defaultoff-source-20261210.md": "added",
+}
+DEV_DOMAIN = "dev.cstlogistic.co.id"
+PROD_DOMAIN = "aicore.cstlogistic.co.id"
+DEV_VPS_IP = "72.61.210.205"
+SOURCE_ROOT = Path("/opt/cst-vps-b00106-backport")
+RECEIPT_ROOT = Path("/var/lib/cst-b00106-backport-release/receipts")
+RELEASE_LOCK = Path("/run/lock/cst-vps-dev-release.lock")
+RELEASE_SCRIPT = Path("/usr/local/sbin/cst-vps-dev-release.py")
+TRUE_VALUES = frozenset(("1", "true", "yes", "on"))
+FALSE_VALUES = frozenset(("0", "false", "no", "off", ""))
+
+
+class GateError(RuntimeError):
+    pass
+
+
+def truthy(value: object) -> bool:
+    return str(value or "").strip().lower() in TRUE_VALUES
+
+
+def github_json(path: str) -> object:
+    request = Request(
+        API + path,
+        headers={
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "CST-B00106-Isolated-DEV-Release/1.0",
+            "X-GitHub-Api-Version": "2022-11-28",
+        },
+    )
+    try:
+        with urlopen(request, timeout=20) as response:
+            raw = response.read(4 * 1024 * 1024 + 1)
+            if response.status != 200 or len(raw) > 4 * 1024 * 1024:
+                raise GateError("GitHub read response unavailable or oversized")
+            return json.loads(raw)
+    except HTTPError as error:
+        raise GateError("GitHub read returned HTTP " + str(error.code)) from None
+    except (OSError, ValueError, TypeError) as error:
+        raise GateError("GitHub read failed: " + type(error).__name__) from None
+
+
+def validate_pr_snapshot(pr: dict, reviews: list) -> dict:
+    if not isinstance(pr, dict) or not isinstance(reviews, list):
+        raise GateError("PR evidence malformed")
+    head = pr.get("head") or {}
+    base = pr.get("base") or {}
+    if (
+        pr.get("number") != PR_NUMBER
+        or pr.get("state") != "open"
+        or pr.get("draft") is not False
+        or pr.get("merged") is not False
+        or head.get("sha") != CANDIDATE_SHA
+        or head.get("ref") != PR_BRANCH
+        or base.get("sha") != PR_BASE_SHA
+    ):
+        raise GateError("PR #1982 is not the exact open candidate")
+    matching = [
+        review for review in reviews
+        if (review.get("user") or {}).get("login") == REVIEWER_LOGIN
+        and review.get("commit_id") == CANDIDATE_SHA
+        and isinstance(review.get("submitted_at"), str)
+    ]
+    matching.sort(key=lambda item: item["submitted_at"])
+    if not matching or matching[-1].get("state") != "APPROVED":
+        raise GateError("bizportal approval for the exact candidate SHA is pending")
+    return {
+        "pr": PR_NUMBER,
+        "headSha": CANDIDATE_SHA,
+        "baseSha": PR_BASE_SHA,
+        "reviewer": REVIEWER_LOGIN,
+        "reviewState": "APPROVED",
+        "reviewSubmittedAt": matching[-1]["submitted_at"],
+    }
+
+
+def validate_compare(data: dict) -> dict:
+    if not isinstance(data, dict):
+        raise GateError("GitHub Compare evidence malformed")
+    base = data.get("base_commit") or {}
+    merge_base = data.get("merge_base_commit") or {}
+    commits = data.get("commits")
+    files = data.get("files")
+    if (
+        data.get("status") != "ahead"
+        or data.get("ahead_by") != 10
+        or data.get("behind_by") != 0
+        or data.get("total_commits") != 10
+        or base.get("sha") != BASELINE_SHA
+        or merge_base.get("sha") != BASELINE_SHA
+        or not isinstance(commits, list)
+        or len(commits) != 10
+        or (commits[-1] or {}).get("sha") != CANDIDATE_SHA
+        or not isinstance(files, list)
+        or len(files) != len(EXPECTED_FILES)
+    ):
+        raise GateError("Candidate ancestry or changed-file list is incomplete")
+    actual = {}
+    for entry in files:
+        if not isinstance(entry, dict):
+            raise GateError("Invalid changed-file entry")
+        path = entry.get("filename")
+        if not isinstance(path, str) or path in actual or entry.get("previous_filename"):
+            raise GateError("Invalid, duplicate, or renamed changed path")
+        actual[path] = entry.get("status")
+    if actual != EXPECTED_FILES:
+        raise GateError("Candidate changed paths do not match the exact B001-06 allowlist")
+    return {
+        "baselineSha": BASELINE_SHA,
+        "candidateSha": CANDIDATE_SHA,
+        "aheadBy": 10,
+        "changedFileCount": len(actual),
+        "changedFiles": sorted(actual),
+    }
+
+
+def validate_run_snapshot(run: dict, run_id: int, expected_name: str) -> dict:
+    if (
+        not isinstance(run, dict)
+        or run.get("id") != run_id
+        or run.get("name") != expected_name
+        or run.get("head_sha") != CANDIDATE_SHA
+        or run.get("head_branch") != PR_BRANCH
+        or run.get("event") != "pull_request"
+        or run.get("status") != "completed"
+        or run.get("conclusion") != "success"
+    ):
+        raise GateError(expected_name + " is not PASS on the exact candidate SHA")
+    return {"runId": run_id, "name": expected_name, "conclusion": "success"}
+
+
+def validate_artifacts(data: dict) -> dict:
+    artifacts = data.get("artifacts") if isinstance(data, dict) else None
+    if not isinstance(artifacts, list):
+        raise GateError("Candidate build artifact listing unavailable")
+    matches = [
+        item for item in artifacts
+        if item.get("id") == ARTIFACT_ID
+        and item.get("name") == ARTIFACT_NAME
+        and item.get("digest") == ARTIFACT_DIGEST
+        and item.get("expired") is False
+    ]
+    if len(matches) != 1:
+        raise GateError("Exact candidate build artifact missing or digest changed")
+    return {
+        "artifactId": ARTIFACT_ID,
+        "name": ARTIFACT_NAME,
+        "sha256": ARTIFACT_DIGEST.removeprefix("sha256:"),
+        "sizeBytes": matches[0].get("size_in_bytes"),
+    }
+
+
+def parse_env_file(path: Path) -> dict:
+    if not path.is_file() or path.is_symlink():
+        raise GateError("Dedicated DEV environment file unavailable")
+    metadata = path.lstat()
+    if metadata.st_uid != 0 or metadata.st_gid != 0 or stat.S_IMODE(metadata.st_mode) != 0o600:
+        raise GateError("Dedicated DEV environment file ownership or permissions are unsafe")
+    result = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in stripped:
+            continue
+        key, value = stripped.split("=", 1)
+        result[key.strip()] = value.strip().strip('"').strip("'")
+    return result
+
+
+def docker_env(name: str) -> tuple[dict, dict]:
+    raw = subprocess.check_output(["docker", "inspect", name], text=True, timeout=20)
+    data = json.loads(raw)
+    if not isinstance(data, list) or len(data) != 1:
+        raise GateError("Docker container identity unavailable: " + name)
+    item = data[0]
+    values = {}
+    for entry in (item.get("Config") or {}).get("Env") or []:
+        if isinstance(entry, str) and "=" in entry:
+            key, value = entry.split("=", 1)
+            values[key] = value
+    return item, values
+
+
+def validate_b00106_flags(env: dict, require_production_workers_off: bool = True) -> None:
+    mode = str(env.get("AI_AGENT_RUNTIME_OPENAI_APPROVAL_MODE", "")).strip().lower()
+    if mode not in ("", "disabled"):
+        raise GateError("OpenAI approval mode is not default-OFF")
+    if str(env.get("AI_AGENT_RUNTIME_OPENAI_APPROVED_SERVICE_IDS", "")).strip():
+        raise GateError("OpenAI approved service allowlist is not empty")
+    if truthy(env.get("B00106_REVIEWER_ISSUANCE_ENABLED", "false")):
+        raise GateError("B001-06 reviewer credential issuance is enabled")
+    for key, value in env.items():
+        if key.startswith("B00106_") and (
+            key.endswith(("_ENABLED", "_ACTIVE")) or "WORKER" in key or "DISPATCH" in key
+        ) and truthy(value):
+            raise GateError("B001-06 activation flag is enabled: " + key)
+    if require_production_workers_off and truthy(env.get("AI_PRODUCTION_WORKERS_ALLOWED", "false")):
+        raise GateError("Production worker dispatch is enabled")
+
+
+def preserved_worker_flags(env: dict) -> dict:
+    result = {}
+    for key in ("AI_DEV_SAFE_WORKERS_ENABLED", "AI_DISPATCHER_ENABLED"):
+        value = str(env.get(key, "")).strip().lower()
+        if value not in ("true", "false"):
+            raise GateError("Existing DEV worker flag is not explicit: " + key)
+        result[key] = value
+    return result
+
+
+def read_health(url: str) -> tuple[int, dict, dict]:
+    request = Request(url, headers={"Accept": "application/json", "User-Agent": "CST-B00106-Release/1.0"})
+    try:
+        with urlopen(request, timeout=12) as response:
+            body = json.loads(response.read(1024 * 1024))
+            return response.status, dict(response.headers.items()), body
+    except (OSError, ValueError, TypeError):
+        raise GateError("Health endpoint unavailable: " + url) from None
+
+
+def header_sha(headers: dict) -> str:
+    for key, value in headers.items():
+        if key.lower() == "x-cst-commit-sha":
+            return str(value).strip()
+    return ""
+
+
+def load_release_module():
+    if not RELEASE_SCRIPT.is_file() or RELEASE_SCRIPT.is_symlink():
+        raise GateError("Existing VPS canary/rollback engine unavailable")
+    metadata = RELEASE_SCRIPT.lstat()
+    if metadata.st_uid != 0 or metadata.st_gid != 0 or metadata.st_mode & 0o022:
+        raise GateError("Existing VPS release engine ownership or permissions are unsafe")
+    sys.path.insert(0, str(RELEASE_SCRIPT.parent))
+    spec = importlib.util.spec_from_file_location("cst_vps_dev_release_engine", RELEASE_SCRIPT)
+    if spec is None or spec.loader is None:
+        raise GateError("Unable to load existing VPS release engine")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def preflight() -> dict:
+    if os.geteuid() != 0:
+        raise GateError("Preflight must run as root on srv1792369")
+    if RECEIPT_ROOT.is_symlink() or RECEIPT_ROOT.parent.is_symlink():
+        raise GateError("Release receipt path contains a symlink")
+    receipt_path = RECEIPT_ROOT / (CANDIDATE_SHA + ".json")
+    if receipt_path.exists() or receipt_path.is_symlink():
+        raise GateError("A release receipt already exists for this immutable candidate")
+    pr = github_json(f"/repos/{REPO}/pulls/{PR_NUMBER}")
+    reviews = github_json(f"/repos/{REPO}/pulls/{PR_NUMBER}/reviews")
+    approval = validate_pr_snapshot(pr, reviews)
+
+    compare = github_json(f"/repos/{REPO}/compare/{BASELINE_SHA}...{CANDIDATE_SHA}")
+    comparison = validate_compare(compare)
+
+    runs = [
+        validate_run_snapshot(github_json(f"/repos/{REPO}/actions/runs/{run_id}"), run_id, name)
+        for run_id, name in CI_RUNS.items()
+    ]
+    artifact = validate_artifacts(
+        github_json(f"/repos/{REPO}/actions/runs/{ARTIFACT_RUN_ID}/artifacts")
+    )
+
+    release = load_release_module()
+    values = parse_env_file(release.ENV)
+    validate_b00106_flags(values, require_production_workers_off=False)
+
+    dev_item, dev_env = docker_env(release.DEV)
+    if not (dev_item.get("State") or {}).get("Running"):
+        raise GateError("Current DEV container is not running")
+    dev_label = ((dev_item.get("Config") or {}).get("Labels") or {}).get("cst.dev.commit")
+    if dev_label != BASELINE_SHA:
+        raise GateError("Current DEV container label is not the exact rollback baseline")
+    validate_b00106_flags(dev_env)
+    worker_flags = preserved_worker_flags(dev_env)
+
+    policy_item, policy_env = docker_env("core-ai-usage-policy-dev")
+    if not (policy_item.get("State") or {}).get("Running"):
+        raise GateError("DEV shared usage-policy container is not running")
+    if (
+        str(policy_env.get("AI_AGENT_RUNTIME_OPENAI_APPROVAL_MODE", "")).strip().lower() != "disabled"
+        or str(policy_env.get("AI_AGENT_RUNTIME_OPENAI_APPROVED_SERVICE_IDS", "")).strip()
+    ):
+        raise GateError("DEV shared usage-policy container is not OpenAI default-OFF")
+    validate_b00106_flags(policy_env)
+
+    local_status, local_headers, local_body = release.endpoint(18082)
+    if (
+        local_status != 200
+        or local_headers.get("X-CST-Commit-SHA", "") != BASELINE_SHA
+        or json.loads(local_body).get("status") != "ok"
+    ):
+        raise GateError("Local DEV runtime is not healthy at the exact rollback baseline")
+
+    public_status, public_headers, public_body = read_health("https://" + DEV_DOMAIN + "/api/healthz")
+    if (
+        public_status != 200
+        or header_sha(public_headers) != BASELINE_SHA
+        or public_body.get("status") != "ok"
+    ):
+        raise GateError("Public DEV runtime is not healthy at the exact rollback baseline")
+
+    prod_item = release.inspect(release.PROD)
+    task_item = release.inspect("ai-task-production")
+    if not prod_item["State"]["Running"] or not release.check_prod():
+        raise GateError("PROD AI Core is not healthy before DEV release")
+    if not task_item["State"]["Running"]:
+        raise GateError("AI Task PROD is not running")
+    prod_status, prod_headers, prod_body = read_health("https://" + PROD_DOMAIN + "/api/healthz")
+    if prod_status != 200 or prod_body.get("status") != "ok":
+        raise GateError("Public PROD health check failed")
+    prod_sha = header_sha(prod_headers)
+    if not re.fullmatch(r"[0-9a-f]{40}", prod_sha):
+        raise GateError("Public PROD SHA unavailable")
+
+    return {
+        "candidateSha": CANDIDATE_SHA,
+        "baselineSha": BASELINE_SHA,
+        "approval": approval,
+        "comparison": comparison,
+        "ci": runs,
+        "artifact": artifact,
+        "devContainerId": dev_item["Id"],
+        "policyContainerId": policy_item["Id"],
+        "taskProdContainerId": task_item["Id"],
+        "prodContainerId": prod_item["Id"],
+        "prodSha": prod_sha,
+        "preservedWorkerFlags": worker_flags,
+        "devRuntimeMode": dev_env.get("AI_AGENT_RUNTIME_OPENAI_APPROVAL_MODE", "<unset>") or "<unset>",
+        "reviewerIssuance": dev_env.get("B00106_REVIEWER_ISSUANCE_ENABLED", "<unset>") or "<unset>",
+    }
+
+
+def git_run(*args, cwd: Path | None = None) -> str:
+    result = subprocess.run(
+        ["git", *args], cwd=str(cwd) if cwd else None,
+        check=True, text=True, capture_output=True, timeout=120,
+    )
+    return result.stdout.strip()
+
+
+def prepare_candidate_source() -> Path:
+    if SOURCE_ROOT.is_symlink():
+        raise GateError("Isolated candidate source root is a symlink")
+    SOURCE_ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
+    root_meta = SOURCE_ROOT.lstat()
+    if not stat.S_ISDIR(root_meta.st_mode) or root_meta.st_uid != 0 or root_meta.st_gid != 0 or root_meta.st_mode & 0o077:
+        raise GateError("Isolated candidate source root ownership or permissions are unsafe")
+    source = SOURCE_ROOT / CANDIDATE_SHA
+    if source.exists():
+        source_meta = source.lstat()
+        if source.is_symlink() or not stat.S_ISDIR(source_meta.st_mode) or source_meta.st_uid != 0 or source_meta.st_gid != 0 or source_meta.st_mode & 0o077 or not (source / ".git").is_dir():
+            raise GateError("Isolated candidate source path is not a safe root-owned Git worktree")
+        if git_run("-C", str(source), "rev-parse", "HEAD") != CANDIDATE_SHA:
+            raise GateError("Existing isolated candidate source has a different SHA")
+        if git_run("-C", str(source), "status", "--porcelain"):
+            raise GateError("Existing isolated candidate source is dirty")
+    else:
+        source.mkdir(mode=0o700)
+        git_run("init", str(source))
+        git_run("-C", str(source), "remote", "add", "origin", REPO_URL)
+        git_run("-C", str(source), "fetch", "--depth=20", "origin", "refs/pull/1982/head")
+        git_run("-C", str(source), "checkout", "--detach", CANDIDATE_SHA)
+    git_run("-C", str(source), "merge-base", "--is-ancestor", BASELINE_SHA, CANDIDATE_SHA)
+    changed = git_run("-C", str(source), "diff", "--name-status", BASELINE_SHA, CANDIDATE_SHA)
+    actual = {}
+    for line in changed.splitlines():
+        parts = line.split("\t")
+        if len(parts) != 2:
+            raise GateError("Local Git diff contains a rename or malformed entry")
+        actual[parts[1]] = {"A": "added", "M": "modified"}.get(parts[0], parts[0])
+    if actual != EXPECTED_FILES:
+        raise GateError("Local candidate tree does not match the approved exact file list")
+    if git_run("-C", str(source), "status", "--porcelain"):
+        raise GateError("Isolated candidate source is not clean")
+    return source
+
+
+def systemd_active(unit: str) -> bool:
+    return subprocess.run(
+        ["systemctl", "is-active", "--quiet", unit],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10,
+    ).returncode == 0
+
+
+def existing_mounts(release, values: dict) -> tuple[tuple, tuple, bool]:
+    reader_mounts = ()
+    worker_mounts = ()
+    reader_enabled = release.validate_release_environment(values)
+    if reader_enabled:
+        release.validate_custody_configuration(values)
+        if not systemd_active("gpt02-owner-ledger-credential-loader.service"):
+            raise GateError("Existing Owner reader credential loader is not active; refusing to start it")
+        reader_mounts = (
+            release.get_reader_mounts(enabled=True, environment="development", production=False)
+            + release.get_custody_mounts()
+        )
+        release.verify_gpt02_reader_ipv6_network()
+    if release.validate_worker_issuer_environment(values):
+        release.validate_worker_issuer_configuration(values)
+        if not systemd_active("gpt02-reader-custody-worker-attestor-key-loader.service"):
+            raise GateError("Existing worker attestor loader is not active; refusing to start it")
+        worker_mounts = release.get_worker_issuer_mounts(
+            enabled=True, environment="development", production=False,
+        )
+    return tuple(reader_mounts), tuple(worker_mounts), reader_enabled
+
+
+def start_backport_container(release, name: str, port: int, image: str, sha: str,
+                             safe_workers: str, dispatcher: str) -> None:
+    values = release.env_guard()
+    validate_b00106_flags(values, require_production_workers_off=False)
+    reader_mounts, worker_mounts, reader_enabled = existing_mounts(release, values)
+    handoff_state = release.prepare_handoff_state(values, name)
+    args = [
+        "docker", "run", "-d", "--name", name, "--restart", "unless-stopped",
+        "--network", release.DEV_NETWORK,
+        *reader_mounts, *worker_mounts,
+        "--group-add", "999",
+        "--mount", "type=bind,source=/run/gpt02-issuer-reader,target=/run/gpt02-issuer-reader,readonly",
+        "--publish", f"127.0.0.1:{port}:3000",
+        "--memory", "1536m", "--memory-swap", "1536m", "--cpus", "0.8",
+        "--pids-limit", "256", "--security-opt", "no-new-privileges", "--cap-drop", "ALL",
+        "--env-file", str(release.ENV), *handoff_state,
+        "-e", "APP_ENV=development", "-e", "NODE_ENV=development",
+        "-e", "PORT=3000", "-e", "SERVE_STATIC_FRONTEND=true",
+        "-e", "GPT02_ISSUER_READER_SOCKET_GID=999",
+        "-e", "PUBLIC_APP_URL=https://" + release.DOMAIN,
+        "-e", "ALLOWED_ORIGINS=https://" + release.DOMAIN,
+        "-e", "AI_PRODUCTION_WORKERS_ALLOWED=false",
+        "-e", "AI_DEV_SAFE_WORKERS_ENABLED=" + safe_workers,
+        "-e", "AI_DISPATCHER_ENABLED=" + dispatcher,
+        "-e", "AI_SCHEDULER_ENABLED=false",
+        "-e", "AI_INCIDENT_WATCHER_ENABLED=false",
+        "-e", "AI_PROVIDER_BILLING_MONITOR_ENABLED=false",
+        "-e", "GCP_OLLAMA_AUTOSTART_ENABLED=false",
+        "-e", "GCP_CODING_WORKER_AUTOSTART_ENABLED=false",
+        "-e", "OLLAMA_WORKER_RUNTIME_ENABLED=false",
+        "-e", "AI_AGENT_RUNTIME_OPENAI_APPROVAL_MODE=disabled",
+        "-e", "AI_AGENT_RUNTIME_OPENAI_APPROVED_SERVICE_IDS=",
+        "-e", "B00106_REVIEWER_ISSUANCE_ENABLED=false",
+        "--label", "cst.dev.commit=" + sha,
+        image,
+    ]
+    release.command(*args)
+    if reader_enabled:
+        release.command("docker", "network", "connect", release.GPT02_READER_IPV6_NETWORK, name)
+
+
+def verify_container_flags(name: str, expected_workers: dict) -> dict:
+    _, env = docker_env(name)
+    validate_b00106_flags(env)
+    actual_workers = preserved_worker_flags(env)
+    if actual_workers != expected_workers:
+        raise GateError("Existing DEV worker/dispatcher settings changed unexpectedly")
+    if env.get("AI_AGENT_RUNTIME_OPENAI_APPROVAL_MODE") != "disabled":
+        raise GateError("OpenAI approval mode is not explicitly disabled in the candidate")
+    if env.get("AI_AGENT_RUNTIME_OPENAI_APPROVED_SERVICE_IDS", ""):
+        raise GateError("OpenAI service allowlist is not empty in the candidate")
+    if env.get("B00106_REVIEWER_ISSUANCE_ENABLED") != "false":
+        raise GateError("B001-06 reviewer issuance is not explicitly OFF")
+    return {
+        "openAiApprovalMode": "disabled",
+        "approvedServiceIds": "empty",
+        "reviewerIssuance": "false",
+        "preservedWorkerFlags": actual_workers,
+    }
+
+
+def write_receipt(report: dict, rollback: str, prod_sha: str) -> Path:
+    if RECEIPT_ROOT.is_symlink() or RECEIPT_ROOT.parent.is_symlink():
+        raise GateError("Release receipt path contains a symlink")
+    RECEIPT_ROOT.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(RECEIPT_ROOT.parent, 0o700)
+    RECEIPT_ROOT.mkdir(mode=0o700, exist_ok=True)
+    os.chmod(RECEIPT_ROOT, 0o700)
+    receipt = {
+        "kind": "CST_B00106_ISOLATED_DEV_RELEASE_V1",
+        "candidateSha": CANDIDATE_SHA,
+        "baselineSha": BASELINE_SHA,
+        "pr": PR_NUMBER,
+        "reviewer": REVIEWER_LOGIN,
+        "reviewState": "APPROVED",
+        "ci": report["ci"],
+        "artifact": report["artifact"],
+        "prodShaUnchanged": prod_sha,
+        "rollbackContainer": rollback,
+        "openAiApprovalMode": "disabled",
+        "approvedServiceIds": "empty",
+        "reviewerIssuance": "false",
+        "otpActivated": False,
+        "event13Activated": False,
+        "b00106WorkerDispatchActivated": False,
+        "databaseMigrationApplied": False,
+        "createdAtUtc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+    path = RECEIPT_ROOT / (CANDIDATE_SHA + ".json")
+    if path.exists() or path.is_symlink():
+        raise GateError("Release receipt already exists; refusing duplicate execution")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        json.dump(receipt, handle, indent=2, sort_keys=True)
+        handle.write("\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    return path
+
+
+def execute() -> None:
+    if fcntl is None:
+        raise GateError("Deployment execution is supported only on the Linux VPS")
+    release = load_release_module()
+    with open(RELEASE_LOCK, "a+", encoding="utf-8") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # Recheck all release gates after acquiring the shared deployment lock.
+        report = preflight()
+        source = prepare_candidate_source()
+        release.SRC = source
+        image = "core-ai-dev:b00106-" + CANDIDATE_SHA[:12]
+        image_exists = subprocess.run(
+            ["docker", "image", "inspect", image],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20,
+        ).returncode == 0
+        if image_exists:
+            embedded = release.command(
+                "docker", "run", "--rm", "--network", "none",
+                "--entrypoint", "cat", image, "/app/.cst-build-sha", output=True,
+            )
+            if embedded != CANDIDATE_SHA:
+                raise GateError("Existing B001-06 image has a different embedded SHA")
+        else:
+            dockerfile = release.prepare_offline_dockerfile()
+            try:
+                release.command(
+                    "docker", "buildx", "build", "--builder", "cst-dev-build-limited",
+                    "--progress", "plain", "--load",
+                    "--build-context", "corepack=" + str(release.COREPACK_CACHE),
+                    "--build-arg", "GITHUB_SHA=" + CANDIDATE_SHA,
+                    "-t", image, "-f", dockerfile, ".", cwd=source,
+                )
+            finally:
+                dockerfile.unlink(missing_ok=True)
+            embedded = release.command(
+                "docker", "run", "--rm", "--network", "none",
+                "--entrypoint", "cat", image, "/app/.cst-build-sha", output=True,
+            )
+            if embedded != CANDIDATE_SHA:
+                raise GateError("Built image provenance SHA mismatch")
+
+        canary = "cst-dev-canary-" + CANDIDATE_SHA[:12]
+        release.remove(canary)
+        tempstatic = Path(tempfile.mkdtemp(prefix=".dev-aicore-b00106-next-", dir="/var/www"))
+        rollback = None
+        previous_static = None
+        complete = False
+        try:
+            start_backport_container(release, canary, 18084, image, CANDIDATE_SHA, "false", "false")
+            release.wait(18084, CANDIDATE_SHA)
+            release.smoke(18084)
+            verify_container_flags(canary, {"AI_DEV_SAFE_WORKERS_ENABLED": "false", "AI_DISPATCHER_ENABLED": "false"})
+
+            # Recheck PR approval, CI, public/local baseline, and PROD identity
+            # after the canary but immediately before the live-container swap.
+            latest = preflight()
+            for key in ("devContainerId", "policyContainerId", "prodContainerId", "taskProdContainerId", "prodSha", "preservedWorkerFlags"):
+                if latest[key] != report[key]:
+                    raise GateError("Release baseline changed during canary: " + key)
+
+            release.command(
+                "docker", "cp", canary + ":/app/artifacts/api-server/dist/public/.",
+                str(tempstatic) + "/",
+            )
+            if not (tempstatic / "index.html").is_file() or not (tempstatic / "assets").is_dir():
+                raise GateError("Verified candidate frontend artifacts are missing")
+            release.preserve_issue159_approval_ui(tempstatic)
+            release.preserve_gpt02_worker_approval_ui(tempstatic)
+            tempstatic.chmod(0o755)
+            for entry in tempstatic.rglob("*"):
+                entry.chmod(0o755 if entry.is_dir() else 0o644)
+
+            rollback_candidate = "core-ai-dev-prev-" + time.strftime("%Y%m%d%H%M%S", time.gmtime())
+            release.command("docker", "rename", release.DEV, rollback_candidate)
+            rollback = rollback_candidate
+            release.command("docker", "stop", "--time", "15", rollback)
+            workers = report["preservedWorkerFlags"]
+            start_backport_container(
+                release, release.DEV, 18082, image, CANDIDATE_SHA,
+                workers["AI_DEV_SAFE_WORKERS_ENABLED"],
+                workers["AI_DISPATCHER_ENABLED"],
+            )
+            release.wait(18082, CANDIDATE_SHA)
+            release.smoke(18082)
+            verify_container_flags(release.DEV, workers)
+
+            previous_static = Path(
+                "/var/www/.dev-aicore-prev-" + time.strftime("%Y%m%d%H%M%S", time.gmtime())
+            )
+            release.STATIC.rename(previous_static)
+            tempstatic.rename(release.STATIC)
+            release.verify_https_local(CANDIDATE_SHA)
+
+            public_status, public_headers, public_body = read_health(
+                "https://" + DEV_DOMAIN + "/api/healthz"
+            )
+            if (
+                public_status != 200
+                or header_sha(public_headers) != CANDIDATE_SHA
+                or public_body.get("status") != "ok"
+            ):
+                raise GateError("Public DEV did not converge to the exact candidate SHA")
+
+            after_prod = release.inspect(release.PROD)
+            after_task = release.inspect("ai-task-production")
+            if after_prod["Id"] != report["prodContainerId"] or not release.check_prod():
+                raise GateError("PROD AI Core identity or health changed during DEV release")
+            if after_task["Id"] != report["taskProdContainerId"]:
+                raise GateError("AI Task PROD identity changed during DEV release")
+            prod_status, prod_headers, prod_body = read_health(
+                "https://" + PROD_DOMAIN + "/api/healthz"
+            )
+            if (
+                prod_status != 200
+                or header_sha(prod_headers) != report["prodSha"]
+                or prod_body.get("status") != "ok"
+            ):
+                raise GateError("Public PROD SHA or health changed during DEV release")
+
+            policy_after, policy_env_after = docker_env("core-ai-usage-policy-dev")
+            if policy_after["Id"] != report["policyContainerId"]:
+                raise GateError("Shared DEV usage-policy container identity changed")
+            validate_b00106_flags(policy_env_after)
+            receipt = write_receipt(report, rollback, report["prodSha"])
+            complete = True
+            print(
+                "VPS_B00106_BACKPORT=PASS"
+                + " candidate_sha=" + CANDIDATE_SHA
+                + " baseline_sha=" + BASELINE_SHA
+                + " prod_unchanged=PASS"
+                + " openai=OFF reviewer_issuance=OFF otp=OFF event13=OFF"
+                + " b00106_worker_dispatch=OFF rollback=" + rollback
+                + " receipt=" + str(receipt)
+            )
+        finally:
+            release.remove(canary)
+            if not complete and rollback:
+                release.remove(release.DEV)
+                exists = subprocess.run(
+                    ["docker", "inspect", rollback],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20,
+                ).returncode == 0
+                if not exists:
+                    raise GateError("Automatic rollback container is missing")
+                release.command("docker", "rename", rollback, release.DEV)
+                release.command("docker", "start", release.DEV)
+                if previous_static and previous_static.exists():
+                    if release.STATIC.exists():
+                        shutil.rmtree(release.STATIC)
+                    previous_static.rename(release.STATIC)
+                if release.inspect(release.DEV)["Id"] != report["devContainerId"]:
+                    raise GateError("Automatic rollback restored a different DEV container")
+                release.wait(18082, BASELINE_SHA)
+                release.smoke(18082)
+                release.verify_https_local(BASELINE_SHA)
+                rollback_status, rollback_headers, rollback_body = read_health(
+                    "https://" + DEV_DOMAIN + "/api/healthz"
+                )
+                if (
+                    rollback_status != 200
+                    or header_sha(rollback_headers) != BASELINE_SHA
+                    or rollback_body.get("status") != "ok"
+                ):
+                    raise GateError("Automatic rollback public exact-SHA verification failed")
+                print("VPS_B00106_BACKPORT=ROLLED_BACK_VERIFIED", file=sys.stderr)
+            elif not complete:
+                print("VPS_B00106_BACKPORT=NO_SWAP_ORIGINAL_DEV_PRESERVED", file=sys.stderr)
+            if tempstatic.exists():
+                shutil.rmtree(tempstatic)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument("--preflight", action="store_true", help="Read-only checks; never deploys")
+    group.add_argument("--execute", action="store_true", help="Deploy the one pinned candidate to DEV")
+    parser.add_argument(
+        "--owner-approved", action="store_true",
+        help="Required explicit Owner authorization for the one-shot DEV deployment",
+    )
+    args = parser.parse_args()
+    if args.preflight and args.owner_approved:
+        parser.error("--owner-approved is only valid with --execute")
+    if args.execute and not args.owner_approved:
+        parser.error("--execute requires --owner-approved")
+    try:
+        if args.preflight:
+            report = preflight()
+            print(json.dumps({"decision": "PREFLIGHT_PASS", **report}, indent=2, sort_keys=True))
+            return 0
+        print("PREFLIGHT_AND_EXECUTION_GATES_REQUIRED exact candidate, independent approval, CI and baseline")
+        execute()
+        return 0
+    except (GateError, OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as error:
+        print("VPS_B00106_BACKPORT=BLOCKED " + str(error), file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

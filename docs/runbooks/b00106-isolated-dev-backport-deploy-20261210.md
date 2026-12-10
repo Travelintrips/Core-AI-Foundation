@@ -1,0 +1,68 @@
+# B001-06 Isolated DEV Backport Release Path
+
+## Scope
+
+This is a one-shot, root-only deployment path for exactly one candidate:
+
+- Repository: `Travelintrips/Core-AI-Foundation`
+- PR: #1982
+- Candidate: `9edff4826b402a6413af43277fb3cd159399a58f`
+- Required live DEV rollback baseline: `387c802f8b2d6e92d6653b88ccb72496fec16510`
+- Target: `https://dev.cstlogistic.co.id`
+- PROD is never a target.
+
+It does not merge the candidate to `develop`, does not deploy the current `develop` HEAD, and does not import the unrelated 88-commit line. The candidate must remain a strict descendant of the deployed baseline with exactly ten commits and the exact eleven-file allowlist embedded in the script.
+
+## Gates enforced by the script
+
+1. PR #1982 must remain open, non-draft, unmerged, at the exact candidate SHA and expected backport base.
+2. The latest review from `bizportal` on that exact SHA must be `APPROVED`. An approval on another SHA is rejected.
+3. CI Verify, PostgreSQL 17 QA, and Task 189 delegation runs must all be completed-success on the exact candidate SHA.
+4. The CI build artifact must exist, be unexpired, and match its pinned artifact ID and SHA-256 digest.
+5. GitHub Compare must prove the exact baseline-to-candidate ancestry, ten commits, and the exact eleven changed paths. The VPS repeats the ancestry and changed-path checks against a clean isolated checkout.
+6. Public and local DEV health must still report the exact rollback baseline before deployment.
+7. PROD AI Core and AI Task PROD must be healthy before the deployment; their container identities and public PROD SHA must remain unchanged afterwards.
+8. OpenAI approval must be explicitly disabled in the new DEV container; approved service IDs must be empty; B001-06 reviewer credential issuance must be explicitly false.
+9. B001-06-specific worker/dispatch activation flags must remain off. The canary runs with DEV safe workers and dispatcher disabled. For the live DEV container, pre-existing general DEV safe-worker/dispatcher settings are preserved exactly; they are not newly enabled or changed by this backport. Production worker access remains false.
+10. No database migration, OTP issuance, event13 operation, PROD change, or B001-06 worker/dispatch activation is performed.
+
+## Operator procedure
+
+Install the reviewed file `scripts/vps/deploy_b00106_backport_dev.py` as root-owned mode 0700 at:
+
+`/usr/local/sbin/cst-vps-b00106-backport-release.py`
+
+The existing VPS deployment engine must already be installed at `/usr/local/sbin/cst-vps-dev-release.py`. The new script reuses its existing isolated canary, Docker build, static preservation, exact-SHA health check, and rollback functions. During execution it refuses to start pre-existing credential-loader units; if a required existing unit is not already active, execution blocks before creating the canary instead of starting that unit.
+
+Run the read-only check first:
+
+```bash
+sudo -n /usr/bin/python3 /usr/local/sbin/cst-vps-b00106-backport-release.py --preflight
+```
+
+The preflight does not build an image, create a container, change files, or restart services. It blocks while the independent `bizportal` approval is pending.
+
+Only after the exact approval and all other gates pass, the Owner's existing release authorization is represented by the explicit command flag:
+
+```bash
+sudo -n /usr/bin/python3 /usr/local/sbin/cst-vps-b00106-backport-release.py --execute --owner-approved
+```
+
+The script has no user-supplied SHA parameter. It cannot be redirected to another branch, commit, environment, or domain.
+
+## Execution and rollback
+
+- A shared deployment lock prevents overlap with the normal DEV release.
+- Source is fetched into a separate root-owned path under `/opt/cst-vps-b00106-backport/`; the existing DEV source checkout is not modified.
+- The image is built from the exact candidate SHA using the VPS's existing pinned offline Corepack cache and constrained Docker builder.
+- The image must contain the exact `.cst-build-sha` marker.
+- A no-dispatch canary is started and checked before the current DEV container is renamed.
+- The live container receives explicit OpenAI/reviewer default-OFF overrides. Existing general DEV worker/dispatcher flags are preserved from the live baseline.
+- Existing DEV static approval pages are retained.
+- The prior DEV container and static tree are kept as rollback snapshots; this path does not prune them.
+- Any failure after the live swap automatically restores the prior container and static tree.
+- On success, a non-secret receipt is written mode 0600 under `/var/lib/cst-b00106-backport-release/receipts/`.
+
+## Current status
+
+The source and unit tests are prepared locally. This path is not installed on the VPS and has not been executed. PR #1982 approval remains a separate mandatory gate. No DEV or PROD runtime changes are made by creating or reviewing this path.

@@ -1,0 +1,267 @@
+import unittest
+
+from deploy_b00106_backport_dev import (
+    ARTIFACT_DIGEST,
+    ARTIFACT_ID,
+    ARTIFACT_NAME,
+    BASELINE_SHA,
+    CANDIDATE_SHA,
+    CI_RUNS,
+    EXPECTED_FILES,
+    PR_BASE_SHA,
+    PR_BRANCH,
+    PR_NUMBER,
+    REVIEWER_LOGIN,
+    GateError,
+    header_sha,
+    preserved_worker_flags,
+    truthy,
+    validate_artifacts,
+    validate_b00106_flags,
+    validate_compare,
+    validate_pr_snapshot,
+    validate_run_snapshot,
+)
+
+
+def compare_fixture():
+    return {
+        "status": "ahead",
+        "ahead_by": 10,
+        "behind_by": 0,
+        "total_commits": 10,
+        "base_commit": {"sha": BASELINE_SHA},
+        "merge_base_commit": {"sha": BASELINE_SHA},
+        "commits": [{"sha": f"{i:040x}"} for i in range(9)] + [{"sha": CANDIDATE_SHA}],
+        "files": [
+            {"filename": path, "status": status}
+            for path, status in EXPECTED_FILES.items()
+        ],
+    }
+
+
+def pr_fixture():
+    return {
+        "number": PR_NUMBER,
+        "state": "open",
+        "draft": False,
+        "merged": False,
+        "head": {"sha": CANDIDATE_SHA, "ref": PR_BRANCH},
+        "base": {"sha": PR_BASE_SHA},
+    }
+
+
+def approval_fixture(state="APPROVED", sha=CANDIDATE_SHA):
+    return [{
+        "user": {"login": REVIEWER_LOGIN},
+        "state": state,
+        "commit_id": sha,
+        "submitted_at": "2026-12-10T22:00:00Z",
+    }]
+
+
+class ExactCandidateCompareTests(unittest.TestCase):
+    def test_exact_baseline_candidate_and_allowlist_pass(self):
+        result = validate_compare(compare_fixture())
+        self.assertEqual(result["baselineSha"], BASELINE_SHA)
+        self.assertEqual(result["candidateSha"], CANDIDATE_SHA)
+        self.assertEqual(result["changedFileCount"], 11)
+
+    def test_rejects_truncated_file_list(self):
+        data = compare_fixture()
+        data["files"] = data["files"][:-1]
+        with self.assertRaisesRegex(GateError, "ancestry or changed-file list"):
+            validate_compare(data)
+
+    def test_rejects_unexpected_file_even_if_count_matches(self):
+        data = compare_fixture()
+        data["files"][0]["filename"] = "artifacts/api-server/src/routes/production.ts"
+        with self.assertRaisesRegex(GateError, "exact B001-06 allowlist"):
+            validate_compare(data)
+
+    def test_rejects_wrong_baseline(self):
+        data = compare_fixture()
+        data["base_commit"]["sha"] = "1" * 40
+        with self.assertRaises(GateError):
+            validate_compare(data)
+
+    def test_rejects_wrong_merge_base(self):
+        data = compare_fixture()
+        data["merge_base_commit"]["sha"] = "2" * 40
+        with self.assertRaises(GateError):
+            validate_compare(data)
+
+    def test_rejects_non_descendant_or_behind_candidate(self):
+        data = compare_fixture()
+        data["behind_by"] = 1
+        with self.assertRaises(GateError):
+            validate_compare(data)
+
+    def test_rejects_renames(self):
+        data = compare_fixture()
+        data["files"][0]["previous_filename"] = "old-name"
+        with self.assertRaisesRegex(GateError, "renamed"):
+            validate_compare(data)
+
+
+class IndependentApprovalTests(unittest.TestCase):
+    def test_exact_bizportal_approval_passes(self):
+        result = validate_pr_snapshot(pr_fixture(), approval_fixture())
+        self.assertEqual(result["reviewer"], "bizportal")
+        self.assertEqual(result["reviewState"], "APPROVED")
+
+    def test_rejects_approval_for_old_sha(self):
+        with self.assertRaisesRegex(GateError, "approval for the exact candidate"):
+            validate_pr_snapshot(pr_fixture(), approval_fixture(sha="3" * 40))
+
+    def test_rejects_changes_requested_after_approval(self):
+        reviews = approval_fixture() + [{
+            "user": {"login": REVIEWER_LOGIN},
+            "state": "CHANGES_REQUESTED",
+            "commit_id": CANDIDATE_SHA,
+            "submitted_at": "2026-12-10T22:10:00Z",
+        }]
+        with self.assertRaisesRegex(GateError, "approval for the exact candidate"):
+            validate_pr_snapshot(pr_fixture(), reviews)
+
+    def test_rejects_draft_or_merged_pr(self):
+        pr = pr_fixture()
+        pr["draft"] = True
+        with self.assertRaises(GateError):
+            validate_pr_snapshot(pr, approval_fixture())
+        pr = pr_fixture()
+        pr["merged"] = True
+        with self.assertRaises(GateError):
+            validate_pr_snapshot(pr, approval_fixture())
+
+
+class ExactCiAndArtifactTests(unittest.TestCase):
+    def test_exact_ci_run_passes(self):
+        run_id = 48576027434
+        result = validate_run_snapshot({
+            "id": run_id,
+            "name": CI_RUNS[run_id],
+            "head_sha": CANDIDATE_SHA,
+            "head_branch": PR_BRANCH,
+            "event": "pull_request",
+            "status": "completed",
+            "conclusion": "success",
+        }, run_id, CI_RUNS[run_id])
+        self.assertEqual(result["conclusion"], "success")
+
+    def test_rejects_success_for_wrong_sha(self):
+        run_id = 48576027627
+        with self.assertRaises(GateError):
+            validate_run_snapshot({
+                "id": run_id,
+                "name": CI_RUNS[run_id],
+                "head_sha": "4" * 40,
+                "head_branch": PR_BRANCH,
+                "event": "pull_request",
+                "status": "completed",
+                "conclusion": "success",
+            }, run_id, CI_RUNS[run_id])
+
+    def test_rejects_skipped_postgres_qa(self):
+        run_id = 48576027627
+        with self.assertRaises(GateError):
+            validate_run_snapshot({
+                "id": run_id,
+                "name": CI_RUNS[run_id],
+                "head_sha": CANDIDATE_SHA,
+                "head_branch": PR_BRANCH,
+                "event": "pull_request",
+                "status": "completed",
+                "conclusion": "skipped",
+            }, run_id, CI_RUNS[run_id])
+
+    def test_exact_build_artifact_passes(self):
+        result = validate_artifacts({"artifacts": [{
+            "id": ARTIFACT_ID,
+            "name": ARTIFACT_NAME,
+            "digest": ARTIFACT_DIGEST,
+            "expired": False,
+            "size_in_bytes": 20518193,
+        }]})
+        self.assertEqual(result["artifactId"], ARTIFACT_ID)
+
+    def test_rejects_changed_artifact_digest(self):
+        with self.assertRaises(GateError):
+            validate_artifacts({"artifacts": [{
+                "id": ARTIFACT_ID,
+                "name": ARTIFACT_NAME,
+                "digest": "sha256:" + "0" * 64,
+                "expired": False,
+            }]})
+
+
+class DefaultOffPolicyTests(unittest.TestCase):
+    def test_empty_defaults_are_denied(self):
+        validate_b00106_flags({
+            "AI_PRODUCTION_WORKERS_ALLOWED": "false",
+            "AI_AGENT_RUNTIME_OPENAI_APPROVED_SERVICE_IDS": "",
+            "B00106_REVIEWER_ISSUANCE_ENABLED": "false",
+        })
+
+    def test_rejects_openai_approval_mode(self):
+        with self.assertRaisesRegex(GateError, "OpenAI approval mode"):
+            validate_b00106_flags({
+                "AI_AGENT_RUNTIME_OPENAI_APPROVAL_MODE": "dedicated-service",
+                "AI_PRODUCTION_WORKERS_ALLOWED": "false",
+            })
+
+    def test_rejects_nonempty_openai_allowlist(self):
+        with self.assertRaisesRegex(GateError, "allowlist"):
+            validate_b00106_flags({
+                "AI_AGENT_RUNTIME_OPENAI_APPROVAL_MODE": "disabled",
+                "AI_AGENT_RUNTIME_OPENAI_APPROVED_SERVICE_IDS": "11111111-1111-4111-8111-111111111111",
+                "AI_PRODUCTION_WORKERS_ALLOWED": "false",
+            })
+
+    def test_rejects_reviewer_issuance(self):
+        with self.assertRaisesRegex(GateError, "issuance is enabled"):
+            validate_b00106_flags({
+                "B00106_REVIEWER_ISSUANCE_ENABLED": "true",
+                "AI_PRODUCTION_WORKERS_ALLOWED": "false",
+            })
+
+    def test_rejects_any_b00106_worker_activation_flag(self):
+        with self.assertRaisesRegex(GateError, "B001-06 activation flag"):
+            validate_b00106_flags({
+                "B00106_REVIEWER_WORKER_ENABLED": "true",
+                "AI_PRODUCTION_WORKERS_ALLOWED": "false",
+            })
+
+    def test_rejects_b00106_dispatch_flag_without_enabled_suffix(self):
+        with self.assertRaisesRegex(GateError, "B001-06 activation flag"):
+            validate_b00106_flags({
+                "B00106_WORKER_DISPATCH": "true",
+                "AI_PRODUCTION_WORKERS_ALLOWED": "false",
+            })
+
+    def test_rejects_production_workers(self):
+        with self.assertRaisesRegex(GateError, "Production worker dispatch"):
+            validate_b00106_flags({"AI_PRODUCTION_WORKERS_ALLOWED": "true"})
+
+    def test_preserves_existing_dev_worker_flags_without_enabling_them(self):
+        flags = preserved_worker_flags({
+            "AI_DEV_SAFE_WORKERS_ENABLED": "true",
+            "AI_DISPATCHER_ENABLED": "true",
+        })
+        self.assertEqual(flags, {
+            "AI_DEV_SAFE_WORKERS_ENABLED": "true",
+            "AI_DISPATCHER_ENABLED": "true",
+        })
+
+    def test_rejects_ambiguous_existing_worker_flags(self):
+        with self.assertRaisesRegex(GateError, "not explicit"):
+            preserved_worker_flags({"AI_DEV_SAFE_WORKERS_ENABLED": "true"})
+
+    def test_truthy_and_header_sha_helpers(self):
+        self.assertTrue(truthy("TRUE"))
+        self.assertFalse(truthy("disabled"))
+        self.assertEqual(header_sha({"x-cst-commit-sha": CANDIDATE_SHA}), CANDIDATE_SHA)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
