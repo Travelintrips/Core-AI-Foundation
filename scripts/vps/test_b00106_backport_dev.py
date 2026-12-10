@@ -123,7 +123,7 @@ class LiveBaselineIdentityTests(unittest.TestCase):
             validate_live_baseline_identity("1" * 40, "", "commit")
 
     def test_rejects_dirty_live_baseline_checkout(self):
-        with self.assertRaisesRegex(GateError, "checkout is dirty"):
+        with self.assertRaisesRegex(GateError, "tracked changes"):
             validate_live_baseline_identity(BASELINE_SHA, " M tracked-file", "commit")
 
     def test_rejects_missing_live_baseline_commit_object(self):
