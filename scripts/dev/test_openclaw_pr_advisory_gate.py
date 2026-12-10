@@ -20,6 +20,10 @@ SHA = "a" * 40
 RUN = "e9368000-7777-4444-a111-123456789abc"
 SOURCE_FILE = "artifacts/api-server/src/services/codingOrchestratorService.ts"
 SENSITIVE_FILE = "artifacts/api-server/src/services/engineeringStage2ReviewAttestation.ts"
+BASE_SHA = "b" * 40
+MANUAL_HEAD_SHA = "c" * 40
+MANUAL_SOURCE_SHA = "4e44241606c4fe21647d67497eff1f4101f36784"
+MANUAL_BASE_SHA = "ae8866bb57029c7990b0bba74ce490fc914ebbda"
 
 
 def make_review(*, login="approved-reviewer", user_type="User",
@@ -54,12 +58,87 @@ def sample(*, paths=None, review=None, author="Travelintrips", draft=False):
     selected = paths or [SOURCE_FILE]
     return {
         "headSha": SHA,
+        "baseSha": BASE_SHA,
+        "commits": [SHA],
         "baseRef": "develop",
         "authorLogin": author,
         "draft": draft,
         "files": selected,
         "reviews": review or [],
         "body": comment(packet(paths=selected)),
+    }
+
+
+MANUAL_REVIEWED_PATHS = [
+    "artifacts/api-server/src/middleware/agentServiceAuth.ts",
+    "artifacts/api-server/src/routes/__tests__/agent-runtime-audit-http-canary.test.ts",
+    "artifacts/api-server/src/routes/__tests__/agent-runtime-b00106-credential.test.ts",
+    "artifacts/api-server/src/routes/__tests__/agent-runtime-openai-policy.test.ts",
+    "artifacts/api-server/src/routes/__tests__/agent-runtime.test.ts",
+    "artifacts/api-server/src/routes/__tests__/b00106ReviewerModelBudget.pg17.test.ts",
+    "artifacts/api-server/src/routes/__tests__/b00106ReviewerModelBudget.test.ts",
+    "artifacts/api-server/src/routes/agent-runtime.ts",
+    "artifacts/api-server/src/routes/agentRuntimeOpenAiPolicy.ts",
+    "artifacts/api-server/src/routes/b00106ReviewerModelBudget.ts",
+    "docs/runbooks/b00106-reviewer-credential-defaultoff-source-20261210.md",
+]
+MANUAL_UNREVIEWED_PATHS = [
+    ".github/workflows/cst-openclaw-advisory-review.yml",
+    "scripts/dev/openclaw_pr_advisory_gate.py",
+    "scripts/dev/test_openclaw_pr_advisory_gate.py",
+]
+
+def manual_packet():
+    return {
+        "evidenceType": "MANUAL_OPENCLAW_SOURCE_ONLY_V1",
+        "runner": "existing_pinned_cst_openclaw_manual_dev_launcher",
+        "provider": "openai",
+        "model": "gpt-4o-mini",
+        "sourceSha": MANUAL_SOURCE_SHA,
+        "baseSha": MANUAL_BASE_SHA,
+        "sourceDiffSha256": "cdc7ecac4911ec777e68ac942e08c70d749e1cf4cc0e15fb087ae4064db4ee40",
+        "sourceDiffBytes": 55846,
+        "promptSha256": "8abaa08f2d0c6e92dab257a9565b7580251b0fcfd625c7650d567f9a03900b23",
+        "promptBytes": 58371,
+        "responseSha256": "96a3fd371548f3cf1accb78e01d61dd6bd717d0610be61ae02b9c27da23b4355",
+        "sessionId": "fd544b36-38f6-4dad-9c07-4f951265edfa",
+        "requestId": "85eb61262fd049419f59410c9a8285ce",
+        "reviewedAtUtc": "2026-12-10T11:34:48.206147+00:00",
+        "verdict": "PASS_SOURCE_ONLY",
+        "findings": [],
+        "reviewedPaths": MANUAL_REVIEWED_PATHS,
+        "unreviewedPaths": MANUAL_UNREVIEWED_PATHS,
+        "invocationCount": 1,
+        "assistantTurns": 1,
+        "launcherRetries": 0,
+        "fallbacks": [],
+        "containerCleanupVerified": True,
+        "containerRemainingCount": 0,
+        "tokensReported": 17464,
+        "billingVerified": False,
+        "nativeGatewayNonceReceiptVerified": False,
+        "reviewerProvenanceVerified": False,
+        "reviewerSignatureVerified": False,
+        "selfAssertedInPrBody": True,
+        "releaseAuthorized": False,
+        "ownerOtpIssued": False,
+        "workerDispatchAuthorized": False,
+        "prodAuthorized": False,
+    }
+
+def manual_sample(*, approval=True, draft=True):
+    current_files = MANUAL_REVIEWED_PATHS + MANUAL_UNREVIEWED_PATHS
+    reviews = [make_review(login="bizportal", sha=MANUAL_HEAD_SHA)] if approval else []
+    return {
+        "headSha": MANUAL_HEAD_SHA,
+        "baseSha": MANUAL_BASE_SHA,
+        "commits": [MANUAL_SOURCE_SHA, MANUAL_HEAD_SHA],
+        "baseRef": "develop",
+        "authorLogin": "Travelintrips",
+        "draft": draft,
+        "body": comment(manual_packet()),
+        "files": current_files,
+        "reviews": reviews,
     }
 
 
@@ -108,13 +187,23 @@ class AdvisoryGateTests(unittest.TestCase):
         source = Path(__file__).resolve().parents[2]
         workflow = (source / ".github/workflows/cst-openclaw-advisory-review.yml").read_text()
         self.assertNotIn("if: github.event.pull_request.draft == false", workflow)
-        self.assertIn("ref: 75250c944d4f0cefd14e4092f2c6248a3ac6c724", workflow)
+        self.assertRegex(workflow, r"ref: [0-9a-f]{40}")
         self.assertIn("persist-credentials: false", workflow)
 
     def test_self_review_is_not_approval(self):
         d = sample(paths=[SENSITIVE_FILE])
         d["reviews"] = [make_review(login="Travelintrips")]
         fail(d, "SENSITIVE_DISTINCT_GITHUB_REVIEW_REQUIRED")
+
+    def test_current_workflow_pins_trusted_checker_and_fetches_pr_ancestry(self):
+        source = Path(__file__).resolve().parents[2]
+        workflow = (source / ".github/workflows/cst-openclaw-advisory-review.yml").read_text()
+        self.assertIn("ref: 4e499bf831300fd64f6311fb2f26343305146348", workflow)
+        self.assertIn('run: test "$(git rev-parse HEAD)" = "4e499bf831300fd64f6311fb2f26343305146348"', workflow)
+        self.assertIn("github.rest.pulls.listCommits", workflow)
+        self.assertIn("baseSha: current.base.sha", workflow)
+        self.assertIn("commits: commits.map(commit => commit.sha)", workflow)
+        self.assertIn("current.commits !== commits.length", workflow)
 
     def test_github_bot_commented_review_does_not_block_valid_owner_review(self):
         d = sample(paths=[SENSITIVE_FILE], author="github-actions[bot]")
@@ -339,6 +428,118 @@ class AdvisoryGateTests(unittest.TestCase):
             )
             self.assertEqual(out.returncode, 2)
             self.assertEqual(json.loads(out.stdout)["decision"], "NO_GO")
+
+
+    def test_manual_openclaw_source_evidence_passes_on_draft_without_claiming_provenance(self):
+        result = gate.check(manual_sample())
+        self.assertEqual(result["decision"], "PASS_MANUAL_OPENCLAW_SOURCE_EVIDENCE_FORMAT_ONLY")
+        self.assertTrue(result["manualEvidenceSelfAsserted"])
+        self.assertEqual(result["manualReviewedPathCount"], 11)
+        self.assertTrue(result["unreviewedPathsCoveredByCurrentHumanApproval"])
+
+    def test_manual_openclaw_requires_current_head_human_approval(self):
+        fail(manual_sample(approval=False), "SENSITIVE_DISTINCT_GITHUB_REVIEW_REQUIRED")
+
+    def test_manual_openclaw_rejects_old_head_human_approval(self):
+        d = manual_sample()
+        d["reviews"] = [make_review(login="bizportal", sha=MANUAL_SOURCE_SHA)]
+        fail(d, "SENSITIVE_DISTINCT_GITHUB_REVIEW_REQUIRED")
+
+    def test_manual_openclaw_source_sha_must_be_in_pr_commit_history(self):
+        d = manual_sample()
+        d["commits"] = [MANUAL_HEAD_SHA]
+        fail(d, "MANUAL_OPENCLAW_SOURCE_NOT_IN_CURRENT_PR_HISTORY")
+
+    def test_manual_openclaw_base_sha_is_pinned(self):
+        d = manual_sample()
+        d["baseSha"] = "d" * 40
+        fail(d, "MANUAL_OPENCLAW_BASE_SHA_MISMATCH")
+
+    def test_manual_openclaw_pr_identity_is_pinned(self):
+        d = manual_sample()
+        d["baseRef"] = "main"
+        fail(d, "MANUAL_OPENCLAW_PR_IDENTITY_MISMATCH")
+        d = manual_sample()
+        d["authorLogin"] = "another-author"
+        fail(d, "MANUAL_OPENCLAW_PR_IDENTITY_MISMATCH")
+
+    def test_manual_openclaw_diff_prompt_and_output_hashes_are_pinned(self):
+        for key in ("sourceDiffSha256", "promptSha256", "responseSha256"):
+            with self.subTest(key=key):
+                d = manual_sample()
+                packet_data = manual_packet()
+                packet_data[key] = "0" * 64
+                d["body"] = comment(packet_data)
+                fail(d, "MANUAL_OPENCLAW_EVIDENCE_PIN_MISMATCH")
+
+    def test_manual_openclaw_requires_exact_reviewed_and_unreviewed_path_sets(self):
+        d = manual_sample()
+        packet_data = manual_packet()
+        packet_data["reviewedPaths"] = MANUAL_REVIEWED_PATHS[:-1]
+        d["body"] = comment(packet_data)
+        fail(d, "MANUAL_OPENCLAW_REVIEWED_PATHS_INVALID")
+        d = manual_sample()
+        packet_data = manual_packet()
+        packet_data["unreviewedPaths"] = MANUAL_UNREVIEWED_PATHS[:-1]
+        d["body"] = comment(packet_data)
+        fail(d, "MANUAL_OPENCLAW_UNREVIEWED_PATHS_INVALID")
+
+    def test_manual_openclaw_rejects_extra_pr_paths(self):
+        d = manual_sample()
+        d["files"] = d["files"] + ["src/another-sensitive.ts"]
+        fail(d, "MANUAL_OPENCLAW_PATH_COVERAGE_MISMATCH")
+
+    def test_manual_openclaw_rejects_retry_fallback_or_multiple_invocations(self):
+        for key, value in (("launcherRetries", 1), ("fallbacks", ["secondary"]), ("invocationCount", 2)):
+            with self.subTest(key=key):
+                d = manual_sample()
+                packet_data = manual_packet()
+                packet_data[key] = value
+                d["body"] = comment(packet_data)
+                fail(d, "MANUAL_OPENCLAW_EVIDENCE_PIN_MISMATCH")
+
+    def test_manual_openclaw_requires_ephemeral_container_cleanup(self):
+        d = manual_sample()
+        packet_data = manual_packet()
+        packet_data["containerCleanupVerified"] = False
+        d["body"] = comment(packet_data)
+        fail(d, "MANUAL_OPENCLAW_EVIDENCE_PIN_MISMATCH")
+
+    def test_manual_openclaw_evidence_survives_ready_transition(self):
+        result = gate.check(manual_sample(draft=False))
+        self.assertEqual(result["decision"], "PASS_MANUAL_OPENCLAW_SOURCE_EVIDENCE_FORMAT_ONLY")
+        self.assertTrue(result["manualEvidenceSelfAsserted"])
+
+    def test_manual_openclaw_still_requires_human_approval_when_ready(self):
+        fail(manual_sample(approval=False, draft=False), "SENSITIVE_DISTINCT_GITHUB_REVIEW_REQUIRED")
+
+    def test_manual_openclaw_cannot_claim_native_receipt_or_release_authority(self):
+        for key in ("nativeGatewayNonceReceiptVerified", "reviewerProvenanceVerified",
+                    "reviewerSignatureVerified", "releaseAuthorized", "ownerOtpIssued",
+                    "workerDispatchAuthorized", "prodAuthorized", "billingVerified"):
+            with self.subTest(key=key):
+                d = manual_sample()
+                packet_data = manual_packet()
+                packet_data[key] = True
+                d["body"] = comment(packet_data)
+                fail(d, "MANUAL_OPENCLAW_EVIDENCE_PIN_MISMATCH")
+
+    def test_manual_openclaw_cli_never_grants_release_or_provenance(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            infile = Path(tmp) / "pr.json"
+            infile.write_text(json.dumps(manual_sample()), encoding="utf-8")
+            out = subprocess.run(
+                [sys.executable, "-B", str(SOURCE), "--input", str(infile)],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(out.returncode, 0, out.stderr)
+            result = json.loads(out.stdout)
+            self.assertTrue(result["manualEvidenceSelfAsserted"])
+            self.assertFalse(result["reviewerProvenanceVerified"])
+            self.assertFalse(result["reviewerSignatureVerified"])
+            self.assertFalse(result["releaseAuthorized"])
+            self.assertFalse(result["ownerDesignApprovalRecorded"])
+            self.assertFalse(result["prodAuthorized"])
 
 
 if __name__ == "__main__":

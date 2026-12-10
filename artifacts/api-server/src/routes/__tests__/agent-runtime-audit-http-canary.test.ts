@@ -2,6 +2,12 @@ import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import express from "express";
 import request from "supertest";
 
+vi.mock("../b00106ReviewerModelBudget.js", () => ({
+  B00106_REVIEWER_SOURCE_COMMIT: "700ee8ecb121c56dc830cf0d8552277b1a3f4aa5",
+  B00106_REVIEWER_SOURCE_BUNDLE_SHA256: "3788683299d5a9d037b69170d225e0a87a283c3e7b0f7a7a8dd27594c674a963",
+  consumeB00106ReviewerModelRequest: vi.fn(async () => true),
+}));
+
 // No real API, SMTP, DB queries or network model requests. Fetch is fail-closed
 // and is replaced only by explicitly enumerated synthetic Response fixtures.
 const { mockGetProviderApiKey } = vi.hoisted(() => ({
@@ -13,7 +19,7 @@ vi.mock("../../services/aiSecretService.js", () => ({
 }));
 vi.mock("../../middleware/agentServiceAuth.js", () => ({
   requireAgentServiceScope: () => (_req: unknown, res: { locals: Record<string, unknown> }, next: () => void) => {
-    res.locals["aiAgentService"] = { id: "11111111-1111-4111-8111-111111111111", name: "canary-readonly", scopes: ["model:chat"] };
+    res.locals["aiAgentService"] = { id: "11111111-1111-4111-8111-111111111111", name: "openclaw-pc-worker-413", scopes: ["model:chat"], createdAt: new Date(Date.now() - 60_000), expiresAt: new Date(Date.now() + 9 * 60_000) };
     next();
   },
 }));
@@ -75,7 +81,7 @@ describe("isolated HTTP usage telemetry canary", () => {
       gatewayRequestId: response.headers["x-ai-core-gateway-request-id"],
       upstreamRequestId: "req_synthetic_01",
       provider: "openai", model: "gpt-4o",
-      attempt: 1, status: 200, service: "canary-readonly",
+      attempt: 1, status: 200, service: "openclaw-pc-worker-413",
       clientJobClaim: "B001-06", clientJobVerified: false,
       usageReported: true,
       usage: { promptTokens: 1234, completionTokens: 7, totalTokens: 1241 },
@@ -100,7 +106,7 @@ describe("isolated HTTP usage telemetry canary", () => {
     ]);
   });
 
-  it("accounts each fallback attempt without inventing tokens for rejected requests", async () => {
+  it("records a rejected request without falling back or inventing tokens", async () => {
     mockGetProviderApiKey.mockImplementation((provider: string) =>
       ["openai", "gemini"].includes(provider) ? "synthetic-test-key-not-real" : null);
     const fetchMock = vi.fn()
@@ -110,18 +116,15 @@ describe("isolated HTTP usage telemetry canary", () => {
       .mockResolvedValueOnce(success(true));
     vi.stubGlobal("fetch", fetchMock);
     const response = await request(await app()).post(url).send(sample());
-    expect(response.status).toBe(200);
-    expect(response.headers["x-ai-core-provider"]).toBe("gemini");
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(response.status).toBe(429);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
     const { logger } = await import("../../lib/logger.js");
     const rows = auditRows(vi.mocked(logger.info).mock.calls);
-    expect(rows).toHaveLength(2);
+    expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({
       provider: "openai", attempt: 1, status: 429, usageReported: false,
       usage: { promptTokens: null, completionTokens: null, totalTokens: null },
     });
-    expect(rows[1]).toMatchObject({ provider: "gemini", attempt: 2, status: 200, usageReported: true });
-    expect(rows[0].gatewayRequestId).toBe(rows[1].gatewayRequestId);
   });
 
   it("forwards streaming output while reporting token usage as unknown", async () => {
