@@ -31,12 +31,12 @@ jobs:
       - name: Checkout pinned immutable checker (not untrusted PR code)
         uses: actions/checkout@v7
         with:
-          ref: 75250c944d4f0cefd14e4092f2c6248a3ac6c724
+          ref: f70c880f3a8d5ed52b17598267687824ceccdc90
           persist-credentials: false
 
       - name: Verify immutable checker checkout SHA
         shell: bash
-        run: test "$(git rev-parse HEAD)" = "75250c944d4f0cefd14e4092f2c6248a3ac6c724"
+        run: test "$(git rev-parse HEAD)" = "f70c880f3a8d5ed52b17598267687824ceccdc90"
 
       - name: Test advisory checker offline
         shell: bash
@@ -73,6 +73,17 @@ jobs:
               core.setFailed('PR_CHANGED_FILE_LIST_INCOMPLETE');
               return;
             }
+            // Preserve commit ancestry so a narrowly pinned manual review of
+            // an earlier source snapshot can only be reused by its descendants.
+            const commits = await github.paginate(github.rest.pulls.listCommits, {
+              owner, repo, pull_number: pr.number, per_page: 100
+            });
+            if (commits.length === 0 || commits.length > 250 ||
+                current.commits !== commits.length ||
+                !commits.some(commit => commit.sha === current.head.sha)) {
+              core.setFailed('PR_COMMIT_LIST_INCOMPLETE');
+              return;
+            }
             const reviews = await github.paginate(github.rest.pulls.listReviews, {
               owner, repo, pull_number: pr.number, per_page: 100
             });
@@ -82,6 +93,8 @@ jobs:
             }
             const snapshot = {
               headSha: current.head.sha,
+              baseSha: current.base.sha,
+              commits: commits.map(commit => commit.sha),
               baseRef: current.base.ref,
               authorLogin: current.user.login,
               draft: current.draft,
