@@ -258,3 +258,188 @@ export function createPhase0CurrentGithubReview({
     }
   });
 }
+
+
+/**
+ * Read-only proof of the TWO reviewed source merges now on develop.
+ * This is intentionally separate from createPhase0CurrentGithubReview()'s
+ * OPEN-PR admission. It NEVER changes the old runtime gate, creates a
+ * release grant, or substitutes for current Owner purpose-bound consent.
+ *
+ * No arbitrary PR numbers, source SHA, review actors, or merge chain can
+ * be injected by an environment variable.
+ */
+const MERGED_DEV_CHAIN=Object.freeze([
+  Object.freeze({
+    number:1972,author:"github-actions[bot]",authorType:"Bot",
+    parent:"4531ed63b8daa865ad84cdd2c5b10c4226ae9117",
+    head:"1e980b63bcd4e655b8db9dcaba55c179164a83f8",
+    merge:"aa16cd5eebe461384128b2c8521ca48960e195a5"
+  }),
+  Object.freeze({
+    number:1975,author:"Travelintrips",authorType:"User",
+    parent:"aa16cd5eebe461384128b2c8521ca48960e195a5",
+    head:"c6475488f6efc00b13cad5db36054b9ef6f335c5",
+    merge:"ae8866bb57029c7990b0bba74ce490fc914ebbda"
+  })
+]);
+const SIGNED_QA_FILES=Object.freeze([
+  ".github/workflows/verify-issue1947-signed-source-evidence.yml",
+  "scripts/vps/dev_source_only_release_gate.py",
+  "scripts/vps/issue1947_dev_release_authorization.py",
+  "scripts/vps/test_dev_source_only_release_gate.py",
+  "scripts/vps/test_issue1947_dev_release_authorization.py",
+  "scripts/vps/test_issue1947_release_gate_integration.py"
+]);
+const DATE_ISO=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
+const stamp=s=>typeof s==="string"&&DATE_ISO.test(s)&&
+  Number.isFinite(Date.parse(s))?Date.parse(s):NaN;
+function exactMergeCommit(commit,sha,parent,head){
+  return record(commit)&&commit.sha===sha&&
+    Array.isArray(commit.parents)&&commit.parents.length===2&&
+    commit.parents[0]?.sha===parent&&commit.parents[1]?.sha===head&&
+    HEAD.test(commit.tree?.sha??"")&&
+    Number.isFinite(stamp(commit.committer?.date));
+}
+function freshIndependentReview(reviews,pr,headCommit){
+  const created=stamp(headCommit?.committer?.date);
+  const merged=stamp(pr?.merged_at);
+  if(!Number.isFinite(created)||!Number.isFinite(merged)||created>=merged||
+    !Array.isArray(reviews)||reviews.length<1||reviews.length>=100)
+    return false;
+  let newest=-Infinity,valid=false;
+  for(const item of reviews){
+    if(!record(item)||!record(item.user))return false;
+    // Historical approvals attached to a later SHA cannot count as a
+    // genuine review of code that did not yet exist.
+    if(item.commit_id!==pr.head.sha||item.user.login!=="bizportal")continue;
+    const time=stamp(item.submitted_at);
+    if(!Number.isFinite(time))return false;
+    if(time<created||time>merged)continue;
+    if(item.user.type!=="User"||item.author_association!=="COLLABORATOR")
+      return false;
+    if(time>=newest){
+      if(time===newest)return false;
+      newest=time;
+      valid=item.state==="APPROVED";
+    }
+  }
+  return valid;
+}
+function correctMergedPr(pr,chain){
+  return record(pr)&&pr.number===chain.number&&
+    pr.state==="closed"&&pr.merged===true&&pr.draft===false&&
+    pr.merge_commit_sha===chain.merge&&pr.head?.sha===chain.head&&
+    pr.base?.ref==="develop"&&pr.base?.sha===chain.parent&&
+    pr.head?.repo?.full_name==="Travelintrips/Core-AI-Foundation"&&
+    pr.user?.login===chain.author&&pr.user?.type===chain.authorType&&
+    Number.isSafeInteger(pr.changed_files)&&
+    pr.changed_files>=1&&pr.changed_files<MAX_FILES;
+}
+// Read only the two pinned required check names. A broad /check-runs
+// response includes unrelated jobs and can exceed the existing 250KB bound.
+// Never accept an incomplete or truncated named history as CI success.
+async function mergedRequiredChecks(fetcher,token,sha){
+  const combined=[];
+  for(const name of ["Finalize CI Verify","OpenClaw Advisory Evidence"]){
+    const suffix="/commits/"+sha+"/check-runs?check_name="+
+      encodeURIComponent(name)+"&filter=all&per_page=10";
+    const packet=await boundedJson(fetcher,token,suffix);
+    if(!record(packet)||!Number.isSafeInteger(packet.total_count)||
+      packet.total_count<1||packet.total_count>10||
+      !Array.isArray(packet.check_runs)||
+      packet.check_runs.length!==packet.total_count||
+      packet.check_runs.some(c=>c?.name!==name))return null;
+    combined.push(...packet.check_runs);
+  }
+  return {check_runs:combined};
+}
+function mergedChecksAsOfMerge(checks,sha,mergedAt){
+  const cutoff=stamp(mergedAt);
+  if(!Number.isFinite(cutoff)||!record(checks)||
+    !Array.isArray(checks.check_runs))return false;
+  const available=[];
+  for(const run of checks.check_runs){
+    const start=stamp(run?.started_at),done=stamp(run?.completed_at);
+    if(!Number.isFinite(start)||!Number.isFinite(done)||
+      start>done||run.head_sha!==sha||
+      run.app?.id!==CHECK_APP_ID)return false;
+    if(done<=cutoff)available.push(run);
+    else if(start<=cutoff)return false;
+    // An additional run created AFTER merge cannot retroactively erase
+    // the exact successful admission checks that existed at merge time.
+  }
+  return goodChecks({check_runs:available},sha);
+}
+function mergedFilesValid(files,chain){
+  if(!Array.isArray(files)||files.length===0||
+    new Set(files.map(x=>x?.filename)).size!==files.length||
+    files.some(x=>!record(x)||typeof x.filename!=="string"||
+      !["added","modified","renamed"].includes(x.status)))return false;
+  if(chain.number===1972)return goodFiles(files);
+  return files.length===SIGNED_QA_FILES.length&&
+    SIGNED_QA_FILES.every(name=>files.some(x=>x.filename===name));
+}
+/**
+ * Authenticates immutable reviewed source ancestry only. Caller must also
+ * independently pin the clean local git HEAD before accepting this result.
+ * It deliberately returns no Owner OTP, DB, worker or release permissions.
+ */
+export function createPhase0MergedDevelopSourceEvidence({
+  enabled=false,reviewedSourceSha,builtSourceSha,readonlyToken,fetcher=fetch
+}={}){
+  if(enabled!==true||
+    reviewedSourceSha!==MERGED_DEV_CHAIN[1].merge||
+    reviewedSourceSha!==builtSourceSha||
+    !TOKEN.test(readonlyToken??"")||typeof fetcher!=="function")
+    throw Error("PHASE0_MERGED_SOURCE_EVIDENCE_DEFAULT_OFF");
+  return Object.freeze({
+    verifyMergedSource:async()=>{
+      try {
+        const get=(suffix)=>boundedJson(fetcher,readonlyToken,suffix);
+        const [ref,ruleset]=await Promise.all([
+          get("/git/ref/heads/develop"),get("/rulesets/"+RULESET_ID)
+        ]);
+        if(ref?.ref!=="refs/heads/develop"||
+          ref?.object?.type!=="commit"||
+          ref?.object?.sha!==reviewedSourceSha||
+          !goodRuleset(ruleset))return false;
+        for(const step of MERGED_DEV_CHAIN){
+          const [pr,mergeCommit,headCommit,reviews,checks]=await Promise.all([
+            get("/pulls/"+step.number),
+            get("/git/commits/"+step.merge),
+            get("/git/commits/"+step.head),
+            get("/pulls/"+step.number+"/reviews?per_page=100"),
+            mergedRequiredChecks(fetcher,readonlyToken,step.head)
+          ]);
+          if(!correctMergedPr(pr,step)||
+            !exactMergeCommit(mergeCommit,step.merge,step.parent,step.head)||
+            headCommit?.sha!==step.head||
+            mergeCommit.tree.sha!==headCommit.tree?.sha||
+            !HEAD.test(headCommit.tree?.sha??"")||
+            !Number.isFinite(stamp(headCommit.committer?.date))||
+            !freshIndependentReview(reviews,pr,headCommit)||
+            !mergedChecksAsOfMerge(checks,step.head,pr.merged_at))return false;
+          const files=await boundedPullFiles(fetcher,readonlyToken,
+            step.number,pr.changed_files);
+          if(!mergedFilesValid(files,step)||
+            !goodPacket(pr.body,files,step.head))return false;
+          const again=await get("/pulls/"+step.number);
+          if(!correctMergedPr(again,step)||again.body!==pr.body||
+            again.changed_files!==pr.changed_files||
+            again.merged_at!==pr.merged_at)return false;
+        }
+        const latest=await get("/git/ref/heads/develop");
+        if(latest?.ref!=="refs/heads/develop"||
+           latest?.object?.type!=="commit"||
+           latest?.object?.sha!==reviewedSourceSha)return false;
+        return Object.freeze({
+          sourceProvenanceVerified:true,sourceSha:reviewedSourceSha,
+          releaseAuthorized:false,ownerConsentAuthorized:false,
+          databaseAuthorized:false,workerAuthorized:false,
+          prodAuthorized:false
+        });
+      }catch{return false}
+    }
+  });
+}
