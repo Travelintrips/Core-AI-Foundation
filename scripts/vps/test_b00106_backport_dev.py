@@ -114,7 +114,8 @@ class LiveBaselineIdentityTests(unittest.TestCase):
     def test_exact_live_baseline_identity_passes(self):
         result = validate_live_baseline_identity(BASELINE_SHA, "", "commit")
         self.assertEqual(result["baselineSha"], BASELINE_SHA)
-        self.assertTrue(result["clean"])
+        self.assertTrue(result["trackedTreeClean"])
+        self.assertTrue(result["untrackedFilesIgnored"])
         self.assertEqual(result["objectType"], "commit")
 
     def test_rejects_wrong_live_baseline_head(self):

@@ -19,7 +19,7 @@ It does not merge the candidate to `develop`, does not deploy the current `devel
 2. The latest review from `bizportal` on that exact SHA must be `APPROVED`. An approval on another SHA is rejected.
 3. CI Verify, PostgreSQL 17 QA, and Task 189 delegation runs must all be completed-success on the exact candidate SHA.
 4. The CI build artifact must exist, be unexpired, and match its pinned artifact ID and SHA-256 digest.
-5. GitHub Compare must prove the exact PR-base-to-candidate scope: seven commits and the exact ten PR paths. Before execution, the VPS validates its root-owned, clean live source checkout at the exact deployed baseline, imports that baseline commit into the isolated candidate checkout, then verifies baseline-to-candidate ancestry of exactly ten commits and the exact eleven-file allowlist.
+5. GitHub Compare must prove the exact PR-base-to-candidate scope: seven commits and the exact ten PR paths. Before execution, the VPS validates its root-owned live source checkout at the exact deployed baseline with no tracked modifications, imports that baseline commit into the isolated candidate checkout, then verifies baseline-to-candidate ancestry of exactly ten commits and the exact eleven-file allowlist.
 6. Public and local DEV health must still report the exact rollback baseline before deployment.
 7. PROD AI Core and AI Task PROD must be healthy before the deployment; their container identities and public PROD SHA must remain unchanged afterwards.
 8. OpenAI approval must be explicitly disabled in the new DEV container; approved service IDs must be empty; B001-06 reviewer credential issuance must be explicitly false.
@@ -53,7 +53,7 @@ The script has no user-supplied SHA parameter. It cannot be redirected to anothe
 ## Execution and rollback
 
 - A shared deployment lock prevents overlap with the normal DEV release.
-- The exact live baseline commit is imported from the root-owned, clean `/opt/cst-vps-dev-release/source` checkout using a shallow-aware local fetch before the PR head is fetched. The isolated candidate checkout then verifies the ten-commit ancestry and eleven-file baseline diff. The existing DEV source checkout is not modified.
+- The exact live baseline commit is imported from the root-owned `/opt/cst-vps-dev-release/source` checkout, whose tracked tree must have no modifications, using a shallow-aware local fetch before the PR head is fetched. Pre-existing untracked artifacts are ignored and are neither imported, deleted, nor modified. The isolated candidate checkout then verifies the ten-commit ancestry and eleven-file baseline diff. The existing DEV source checkout is not modified.
 - Source is prepared in a separate root-owned path under `/opt/cst-vps-b00106-backport/`.
 - The image is built from the exact candidate SHA using the VPS's existing pinned offline Corepack cache and constrained Docker builder.
 - The image must contain the exact `.cst-build-sha` marker.

@@ -423,13 +423,14 @@ def validate_live_baseline_identity(head: str, status: str, object_type: str) ->
     if head != BASELINE_SHA:
         raise GateError("Existing VPS source checkout is not the exact live DEV baseline")
     if status:
-        raise GateError("Existing VPS source checkout is dirty")
+        raise GateError("Existing VPS source checkout has tracked changes")
     if object_type != "commit":
         raise GateError("Exact live DEV baseline commit object is unavailable")
     return {
         "sourcePath": str(BASELINE_SOURCE),
         "baselineSha": BASELINE_SHA,
-        "clean": True,
+        "trackedTreeClean": True,
+        "untrackedFilesIgnored": True,
         "objectType": "commit",
     }
 
@@ -446,7 +447,7 @@ def validate_live_baseline_source() -> dict:
     ):
         raise GateError("Existing VPS source checkout ownership or permissions are unsafe")
     head = git_run("-C", str(BASELINE_SOURCE), "rev-parse", "HEAD")
-    status = git_run("-C", str(BASELINE_SOURCE), "status", "--porcelain")
+    status = git_run("-C", str(BASELINE_SOURCE), "status", "--porcelain", "--untracked-files=no")
     object_type = git_run("-C", str(BASELINE_SOURCE), "cat-file", "-t", BASELINE_SHA)
     return validate_live_baseline_identity(head, status, object_type)
 
