@@ -22,6 +22,13 @@ import { DEV_DELL_WAKE_CLIENT_ID, listDevDellQueuedWakeCommandIds } from "../ser
 import { createGpt02ReaderCustodyWorkerIssuerRouter } from "./gpt02-reader-custody-worker-issuer.js";
 import { createIssue238ReadonlyClaimRouter } from "./dev-issue238-readonly-claim.js";
 
+import {
+  REVIEWER_CREDENTIAL_NAME,
+  mayManageReviewerCredential,
+  mayIssueReviewerCredential,
+  reviewerCredentialExpiry,
+} from "./agentRuntimeReviewerCredentialPolicy.js";
+
 const router = Router();
 router.use(createGpt02ReaderCustodyWorkerIssuerRouter());
 router.use("/ai/agent-runtime/dev/issue238/claim-readiness", createIssue238ReadonlyClaimRouter());
@@ -39,11 +46,11 @@ function requireSameOrigin(req: import("express").Request, res: import("express"
 }
 const credentialAdmin = [requireAuth, requireInternalRole("owner", "admin")];
 const CredentialCreate = z.object({
-  name: z.string().regex(/^(?:openclaw-pc-worker-[1-9][0-9]*|openclaw-pc-worker-dev|openclaw-travelintrips-dev|openclaw-pc-worker-dell-(?:browser|recovery|verifier)|openclaw-vps-dev-consumer|openclaw-dell-chatgpt-wake-dev|openclaw-vmsc-chatgpt-wake-dev|openclaw-pchp-dev)$/).max(100),
+  name: z.string().regex(/^(?:openclaw-pc-worker-[1-9][0-9]*|openclaw-pc-worker-dev|openclaw-travelintrips-dev|openclaw-pc-worker-dell-(?:browser|recovery|verifier)|openclaw-vps-dev-consumer|openclaw-dell-chatgpt-wake-dev|openclaw-vmsc-chatgpt-wake-dev|openclaw-pchp-dev|openclaw-cst-engineering-reviewer-dev)$/).max(100),
   scopes: z.array(z.enum(["agent:presence", "agent:work", "model:chat"])).min(1).max(3),
 }).strict();
 
-router.get("/ai/agent-runtime/credentials", ...credentialAdmin, async (_req, res): Promise<void> => {
+router.get("/ai/agent-runtime/credentials", ...credentialAdmin, async (req, res): Promise<void> => {
   const rows = await db.select({
     id: aiAgentServiceTokensTable.id,
     name: aiAgentServiceTokensTable.name,
@@ -51,14 +58,20 @@ router.get("/ai/agent-runtime/credentials", ...credentialAdmin, async (_req, res
     isActive: aiAgentServiceTokensTable.isActive,
     createdAt: aiAgentServiceTokensTable.createdAt,
     lastUsedAt: aiAgentServiceTokensTable.lastUsedAt,
+    expiresAt: aiAgentServiceTokensTable.expiresAt,
   }).from(aiAgentServiceTokensTable).orderBy(desc(aiAgentServiceTokensTable.createdAt));
   res.setHeader("Cache-Control", "no-store");
-  res.json({ credentials: rows.filter(row => row.name.startsWith("openclaw-pc-worker-") || row.name === "openclaw-vps-dev-consumer" || row.name === "openclaw-dell-chatgpt-wake-dev" || row.name === "openclaw-vmsc-chatgpt-wake-dev" || row.name === "openclaw-pchp-dev") });
+  res.json({ credentials: rows.filter(row => row.name.startsWith("openclaw-pc-worker-") || row.name === "openclaw-vps-dev-consumer" || row.name === "openclaw-dell-chatgpt-wake-dev" || row.name === "openclaw-vmsc-chatgpt-wake-dev" || row.name === "openclaw-pchp-dev" || (row.name === REVIEWER_CREDENTIAL_NAME && mayManageReviewerCredential(req.internalUser?.role))) });
 });
 
 router.post("/ai/agent-runtime/credentials", ...credentialAdmin, requireSameOrigin, async (req, res): Promise<void> => {
   const parsed = CredentialCreate.safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: "Invalid worker name or scopes" }); return; }
+  const reviewer = parsed.data.name === REVIEWER_CREDENTIAL_NAME;
+  if (reviewer && !mayIssueReviewerCredential(req.internalUser?.role, parsed.data.scopes)) {
+    res.status(403).json({ error: "Reviewer credential issuance not authorized" }); return;
+  }
+  const expiresAt = reviewer ? reviewerCredentialExpiry() : undefined;
   const existing = await db.select({ id: aiAgentServiceTokensTable.id })
     .from(aiAgentServiceTokensTable).where(eq(aiAgentServiceTokensTable.name, parsed.data.name)).limit(1);
   if (existing.length) {
@@ -68,12 +81,12 @@ router.post("/ai/agent-runtime/credentials", ...credentialAdmin, requireSameOrig
     if (active) { res.status(409).json({ error: "Revoke the active worker credential before reissuing." }); return; }
     const token = randomBytes(48).toString("base64url");
     const [row] = await db.update(aiAgentServiceTokensTable)
-      .set({ tokenHash: hashAgentServiceToken(token), scopes: [...new Set(parsed.data.scopes)], isActive: true, updatedAt: new Date(), lastUsedAt: null })
+      .set({ tokenHash: hashAgentServiceToken(token), scopes: [...new Set(parsed.data.scopes)], isActive: true, updatedAt: new Date(), lastUsedAt: null, ...(reviewer ? { expiresAt } : {}) })
       .where(and(eq(aiAgentServiceTokensTable.id, existing[0].id), eq(aiAgentServiceTokensTable.isActive, false)))
       .returning({ id: aiAgentServiceTokensTable.id, name: aiAgentServiceTokensTable.name });
     if (!row) { res.status(409).json({ error: "Credential changed; refresh and retry." }); return; }
     res.setHeader("Cache-Control", "no-store");
-    res.status(201).json({ ...row, token });
+    res.status(201).json({ ...row, token, ...(reviewer ? { expiresAt } : {}) });
     return;
   }
   const token = randomBytes(48).toString("base64url");
@@ -82,16 +95,17 @@ router.post("/ai/agent-runtime/credentials", ...credentialAdmin, requireSameOrig
     tokenHash: hashAgentServiceToken(token),
     scopes: [...new Set(parsed.data.scopes)],
     metadata: { source: "workspace-admin" },
+    ...(reviewer ? { expiresAt } : {}),
   }).returning({ id: aiAgentServiceTokensTable.id, name: aiAgentServiceTokensTable.name });
   res.setHeader("Cache-Control", "no-store");
-  res.status(201).json({ ...row, token });
+  res.status(201).json({ ...row, token, ...(reviewer ? { expiresAt } : {}) });
 });
 
 router.post("/ai/agent-runtime/credentials/:id/revoke", ...credentialAdmin, requireSameOrigin, async (req, res): Promise<void> => {
   const id = z.string().uuid().safeParse(req.params["id"]);
   if (!id.success) { res.status(400).json({ error: "Invalid credential ID" }); return; }
   const [candidate] = await db.select({ name: aiAgentServiceTokensTable.name }).from(aiAgentServiceTokensTable).where(eq(aiAgentServiceTokensTable.id, id.data)).limit(1);
-  if (!(candidate?.name.startsWith("openclaw-pc-worker-") || candidate?.name === "openclaw-vps-dev-consumer" || candidate?.name === "openclaw-dell-chatgpt-wake-dev" || candidate?.name === "openclaw-vmsc-chatgpt-wake-dev" || candidate?.name === "openclaw-pchp-dev")) { res.status(404).json({ error: "Worker credential not found" }); return; }
+  if (!(candidate?.name.startsWith("openclaw-pc-worker-") || candidate?.name === "openclaw-vps-dev-consumer" || candidate?.name === "openclaw-dell-chatgpt-wake-dev" || candidate?.name === "openclaw-vmsc-chatgpt-wake-dev" || candidate?.name === "openclaw-pchp-dev" || (candidate?.name === REVIEWER_CREDENTIAL_NAME && mayManageReviewerCredential(req.internalUser?.role)))) { res.status(404).json({ error: "Worker credential not found" }); return; }
   const [row] = await db.update(aiAgentServiceTokensTable)
     .set({ isActive: false, updatedAt: new Date() })
     .where(and(eq(aiAgentServiceTokensTable.id, id.data), eq(aiAgentServiceTokensTable.isActive, true)))
