@@ -46,6 +46,6 @@ jobs:
         env:
           APP_ENV: development
           SUPABASE_URL_DEV: https://b00106-qa.supabase.co
-          SUPABASE_DEV_DATABASE_URL: postgresql://b00106qa@127.0.0.1:55491/postgres
+          SUPABASE_DEV_DATABASE_URL: postgresql://b00106qa@db.b00106-qa.supabase.co:5432/postgres
           B00106_PG17_LOCAL_URL: postgresql://b00106qa@127.0.0.1:55491/postgres
         run: pnpm --filter @workspace/api-server exec vitest run src/routes/__tests__/b00106ReviewerModelBudget.pg17.test.ts
