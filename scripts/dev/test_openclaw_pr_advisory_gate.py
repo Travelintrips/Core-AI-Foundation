@@ -195,6 +195,16 @@ class AdvisoryGateTests(unittest.TestCase):
         d["reviews"] = [make_review(login="Travelintrips")]
         fail(d, "SENSITIVE_DISTINCT_GITHUB_REVIEW_REQUIRED")
 
+    def test_current_workflow_pins_trusted_checker_and_fetches_pr_ancestry(self):
+        source = Path(__file__).resolve().parents[2]
+        workflow = (source / ".github/workflows/cst-openclaw-advisory-review.yml").read_text()
+        self.assertIn("ref: f70c880f3a8d5ed52b17598267687824ceccdc90", workflow)
+        self.assertIn('run: test "$(git rev-parse HEAD)" = "f70c880f3a8d5ed52b17598267687824ceccdc90"', workflow)
+        self.assertIn("github.rest.pulls.listCommits", workflow)
+        self.assertIn("baseSha: current.base.sha", workflow)
+        self.assertIn("commits: commits.map(commit => commit.sha)", workflow)
+        self.assertIn("current.commits !== commits.length", workflow)
+
     def test_github_bot_commented_review_does_not_block_valid_owner_review(self):
         d = sample(paths=[SENSITIVE_FILE], author="github-actions[bot]")
         bot = make_review(login="chatgpt-codex-connector[bot]", user_type="Bot",
