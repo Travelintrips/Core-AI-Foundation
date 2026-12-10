@@ -70,6 +70,7 @@ RELEASE_LOCK = Path("/run/lock/cst-vps-dev-release.lock")
 RELEASE_SCRIPT = Path("/usr/local/sbin/cst-vps-dev-release.py")
 TRUE_VALUES = frozenset(("1", "true", "yes", "on"))
 FALSE_VALUES = frozenset(("0", "false", "no", "off", ""))
+DEV_WORKER_FLAGS_OFF = {"AI_DEV_SAFE_WORKERS_ENABLED": "false", "AI_DISPATCHER_ENABLED": "false"}
 
 
 class GateError(RuntimeError):
@@ -258,7 +259,7 @@ def validate_b00106_flags(env: dict, require_production_workers_off: bool = True
         raise GateError("Production worker dispatch is enabled")
 
 
-def preserved_worker_flags(env: dict) -> dict:
+def read_worker_flags(env: dict) -> dict:
     result = {}
     for key in ("AI_DEV_SAFE_WORKERS_ENABLED", "AI_DISPATCHER_ENABLED"):
         value = str(env.get(key, "")).strip().lower()
@@ -266,6 +267,13 @@ def preserved_worker_flags(env: dict) -> dict:
             raise GateError("Existing DEV worker flag is not explicit: " + key)
         result[key] = value
     return result
+
+
+def validate_dev_worker_flags_off(env: dict) -> dict:
+    actual = read_worker_flags(env)
+    if actual != DEV_WORKER_FLAGS_OFF:
+        raise GateError("DEV safe workers and dispatcher must be explicitly OFF")
+    return actual
 
 
 def read_health(url: str) -> tuple[int, dict, dict]:
@@ -334,7 +342,7 @@ def preflight() -> dict:
     if dev_label != BASELINE_SHA:
         raise GateError("Current DEV container label is not the exact rollback baseline")
     validate_b00106_flags(dev_env)
-    worker_flags = preserved_worker_flags(dev_env)
+    baseline_worker_flags = read_worker_flags(dev_env)
 
     policy_item, policy_env = docker_env("core-ai-usage-policy-dev")
     if not (policy_item.get("State") or {}).get("Running"):
@@ -387,7 +395,7 @@ def preflight() -> dict:
         "taskProdContainerId": task_item["Id"],
         "prodContainerId": prod_item["Id"],
         "prodSha": prod_sha,
-        "preservedWorkerFlags": worker_flags,
+        "baselineWorkerFlags": baseline_worker_flags,
         "devRuntimeMode": dev_env.get("AI_AGENT_RUNTIME_OPENAI_APPROVAL_MODE", "<unset>") or "<unset>",
         "reviewerIssuance": dev_env.get("B00106_REVIEWER_ISSUANCE_ENABLED", "<unset>") or "<unset>",
     }
@@ -470,6 +478,8 @@ def existing_mounts(release, values: dict) -> tuple[tuple, tuple, bool]:
 
 def start_backport_container(release, name: str, port: int, image: str, sha: str,
                              safe_workers: str, dispatcher: str) -> None:
+    if safe_workers != "false" or dispatcher != "false":
+        raise GateError("B001-06 isolated DEV release requires both DEV worker flags OFF")
     values = release.env_guard()
     validate_b00106_flags(values, require_production_workers_off=False)
     reader_mounts, worker_mounts, reader_enabled = existing_mounts(release, values)
@@ -509,12 +519,10 @@ def start_backport_container(release, name: str, port: int, image: str, sha: str
         release.command("docker", "network", "connect", release.GPT02_READER_IPV6_NETWORK, name)
 
 
-def verify_container_flags(name: str, expected_workers: dict) -> dict:
+def verify_container_flags(name: str) -> dict:
     _, env = docker_env(name)
     validate_b00106_flags(env)
-    actual_workers = preserved_worker_flags(env)
-    if actual_workers != expected_workers:
-        raise GateError("Existing DEV worker/dispatcher settings changed unexpectedly")
+    actual_workers = validate_dev_worker_flags_off(env)
     if env.get("AI_AGENT_RUNTIME_OPENAI_APPROVAL_MODE") != "disabled":
         raise GateError("OpenAI approval mode is not explicitly disabled in the candidate")
     if env.get("AI_AGENT_RUNTIME_OPENAI_APPROVED_SERVICE_IDS", ""):
@@ -525,8 +533,9 @@ def verify_container_flags(name: str, expected_workers: dict) -> dict:
         "openAiApprovalMode": "disabled",
         "approvedServiceIds": "empty",
         "reviewerIssuance": "false",
-        "preservedWorkerFlags": actual_workers,
+        "devWorkerFlags": actual_workers,
     }
+
 
 
 def write_receipt(report: dict, rollback: str, prod_sha: str) -> Path:
@@ -550,6 +559,9 @@ def write_receipt(report: dict, rollback: str, prod_sha: str) -> Path:
         "openAiApprovalMode": "disabled",
         "approvedServiceIds": "empty",
         "reviewerIssuance": "false",
+        "devSafeWorkersEnabled": False,
+        "devDispatcherEnabled": False,
+        "baselineWorkerFlags": report["baselineWorkerFlags"],
         "otpActivated": False,
         "event13Activated": False,
         "b00106WorkerDispatchActivated": False,
@@ -619,12 +631,12 @@ def execute() -> None:
             start_backport_container(release, canary, 18084, image, CANDIDATE_SHA, "false", "false")
             release.wait(18084, CANDIDATE_SHA)
             release.smoke(18084)
-            verify_container_flags(canary, {"AI_DEV_SAFE_WORKERS_ENABLED": "false", "AI_DISPATCHER_ENABLED": "false"})
+            verify_container_flags(canary)
 
             # Recheck PR approval, CI, public/local baseline, and PROD identity
             # after the canary but immediately before the live-container swap.
             latest = preflight()
-            for key in ("devContainerId", "policyContainerId", "prodContainerId", "taskProdContainerId", "prodSha", "preservedWorkerFlags"):
+            for key in ("devContainerId", "policyContainerId", "prodContainerId", "taskProdContainerId", "prodSha", "baselineWorkerFlags"):
                 if latest[key] != report[key]:
                     raise GateError("Release baseline changed during canary: " + key)
 
@@ -644,15 +656,14 @@ def execute() -> None:
             release.command("docker", "rename", release.DEV, rollback_candidate)
             rollback = rollback_candidate
             release.command("docker", "stop", "--time", "15", rollback)
-            workers = report["preservedWorkerFlags"]
             start_backport_container(
                 release, release.DEV, 18082, image, CANDIDATE_SHA,
-                workers["AI_DEV_SAFE_WORKERS_ENABLED"],
-                workers["AI_DISPATCHER_ENABLED"],
+                DEV_WORKER_FLAGS_OFF["AI_DEV_SAFE_WORKERS_ENABLED"],
+                DEV_WORKER_FLAGS_OFF["AI_DISPATCHER_ENABLED"],
             )
             release.wait(18082, CANDIDATE_SHA)
             release.smoke(18082)
-            verify_container_flags(release.DEV, workers)
+            verify_container_flags(release.DEV)
 
             previous_static = Path(
                 "/var/www/.dev-aicore-prev-" + time.strftime("%Y%m%d%H%M%S", time.gmtime())

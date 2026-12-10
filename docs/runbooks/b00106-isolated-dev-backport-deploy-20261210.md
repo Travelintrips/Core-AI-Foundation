@@ -23,7 +23,7 @@ It does not merge the candidate to `develop`, does not deploy the current `devel
 6. Public and local DEV health must still report the exact rollback baseline before deployment.
 7. PROD AI Core and AI Task PROD must be healthy before the deployment; their container identities and public PROD SHA must remain unchanged afterwards.
 8. OpenAI approval must be explicitly disabled in the new DEV container; approved service IDs must be empty; B001-06 reviewer credential issuance must be explicitly false.
-9. B001-06-specific worker/dispatch activation flags must remain off. The canary runs with DEV safe workers and dispatcher disabled. For the live DEV container, pre-existing general DEV safe-worker/dispatcher settings are preserved exactly; they are not newly enabled or changed by this backport. Production worker access remains false.
+9. Both the canary and replacement live DEV API container explicitly set `AI_DEV_SAFE_WORKERS_ENABLED=false` and `AI_DISPATCHER_ENABLED=false`, regardless of the baseline values. The current baseline has both flags true; the release intentionally turns these API-level DEV worker/dispatcher gates off to honor the Owner's all-workers-OFF scope. The preflight records the prior values for audit and verifies the candidate values are false. Production worker access remains false. Separate worker containers are not stopped or reconfigured by this release path.
 10. No database migration, OTP issuance, event13 operation, PROD change, or B001-06 worker/dispatch activation is performed.
 
 ## Operator procedure

@@ -14,7 +14,9 @@ from deploy_b00106_backport_dev import (
     REVIEWER_LOGIN,
     GateError,
     header_sha,
-    preserved_worker_flags,
+    read_worker_flags,
+    start_backport_container,
+    validate_dev_worker_flags_off,
     truthy,
     validate_artifacts,
     validate_b00106_flags,
@@ -243,8 +245,8 @@ class DefaultOffPolicyTests(unittest.TestCase):
         with self.assertRaisesRegex(GateError, "Production worker dispatch"):
             validate_b00106_flags({"AI_PRODUCTION_WORKERS_ALLOWED": "true"})
 
-    def test_preserves_existing_dev_worker_flags_without_enabling_them(self):
-        flags = preserved_worker_flags({
+    def test_reads_baseline_worker_flags_for_audit_without_preserving_them(self):
+        flags = read_worker_flags({
             "AI_DEV_SAFE_WORKERS_ENABLED": "true",
             "AI_DISPATCHER_ENABLED": "true",
         })
@@ -253,9 +255,37 @@ class DefaultOffPolicyTests(unittest.TestCase):
             "AI_DISPATCHER_ENABLED": "true",
         })
 
+    def test_candidate_worker_and_dispatcher_flags_must_both_be_off(self):
+        flags = validate_dev_worker_flags_off({
+            "AI_DEV_SAFE_WORKERS_ENABLED": "false",
+            "AI_DISPATCHER_ENABLED": "false",
+        })
+        self.assertEqual(flags, {
+            "AI_DEV_SAFE_WORKERS_ENABLED": "false",
+            "AI_DISPATCHER_ENABLED": "false",
+        })
+
+    def test_candidate_rejects_any_worker_or_dispatcher_true(self):
+        with self.assertRaisesRegex(GateError, "must be explicitly OFF"):
+            validate_dev_worker_flags_off({
+                "AI_DEV_SAFE_WORKERS_ENABLED": "true",
+                "AI_DISPATCHER_ENABLED": "false",
+            })
+        with self.assertRaisesRegex(GateError, "must be explicitly OFF"):
+            validate_dev_worker_flags_off({
+                "AI_DEV_SAFE_WORKERS_ENABLED": "false",
+                "AI_DISPATCHER_ENABLED": "true",
+            })
+
+    def test_container_launcher_rejects_worker_or_dispatcher_enablement(self):
+        with self.assertRaisesRegex(GateError, "requires both DEV worker flags OFF"):
+            start_backport_container(None, "candidate", 18082, "image", CANDIDATE_SHA, "true", "false")
+        with self.assertRaisesRegex(GateError, "requires both DEV worker flags OFF"):
+            start_backport_container(None, "candidate", 18082, "image", CANDIDATE_SHA, "false", "true")
+
     def test_rejects_ambiguous_existing_worker_flags(self):
         with self.assertRaisesRegex(GateError, "not explicit"):
-            preserved_worker_flags({"AI_DEV_SAFE_WORKERS_ENABLED": "true"})
+            read_worker_flags({"AI_DEV_SAFE_WORKERS_ENABLED": "true"})
 
     def test_truthy_and_header_sha_helpers(self):
         self.assertTrue(truthy("TRUE"))
