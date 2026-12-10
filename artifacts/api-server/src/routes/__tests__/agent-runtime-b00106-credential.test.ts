@@ -8,7 +8,10 @@ vi.mock("../../middleware/internalAuth.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../middleware/internalAuth.js")>();
   return {
     ...actual,
-    requireAuth: (_req: unknown, _res: unknown, next: () => void) => next(),
+    requireAuth: (req: { internalUser?: unknown, headers: Record<string, string> }, _res: unknown, next: () => void) => {
+      req.internalUser = { mustChangePassword: req.headers["x-test-password-change-required"] === "true" };
+      next();
+    },
     requireInternalRole: (...roles: string[]) =>
       (req: { headers: Record<string, string> }, res: { status: (n: number) => { json: (v: unknown) => void } }, next: () => void) =>
         roles.includes(req.headers["x-test-role"] ?? "guest")
@@ -37,9 +40,10 @@ function asOwner(req: request.Test) {
   return req.set("Host", host).set("Origin", origin).set("x-test-role", "owner");
 }
 
-describe("B001-06 single-use scoped reviewer credential HTTP (synthetic DB + auth)", () => {
+describe("B001-06 one-time-issuance reviewer credential HTTP (synthetic DB + auth)", () => {
   beforeEach(() => {
     process.env["APP_ENV"] = "development";
+    process.env["B00106_REVIEWER_ISSUANCE_ENABLED"] = "true";
     forceConflict = false;
     recorded = null;
     vi.spyOn(db, "insert").mockImplementation((() => ({
@@ -60,6 +64,7 @@ describe("B001-06 single-use scoped reviewer credential HTTP (synthetic DB + aut
   afterEach(() => {
     vi.restoreAllMocks();
     delete process.env["APP_ENV"];
+    delete process.env["B00106_REVIEWER_ISSUANCE_ENABLED"];
   });
 
   it("refuses generic non-expiring issuance under the reserved B001-06 name", async () => {
@@ -74,6 +79,13 @@ describe("B001-06 single-use scoped reviewer credential HTTP (synthetic DB + aut
     expect(res.status).toBe(403);
     expect(recorded).toBeNull();
   });
+  it("refuses Owner session with pending mandatory password change", async () => {
+    const res = await asOwner(request(await app()).post(ENDPOINT))
+      .set("x-test-password-change-required", "true").send({});
+    expect(res.status).toBe(403);
+    expect(res.body.code).toBe("MUST_CHANGE_PASSWORD");
+    expect(recorded).toBeNull();
+  });
   it("rejects missing same-origin proof", async () => {
     const res = await request(await app()).post(ENDPOINT)
       .set("Host", host).set("x-test-role", "owner").send({});
@@ -82,6 +94,19 @@ describe("B001-06 single-use scoped reviewer credential HTTP (synthetic DB + aut
   });
   it("fails closed outside DEV", async () => {
     process.env["APP_ENV"] = "production";
+    const res = await asOwner(request(await app()).post(ENDPOINT)).send({});
+    expect(res.status).toBe(403);
+    expect(recorded).toBeNull();
+  });
+  it("requires an explicit server-owned DEV issuance flag (default OFF)", async () => {
+    delete process.env["B00106_REVIEWER_ISSUANCE_ENABLED"];
+    const res = await asOwner(request(await app()).post(ENDPOINT))
+      .set("x-owner-approval", "true").send({});
+    expect(res.status).toBe(403);
+    expect(recorded).toBeNull();
+  });
+  it("rejects non-exact issuance flag values", async () => {
+    process.env["B00106_REVIEWER_ISSUANCE_ENABLED"] = "yes";
     const res = await asOwner(request(await app()).post(ENDPOINT)).send({});
     expect(res.status).toBe(403);
     expect(recorded).toBeNull();

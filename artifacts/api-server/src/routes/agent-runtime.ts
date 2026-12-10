@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { and, eq, desc, sql } from "drizzle-orm";
 import { aiAgentServiceTokensTable, db } from "@workspace/db";
-import { requireAuth, requireInternalRole } from "../middleware/internalAuth.js";
+import { requireAuth, requireInternalRole, requirePasswordChanged } from "../middleware/internalAuth.js";
 import { hashAgentServiceToken } from "../middleware/agentServiceAuth.js";
 import { Router } from "express";
 import { z } from "zod";
@@ -92,16 +92,21 @@ router.post("/ai/agent-runtime/credentials", ...credentialAdmin, requireSameOrig
   res.status(201).json({ ...row, token });
 });
 
-// B001-06 is a one-shot, Owner-only DEV reviewer. Never issue its token
-// through the generic (potentially non-expiring) worker credential route.
+// B001-06 uses one-time credential issuance for DEV reviewer admission.
+// This does NOT limit subsequent model calls to a single source review.
 router.post(
   "/ai/agent-runtime/credentials/b00106-reviewer",
   requireAuth,
   requireInternalRole("owner"),
+  requirePasswordChanged,
   requireSameOrigin,
   async (_req, res): Promise<void> => {
     if (process.env["APP_ENV"] !== "development") {
       res.status(403).json({ error: "B001-06 reviewer credentials are DEV only." });
+      return;
+    }
+    if (process.env["B00106_REVIEWER_ISSUANCE_ENABLED"] !== "true") {
+      res.status(403).json({ error: "B001-06 reviewer issuance is not authorized." });
       return;
     }
 
@@ -115,7 +120,7 @@ router.post(
       isActive: true,
       expiresAt,
       metadata: {
-        source: "owner-b00106-one-shot",
+        source: "owner-b00106-one-time-issuance",
         purpose: "source-only-review",
         candidateSha: "700ee8ecb121c56dc830cf0d8552277b1a3f4aa5",
       },
