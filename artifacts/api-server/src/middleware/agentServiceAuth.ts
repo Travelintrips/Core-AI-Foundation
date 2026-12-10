@@ -62,8 +62,10 @@ export function requireAgentServiceScope(requiredScope: string, credentialBindin
       res.locals["aiAgentService"] = {
         id: record.id,
         name: record.name,
-        ...(credentialBinding && { credentialBinding: credentialBinding(tokenHash) }),
         scopes,
+        createdAt: record.createdAt,
+        expiresAt: record.expiresAt,
+        ...(credentialBinding && { credentialBinding: credentialBinding(tokenHash) }),
       };
 
       // Usage telemetry is best-effort and intentionally throttled. Agent

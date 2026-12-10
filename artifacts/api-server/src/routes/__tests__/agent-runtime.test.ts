@@ -2,6 +2,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import express from "express";
 import request from "supertest";
 
+vi.mock("../b00106ReviewerModelBudget.js", () => ({
+  B00106_REVIEWER_SOURCE_COMMIT: "700ee8ecb121c56dc830cf0d8552277b1a3f4aa5",
+  B00106_REVIEWER_SOURCE_BUNDLE_SHA256: "3788683299d5a9d037b69170d225e0a87a283c3e7b0f7a7a8dd27594c674a963",
+  consumeB00106ReviewerModelRequest: vi.fn(async () => true),
+}));
+
 const { mockGetProviderApiKey } = vi.hoisted(() => ({
   mockGetProviderApiKey: vi.fn(),
 }));
@@ -14,7 +20,7 @@ vi.mock("../../middleware/agentServiceAuth.js", () => ({
   requireAgentServiceScope:
     () =>
     (_req: unknown, res: { locals: Record<string, unknown> }, next: () => void) =>
-      (res.locals["aiAgentService"] = { id: "11111111-1111-4111-8111-111111111111", name: "synthetic-regression", scopes: ["model:chat"] }, next()),
+      (res.locals["aiAgentService"] = { id: "11111111-1111-4111-8111-111111111111", name: "openclaw-pc-worker-413", scopes: ["model:chat"], createdAt: new Date(Date.now() - 60_000), expiresAt: new Date(Date.now() + 9 * 60_000) }, next()),
 }));
 
 vi.mock("../../lib/logger.js", () => ({
