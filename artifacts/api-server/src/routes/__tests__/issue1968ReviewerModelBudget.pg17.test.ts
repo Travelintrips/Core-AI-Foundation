@@ -134,6 +134,14 @@ describe.skipIf(!enabled)("Issue #1968 reviewer atomic budget against isolated P
     expect(await consumeIssue1968ReviewerModelRequest(ID, OLD_TOKEN_HASH, database)).toBe(false);
   });
 
+  it("rejects a wrong target repository or pull request number", async () => {
+    await insert({ metadata: leaseMetadata(new Date(Date.now() - 60_000), { reviewTargetRepo: "Travelintrips/Core-AI-Foundation" }) });
+    expect(await consumeIssue1968ReviewerModelRequest(ID, OLD_TOKEN_HASH, database)).toBe(false);
+    await pool.query(`DELETE FROM ${table} WHERE id=$1`, [ID]);
+    await insert({ metadata: leaseMetadata(new Date(Date.now() - 60_000), { reviewTargetPr: 1984 }) });
+    expect(await consumeIssue1968ReviewerModelRequest(ID, OLD_TOKEN_HASH, database)).toBe(false);
+  });
+
   it("fails closed for an expired lease", async () => {
     const issuedAt = new Date(Date.now() - 20 * 60_000);
     await insert({
