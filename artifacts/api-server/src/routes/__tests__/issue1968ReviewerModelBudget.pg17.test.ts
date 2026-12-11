@@ -16,6 +16,8 @@ const enabled = process.env["ISSUE1968_PG17_LOCAL_URL"] === URL;
 const ID = "22222222-2222-4222-8222-222222222222";
 const OLD_TOKEN_HASH = "a".repeat(64);
 const NEW_TOKEN_HASH = "b".repeat(64);
+const OLD_GENERATION_ID = "11111111-1111-4111-8111-111111111111";
+const NEW_GENERATION_ID = "22222222-2222-4222-8222-222222222222";
 const table = "ai_platform.ai_agent_service_tokens";
 const requireForDb = createRequire(new globalThis.URL("../../../../../lib/db/package.json", import.meta.url));
 const { Pool } = requireForDb("pg") as { Pool: new (...args: any[]) => any };
@@ -26,6 +28,7 @@ function leaseMetadata(issuedAt: Date, overrides: Record<string, unknown> = {}) 
   return {
     source: "owner-issue1968-one-time-issuance",
     issuedAt: issuedAt.toISOString(),
+    generationId: OLD_GENERATION_ID,
     issue: 1968,
     environment: "CST-DEV",
     purpose: "source-only-review",
@@ -115,13 +118,71 @@ describe.skipIf(!enabled)("Issue #1968 reviewer atomic budget against isolated P
       `UPDATE ${table}
           SET token_hash=$2, is_active=true, expires_at=$3, updated_at=now(), metadata=$4::jsonb
         WHERE id=$1`,
-      [ID, NEW_TOKEN_HASH, renewedExpiry, JSON.stringify(leaseMetadata(renewedAt))],
+      [ID, NEW_TOKEN_HASH, renewedExpiry, JSON.stringify(leaseMetadata(renewedAt, { generationId: NEW_GENERATION_ID }))],
     );
 
     expect(await consumeIssue1968ReviewerModelRequest(ID, OLD_TOKEN_HASH, database)).toBe(false);
     expect(await consumeIssue1968ReviewerModelRequest(ID, NEW_TOKEN_HASH, database)).toBe(true);
     const { rows } = await pool.query(`SELECT metadata FROM ${table} WHERE id=$1`, [ID]);
     expect(rows[0].metadata.issue1968_model_requests_used).toBe(1);
+  });
+
+  it("prevents a stale renewal or revoke from affecting a replacement generation", async () => {
+    await insert({ metadata: leaseMetadata(new Date(Date.now() - 60_000), { generationId: OLD_GENERATION_ID }) });
+    await pool.query(`UPDATE ${table} SET is_active=false WHERE id=$1`, [ID]);
+    const renewedAt = new Date();
+    const renewedExpiry = new Date(renewedAt.getTime() + ISSUE1968_REVIEWER_TTL_MS);
+    const renewal = await pool.query(
+      `UPDATE ${table}
+          SET token_hash=$2, is_active=true, expires_at=$3, metadata=$4::jsonb
+        WHERE id=$1
+          AND metadata->>'generationId'=$5
+          AND (is_active=false OR expires_at <= clock_timestamp())
+        RETURNING id`,
+      [ID, NEW_TOKEN_HASH, renewedExpiry, JSON.stringify(leaseMetadata(renewedAt, { generationId: NEW_GENERATION_ID })), OLD_GENERATION_ID],
+    );
+    expect(renewal.rowCount).toBe(1);
+
+    const staleRenewal = await pool.query(
+      `UPDATE ${table}
+          SET token_hash=$2, is_active=true, expires_at=$3, metadata=$4::jsonb
+        WHERE id=$1 AND metadata->>'generationId'=$5
+        RETURNING id`,
+      [ID, OLD_TOKEN_HASH, new Date(Date.now() + ISSUE1968_REVIEWER_TTL_MS), JSON.stringify(leaseMetadata(new Date(), { generationId: OLD_GENERATION_ID })), OLD_GENERATION_ID],
+    );
+    expect(staleRenewal.rowCount).toBe(0);
+
+    const staleRevoke = await pool.query(
+      `UPDATE ${table} SET is_active=false
+        WHERE id=$1 AND is_active=true AND metadata->>'generationId'=$2
+        RETURNING id`,
+      [ID, OLD_GENERATION_ID],
+    );
+    expect(staleRevoke.rowCount).toBe(0);
+    const { rows } = await pool.query(`SELECT is_active, metadata FROM ${table} WHERE id=$1`, [ID]);
+    expect(rows[0].is_active).toBe(true);
+    expect(rows[0].metadata.generationId).toBe(NEW_GENERATION_ID);
+  });
+
+  it("rejects a request that waits on a row lock until after lease expiry", async () => {
+    const issuedAt = new Date(Date.now() - 9 * 60_000);
+    await insert({
+      issuedAt,
+      expiresAt: new Date(Date.now() + 700),
+      metadata: leaseMetadata(issuedAt, { generationId: OLD_GENERATION_ID }),
+    });
+    const lockClient = await pool.connect();
+    try {
+      await lockClient.query("BEGIN");
+      await lockClient.query(`SELECT id FROM ${table} WHERE id=$1 FOR UPDATE`, [ID]);
+      const pendingAdmission = consumeIssue1968ReviewerModelRequest(ID, OLD_TOKEN_HASH, database);
+      await new Promise(resolve => setTimeout(resolve, 900));
+      await lockClient.query("COMMIT");
+      expect(await pendingAdmission).toBe(false);
+    } finally {
+      await lockClient.query("ROLLBACK").catch(() => undefined);
+      lockClient.release();
+    }
   });
 
   it("rejects a wrong token hash, wrong scope, or wrong review-target SHA", async () => {
