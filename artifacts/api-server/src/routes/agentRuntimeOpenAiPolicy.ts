@@ -3,9 +3,10 @@ import {
   ISSUE1968_REVIEW_TARGET_REPO,
   ISSUE1968_REVIEW_TARGET_PR,
   ISSUE1968_REVIEW_TARGET_SHA,
+  ISSUE1968_REVIEW_TARGET_PATCH_SHA256,
   ISSUE1968_REVIEWER_MAX_LEASE_MINUTES,
 } from "./issue1968ReviewerContract.js";
-export { ISSUE1968_REVIEWER_NAME, ISSUE1968_REVIEW_TARGET_REPO, ISSUE1968_REVIEW_TARGET_PR, ISSUE1968_REVIEW_TARGET_SHA, ISSUE1968_REVIEWER_MAX_LEASE_MINUTES } from "./issue1968ReviewerContract.js";
+export { ISSUE1968_REVIEWER_NAME, ISSUE1968_REVIEW_TARGET_REPO, ISSUE1968_REVIEW_TARGET_PR, ISSUE1968_REVIEW_TARGET_SHA, ISSUE1968_REVIEW_TARGET_PATCH_SHA256, ISSUE1968_REVIEWER_MAX_LEASE_MINUTES } from "./issue1968ReviewerContract.js";
 
 /** OpenAI is OFF for automated gateway calls unless a dedicated authenticated
  * service identity is explicitly allowlisted in server-owned configuration.
@@ -34,7 +35,7 @@ export function allowIssue1968ReviewerRequestContext(
   const credentialMetadata = metadata as Record<string, unknown>;
   const expectedKeys = [
     "issue", "purpose", "reviewerAgent", "executorAgent",
-    "reviewTargetRepo", "reviewTargetPr", "reviewTargetSha", "generationId",
+    "reviewTargetRepo", "reviewTargetPr", "reviewTargetSha", "reviewTargetPatchSha256", "generationId",
   ].sort();
   if (Object.keys(context).sort().join("|") !== expectedKeys.join("|")) return false;
   return context["issue"] === 1968 &&
@@ -44,6 +45,7 @@ export function allowIssue1968ReviewerRequestContext(
     context["reviewTargetRepo"] === ISSUE1968_REVIEW_TARGET_REPO &&
     context["reviewTargetPr"] === ISSUE1968_REVIEW_TARGET_PR &&
     context["reviewTargetSha"] === ISSUE1968_REVIEW_TARGET_SHA &&
+    context["reviewTargetPatchSha256"] === ISSUE1968_REVIEW_TARGET_PATCH_SHA256 &&
     typeof context["generationId"] === "string" &&
     UUID.test(context["generationId"]) &&
     context["generationId"] === credentialMetadata["generationId"];
@@ -78,6 +80,7 @@ export function allowOpenAiForAuthenticatedService(
     const metadata = record.metadata;
     const reviewerId = typeof record.id === "string" ? record.id : "";
     const approvedId = process.env["ISSUE1968_REVIEWER_APPROVED_SERVICE_ID"] ?? "";
+    const approvedGenerationId = process.env["ISSUE1968_REVIEWER_APPROVED_GENERATION_ID"] ?? "";
     const createdAt = record.createdAt;
     const expiresAt = record.expiresAt;
     const metadataIssuedAt = metadata && typeof metadata === "object" && !Array.isArray(metadata)
@@ -87,6 +90,8 @@ export function allowOpenAiForAuthenticatedService(
         process.env["ISSUE1968_REVIEWER_OPENAI_ENABLED"] !== "true" ||
         process.env["ISSUE1968_REVIEW_TARGET_SHA"] !== ISSUE1968_REVIEW_TARGET_SHA ||
         !UUID.test(reviewerId) || approvedId !== reviewerId ||
+        !UUID.test(approvedGenerationId) ||
+        approvedGenerationId !== (metadata as Record<string, unknown> | null)?.["generationId"] ||
         !Array.isArray(record.scopes) || record.scopes.length !== 1 ||
         record.scopes[0] !== "model:chat" ||
         !(createdAt instanceof Date) || !(expiresAt instanceof Date) ||
@@ -106,7 +111,8 @@ export function allowOpenAiForAuthenticatedService(
         (metadata as Record<string, unknown>)["purpose"] !== "source-only-review" ||
         (metadata as Record<string, unknown>)["reviewerAgent"] !== "cst-engineering-reviewer" ||
         (metadata as Record<string, unknown>)["executorAgent"] !== "gpt02-dev" ||
-        (metadata as Record<string, unknown>)["reviewTargetSha"] !== ISSUE1968_REVIEW_TARGET_SHA) {
+        (metadata as Record<string, unknown>)["reviewTargetSha"] !== ISSUE1968_REVIEW_TARGET_SHA ||
+        (metadata as Record<string, unknown>)["reviewTargetPatchSha256"] !== ISSUE1968_REVIEW_TARGET_PATCH_SHA256) {
       return false;
     }
     return true;
