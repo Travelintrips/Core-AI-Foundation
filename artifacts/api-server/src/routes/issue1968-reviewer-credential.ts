@@ -5,12 +5,15 @@ import { z } from "zod";
 import { aiAgentServiceTokensTable, aiAuditLogsTable, db } from "@workspace/db";
 import { requireAuth, requireInternalRole, requirePasswordChanged } from "../middleware/internalAuth.js";
 import { hashAgentServiceToken } from "../middleware/agentServiceAuth.js";
+import {
+  ISSUE1968_REVIEWER_NAME as ISSUE1968_REVIEWER_CREDENTIAL_NAME,
+  ISSUE1968_REVIEW_TARGET_REPO,
+  ISSUE1968_REVIEW_TARGET_PR,
+  ISSUE1968_REVIEW_TARGET_SHA,
+  ISSUE1968_REVIEWER_TTL_MS,
+} from "./issue1968ReviewerContract.js";
 
-export const ISSUE1968_REVIEWER_CREDENTIAL_NAME = "openclaw-issue1968-reviewer-dev";
-export const ISSUE1968_REVIEW_TARGET_SHA = "439574cc0954c3113f593050d908adeae9d6e201";
-export const ISSUE1968_REVIEW_TARGET_REPO = "Travelintrips/AI-Task-Hub";
-export const ISSUE1968_REVIEW_TARGET_PR = 360;
-export const ISSUE1968_REVIEWER_TTL_MS = 10 * 60_000;
+export { ISSUE1968_REVIEWER_NAME as ISSUE1968_REVIEWER_CREDENTIAL_NAME, ISSUE1968_REVIEW_TARGET_REPO, ISSUE1968_REVIEW_TARGET_PR, ISSUE1968_REVIEW_TARGET_SHA, ISSUE1968_REVIEWER_TTL_MS } from "./issue1968ReviewerContract.js";
 const DEV_HOST = "dev.cstlogistic.co.id";
 const DEV_ORIGIN = "https://" + DEV_HOST;
 
