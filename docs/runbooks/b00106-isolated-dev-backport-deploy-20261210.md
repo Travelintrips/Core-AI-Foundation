@@ -61,6 +61,7 @@ The script has no user-supplied SHA parameter. It cannot be redirected to anothe
 - The live container receives explicit OpenAI/reviewer default-OFF overrides and sets both `AI_DEV_SAFE_WORKERS_ENABLED=false` and `AI_DISPATCHER_ENABLED=false`. Previous DEV worker/dispatcher values are recorded for audit only; they are not preserved in the replacement container.
 - Existing DEV static approval pages are retained.
 - The prior DEV container and static tree are kept as rollback snapshots; this path does not prune them.
+- Rollback verifies that the retained backup exists and has the original container ID before removing the replacement. Recovery runs before best-effort canary/static staging cleanup. Cleanup exceptions are reported without masking rollback failures. The recovery-ordering tests use only mocks.
 - A handled Python exception or keyboard interrupt after the live swap runs the in-process rollback path and restores the prior container and static tree. Abrupt `SIGTERM`, `SIGKILL`, host reboot, or power loss are not covered by this in-process guarantee; this one-shot path must be operator-supervised and must not be run unattended.
 - On success, a non-secret receipt is written mode 0600 under `/var/lib/cst-b00106-backport-release/receipts/`.
 

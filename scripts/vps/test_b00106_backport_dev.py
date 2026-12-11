@@ -1,4 +1,8 @@
 import unittest
+from unittest.mock import Mock, patch
+from types import SimpleNamespace
+
+import deploy_b00106_backport_dev as release_module
 
 from deploy_b00106_backport_dev import (
     ARTIFACT_DIGEST,
@@ -375,6 +379,107 @@ class DefaultOffPolicyTests(unittest.TestCase):
         self.assertTrue(truthy("TRUE"))
         self.assertFalse(truthy("disabled"))
         self.assertEqual(header_sha({"x-cst-commit-sha": CANDIDATE_SHA}), CANDIDATE_SHA)
+
+
+class RollbackOrderingTests(unittest.TestCase):
+    def run_scenario(self, *, complete=False, rollback="qa-backup",
+                     exists=True, identity="original", cleanup_error=False,
+                     restore_error=False, static_cleanup_error=False,
+                     health_sha=BASELINE_SHA):
+        calls = []
+        def remove(name):
+            calls.append(("remove", name))
+            if name == "qa-canary" and cleanup_error:
+                raise OSError("synthetic canary cleanup")
+        def inspect(name):
+            calls.append(("inspect", name))
+            return {"Id": identity if name == "qa-backup" else "original"}
+        def command(*args):
+            calls.append(tuple(args))
+            if args[:2] == ("docker", "rename") and restore_error:
+                raise RuntimeError("synthetic restore failure")
+        def subprocess_mock(*args, **kwargs):
+            calls.append(("backup_exists",))
+            return SimpleNamespace(returncode=0 if exists else 1)
+        def remove_static(path):
+            calls.append(("remove_static",))
+            if static_cleanup_error:
+                raise OSError("synthetic static cleanup")
+        release = SimpleNamespace(
+            DEV="qa-live", remove=remove, inspect=inspect, command=command,
+            wait=lambda *a: calls.append(("wait",)),
+            smoke=lambda *a: calls.append(("smoke",)),
+            verify_https_local=lambda *a: calls.append(("verify",)),
+        )
+        tempstatic = Mock()
+        tempstatic.exists.return_value = static_cleanup_error
+        failure = None
+        with patch.object(release_module.subprocess, "run", side_effect=subprocess_mock), \
+             patch.object(release_module.shutil, "rmtree", side_effect=remove_static), \
+             patch.object(release_module, "read_health",
+                          return_value=(200, {"x-cst-commit-sha": health_sha}, {"status": "ok"})), \
+             patch("builtins.print") as log:
+            try:
+                release_module.finalize_backport(
+                    release, "qa-canary", complete, rollback, None,
+                    tempstatic, {"devContainerId": "original"})
+            except Exception as exc:
+                failure = exc
+            restored = any("ROLLED_BACK_VERIFIED" in str(c) for c in log.call_args_list)
+        return calls, failure, restored
+
+    def test_restore_before_canary_cleanup(self):
+        calls, error, restored = self.run_scenario()
+        self.assertIsNone(error)
+        self.assertTrue(restored)
+        self.assertLess(calls.index(("inspect", "qa-backup")),
+                        calls.index(("remove", "qa-live")))
+        self.assertLess(calls.index(("verify",)), calls.index(("remove", "qa-canary")))
+
+    def test_canary_cleanup_exception_does_not_prevent_rollback(self):
+        calls, error, restored = self.run_scenario(cleanup_error=True)
+        self.assertIsNone(error)
+        self.assertTrue(restored)
+
+    def test_missing_backup_never_removes_live(self):
+        calls, error, restored = self.run_scenario(exists=False)
+        self.assertIsInstance(error, GateError)
+        self.assertFalse(restored)
+        self.assertNotIn(("remove", "qa-live"), calls)
+
+    def test_wrong_backup_identity_never_removes_live(self):
+        calls, error, restored = self.run_scenario(identity="unrelated")
+        self.assertIsInstance(error, GateError)
+        self.assertFalse(restored)
+        self.assertNotIn(("remove", "qa-live"), calls)
+
+    def test_failure_before_swap_preserves_live(self):
+        calls, error, restored = self.run_scenario(rollback=None)
+        self.assertIsNone(error)
+        self.assertFalse(restored)
+        self.assertNotIn(("remove", "qa-live"), calls)
+
+    def test_completed_release_does_not_rollback(self):
+        calls, error, restored = self.run_scenario(complete=True)
+        self.assertIsNone(error)
+        self.assertFalse(restored)
+        self.assertNotIn(("remove", "qa-live"), calls)
+
+    def test_cleanup_exception_preserves_original_restore_failure(self):
+        calls, error, restored = self.run_scenario(cleanup_error=True, restore_error=True)
+        self.assertIsInstance(error, RuntimeError)
+        self.assertEqual(str(error), "synthetic restore failure")
+        self.assertFalse(restored)
+
+    def test_static_cleanup_exception_does_not_undo_verified_rollback(self):
+        calls, error, restored = self.run_scenario(static_cleanup_error=True)
+        self.assertIsNone(error)
+        self.assertTrue(restored)
+
+    def test_wrong_public_baseline_sha_cannot_report_rollback_pass(self):
+        calls, error, restored = self.run_scenario(health_sha="0" * 40)
+        self.assertIsInstance(error, GateError)
+        self.assertFalse(restored)
 
 
 if __name__ == "__main__":

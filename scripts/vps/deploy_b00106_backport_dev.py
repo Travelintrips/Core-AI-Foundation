@@ -680,6 +680,58 @@ def write_receipt(report: dict, rollback: str, prod_sha: str) -> Path:
     return path
 
 
+def finalize_backport(release, canary, complete, rollback, previous_static,
+                      tempstatic, report) -> None:
+    """Restore verified baseline before best-effort cleanup of QA artifacts."""
+    try:
+        if not complete and rollback:
+            exists = subprocess.run(
+                ["docker", "inspect", rollback],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20,
+            ).returncode == 0
+            if not exists:
+                raise GateError("Automatic rollback container is missing")
+            if release.inspect(rollback)["Id"] != report["devContainerId"]:
+                raise GateError("Automatic rollback backup identity mismatch")
+            release.remove(release.DEV)
+            release.command("docker", "rename", rollback, release.DEV)
+            release.command("docker", "start", release.DEV)
+            if previous_static and previous_static.exists():
+                if release.STATIC.exists():
+                    shutil.rmtree(release.STATIC)
+                previous_static.rename(release.STATIC)
+            if release.inspect(release.DEV)["Id"] != report["devContainerId"]:
+                raise GateError("Automatic rollback restored a different DEV container")
+            release.wait(18082, BASELINE_SHA)
+            release.smoke(18082)
+            release.verify_https_local(BASELINE_SHA)
+            rollback_status, rollback_headers, rollback_body = read_health(
+                "https://" + DEV_DOMAIN + "/api/healthz"
+            )
+            if (
+                rollback_status != 200
+                or header_sha(rollback_headers) != BASELINE_SHA
+                or rollback_body.get("status") != "ok"
+            ):
+                raise GateError("Automatic rollback public exact-SHA verification failed")
+            print("VPS_B00106_BACKPORT=ROLLED_BACK_VERIFIED", file=sys.stderr)
+        elif not complete:
+            print("VPS_B00106_BACKPORT=NO_SWAP_ORIGINAL_DEV_PRESERVED", file=sys.stderr)
+    finally:
+        # Cleanup failures must not interrupt recovery or mask a rollback error.
+        try:
+            release.remove(canary)
+        except Exception as exc:
+            print("VPS_B00106_BACKPORT=CANARY_CLEANUP_FAILED " + type(exc).__name__,
+                  file=sys.stderr)
+        try:
+            if tempstatic.exists():
+                shutil.rmtree(tempstatic)
+        except Exception as exc:
+            print("VPS_B00106_BACKPORT=STATIC_CLEANUP_FAILED " + type(exc).__name__,
+                  file=sys.stderr)
+
+
 def execute() -> None:
     if fcntl is None:
         raise GateError("Deployment execution is supported only on the Linux VPS")
@@ -818,40 +870,8 @@ def execute() -> None:
                 + " receipt=" + str(receipt)
             )
         finally:
-            release.remove(canary)
-            if not complete and rollback:
-                release.remove(release.DEV)
-                exists = subprocess.run(
-                    ["docker", "inspect", rollback],
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20,
-                ).returncode == 0
-                if not exists:
-                    raise GateError("Automatic rollback container is missing")
-                release.command("docker", "rename", rollback, release.DEV)
-                release.command("docker", "start", release.DEV)
-                if previous_static and previous_static.exists():
-                    if release.STATIC.exists():
-                        shutil.rmtree(release.STATIC)
-                    previous_static.rename(release.STATIC)
-                if release.inspect(release.DEV)["Id"] != report["devContainerId"]:
-                    raise GateError("Automatic rollback restored a different DEV container")
-                release.wait(18082, BASELINE_SHA)
-                release.smoke(18082)
-                release.verify_https_local(BASELINE_SHA)
-                rollback_status, rollback_headers, rollback_body = read_health(
-                    "https://" + DEV_DOMAIN + "/api/healthz"
-                )
-                if (
-                    rollback_status != 200
-                    or header_sha(rollback_headers) != BASELINE_SHA
-                    or rollback_body.get("status") != "ok"
-                ):
-                    raise GateError("Automatic rollback public exact-SHA verification failed")
-                print("VPS_B00106_BACKPORT=ROLLED_BACK_VERIFIED", file=sys.stderr)
-            elif not complete:
-                print("VPS_B00106_BACKPORT=NO_SWAP_ORIGINAL_DEV_PRESERVED", file=sys.stderr)
-            if tempstatic.exists():
-                shutil.rmtree(tempstatic)
+            finalize_backport(release, canary, complete, rollback,
+                              previous_static, tempstatic, report)
 
 
 def main() -> int:
