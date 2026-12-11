@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   allowOpenAiForAuthenticatedService,
   ISSUE1968_REVIEW_TARGET_SHA,
+  ISSUE1968_REVIEW_TARGET_REPO,
+  ISSUE1968_REVIEW_TARGET_PR,
   ISSUE1968_REVIEWER_NAME,
 } from "../agentRuntimeOpenAiPolicy.js";
 
@@ -20,6 +22,8 @@ function service(overrides: Record<string, unknown> = {}) {
       purpose: "source-only-review",
       reviewerAgent: "cst-engineering-reviewer",
       executorAgent: "gpt02-dev",
+      reviewTargetRepo: ISSUE1968_REVIEW_TARGET_REPO,
+      reviewTargetPr: ISSUE1968_REVIEW_TARGET_PR,
       reviewTargetSha: ISSUE1968_REVIEW_TARGET_SHA,
     },
     ...overrides,
@@ -69,6 +73,8 @@ describe("Issue #1968 OpenAI reviewer policy", () => {
     enable();
     for (const metadata of [
       { ...service().metadata, reviewTargetSha: "0".repeat(40) },
+      { ...service().metadata, reviewTargetRepo: "Travelintrips/Core-AI-Foundation" },
+      { ...service().metadata, reviewTargetPr: 1984 },
       { ...service().metadata, issue: 1947 },
       { ...service().metadata, reviewerAgent: "other" },
       { ...service().metadata, purpose: "routine" },
