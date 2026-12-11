@@ -9,7 +9,7 @@ import { getProviderApiKey } from "../services/aiSecretService.js";
 import { requireAgentServiceScope } from "../middleware/agentServiceAuth.js";
 import { logger } from "../lib/logger.js";
 import { extractAgentRuntimeUsage, sanitizeClientJobClaim, sanitizeUpstreamRequestId } from "./agentRuntimeUsageAudit.js";
-import { allowOpenAiForAuthenticatedService, B00106_REVIEWER_NAME, ISSUE1968_REVIEWER_NAME } from "./agentRuntimeOpenAiPolicy.js";
+import { allowOpenAiForAuthenticatedService, B00106_REVIEWER_NAME, ISSUE1968_REVIEWER_NAME, ISSUE1968_REVIEW_TARGET_SHA } from "./agentRuntimeOpenAiPolicy.js";
 import { B00106_REVIEWER_SOURCE_COMMIT, B00106_REVIEWER_SOURCE_BUNDLE_SHA256, consumeB00106ReviewerModelRequest } from "./b00106ReviewerModelBudget.js";
 import { consumeIssue1968ReviewerModelRequest } from "./issue1968ReviewerModelBudget.js";
 import { ExternalAgentRegistryError, getExternalAgentRegistrySnapshot, heartbeatExternalAgent } from "../services/externalAgentRegistryService.js";
@@ -58,7 +58,7 @@ router.get("/ai/agent-runtime/credentials", ...credentialAdmin, async (_req, res
     expiresAt: aiAgentServiceTokensTable.expiresAt,
   }).from(aiAgentServiceTokensTable).orderBy(desc(aiAgentServiceTokensTable.createdAt));
   res.setHeader("Cache-Control", "no-store");
-  res.json({ credentials: rows.filter(row => row.name.startsWith("openclaw-pc-worker-") || row.name === "openclaw-vps-dev-consumer" || row.name === "openclaw-dell-chatgpt-wake-dev" || row.name === "openclaw-vmsc-chatgpt-wake-dev" || row.name === "openclaw-pchp-dev" || row.name === "openclaw-issue1968-reviewer-dev"), issue1968ReviewerIssuanceEnabled: process.env["APP_ENV"] === "development" && process.env["ISSUE1968_REVIEWER_ISSUANCE_ENABLED"] === "true" && process.env["ISSUE1968_REVIEWER_CANDIDATE_SHA"] === "439574cc0954c3113f593050d908adeae9d6e201" });
+  res.json({ credentials: rows.filter(row => row.name.startsWith("openclaw-pc-worker-") || row.name === "openclaw-vps-dev-consumer" || row.name === "openclaw-dell-chatgpt-wake-dev" || row.name === "openclaw-vmsc-chatgpt-wake-dev" || row.name === "openclaw-pchp-dev" || row.name === "openclaw-issue1968-reviewer-dev"), issue1968ReviewerIssuanceEnabled: process.env["APP_ENV"] === "development" && process.env["ISSUE1968_REVIEWER_ISSUANCE_ENABLED"] === "true" && process.env["ISSUE1968_REVIEW_TARGET_SHA"] === ISSUE1968_REVIEW_TARGET_SHA, issue1968ReviewTargetSha: ISSUE1968_REVIEW_TARGET_SHA });
 });
 
 router.post("/ai/agent-runtime/credentials", ...credentialAdmin, requireSameOrigin, async (req, res): Promise<void> => {
@@ -150,7 +150,7 @@ router.post("/ai/agent-runtime/credentials/:id/revoke", ...credentialAdmin, requ
   const id = z.string().uuid().safeParse(req.params["id"]);
   if (!id.success) { res.status(400).json({ error: "Invalid credential ID" }); return; }
   const [candidate] = await db.select({ name: aiAgentServiceTokensTable.name }).from(aiAgentServiceTokensTable).where(eq(aiAgentServiceTokensTable.id, id.data)).limit(1);
-  if (!(candidate?.name.startsWith("openclaw-pc-worker-") || candidate?.name === "openclaw-vps-dev-consumer" || candidate?.name === "openclaw-dell-chatgpt-wake-dev" || candidate?.name === "openclaw-vmsc-chatgpt-wake-dev" || candidate?.name === "openclaw-pchp-dev" || candidate?.name === "openclaw-issue1968-reviewer-dev")) { res.status(404).json({ error: "Worker credential not found" }); return; }
+  if (!(candidate?.name.startsWith("openclaw-pc-worker-") || candidate?.name === "openclaw-vps-dev-consumer" || candidate?.name === "openclaw-dell-chatgpt-wake-dev" || candidate?.name === "openclaw-vmsc-chatgpt-wake-dev" || candidate?.name === "openclaw-pchp-dev")) { res.status(404).json({ error: "Worker credential not found" }); return; }
   const [row] = await db.update(aiAgentServiceTokensTable)
     .set({ isActive: false, updatedAt: new Date() })
     .where(and(eq(aiAgentServiceTokensTable.id, id.data), eq(aiAgentServiceTokensTable.isActive, true)))
@@ -979,10 +979,10 @@ router.post(
     // Consume credit atomically *before* any paid upstream request.
     // A missing/invalid DB receipt must not fall back to unmetered access.
     let claimed = false;
-    const authenticatedService = res.locals["aiAgentService"] as { id?: unknown; name?: unknown } | undefined;
+    const authenticatedService = res.locals["aiAgentService"] as { id?: unknown; name?: unknown; tokenHash?: unknown } | undefined;
     try {
       if (authenticatedService?.name === ISSUE1968_REVIEWER_NAME) {
-        claimed = await consumeIssue1968ReviewerModelRequest(authenticatedService.id);
+        claimed = await consumeIssue1968ReviewerModelRequest(authenticatedService.id, authenticatedService.tokenHash);
       } else if (authenticatedService?.name === B00106_REVIEWER_NAME) {
         claimed = await consumeB00106ReviewerModelRequest(authenticatedService.id);
       } else {

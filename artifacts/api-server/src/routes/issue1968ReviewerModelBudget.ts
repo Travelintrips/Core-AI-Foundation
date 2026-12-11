@@ -7,7 +7,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { aiAgentServiceTokensTable, db } from "@workspace/db";
 
 export const ISSUE1968_REVIEWER_NAME = "openclaw-issue1968-reviewer-dev";
-export const ISSUE1968_REVIEWER_CANDIDATE_SHA =
+export const ISSUE1968_REVIEW_TARGET_SHA =
   "439574cc0954c3113f593050d908adeae9d6e201";
 export const ISSUE1968_REVIEWER_MAX_MODEL_REQUESTS = 4;
 export const ISSUE1968_REVIEWER_COUNTER_KEY = "issue1968_model_requests_used";
@@ -17,10 +17,12 @@ const priorCount = sql<number>`COALESCE((${t.metadata}->>'issue1968_model_reques
 
 export async function consumeIssue1968ReviewerModelRequest(
   serviceId: unknown,
+  authenticatedTokenHash: unknown,
   database: Pick<typeof db, "update"> = db,
 ): Promise<boolean> {
   if (typeof serviceId !== "string" ||
-      !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(serviceId)) {
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(serviceId) ||
+      typeof authenticatedTokenHash !== "string" || !/^[0-9a-f]{64}$/i.test(authenticatedTokenHash)) {
     return false;
   }
 
@@ -33,6 +35,7 @@ export async function consumeIssue1968ReviewerModelRequest(
     updatedAt: new Date(),
   }).where(and(
     eq(t.id, serviceId),
+    eq(t.tokenHash, authenticatedTokenHash),
     eq(t.name, ISSUE1968_REVIEWER_NAME),
     eq(t.isActive, true),
     sql`${t.scopes} = ARRAY['model:chat']::text[]`,
@@ -47,7 +50,7 @@ export async function consumeIssue1968ReviewerModelRequest(
     sql`${t.metadata}->>'purpose' = 'source-only-review'`,
     sql`${t.metadata}->>'reviewerAgent' = 'cst-engineering-reviewer'`,
     sql`${t.metadata}->>'executorAgent' = 'gpt02-dev'`,
-    sql`${t.metadata}->>'candidateSha' = ${ISSUE1968_REVIEWER_CANDIDATE_SHA}`,
+    sql`${t.metadata}->>'reviewTargetSha' = ${ISSUE1968_REVIEW_TARGET_SHA}`,
     sql`${priorCount} BETWEEN 0 AND ${ISSUE1968_REVIEWER_MAX_MODEL_REQUESTS - 1}`,
   )).returning({ id: t.id });
 

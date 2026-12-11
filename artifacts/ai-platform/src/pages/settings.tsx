@@ -278,6 +278,10 @@ function DevPingTestPanel() {
   }
 
   if (!isDev) return null;
+  const isCredentialActive = (item: { isActive: boolean; expiresAt?: string | null }) =>
+    item.isActive && (!item.expiresAt || new Date(item.expiresAt).getTime() > Date.now());
+  const isCredentialExpired = (item: { isActive: boolean; expiresAt?: string | null }) =>
+    item.isActive && !!item.expiresAt && new Date(item.expiresAt).getTime() <= Date.now();
   return (
     <Card>
       <CardHeader><CardTitle>DEV PC Worker PING Test</CardTitle></CardHeader>
@@ -446,11 +450,14 @@ function AgentCredentialsPanel() {
       setPchpTestBusy(false);
     }
   }
-  async function revoke(id: string) {
+  async function revoke(id: string, name: string) {
     if (!window.confirm("Revoke this worker credential? Running workers using it will disconnect.")) return;
     setLoading(true); setError(""); setIssued(""); setEncryptedPchpDownload("");
     try {
-      const response = await fetch("/api/ai/agent-runtime/credentials/" + encodeURIComponent(id) + "/revoke", {
+      const revokePath = name === "openclaw-issue1968-reviewer-dev"
+        ? "/api/ai/agent-runtime/credentials/issue1968-reviewer/" + encodeURIComponent(id) + "/revoke"
+        : "/api/ai/agent-runtime/credentials/" + encodeURIComponent(id) + "/revoke";
+      const response = await fetch(revokePath, {
         method: "POST", headers, credentials: "same-origin",
       });
       if (!response.ok) throw new Error("Revocation failed (" + response.status + ")");
@@ -487,8 +494,8 @@ function AgentCredentialsPanel() {
         </div>
         <p className="text-sm text-muted-foreground">Issue a scoped credential for PCHP DEV, PC Worker DEV, Travelintrips DEV, PC Worker 3, the isolated VPS DEV consumer, or the DELL ChatGPT wake worker. Secrets are displayed only once; store in approved secret management.</p>
         <div className="grid grid-cols-1 gap-3 lg:grid-cols-2 2xl:grid-cols-3 [&>button]:h-auto [&>button]:min-h-12 [&>button]:w-full [&>button]:whitespace-normal [&>button]:px-4 [&>button]:py-3 [&>button]:text-center [&>button]:text-sm">
-          <Button variant="outline" onClick={() => void issue1968Reviewer()} disabled={loading || refreshing || !issue1968ReviewerIssuanceEnabled || items.some(item => item.name === "openclaw-issue1968-reviewer-dev" && item.isActive)}>Issue #1968 reviewer credential (10 min)</Button>
-          {!issue1968ReviewerIssuanceEnabled && <p className="col-span-full text-xs text-muted-foreground">Issue #1968 reviewer issuance is disabled until the exact DEV candidate SHA and Owner issuance gate are configured.</p>}
+          <Button variant="outline" onClick={() => void issue1968Reviewer()} disabled={loading || refreshing || !issue1968ReviewerIssuanceEnabled || items.some(item => item.name === "openclaw-issue1968-reviewer-dev" && isCredentialActive(item))}>Issue #1968 reviewer credential (10 min)</Button>
+          {!issue1968ReviewerIssuanceEnabled && <p className="col-span-full text-xs text-muted-foreground">Issue #1968 reviewer issuance is disabled until the exact DEV review-target SHA and Owner issuance gate are configured.</p>}
           <Button className="col-span-full" onClick={() => void issue("openclaw-pchp-dev")} disabled={loading || refreshing || items.some(item => item.name === "openclaw-pchp-dev" && item.isActive)}>Issue PCHP Wake DEV (encrypted)</Button>
           <Button onClick={() => void issue("openclaw-pc-worker-dev")} disabled={loading || refreshing || items.some(item => item.name === "openclaw-pc-worker-dev" && item.isActive)}>Issue PC DEV credential</Button>
           <Button onClick={() => void issue("openclaw-travelintrips-dev")} disabled={loading || refreshing || items.some(item => item.name === "openclaw-travelintrips-dev" && item.isActive)}>Issue Travelintrips DEV credential</Button>
@@ -507,8 +514,8 @@ function AgentCredentialsPanel() {
         {lastRefresh && !error && <p role="status" className="text-sm text-muted-foreground">Credentials refreshed at {lastRefresh}. {items.length} credential(s) found.</p>}
         {issued && <div className="space-y-2"><Label htmlFor="issued-worker-token">One-time token (store securely; do not send via chat)</Label><Input id="issued-worker-token" value={issued} readOnly autoComplete="off" /><Button variant="outline" onClick={() => setIssued("")}>Hide token</Button></div>}
         {items.map(item => <div key={item.id} className="flex items-center justify-between gap-3 border-b py-2 text-sm">
-          <span>{item.name} — {item.isActive ? "Active" : "Revoked"} ({item.scopes.join(", ")})</span>
-          {item.isActive && <Button variant="outline" disabled={loading} onClick={() => void revoke(item.id)}>Revoke</Button>}
+          <span>{item.name} — {isCredentialExpired(item) ? "Expired" : item.isActive ? "Active" : "Revoked"} ({item.scopes.join(", ")})</span>
+          {item.isActive && <Button variant="outline" disabled={loading} onClick={() => void revoke(item.id, item.name)}>Revoke</Button>}
         </div>)}
       </CardContent>
     </Card>

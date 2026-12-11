@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import {
   allowOpenAiForAuthenticatedService,
-  ISSUE1968_REVIEWER_CANDIDATE_SHA,
+  ISSUE1968_REVIEW_TARGET_SHA,
   ISSUE1968_REVIEWER_NAME,
 } from "../agentRuntimeOpenAiPolicy.js";
 
@@ -20,7 +20,7 @@ function service(overrides: Record<string, unknown> = {}) {
       purpose: "source-only-review",
       reviewerAgent: "cst-engineering-reviewer",
       executorAgent: "gpt02-dev",
-      candidateSha: ISSUE1968_REVIEWER_CANDIDATE_SHA,
+      reviewTargetSha: ISSUE1968_REVIEW_TARGET_SHA,
     },
     ...overrides,
   };
@@ -29,13 +29,13 @@ describe("Issue #1968 OpenAI reviewer policy", () => {
   afterEach(() => {
     delete process.env["APP_ENV"];
     delete process.env["ISSUE1968_REVIEWER_OPENAI_ENABLED"];
-    delete process.env["ISSUE1968_REVIEWER_CANDIDATE_SHA"];
+    delete process.env["ISSUE1968_REVIEW_TARGET_SHA"];
     delete process.env["ISSUE1968_REVIEWER_APPROVED_SERVICE_ID"];
   });
   function enable() {
     process.env["APP_ENV"] = "development";
     process.env["ISSUE1968_REVIEWER_OPENAI_ENABLED"] = "true";
-    process.env["ISSUE1968_REVIEWER_CANDIDATE_SHA"] = ISSUE1968_REVIEWER_CANDIDATE_SHA;
+    process.env["ISSUE1968_REVIEW_TARGET_SHA"] = ISSUE1968_REVIEW_TARGET_SHA;
     process.env["ISSUE1968_REVIEWER_APPROVED_SERVICE_ID"] = ID;
   }
   it("is denied by default even when the service has model:chat", () => {
@@ -68,7 +68,7 @@ describe("Issue #1968 OpenAI reviewer policy", () => {
   it("rejects a changed candidate, issue, reviewer, or purpose", () => {
     enable();
     for (const metadata of [
-      { ...service().metadata, candidateSha: "0".repeat(40) },
+      { ...service().metadata, reviewTargetSha: "0".repeat(40) },
       { ...service().metadata, issue: 1947 },
       { ...service().metadata, reviewerAgent: "other" },
       { ...service().metadata, purpose: "routine" },

@@ -8,7 +8,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-
 export const B00106_REVIEWER_NAME = "openclaw-pc-worker-413";
 export const B00106_REVIEWER_MAX_LEASE_MINUTES = 15;
 export const ISSUE1968_REVIEWER_NAME = "openclaw-issue1968-reviewer-dev";
-export const ISSUE1968_REVIEWER_CANDIDATE_SHA = "439574cc0954c3113f593050d908adeae9d6e201";
+export const ISSUE1968_REVIEW_TARGET_SHA = "439574cc0954c3113f593050d908adeae9d6e201";
 export const ISSUE1968_REVIEWER_MAX_LEASE_MINUTES = 10;
 
 export interface AuthenticatedService {
@@ -44,7 +44,7 @@ export function allowOpenAiForAuthenticatedService(
     const issuedAt = typeof metadataIssuedAt === "string" ? new Date(metadataIssuedAt) : null;
     if (process.env["APP_ENV"] !== "development" ||
         process.env["ISSUE1968_REVIEWER_OPENAI_ENABLED"] !== "true" ||
-        process.env["ISSUE1968_REVIEWER_CANDIDATE_SHA"] !== ISSUE1968_REVIEWER_CANDIDATE_SHA ||
+        process.env["ISSUE1968_REVIEW_TARGET_SHA"] !== ISSUE1968_REVIEW_TARGET_SHA ||
         !UUID.test(reviewerId) || approvedId !== reviewerId ||
         !Array.isArray(record.scopes) || record.scopes.length !== 1 ||
         record.scopes[0] !== "model:chat" ||
@@ -59,7 +59,7 @@ export function allowOpenAiForAuthenticatedService(
         (metadata as Record<string, unknown>)["purpose"] !== "source-only-review" ||
         (metadata as Record<string, unknown>)["reviewerAgent"] !== "cst-engineering-reviewer" ||
         (metadata as Record<string, unknown>)["executorAgent"] !== "gpt02-dev" ||
-        (metadata as Record<string, unknown>)["candidateSha"] !== ISSUE1968_REVIEWER_CANDIDATE_SHA) {
+        (metadata as Record<string, unknown>)["reviewTargetSha"] !== ISSUE1968_REVIEW_TARGET_SHA) {
       return false;
     }
     return true;
