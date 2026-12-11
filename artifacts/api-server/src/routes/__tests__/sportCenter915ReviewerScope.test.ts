@@ -9,7 +9,7 @@ const id = "11111111-1111-4111-8111-111111111111";
 const gen = "22222222-2222-4222-8222-222222222222";
 const time = (m: number) => new Date(now + m * 60000);
 const service = () => ({
-  id, name: SC915_REVIEWER_NAME, scopes: ["model:chat"],
+  id, isActive: true, name: SC915_REVIEWER_NAME, scopes: ["model:chat"],
   createdAt: time(-2), expiresAt: time(8),
   metadata: {
     source: "owner-sc915-one-time-issuance", generationId: gen,
@@ -42,6 +42,11 @@ describe("Issue #1986 SC915 reviewer scope — source-only, never an issuance ro
     expect(allow({...service(),name:"openclaw-issue1968-reviewer-dev"})).toBe(false);
     expect(allow({...service(),scopes:["agent:work"]})).toBe(false);
     expect(allow({...service(),scopes:["model:chat","agent:work"]})).toBe(false);
+  });
+  it("rejects revoked or unverified token-row activity", () => {
+    expect(allow({...service(),isActive:false})).toBe(false);
+    expect(allow({...service(),isActive:undefined})).toBe(false);
+    expect(allow({...service(),isActive:"true"})).toBe(false);
   });
   it("rejects unapproved service ID and generation", () => {
     expect(allow({...service(),id:gen})).toBe(false);
