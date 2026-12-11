@@ -48,7 +48,13 @@ const DELEGATION_VERB =
   /\b(gunakan|pakai|gunakanlah|jalankan|suruh|minta|delegasikan|delegate|route|rutekan|via|melalui|dengan)\b/i;
 
 const EXTERNAL_AGENT_SOURCE_CHANGE =
-  /\b(?:fix|perbaiki|ubah|edit|patch|implement(?:asikan)?|refactor|tambah(?:kan)?|hapus|delete|create|buat|update|write|tulis|generate|bangun)\b.{0,120}\b(?:kode|code|source|repository|repo|typescript|javascript|python|golang|rust|java|csharp|api|endpoint|function|fungsi|class|module|modul|routing|intent|logic|alur|behavior|behaviour|bug|fitur|feature|test|tests|regression|src\/|artifacts\/|lib\/|routes\/|\.tsx?\b|\.jsx?\b|\.py\b|\.go\b|\.rs\b|\.java\b|\.cs\b|\.php\b)|\b(?:kode|code|source|repository|repo|typescript|javascript|python|golang|rust|java|csharp|api|endpoint|function|fungsi|class|module|modul|routing|intent|logic|alur|behavior|behaviour|bug|fitur|feature|test|tests|regression|src\/|artifacts\/|lib\/|routes\/|\.tsx?\b|\.jsx?\b|\.py\b|\.go\b|\.rs\b|\.java\b|\.cs\b|\.php\b).{0,120}\b(?:fix|perbaiki|ubah|edit|patch|implement(?:asikan)?|refactor|tambah(?:kan)?|hapus|delete|create|buat|update|write|tulis|generate|bangun)\b/i;
+  /\b(?:fix|perbaiki|ubah|change|modify|alter|revise|rewrite|replace|edit|patch|implement(?:asikan)?|refactor|tambah(?:kan)?|add|hapus|delete|remove|create|buat|update|write|tulis|generate|bangun)\b.{0,120}\b(?:kode|code|codebase|source|repository|repo|typescript|javascript|python|golang|rust|java|csharp|api|endpoint|function|fungsi|class|module|modul|routing|intent|logic|alur|behavior|behaviour|bug|fitur|feature|test|tests|regression|src\/|artifacts\/|lib\/|routes\/|\.tsx?\b|\.jsx?\b|\.py\b|\.go\b|\.rs\b|\.java\b|\.cs\b|\.php\b)|\b(?:kode|code|codebase|source|repository|repo|typescript|javascript|python|golang|rust|java|csharp|api|endpoint|function|fungsi|class|module|modul|routing|intent|logic|alur|behavior|behaviour|bug|fitur|feature|test|tests|regression|src\/|artifacts\/|lib\/|routes\/|\.tsx?\b|\.jsx?\b|\.py\b|\.go\b|\.rs\b|\.java\b|\.cs\b|\.php\b).{0,120}\b(?:fix|perbaiki|ubah|change|modify|alter|revise|rewrite|replace|edit|patch|implement(?:asikan)?|refactor|tambah(?:kan)?|add|hapus|delete|remove|create|buat|update|write|tulis|generate|bangun)\b/i;
+
+const OPERATIONAL_STATUS_ONLY =
+  /\b(?:status|health|heartbeat|presence|availability|uptime|metrics|logs?|results?|summary|report)\b/i;
+
+const EXPLICIT_SOURCE_TARGET =
+  /\b(?:kode|code|codebase|source(?:\s+code)?|file|function|fungsi|class|module|modul|typescript|javascript|python|golang|rust|java|csharp|routing|intent|logic|alur|behavior|behaviour|bug|fitur|feature|src\/|artifacts\/|lib\/|routes\/|test\s+(?:file|case|suite|coverage|assertion))\b|\.(?:tsx?|jsx?|py|go|rs|java|cs|cpp|c|h|php)\b/i;
 
 const NEGATED_SOURCE_CHANGE =
   /\b(?:jangan|tanpa|do\s+not|don't|never|no)\b[^.!?;\n]{0,180}/gi;
@@ -58,6 +64,14 @@ export function isExternalAgentSourceCodeMutation(instruction: string): boolean 
   const affirmative = instruction
     .replace(NEGATED_SOURCE_CHANGE, " ")
     .trim();
+  // Operational status/report updates may mention API, repository, or test
+  // context without changing source. Do not mistake those for code authoring.
+  if (
+    OPERATIONAL_STATUS_ONLY.test(affirmative) &&
+    !EXPLICIT_SOURCE_TARGET.test(affirmative)
+  ) {
+    return false;
+  }
   return EXTERNAL_AGENT_SOURCE_CHANGE.test(affirmative);
 }
 
