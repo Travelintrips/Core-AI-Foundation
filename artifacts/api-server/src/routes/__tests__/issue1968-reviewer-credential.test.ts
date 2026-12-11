@@ -147,6 +147,8 @@ describe("Issue #1968 Owner-only reviewer credential issuer", () => {
     });
     expect((state.rows[0]!.expiresAt as Date).getTime()).toBeGreaterThanOrEqual(before + 9 * 60_000);
     expect((state.rows[0]!.expiresAt as Date).getTime()).toBeLessThanOrEqual(Date.now() + 10 * 60_000);
+    const issuedAt = new Date((state.rows[0]!.metadata as Record<string, string>).issuedAt);
+    expect((state.rows[0]!.expiresAt as Date).getTime()).toBe(issuedAt.getTime() + 10 * 60_000);
     expect(state.auditRows).toHaveLength(1);
     expect(state.auditRows[0]).toMatchObject({ action: "issue_issue1968_reviewer_credential", status: "success" });
   });
@@ -162,6 +164,9 @@ describe("Issue #1968 Owner-only reviewer credential issuer", () => {
     expect(res.status).toBe(201);
     expect(state.updateCalled).toBe(1);
     expect(state.rows[0]!.scopes).toEqual(["model:chat"]);
+    const issuedAt = new Date((state.rows[0]!.metadata as Record<string, string>).issuedAt);
+    expect(issuedAt.getTime()).toBeGreaterThanOrEqual(Date.now() - 5_000);
+    expect((state.rows[0]!.expiresAt as Date).getTime()).toBe(issuedAt.getTime() + 10 * 60_000);
     expect(res.body.token).toMatch(/^[A-Za-z0-9_-]{64}$/);
   });
   it("rejects extra request fields", async () => {

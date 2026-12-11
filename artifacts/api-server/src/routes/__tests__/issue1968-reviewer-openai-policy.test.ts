@@ -45,6 +45,16 @@ describe("Issue #1968 OpenAI reviewer policy", () => {
     enable();
     expect(allowOpenAiForAuthenticatedService(service(), "dedicated-service", "")).toBe(true);
   });
+  it("accepts a renewed token whose issuance time is newer than the original DB createdAt", () => {
+    enable();
+    const now = Date.now();
+    const renewed = service({
+      createdAt: new Date(now - 90 * 24 * 60 * 60_000),
+      expiresAt: new Date(now + 9 * 60_000),
+      metadata: { ...service().metadata, issuedAt: new Date(now - 60_000).toISOString() },
+    });
+    expect(allowOpenAiForAuthenticatedService(renewed, "dedicated-service", "")).toBe(true);
+  });
   it("rejects wrong service ID and wrong name", () => {
     enable();
     expect(allowOpenAiForAuthenticatedService(service({ id: "44444444-4444-4444-8444-444444444444" }), "dedicated-service", "")).toBe(false);
