@@ -109,7 +109,7 @@ class ReviewerAttestorTests(unittest.TestCase):
         report = att.read_json(self.report_path, att.MAX_REPORT_BYTES)
         att.validate_report(report, manifest, SESSION)
         events = att.read_audit_events(
-            self.db, run_id=RUN, session_key=SESSION_KEY, session_id=SESSION, head_sha=HEAD,
+            self.db, run_id=RUN, session_key=SESSION_KEY, session_id=SESSION,
         )
         result = att.validate_audit_events(
             events, run_id=RUN, session_key=SESSION_KEY, session_id=SESSION, head_sha=HEAD,
@@ -162,6 +162,26 @@ class ReviewerAttestorTests(unittest.TestCase):
         altered["claims"]["reviewedSignerSourceSha"] = "0" * 40
         with self.assertRaisesRegex(att.Refuse, "SIGNATURE_INVALID"):
             att.verify_envelope(altered, key.public_key(), pin)
+
+    def test_stale_head_session_is_rejected(self):
+        with self.assertRaisesRegex(att.Refuse, "SESSION_KEY_MISMATCH"):
+            att.validate_audit_events(
+                self.events, run_id=RUN, session_key=SESSION_KEY,
+                session_id=SESSION, head_sha="1" * 40,
+            )
+
+    def test_unrelated_synthetic_key_cannot_verify_receipt(self):
+        claims = att.build_claims(self.manifest, SESSION, 1796987000000)
+        reviewer = Ed25519PrivateKey.generate()
+        unrelated = Ed25519PrivateKey.generate()
+        reviewer_pin = att.public_spki_sha256(reviewer.public_key())
+        unrelated_pin = att.public_spki_sha256(unrelated.public_key())
+        envelope, _ = att.sign_envelope(claims, reviewer, reviewer_pin)
+        self.assertNotEqual(reviewer_pin, unrelated_pin)
+        with self.assertRaisesRegex(att.Refuse, "IDENTITY_OR_PIN_INVALID"):
+            att.verify_envelope(envelope, unrelated.public_key(), unrelated_pin)
+        with self.assertRaisesRegex(att.Refuse, "SIGNATURE_INVALID"):
+            att.verify_envelope(envelope, unrelated.public_key(), reviewer_pin)
 
     def test_config_with_write_tool_is_rejected(self):
         config = json.loads(self.config.read_text())
