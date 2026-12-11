@@ -28,7 +28,9 @@ function sameOrigin(req: Request, res: Response, next: NextFunction): void {
 const EmptyRequest = z.object({}).strict();
 const ReviewerRevokeRequest = z.object({ generationId: z.string().uuid() }).strict();
 
-export function createIssue1968ReviewerCredentialRouter() {
+export type Issue1968ReviewerCredentialDatabase = Pick<typeof db, "transaction">;
+
+export function createIssue1968ReviewerCredentialRouter(database: Issue1968ReviewerCredentialDatabase = db) {
   const router = Router();
   router.post(
     "/ai/agent-runtime/credentials/issue1968-reviewer",
@@ -63,7 +65,7 @@ export function createIssue1968ReviewerCredentialRouter() {
       const expiresAt = new Date(now.getTime() + ISSUE1968_REVIEWER_TTL_MS);
       const token = randomBytes(48).toString("base64url");
       try {
-        const issued = await db.transaction(async (tx) => {
+        const issued = await database.transaction(async (tx) => {
           const existing = await tx.select({
             id: aiAgentServiceTokensTable.id,
             isActive: aiAgentServiceTokensTable.isActive,
@@ -190,7 +192,7 @@ export function createIssue1968ReviewerCredentialRouter() {
         return;
       }
       try {
-        const revoked = await db.transaction(async (tx) => {
+        const revoked = await database.transaction(async (tx) => {
           const [row] = await tx.update(aiAgentServiceTokensTable)
             .set({ isActive: false, updatedAt: new Date() })
             .where(and(
