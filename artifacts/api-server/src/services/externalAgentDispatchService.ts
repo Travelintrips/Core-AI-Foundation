@@ -47,6 +47,20 @@ const EXPLICIT_AGENT_PATTERNS: Array<{
 const DELEGATION_VERB =
   /\b(gunakan|pakai|gunakanlah|jalankan|suruh|minta|delegasikan|delegate|route|rutekan|via|melalui|dengan)\b/i;
 
+const EXTERNAL_AGENT_SOURCE_CHANGE =
+  /\b(?:fix|perbaiki|ubah|edit|patch|implement(?:asikan)?|refactor|tambah(?:kan)?|hapus|delete|create|buat|update|write|tulis|generate|bangun)\b.{0,120}\b(?:kode|code|source|repository|repo|typescript|javascript|python|golang|rust|java|csharp|api|endpoint|function|fungsi|class|module|modul|routing|intent|logic|alur|behavior|behaviour|bug|fitur|feature|test|tests|regression|src\/|artifacts\/|lib\/|routes\/|\.tsx?\b|\.jsx?\b|\.py\b|\.go\b|\.rs\b|\.java\b|\.cs\b|\.php\b)|\b(?:kode|code|source|repository|repo|typescript|javascript|python|golang|rust|java|csharp|api|endpoint|function|fungsi|class|module|modul|routing|intent|logic|alur|behavior|behaviour|bug|fitur|feature|test|tests|regression|src\/|artifacts\/|lib\/|routes\/|\.tsx?\b|\.jsx?\b|\.py\b|\.go\b|\.rs\b|\.java\b|\.cs\b|\.php\b).{0,120}\b(?:fix|perbaiki|ubah|edit|patch|implement(?:asikan)?|refactor|tambah(?:kan)?|hapus|delete|create|buat|update|write|tulis|generate|bangun)\b/i;
+
+const NEGATED_SOURCE_CHANGE =
+  /\b(?:jangan|tanpa|do\s+not|don't|never|no)\b[^.!?;\n]{0,180}/gi;
+
+/** OpenClaw may review and execute checks, but may not author source code. */
+export function isExternalAgentSourceCodeMutation(instruction: string): boolean {
+  const affirmative = instruction
+    .replace(NEGATED_SOURCE_CHANGE, " ")
+    .trim();
+  return EXTERNAL_AGENT_SOURCE_CHANGE.test(affirmative);
+}
+
 export class ExternalAgentDispatchError extends Error {
   constructor(
     public readonly code:
@@ -118,6 +132,13 @@ export async function dispatchExternalAgentWork(input: {
   source?: string;
   metadata?: Record<string, unknown>;
 }) {
+  if (isExternalAgentSourceCodeMutation(input.instruction)) {
+    throw new ExternalAgentDispatchError(
+      "CAPABILITY_DENIED",
+      "POLICY_DENIED: OpenClaw is a reviewer/execution worker, not a source-code author. ChatGPT must prepare the code change through GitHub.",
+    );
+  }
+
   // Preserve the public legacy OpenClaw alias while routing new work to a
   // healthy, host-specific executor. Only new jobs are redirected here;
   // already claimed jobs require separate lease/idempotency handling.
