@@ -61,7 +61,7 @@ export function createIssue1968ReviewerCredentialRouter() {
         .where(eq(aiAgentServiceTokensTable.name, ISSUE1968_REVIEWER_CREDENTIAL_NAME))
         .limit(1);
 
-      let issued: { id: string; name: string; expiresAt: Date } | undefined;
+      let issued: { id: string; name: string; expiresAt: Date | null } | undefined;
       if (existing.length > 0) {
         if (existing[0]!.isActive) {
           res.status(409).json({ error: "ISSUE1968_REVIEWER_REVOKE_CURRENT_CREDENTIAL_FIRST" });
@@ -118,7 +118,7 @@ export function createIssue1968ReviewerCredentialRouter() {
           });
         issued = created;
       }
-      if (!issued) {
+      if (!issued || !issued.expiresAt) {
         res.status(409).json({ error: "ISSUE1968_REVIEWER_CREDENTIAL_CHANGED_REFRESH_AND_RETRY" });
         return;
       }
