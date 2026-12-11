@@ -9,8 +9,9 @@ import { getProviderApiKey } from "../services/aiSecretService.js";
 import { requireAgentServiceScope } from "../middleware/agentServiceAuth.js";
 import { logger } from "../lib/logger.js";
 import { extractAgentRuntimeUsage, sanitizeClientJobClaim, sanitizeUpstreamRequestId } from "./agentRuntimeUsageAudit.js";
-import { allowOpenAiForAuthenticatedService, B00106_REVIEWER_NAME } from "./agentRuntimeOpenAiPolicy.js";
+import { allowOpenAiForAuthenticatedService, B00106_REVIEWER_NAME, ISSUE1968_REVIEWER_NAME } from "./agentRuntimeOpenAiPolicy.js";
 import { B00106_REVIEWER_SOURCE_COMMIT, B00106_REVIEWER_SOURCE_BUNDLE_SHA256, consumeB00106ReviewerModelRequest } from "./b00106ReviewerModelBudget.js";
+import { consumeIssue1968ReviewerModelRequest } from "./issue1968ReviewerModelBudget.js";
 import { ExternalAgentRegistryError, getExternalAgentRegistrySnapshot, heartbeatExternalAgent } from "../services/externalAgentRegistryService.js";
 import { claimCodingBridgeCommand, completeCodingBridgeCommand, renewCodingBridgeCommandClaim, recordClaimedCodingBridgeProgress, getCodingBridgeCommandExecutionState } from "../services/localCodingControlBridgeService.js";
 import { OPENCLAW_PC_CLIENT_IDS } from "../services/openClawFailoverSelectionService.js";
@@ -978,8 +979,15 @@ router.post(
     // Consume credit atomically *before* any paid upstream request.
     // A missing/invalid DB receipt must not fall back to unmetered access.
     let claimed = false;
+    const authenticatedService = res.locals["aiAgentService"] as { id?: unknown; name?: unknown } | undefined;
     try {
-      claimed = await consumeB00106ReviewerModelRequest(res.locals["aiAgentService"]?.id);
+      if (authenticatedService?.name === ISSUE1968_REVIEWER_NAME) {
+        claimed = await consumeIssue1968ReviewerModelRequest(authenticatedService.id);
+      } else if (authenticatedService?.name === B00106_REVIEWER_NAME) {
+        claimed = await consumeB00106ReviewerModelRequest(authenticatedService.id);
+      } else {
+        claimed = false;
+      }
     } catch {
       res.status(503).json({
         error: {

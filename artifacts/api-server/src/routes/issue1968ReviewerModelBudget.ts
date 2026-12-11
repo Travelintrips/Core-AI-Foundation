@@ -1,0 +1,53 @@
+/**
+ * Atomic request budget for the dedicated Issue #1968 DEV reviewer.
+ * Independent from B001-06: distinct token name, metadata namespace and counter.
+ * Four model POSTs maximum; the final accepted request revokes the token.
+ */
+import { and, eq, sql } from "drizzle-orm";
+import { aiAgentServiceTokensTable, db } from "@workspace/db";
+
+export const ISSUE1968_REVIEWER_NAME = "openclaw-issue1968-reviewer-dev";
+export const ISSUE1968_REVIEWER_CANDIDATE_SHA =
+  "439574cc0954c3113f593050d908adeae9d6e201";
+export const ISSUE1968_REVIEWER_MAX_MODEL_REQUESTS = 4;
+export const ISSUE1968_REVIEWER_COUNTER_KEY = "issue1968_model_requests_used";
+
+const t = aiAgentServiceTokensTable;
+const priorCount = sql<number>`COALESCE((${t.metadata}->>'issue1968_model_requests_used')::integer, 0)`;
+
+export async function consumeIssue1968ReviewerModelRequest(
+  serviceId: unknown,
+  database: Pick<typeof db, "update"> = db,
+): Promise<boolean> {
+  if (typeof serviceId !== "string" ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(serviceId)) {
+    return false;
+  }
+
+  const [row] = await database.update(t).set({
+    metadata: sql`jsonb_set(
+      ${t.metadata}, '{issue1968_model_requests_used}',
+      to_jsonb(${priorCount} + 1), true
+    )`,
+    isActive: sql`(${priorCount} + 1 < ${ISSUE1968_REVIEWER_MAX_MODEL_REQUESTS})`,
+    updatedAt: new Date(),
+  }).where(and(
+    eq(t.id, serviceId),
+    eq(t.name, ISSUE1968_REVIEWER_NAME),
+    eq(t.isActive, true),
+    sql`${t.scopes} = ARRAY['model:chat']::text[]`,
+    sql`${t.createdAt} <= now()`,
+    sql`${t.expiresAt} IS NOT NULL AND ${t.expiresAt} > now()`,
+    sql`${t.expiresAt} <= ${t.createdAt} + interval '10 minutes'`,
+    sql`${t.metadata}->>'source' = 'owner-issue1968-one-time-issuance'`,
+    sql`${t.metadata}->>'issue' = '1968'`,
+    sql`${t.metadata}->>'environment' = 'CST-DEV'`,
+    sql`${t.metadata}->>'purpose' = 'source-only-review'`,
+    sql`${t.metadata}->>'reviewerAgent' = 'cst-engineering-reviewer'`,
+    sql`${t.metadata}->>'executorAgent' = 'gpt02-dev'`,
+    sql`${t.metadata}->>'candidateSha' = ${ISSUE1968_REVIEWER_CANDIDATE_SHA}`,
+    sql`${priorCount} BETWEEN 0 AND ${ISSUE1968_REVIEWER_MAX_MODEL_REQUESTS - 1}`,
+  )).returning({ id: t.id });
+
+  return row?.id === serviceId;
+}
