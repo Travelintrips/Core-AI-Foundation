@@ -18,7 +18,7 @@ export function isAiCoreCodingCommandBlocked(message: string): boolean {
   // A file name alone (e.g. Downloads/data.csv) is not source-code coding.
   if (
     directPcCommand &&
-    !/\b(?:kode|code|coding|source|repository|repo|typescript|javascript|python|backend|frontend|endpoint|function|fungsi|module|modul|api|bug|refactor)\b|\.(?:tsx?|jsx?|py|go|rs|java|cs|cpp|c|h|php)\b|(?:src|services|artifacts|lib|routes)\//i.test(normalized)
+    !/\b(?:kode|code|coding|source|repository|repo|script|migration|powershell|bash|shell|typescript|javascript|python|backend|frontend|endpoint|function|fungsi|module|modul|api|bug|refactor)\b|\.(?:tsx?|jsx?|py|go|rs|java|cs|cpp|c|h|php)\b|(?:src|services|artifacts|lib|routes)\//i.test(normalized)
   ) {
     return false;
   }
