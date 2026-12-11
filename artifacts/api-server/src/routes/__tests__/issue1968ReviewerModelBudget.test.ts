@@ -3,6 +3,7 @@ import { db } from "@workspace/db";
 import { PgDialect } from "drizzle-orm/pg-core";
 import {
   ISSUE1968_REVIEW_TARGET_SHA,
+  ISSUE1968_REVIEWER_COUNTER_KEY,
   ISSUE1968_REVIEWER_MAX_MODEL_REQUESTS,
   consumeIssue1968ReviewerModelRequest,
 } from "../issue1968ReviewerModelBudget.js";
@@ -72,7 +73,7 @@ describe("Issue #1968 atomic model-request budget (separate from B001-06)", () =
     expect(where.sql).toContain("expires_at");
     expect(where.sql).toContain("issuedAt");
     expect(where.sql).toContain("ARRAY['model:chat']::text[]");
-    expect(where.sql).toContain("issue1968_model_requests_used");
+    expect(where.params).toContain(ISSUE1968_REVIEWER_COUNTER_KEY);
     expect(where.sql).toContain("owner-issue1968-one-time-issuance");
     expect(where.sql).toContain("reviewerAgent");
     expect(where.sql).toContain("executorAgent");
