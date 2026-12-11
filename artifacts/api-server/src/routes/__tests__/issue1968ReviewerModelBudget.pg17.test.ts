@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import { drizzle } from "drizzle-orm/node-postgres";
 import {
   ISSUE1968_REVIEW_TARGET_SHA,
+  ISSUE1968_REVIEW_TARGET_PATCH_SHA256,
   ISSUE1968_REVIEW_TARGET_REPO,
   ISSUE1968_REVIEW_TARGET_PR,
   ISSUE1968_REVIEWER_NAME,
@@ -37,6 +38,7 @@ function leaseMetadata(issuedAt: Date, overrides: Record<string, unknown> = {}) 
     reviewTargetRepo: ISSUE1968_REVIEW_TARGET_REPO,
     reviewTargetPr: ISSUE1968_REVIEW_TARGET_PR,
     reviewTargetSha: ISSUE1968_REVIEW_TARGET_SHA,
+    reviewTargetPatchSha256: ISSUE1968_REVIEW_TARGET_PATCH_SHA256,
     ...overrides,
   };
 }
