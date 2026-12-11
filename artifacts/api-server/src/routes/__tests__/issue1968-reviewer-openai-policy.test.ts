@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   allowOpenAiForAuthenticatedService,
   allowIssue1968ReviewerRequestContext,
+  canManageIssue1968Reviewer,
   ISSUE1968_REVIEW_TARGET_SHA,
   ISSUE1968_REVIEW_TARGET_PATCH_SHA256,
   ISSUE1968_REVIEW_TARGET_REPO,
@@ -36,6 +37,12 @@ function service(overrides: Record<string, unknown> = {}) {
   };
 }
 describe("Issue #1968 OpenAI reviewer policy", () => {
+  it("exposes reviewer management only to the Owner role", () => {
+    expect(canManageIssue1968Reviewer("owner")).toBe(true);
+    expect(canManageIssue1968Reviewer("admin")).toBe(false);
+    expect(canManageIssue1968Reviewer("staff")).toBe(false);
+    expect(canManageIssue1968Reviewer(undefined)).toBe(false);
+  });
   afterEach(() => {
     delete process.env["APP_ENV"];
     delete process.env["ISSUE1968_REVIEWER_OPENAI_ENABLED"];
