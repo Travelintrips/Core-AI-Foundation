@@ -84,3 +84,13 @@ independent technical review before it can be used as the exception path.
 
 Do not deploy to PROD, launch workers, create event13/event14, or send Owner OTP
 from this source-only change.
+
+## DEV external worker claim gate
+
+- In `APP_ENV=development`, `POST /ai/agent-runtime/work/claim` returns no
+  claim unless both `AI_DEV_SAFE_WORKERS_ENABLED` and `AI_DISPATCHER_ENABLED`
+  are explicitly the string `true`. Missing values and any other value fail
+  closed. Existing in-flight claims may still report progress/results.
+- The release may leave separate external consumer containers running, but
+  they cannot claim new DEV work while either API flag is OFF. This is an API
+  claim gate, not a stop/reconfiguration of unrelated worker containers.

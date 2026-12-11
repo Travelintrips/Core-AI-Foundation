@@ -792,6 +792,15 @@ router.post(
       res.status(400).json({ error: parsed.error.message });
       return;
     }
+    // A live consumer may keep polling while DEV dispatch is intentionally OFF.
+    // Do not let it claim new work; existing claims may still report their result.
+    if (process.env["APP_ENV"] === "development" && (
+      process.env["AI_DEV_SAFE_WORKERS_ENABLED"] !== "true" ||
+      process.env["AI_DISPATCHER_ENABLED"] !== "true"
+    )) {
+      res.status(204).end();
+      return;
+    }
     const rule = (await import("../services/externalAgentRegistryService.js")).getExternalAgentRule(parsed.data.clientId);
     if (!rule) {
       res.status(404).json({ error: "Unknown external agent client ID" });
