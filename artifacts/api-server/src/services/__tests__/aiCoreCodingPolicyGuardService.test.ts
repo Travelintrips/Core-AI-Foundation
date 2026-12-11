@@ -16,6 +16,9 @@ describe("ChatGPT sole source-code author policy", () => {
     expect(isAiCoreCodingCommandBlocked("modify the source file")).toBe(true);
     expect(isAiCoreCodingCommandBlocked("add a new endpoint")).toBe(true);
     expect(isAiCoreCodingCommandBlocked("remove the source file")).toBe(true);
+    expect(isAiCoreCodingCommandBlocked("create a PowerShell script")).toBe(true);
+    expect(isAiCoreCodingCommandBlocked("write a bash script")).toBe(true);
+    expect(isAiCoreCodingCommandBlocked("# write a PowerShell script")).toBe(true);
 
     const denied = aiCoreCodingDeniedResponse();
     expect(denied.route).toBe("POLICY_DENIED");
