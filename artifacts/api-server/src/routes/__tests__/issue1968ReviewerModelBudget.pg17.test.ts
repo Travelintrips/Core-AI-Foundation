@@ -168,7 +168,7 @@ describe.skipIf(!enabled)("Issue #1968 reviewer atomic budget against isolated P
     const issuedAt = new Date(Date.now() - 9 * 60_000);
     await insert({
       issuedAt,
-      expiresAt: new Date(Date.now() + 700),
+      expiresAt: new Date(Date.now() + 2_500),
       metadata: leaseMetadata(issuedAt, { generationId: OLD_GENERATION_ID }),
     });
     const lockClient = await pool.connect();
@@ -176,7 +176,7 @@ describe.skipIf(!enabled)("Issue #1968 reviewer atomic budget against isolated P
       await lockClient.query("BEGIN");
       await lockClient.query(`SELECT id FROM ${table} WHERE id=$1 FOR UPDATE`, [ID]);
       const pendingAdmission = consumeIssue1968ReviewerModelRequest(ID, OLD_TOKEN_HASH, database);
-      await new Promise(resolve => setTimeout(resolve, 900));
+      await new Promise(resolve => setTimeout(resolve, 2_800));
       await lockClient.query("COMMIT");
       expect(await pendingAdmission).toBe(false);
     } finally {
