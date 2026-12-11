@@ -9,7 +9,7 @@ import { getProviderApiKey } from "../services/aiSecretService.js";
 import { requireAgentServiceScope } from "../middleware/agentServiceAuth.js";
 import { logger } from "../lib/logger.js";
 import { extractAgentRuntimeUsage, sanitizeClientJobClaim, sanitizeUpstreamRequestId } from "./agentRuntimeUsageAudit.js";
-import { allowOpenAiForAuthenticatedService, allowIssue1968ReviewerRequestContext, B00106_REVIEWER_NAME, ISSUE1968_REVIEWER_NAME, ISSUE1968_REVIEW_TARGET_REPO, ISSUE1968_REVIEW_TARGET_PR, ISSUE1968_REVIEW_TARGET_SHA } from "./agentRuntimeOpenAiPolicy.js";
+import { allowOpenAiForAuthenticatedService, allowIssue1968ReviewerRequestContext, B00106_REVIEWER_NAME, ISSUE1968_REVIEWER_NAME, ISSUE1968_REVIEW_TARGET_SHA } from "./agentRuntimeOpenAiPolicy.js";
 import { B00106_REVIEWER_SOURCE_COMMIT, B00106_REVIEWER_SOURCE_BUNDLE_SHA256, consumeB00106ReviewerModelRequest } from "./b00106ReviewerModelBudget.js";
 import { consumeIssue1968ReviewerModelRequest } from "./issue1968ReviewerModelBudget.js";
 import { ExternalAgentRegistryError, getExternalAgentRegistrySnapshot, heartbeatExternalAgent } from "../services/externalAgentRegistryService.js";
