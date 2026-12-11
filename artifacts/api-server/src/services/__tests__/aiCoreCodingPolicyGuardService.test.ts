@@ -1,24 +1,42 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
-import { classifyAiCoreChatDispatch } from "../aiCoreChatIntentService.js";
+import {
+  aiCoreCodingDeniedResponse,
+  isAiCoreCodingCommandBlocked,
+} from "../aiCoreCodingPolicyGuardService.js";
 
 const chat = readFileSync(new URL("../../routes/ai-core-chat.ts", import.meta.url), "utf8");
 const mcp = readFileSync(new URL("../../routes/ai-core-mcp.ts", import.meta.url), "utf8");
 
-describe("owner-authorized AI Core Chat coding lane", () => {
-  it("recognizes coding intent without imposing an unconditional ban", () => {
-    const decision = classifyAiCoreChatDispatch("Perbaiki kode login dan update repository");
-    expect(["GITHUB_DIRECT_REQUIRED", "CONTROL_PLANE"]).toContain(decision.kind);
-    expect(chat).not.toContain("isAiCoreCodingCommandBlocked(parsed.data.message)");
-    expect(mcp).not.toContain("isAiCoreCodingCommandBlocked(command.instruction)");
+describe("ChatGPT sole source-code author policy", () => {
+  it("blocks source-changing coding requests through AI Core", () => {
+    expect(isAiCoreCodingCommandBlocked("Perbaiki kode login dan update repository")).toBe(true);
+    expect(isAiCoreCodingCommandBlocked("implementasikan endpoint baru di repository")).toBe(true);
+
+    const denied = aiCoreCodingDeniedResponse();
+    expect(denied.route).toBe("POLICY_DENIED");
+    expect(denied.reason).toBe("coding_not_permitted");
   });
-  it("routes direct coding to tracked control-plane tasks", () => {
-    expect(chat).toContain('if (decision.kind === "GITHUB_DIRECT_REQUIRED") {\n    return { ...(await startAgentTask(');
-    expect(chat).toContain('rawDispatch.kind === "GITHUB_DIRECT_REQUIRED"\n            ? await startAgentTask(effectiveInput)');
-    expect(chat).toContain("if (!input.projectName || !input.repository || !input.branch)");
+
+  it("keeps bounded OpenClaw operations available", () => {
+    expect(isAiCoreCodingCommandBlocked("suruh OpenClaw PC cek deployment")).toBe(false);
+    expect(isAiCoreCodingCommandBlocked("cek status worker OpenClaw")).toBe(false);
   });
-  it("preserves agent and MCP confirmation gates", () => {
-    expect(chat).toContain('reason: "missing_execution_prefix"');
+
+  it("enforces the policy at JSON, streaming, and MCP command boundaries", () => {
+    expect(chat).toContain("isAiCoreCodingCommandBlocked(parsed.data.message)");
+    expect(chat.match(/isAiCoreCodingCommandBlocked\(parsed\.data\.message\)/g)?.length).toBe(2);
+    expect(mcp).toContain("isAiCoreCodingCommandBlocked(command.instruction)");
+    expect(mcp).toContain("aiCoreCodingDeniedResponse()");
+  });
+
+  it("documents that AI Core MCP is operational, not a coding authoring lane", () => {
+    expect(mcp).toContain("Source-code authoring is reserved for ChatGPT through GitHub");
+    expect(mcp).toContain("exact-SHA review");
+  });
+
+  it("preserves MCP intent confirmation and the existing OpenClaw execution boundary", () => {
     expect(mcp).toContain("if (!effectiveConfirmed)");
+    expect(mcp).toContain("isSafeDirectOpenClawPcCommand(command.instruction)");
   });
 });
