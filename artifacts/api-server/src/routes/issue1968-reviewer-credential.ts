@@ -143,10 +143,13 @@ export function createIssue1968ReviewerCredentialRouter() {
         });
       } catch {
         // Do not disclose a one-time token if the issuance audit cannot be persisted.
-        await db.update(aiAgentServiceTokensTable)
-          .set({ isActive: false, updatedAt: new Date() })
-          .where(eq(aiAgentServiceTokensTable.id, issued.id))
-          .catch(() => undefined);
+        try {
+          await db.update(aiAgentServiceTokensTable)
+            .set({ isActive: false, updatedAt: new Date() })
+            .where(eq(aiAgentServiceTokensTable.id, issued.id));
+        } catch {
+          // The secret is still withheld; an orphaned hash is unusable without the response token.
+        }
         res.status(503).json({ error: "ISSUE1968_REVIEWER_AUDIT_UNAVAILABLE" });
         return;
       }
