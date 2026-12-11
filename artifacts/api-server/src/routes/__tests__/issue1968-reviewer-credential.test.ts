@@ -106,7 +106,6 @@ describe("Issue #1968 Owner-only reviewer credential issuer", () => {
     process.env["APP_ENV"] = "development";
     process.env["ISSUE1968_REVIEWER_ISSUANCE_ENABLED"] = "true";
     process.env["ISSUE1968_REVIEW_TARGET_SHA"] = "439574cc0954c3113f593050d908adeae9d6e201";
-    process.env["ISSUE1968_REVIEW_TARGET_SHA"] = "439574cc0954c3113f593050d908adeae9d6e201";
     state.rows = [];
     state.ownerRole = "owner";
     state.insertCalled = 0;
@@ -167,6 +166,8 @@ describe("Issue #1968 Owner-only reviewer credential issuer", () => {
         purpose: "source-only-review",
         reviewerAgent: "cst-engineering-reviewer",
         executorAgent: "gpt02-dev",
+        reviewTargetRepo: "Travelintrips/AI-Task-Hub",
+        reviewTargetPr: 360,
         reviewTargetSha: "439574cc0954c3113f593050d908adeae9d6e201",
       },
     });
