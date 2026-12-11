@@ -5,15 +5,19 @@
  */
 import { and, eq, sql } from "drizzle-orm";
 import { aiAgentServiceTokensTable, db } from "@workspace/db";
+import {
+  ISSUE1968_REVIEWER_NAME,
+  ISSUE1968_REVIEW_TARGET_REPO,
+  ISSUE1968_REVIEW_TARGET_PR,
+  ISSUE1968_REVIEW_TARGET_SHA,
+  ISSUE1968_REVIEWER_MAX_MODEL_REQUESTS,
+  ISSUE1968_REVIEWER_COUNTER_KEY,
+} from "./issue1968ReviewerContract.js";
+export { ISSUE1968_REVIEWER_NAME, ISSUE1968_REVIEW_TARGET_REPO, ISSUE1968_REVIEW_TARGET_PR, ISSUE1968_REVIEW_TARGET_SHA, ISSUE1968_REVIEWER_MAX_MODEL_REQUESTS, ISSUE1968_REVIEWER_COUNTER_KEY } from "./issue1968ReviewerContract.js";
 
-export const ISSUE1968_REVIEWER_NAME = "openclaw-issue1968-reviewer-dev";
-export const ISSUE1968_REVIEW_TARGET_SHA =
-  "439574cc0954c3113f593050d908adeae9d6e201";
-export const ISSUE1968_REVIEWER_MAX_MODEL_REQUESTS = 4;
-export const ISSUE1968_REVIEWER_COUNTER_KEY = "issue1968_model_requests_used";
 
 const t = aiAgentServiceTokensTable;
-const priorCount = sql<number>`COALESCE((${t.metadata}->>'issue1968_model_requests_used')::integer, 0)`;
+const priorCount = sql<number>`COALESCE((${t.metadata}->>${ISSUE1968_REVIEWER_COUNTER_KEY})::integer, 0)`;
 
 export async function consumeIssue1968ReviewerModelRequest(
   serviceId: unknown,
@@ -28,7 +32,7 @@ export async function consumeIssue1968ReviewerModelRequest(
 
   const [row] = await database.update(t).set({
     metadata: sql`jsonb_set(
-      ${t.metadata}, '{issue1968_model_requests_used}',
+      ${t.metadata}, ARRAY[${ISSUE1968_REVIEWER_COUNTER_KEY}]::text[],
       to_jsonb(${priorCount} + 1), true
     )`,
     isActive: sql`(${priorCount} + 1 < ${ISSUE1968_REVIEWER_MAX_MODEL_REQUESTS})`,
@@ -50,6 +54,8 @@ export async function consumeIssue1968ReviewerModelRequest(
     sql`${t.metadata}->>'purpose' = 'source-only-review'`,
     sql`${t.metadata}->>'reviewerAgent' = 'cst-engineering-reviewer'`,
     sql`${t.metadata}->>'executorAgent' = 'gpt02-dev'`,
+    sql`${t.metadata}->>'reviewTargetRepo' = ${ISSUE1968_REVIEW_TARGET_REPO}`,
+    sql`(${t.metadata}->>'reviewTargetPr')::integer = ${ISSUE1968_REVIEW_TARGET_PR}`,
     sql`${t.metadata}->>'reviewTargetSha' = ${ISSUE1968_REVIEW_TARGET_SHA}`,
     sql`${priorCount} BETWEEN 0 AND ${ISSUE1968_REVIEWER_MAX_MODEL_REQUESTS - 1}`,
   )).returning({ id: t.id });
