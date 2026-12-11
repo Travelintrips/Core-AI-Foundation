@@ -56,6 +56,8 @@ describe.skipIf(!enabled)("Issue #1968 reviewer issuer against isolated PostgreS
   beforeAll(async () => {
     adminPool = new Pool({ connectionString: ADMIN_URL, max: 16, connectionTimeoutMillis: 2500 });
     await adminPool.query("DROP SCHEMA IF EXISTS ai_platform CASCADE");
+    await adminPool.query("REVOKE ALL PRIVILEGES ON DATABASE issue1968qa FROM issue1968_app").catch(() => undefined);
+    await adminPool.query("DROP OWNED BY issue1968_app").catch(() => undefined);
     await adminPool.query("DROP ROLE IF EXISTS issue1968_app");
     await adminPool.query("CREATE ROLE issue1968_app LOGIN PASSWORD 'issue1968_app' NOSUPERUSER NOBYPASSRLS");
     await adminPool.query("GRANT CONNECT ON DATABASE issue1968qa TO issue1968_app");
@@ -152,6 +154,8 @@ describe.skipIf(!enabled)("Issue #1968 reviewer issuer against isolated PostgreS
     if (appPool) await appPool.end();
     if (adminPool) {
       await adminPool.query("DROP SCHEMA IF EXISTS ai_platform CASCADE");
+      await adminPool.query("REVOKE ALL PRIVILEGES ON DATABASE issue1968qa FROM issue1968_app").catch(() => undefined);
+      await adminPool.query("DROP OWNED BY issue1968_app").catch(() => undefined);
       await adminPool.query("DROP ROLE IF EXISTS issue1968_app");
       await adminPool.end();
     }
