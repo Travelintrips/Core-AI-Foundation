@@ -24,6 +24,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-
 export function allowIssue1968ReviewerRequestContext(
   requestContext: unknown,
   authenticatedService: unknown,
+  expectedPatchSha256: string = ISSUE1968_REVIEW_TARGET_PATCH_SHA256,
 ): boolean {
   if (!requestContext || typeof requestContext !== "object" || Array.isArray(requestContext) ||
       !authenticatedService || typeof authenticatedService !== "object" || Array.isArray(authenticatedService)) return false;
@@ -45,7 +46,7 @@ export function allowIssue1968ReviewerRequestContext(
     context["reviewTargetRepo"] === ISSUE1968_REVIEW_TARGET_REPO &&
     context["reviewTargetPr"] === ISSUE1968_REVIEW_TARGET_PR &&
     context["reviewTargetSha"] === ISSUE1968_REVIEW_TARGET_SHA &&
-    context["reviewTargetPatchSha256"] === ISSUE1968_REVIEW_TARGET_PATCH_SHA256 &&
+    context["reviewTargetPatchSha256"] === expectedPatchSha256 &&
     typeof context["generationId"] === "string" &&
     UUID.test(context["generationId"]) &&
     context["generationId"] === credentialMetadata["generationId"];
