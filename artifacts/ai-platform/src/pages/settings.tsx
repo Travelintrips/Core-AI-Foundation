@@ -278,10 +278,6 @@ function DevPingTestPanel() {
   }
 
   if (!isDev) return null;
-  const isCredentialActive = (item: { isActive: boolean; expiresAt?: string | null }) =>
-    item.isActive && (!item.expiresAt || new Date(item.expiresAt).getTime() > Date.now());
-  const isCredentialExpired = (item: { isActive: boolean; expiresAt?: string | null }) =>
-    item.isActive && !!item.expiresAt && new Date(item.expiresAt).getTime() <= Date.now();
   return (
     <Card>
       <CardHeader><CardTitle>DEV PC Worker PING Test</CardTitle></CardHeader>
@@ -464,6 +460,10 @@ function AgentCredentialsPanel() {
       await refresh();
     } catch (err) { setError(String(err)); } finally { setLoading(false); }
   }
+  const isCredentialActive = (item: { isActive: boolean; expiresAt?: string | null }) =>
+    item.isActive && (!item.expiresAt || new Date(item.expiresAt).getTime() > Date.now());
+  const isCredentialExpired = (item: { isActive: boolean; expiresAt?: string | null }) =>
+    item.isActive && !!item.expiresAt && new Date(item.expiresAt).getTime() <= Date.now();
   return (
     <Card>
       <CardHeader><CardTitle>Agent Credentials</CardTitle></CardHeader>
