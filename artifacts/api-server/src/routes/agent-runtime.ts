@@ -9,7 +9,7 @@ import { getProviderApiKey } from "../services/aiSecretService.js";
 import { requireAgentServiceScope } from "../middleware/agentServiceAuth.js";
 import { logger } from "../lib/logger.js";
 import { extractAgentRuntimeUsage, sanitizeClientJobClaim, sanitizeUpstreamRequestId } from "./agentRuntimeUsageAudit.js";
-import { allowOpenAiForAuthenticatedService, B00106_REVIEWER_NAME, ISSUE1968_REVIEWER_NAME, ISSUE1968_REVIEW_TARGET_SHA } from "./agentRuntimeOpenAiPolicy.js";
+import { allowOpenAiForAuthenticatedService, canManageIssue1968Reviewer, B00106_REVIEWER_NAME, ISSUE1968_REVIEWER_NAME, ISSUE1968_REVIEW_TARGET_SHA } from "./agentRuntimeOpenAiPolicy.js";
 import { ISSUE1968_REVIEW_TARGET_REPO, ISSUE1968_REVIEW_TARGET_PR, ISSUE1968_REVIEW_TARGET_PATCH_SHA256 } from "./issue1968ReviewerContract.js";
 import { buildIssue1968ReviewerUpstreamRequest } from "./issue1968ReviewerRequest.js";
 import { B00106_REVIEWER_SOURCE_COMMIT, B00106_REVIEWER_SOURCE_BUNDLE_SHA256, consumeB00106ReviewerModelRequest } from "./b00106ReviewerModelBudget.js";
@@ -61,7 +61,7 @@ router.get("/ai/agent-runtime/credentials", ...credentialAdmin, async (req, res)
     generationId: sql<string | null>`${aiAgentServiceTokensTable.metadata}->>'generationId'`,
   }).from(aiAgentServiceTokensTable).orderBy(desc(aiAgentServiceTokensTable.createdAt));
   res.setHeader("Cache-Control", "no-store");
-  const isOwner = req.internalUser?.role === "owner";
+  const isOwner = canManageIssue1968Reviewer(req.internalUser?.role);
   const visibleCredentials = rows.filter(row =>
     (row.name.startsWith("openclaw-pc-worker-") || row.name === "openclaw-vps-dev-consumer" ||
       row.name === "openclaw-dell-chatgpt-wake-dev" || row.name === "openclaw-vmsc-chatgpt-wake-dev" ||
