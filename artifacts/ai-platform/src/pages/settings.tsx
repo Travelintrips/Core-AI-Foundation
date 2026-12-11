@@ -294,7 +294,11 @@ function DevPingTestPanel() {
 
 function AgentCredentialsPanel() {
   const [items, setItems] = useState<Array<{ id: string; name: string; scopes: string[]; isActive: boolean; expiresAt?: string | null; generationId?: string | null }>>([]);
+  const [issue1968ReviewerCanManage, setIssue1968ReviewerCanManage] = useState(false);
   const [issue1968ReviewerIssuanceEnabled, setIssue1968ReviewerIssuanceEnabled] = useState(false);
+  const [issue1968ReviewTarget, setIssue1968ReviewTarget] = useState<{
+    repo: string; pr: number; sha: string; patchSha256: string;
+  } | null>(null);
   const [issued, setIssued] = useState("");
   // Retain only the encrypted ciphertext in this page session for a direct user-initiated retry.
   const [encryptedPchpDownload, setEncryptedPchpDownload] = useState("");
@@ -321,7 +325,13 @@ function AgentCredentialsPanel() {
       const body = await response.json();
       if (!Array.isArray(body.credentials)) throw new Error("Invalid credentials response");
       setItems(body.credentials);
+      setIssue1968ReviewerCanManage(body.issue1968ReviewerCanManage === true);
       setIssue1968ReviewerIssuanceEnabled(body.issue1968ReviewerIssuanceEnabled === true);
+      setIssue1968ReviewTarget(
+        body.issue1968ReviewTarget && typeof body.issue1968ReviewTarget === "object"
+          ? body.issue1968ReviewTarget
+          : null,
+      );
       setLastRefresh(new Date().toLocaleTimeString());
     } catch (err) {
       setError(String(err));
@@ -358,6 +368,14 @@ function AgentCredentialsPanel() {
     setLoading(true); setError(""); setIssued(""); setEncryptedPchpDownload("");
     try {
       if (window.location.hostname !== "dev.cstlogistic.co.id") throw new Error("Issue #1968 reviewer issuance is DEV only");
+      if (!issue1968ReviewerCanManage || !issue1968ReviewTarget) throw new Error("Owner-only review target is unavailable");
+      const confirmed = window.confirm(
+        "Issue one 10-minute reviewer credential for " + issue1968ReviewTarget.repo +
+        " PR #" + issue1968ReviewTarget.pr + "\\nTarget SHA: " + issue1968ReviewTarget.sha +
+        "\\nPatch SHA-256: " + issue1968ReviewTarget.patchSha256 +
+        "\\nThis grants only the pinned source-review request contract. Continue?",
+      );
+      if (!confirmed) return;
       const response = await fetch("/api/ai/agent-runtime/credentials/issue1968-reviewer", {
         method: "POST", headers, credentials: "same-origin", cache: "no-store",
         body: JSON.stringify({}),
@@ -497,8 +515,16 @@ function AgentCredentialsPanel() {
         </div>
         <p className="text-sm text-muted-foreground">Issue a scoped credential for PCHP DEV, PC Worker DEV, Travelintrips DEV, PC Worker 3, the isolated VPS DEV consumer, or the DELL ChatGPT wake worker. Secrets are displayed only once; store in approved secret management.</p>
         <div className="grid grid-cols-1 gap-3 lg:grid-cols-2 2xl:grid-cols-3 [&>button]:h-auto [&>button]:min-h-12 [&>button]:w-full [&>button]:whitespace-normal [&>button]:px-4 [&>button]:py-3 [&>button]:text-center [&>button]:text-sm">
-          <Button variant="outline" onClick={() => void issue1968Reviewer()} disabled={loading || refreshing || !issue1968ReviewerIssuanceEnabled || items.some(item => item.name === "openclaw-issue1968-reviewer-dev" && isCredentialActive(item))}>Issue #1968 reviewer credential (10 min)</Button>
-          {!issue1968ReviewerIssuanceEnabled && <p className="col-span-full text-xs text-muted-foreground">Issue #1968 reviewer issuance is disabled until the exact DEV review-target SHA and Owner issuance gate are configured.</p>}
+          {issue1968ReviewerCanManage && issue1968ReviewTarget && (
+            <div className="col-span-full rounded-md border p-3 text-xs text-muted-foreground">
+              <p className="font-semibold text-foreground">Owner-only review target confirmation</p>
+              <p>Repository: {issue1968ReviewTarget.repo} · PR #{issue1968ReviewTarget.pr}</p>
+              <p className="break-all">Target SHA: {issue1968ReviewTarget.sha}</p>
+              <p className="break-all">Patch SHA-256: {issue1968ReviewTarget.patchSha256}</p>
+            </div>
+          )}
+          {issue1968ReviewerCanManage && <Button variant="outline" onClick={() => void issue1968Reviewer()} disabled={loading || refreshing || !issue1968ReviewerIssuanceEnabled || !issue1968ReviewTarget || items.some(item => item.name === "openclaw-issue1968-reviewer-dev" && isCredentialActive(item))}>Issue #1968 reviewer credential (10 min)</Button>}
+          {issue1968ReviewerCanManage && !issue1968ReviewerIssuanceEnabled && <p className="col-span-full text-xs text-muted-foreground">Issue #1968 reviewer issuance is disabled until the exact DEV review-target SHA and Owner issuance gate are configured.</p>}
           <Button className="col-span-full" onClick={() => void issue("openclaw-pchp-dev")} disabled={loading || refreshing || items.some(item => item.name === "openclaw-pchp-dev" && item.isActive)}>Issue PCHP Wake DEV (encrypted)</Button>
           <Button onClick={() => void issue("openclaw-pc-worker-dev")} disabled={loading || refreshing || items.some(item => item.name === "openclaw-pc-worker-dev" && item.isActive)}>Issue PC DEV credential</Button>
           <Button onClick={() => void issue("openclaw-travelintrips-dev")} disabled={loading || refreshing || items.some(item => item.name === "openclaw-travelintrips-dev" && item.isActive)}>Issue Travelintrips DEV credential</Button>
