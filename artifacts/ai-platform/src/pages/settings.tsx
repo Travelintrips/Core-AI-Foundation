@@ -293,7 +293,12 @@ function DevPingTestPanel() {
 }
 
 function AgentCredentialsPanel() {
-  const [items, setItems] = useState<Array<{ id: string; name: string; scopes: string[]; isActive: boolean }>>([]);
+  const [items, setItems] = useState<Array<{ id: string; name: string; scopes: string[]; isActive: boolean; expiresAt?: string | null; generationId?: string | null }>>([]);
+  const [issue1968ReviewerCanManage, setIssue1968ReviewerCanManage] = useState(false);
+  const [issue1968ReviewerIssuanceEnabled, setIssue1968ReviewerIssuanceEnabled] = useState(false);
+  const [issue1968ReviewTarget, setIssue1968ReviewTarget] = useState<{
+    repo: string; pr: number; sha: string; patchSha256: string;
+  } | null>(null);
   const [issued, setIssued] = useState("");
   // Retain only the encrypted ciphertext in this page session for a direct user-initiated retry.
   const [encryptedPchpDownload, setEncryptedPchpDownload] = useState("");
@@ -320,6 +325,13 @@ function AgentCredentialsPanel() {
       const body = await response.json();
       if (!Array.isArray(body.credentials)) throw new Error("Invalid credentials response");
       setItems(body.credentials);
+      setIssue1968ReviewerCanManage(body.issue1968ReviewerCanManage === true);
+      setIssue1968ReviewerIssuanceEnabled(body.issue1968ReviewerIssuanceEnabled === true);
+      setIssue1968ReviewTarget(
+        body.issue1968ReviewTarget && typeof body.issue1968ReviewTarget === "object"
+          ? body.issue1968ReviewTarget
+          : null,
+      );
       setLastRefresh(new Date().toLocaleTimeString());
     } catch (err) {
       setError(String(err));
@@ -349,6 +361,31 @@ function AgentCredentialsPanel() {
       } else {
         setIssued(body.token);
       }
+      await refresh();
+    } catch (err) { setError(String(err)); } finally { setLoading(false); }
+  }
+  async function issue1968Reviewer() {
+    setLoading(true); setError(""); setIssued(""); setEncryptedPchpDownload("");
+    try {
+      if (window.location.hostname !== "dev.cstlogistic.co.id") throw new Error("Issue #1968 reviewer issuance is DEV only");
+      if (!issue1968ReviewerCanManage || !issue1968ReviewTarget) throw new Error("Owner-only review target is unavailable");
+      const confirmed = window.confirm(
+        "Issue one 10-minute reviewer credential for " + issue1968ReviewTarget.repo +
+        " PR #" + issue1968ReviewTarget.pr + "\nTarget SHA: " + issue1968ReviewTarget.sha +
+        "\nPatch SHA-256: " + issue1968ReviewTarget.patchSha256 +
+        "\nThis grants only the pinned source-review request contract. Continue?",
+      );
+      if (!confirmed) return;
+      const response = await fetch("/api/ai/agent-runtime/credentials/issue1968-reviewer", {
+        method: "POST", headers, credentials: "same-origin", cache: "no-store",
+        body: JSON.stringify({}),
+      });
+      const body: unknown = await response.json().catch(() => null);
+      const result = body && typeof body === "object" ? body as Record<string, unknown> : {};
+      if (!response.ok) throw new Error("Issue #1968 reviewer issuance failed (" + response.status + "): " + String(result.error ?? "Unknown error"));
+      if (typeof result.token !== "string" || typeof result.id !== "string" ||
+          result.name !== "openclaw-issue1968-reviewer-dev") throw new Error("Invalid reviewer credential response");
+      setIssued(result.token);
       await refresh();
     } catch (err) { setError(String(err)); } finally { setLoading(false); }
   }
@@ -427,17 +464,27 @@ function AgentCredentialsPanel() {
       setPchpTestBusy(false);
     }
   }
-  async function revoke(id: string) {
+  async function revoke(id: string, name: string, generationId?: string | null) {
     if (!window.confirm("Revoke this worker credential? Running workers using it will disconnect.")) return;
     setLoading(true); setError(""); setIssued(""); setEncryptedPchpDownload("");
     try {
-      const response = await fetch("/api/ai/agent-runtime/credentials/" + encodeURIComponent(id) + "/revoke", {
+      const revokePath = name === "openclaw-issue1968-reviewer-dev"
+        ? "/api/ai/agent-runtime/credentials/issue1968-reviewer/" + encodeURIComponent(id) + "/revoke"
+        : "/api/ai/agent-runtime/credentials/" + encodeURIComponent(id) + "/revoke";
+      const isReviewerCredential = name === "openclaw-issue1968-reviewer-dev";
+      if (isReviewerCredential && !generationId) throw new Error("Reviewer credential generation is missing; refresh before revoking.");
+      const response = await fetch(revokePath, {
         method: "POST", headers, credentials: "same-origin",
+        ...(isReviewerCredential ? { body: JSON.stringify({ generationId }) } : {}),
       });
       if (!response.ok) throw new Error("Revocation failed (" + response.status + ")");
       await refresh();
     } catch (err) { setError(String(err)); } finally { setLoading(false); }
   }
+  const isCredentialActive = (item: { isActive: boolean; expiresAt?: string | null }) =>
+    item.isActive && (!item.expiresAt || new Date(item.expiresAt).getTime() > Date.now());
+  const isCredentialExpired = (item: { isActive: boolean; expiresAt?: string | null }) =>
+    item.isActive && !!item.expiresAt && new Date(item.expiresAt).getTime() <= Date.now();
   return (
     <Card>
       <CardHeader><CardTitle>Agent Credentials</CardTitle></CardHeader>
@@ -468,6 +515,16 @@ function AgentCredentialsPanel() {
         </div>
         <p className="text-sm text-muted-foreground">Issue a scoped credential for PCHP DEV, PC Worker DEV, Travelintrips DEV, PC Worker 3, the isolated VPS DEV consumer, or the DELL ChatGPT wake worker. Secrets are displayed only once; store in approved secret management.</p>
         <div className="grid grid-cols-1 gap-3 lg:grid-cols-2 2xl:grid-cols-3 [&>button]:h-auto [&>button]:min-h-12 [&>button]:w-full [&>button]:whitespace-normal [&>button]:px-4 [&>button]:py-3 [&>button]:text-center [&>button]:text-sm">
+          {issue1968ReviewerCanManage && issue1968ReviewTarget && (
+            <div className="col-span-full rounded-md border p-3 text-xs text-muted-foreground">
+              <p className="font-semibold text-foreground">Owner-only review target confirmation</p>
+              <p>Repository: {issue1968ReviewTarget.repo} · PR #{issue1968ReviewTarget.pr}</p>
+              <p className="break-all">Target SHA: {issue1968ReviewTarget.sha}</p>
+              <p className="break-all">Patch SHA-256: {issue1968ReviewTarget.patchSha256}</p>
+            </div>
+          )}
+          {issue1968ReviewerCanManage && <Button variant="outline" onClick={() => void issue1968Reviewer()} disabled={loading || refreshing || !issue1968ReviewerIssuanceEnabled || !issue1968ReviewTarget || items.some(item => item.name === "openclaw-issue1968-reviewer-dev" && isCredentialActive(item))}>Issue #1968 reviewer credential (10 min)</Button>}
+          {issue1968ReviewerCanManage && !issue1968ReviewerIssuanceEnabled && <p className="col-span-full text-xs text-muted-foreground">Issue #1968 reviewer issuance is disabled until the exact DEV review-target SHA and Owner issuance gate are configured.</p>}
           <Button className="col-span-full" onClick={() => void issue("openclaw-pchp-dev")} disabled={loading || refreshing || items.some(item => item.name === "openclaw-pchp-dev" && item.isActive)}>Issue PCHP Wake DEV (encrypted)</Button>
           <Button onClick={() => void issue("openclaw-pc-worker-dev")} disabled={loading || refreshing || items.some(item => item.name === "openclaw-pc-worker-dev" && item.isActive)}>Issue PC DEV credential</Button>
           <Button onClick={() => void issue("openclaw-travelintrips-dev")} disabled={loading || refreshing || items.some(item => item.name === "openclaw-travelintrips-dev" && item.isActive)}>Issue Travelintrips DEV credential</Button>
@@ -486,8 +543,8 @@ function AgentCredentialsPanel() {
         {lastRefresh && !error && <p role="status" className="text-sm text-muted-foreground">Credentials refreshed at {lastRefresh}. {items.length} credential(s) found.</p>}
         {issued && <div className="space-y-2"><Label htmlFor="issued-worker-token">One-time token (store securely; do not send via chat)</Label><Input id="issued-worker-token" value={issued} readOnly autoComplete="off" /><Button variant="outline" onClick={() => setIssued("")}>Hide token</Button></div>}
         {items.map(item => <div key={item.id} className="flex items-center justify-between gap-3 border-b py-2 text-sm">
-          <span>{item.name} — {item.isActive ? "Active" : "Revoked"} ({item.scopes.join(", ")})</span>
-          {item.isActive && <Button variant="outline" disabled={loading} onClick={() => void revoke(item.id)}>Revoke</Button>}
+          <span>{item.name} — {isCredentialExpired(item) ? "Expired" : item.isActive ? "Active" : "Revoked"} ({item.scopes.join(", ")})</span>
+          {item.isActive && <Button variant="outline" disabled={loading} onClick={() => void revoke(item.id, item.name, item.generationId)}>Revoke</Button>}
         </div>)}
       </CardContent>
     </Card>

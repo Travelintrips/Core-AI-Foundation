@@ -85,6 +85,8 @@ jobs:
           /tmp/cst-onejob-broker-ci-venv/bin/python -m pip install --disable-pip-version-check cryptography==41.0.7
           /tmp/cst-onejob-broker-ci-venv/bin/python -B scripts/dev/test_cst_team_onejob_operational_broker.py
           bash -n scripts/dev/cst-team-onejob-operational-broker-no-network-qa.sh
+      - name: Verify Issue #1968 OpenClaw reviewer receipt attestor (synthetic only)
+        run: /tmp/cst-onejob-broker-ci-venv/bin/python -B scripts/vps/test_issue1968_openclaw_reviewer_attestor.py -q
       - name: Verify offline PostgreSQL TLS passes through fixed broker
         run: node --experimental-strip-types --test scripts/dev/cst-team-onejob-broker-pg-integration.test.mjs
       - name: Verify untrusted TLS certificate is rejected through offline broker
@@ -223,12 +225,63 @@ jobs:
             artifacts/customer-portal/dist
             artifacts/api-server/dist
 
+  issue1968-reviewer-pg17:
+    name: Issue #1968 reviewer issuer and atomic budget (PostgreSQL 17)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: issue1968qa
+          POSTGRES_PASSWORD: issue1968qa
+          POSTGRES_DB: issue1968qa
+        ports:
+          - 55492:5432
+        options: >-
+          --health-cmd "pg_isready -U issue1968qa -d issue1968qa"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      ISSUE1968_PG17_LOCAL_URL: postgresql://issue1968qa:issue1968qa@127.0.0.1:55492/issue1968qa
+      SUPABASE_URL_DEV: https://ci-test-only.supabase.co
+      SUPABASE_DEV_DATABASE_URL: postgresql://postgres.ci-test-only:postgres@ci-test-only.pooler.supabase.com:5432/ci_test
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact source commit and install dependencies
+        env:
+          EXPECTED_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SOURCE_SHA"
+      - uses: pnpm/action-setup@v6
+        with:
+          run_install: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Pin synthetic Supabase identity to loopback
+        run: echo '127.0.0.1 ci-test-only.pooler.supabase.com ci-test-only.supabase.co' | sudo tee -a /etc/hosts
+      - name: Run reviewer issuer/RLS and atomic budget integration tests on PostgreSQL 17
+        run: >-
+          pnpm --filter @workspace/api-server exec vitest run --no-file-parallelism
+          src/routes/__tests__/issue1968ReviewerModelBudget.pg17.test.ts
+          src/routes/__tests__/issue1968ReviewerCredential.pg17.test.ts
+
   finalize:
     name: Finalize CI Verify
     needs:
       - static
       - test
       - build
+      - issue1968-reviewer-pg17
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 3
@@ -239,6 +292,7 @@ jobs:
           STATIC_RESULT: ${{ needs.static.result }}
           TEST_RESULT: ${{ needs.test.result }}
           BUILD_RESULT: ${{ needs.build.result }}
+          PG17_RESULT: ${{ needs.issue1968-reviewer-pg17.result }}
         run: |
           {
             echo "## CI Verify"
@@ -248,6 +302,7 @@ jobs:
             echo "| Static checks and typecheck | $STATIC_RESULT |"
             echo "| Test suite | $TEST_RESULT |"
             echo "| Build artifacts | $BUILD_RESULT |"
+            echo "| Issue #1968 PostgreSQL 17 integration | $PG17_RESULT |"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Report CI failure to incident inbox
@@ -296,7 +351,8 @@ jobs:
         if: >-
           needs.static.result != 'success' ||
           needs.test.result != 'success' ||
-          needs.build.result != 'success'
+          needs.build.result != 'success' ||
+          needs.issue1968-reviewer-pg17.result != 'success'
         shell: bash
         run: |
           echo "::error::CI Verify parallel jobs did not all succeed."
