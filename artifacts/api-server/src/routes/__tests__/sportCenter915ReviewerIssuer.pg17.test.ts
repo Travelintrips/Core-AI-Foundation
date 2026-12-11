@@ -6,8 +6,17 @@ import request from "supertest";
 // This entire module runs against a disposable loopback-only PG17 instance.
 // Never use a production or DEV connection string; the fixture port is hard-coded to loopback.
 vi.mock("@workspace/db", async () => {
-  const { drizzle } = await import("drizzle-orm/node-postgres");
-  const pg = (await import("pg")).default;
+  // CI never resolves or loads the pg driver without the opt-in PG17 flag.
+  // The normal suite must collect this skipped file without a DB/pg dependency.
+  if (process.env.SC915_PG17_TEST_ENABLED !== "true") {
+    return {
+      aiAgentServiceTokensTable: {}, aiAuditLogsTable: {}, db: {},
+      __pool: { query: () => { throw new Error("PG17_TEST_DISABLED"); }, end: async () => {} },
+    };
+  }  const { drizzle } = await import("drizzle-orm/node-postgres");
+  // Dynamic name avoids premature Vite resolution in ordinary CI. Driver is from isolated test setup only.
+  const pgModuleName = ["p", "g"].join("");
+  const pg = (await import(/* @vite-ignore */ pgModuleName)).default;
   const { pgSchema, uuid, text, boolean, timestamp, jsonb, serial, integer } = await import("drizzle-orm/pg-core");
   const schema = pgSchema("ai_platform");
   const aiAgentServiceTokensTable = schema.table("ai_agent_service_tokens",{
@@ -31,7 +40,13 @@ vi.mock("../../middleware/internalAuth.js",()=>({
  requirePasswordChanged:(_req:any,_res:any,next:any)=>next(),
 }));
 vi.mock("../../middleware/agentServiceAuth.js",()=>({ hashAgentServiceToken:(token:string)=>createHash("sha256").update(token).digest("hex") }));
-import { db as candidateDb,__pool } from "@workspace/db";
+import * as candidateStorage from "@workspace/db";
+const candidateDb = candidateStorage.db;
+// __pool exists only in Vitest's disposable-PG17 mock; never in the real app module.
+const __pool = (candidateStorage as unknown as { __pool: {
+  query(sql: string): Promise<{ rows: any[] }>;
+  end(): Promise<void>;
+} }).__pool;
 import { createSc915ReviewerIssuerRouter } from "../sportCenter915ReviewerIssuer.js";
 import { SC915_TARGET_SHA, SC915_PATCH_SHA256 } from "../sportCenter915ReviewerScope.js";
 import { consumeSc915ReviewerBudget } from "../sportCenter915ReviewerBudget.js";
