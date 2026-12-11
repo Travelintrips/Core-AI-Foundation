@@ -10,6 +10,7 @@ import { requireAgentServiceScope } from "../middleware/agentServiceAuth.js";
 import { logger } from "../lib/logger.js";
 import { extractAgentRuntimeUsage, sanitizeClientJobClaim, sanitizeUpstreamRequestId } from "./agentRuntimeUsageAudit.js";
 import { allowOpenAiForAuthenticatedService } from "./agentRuntimeOpenAiPolicy.js";
+import { SC915_REVIEWER_NAME } from "./sportCenter915ReviewerScope.js";
 import { ExternalAgentRegistryError, getExternalAgentRegistrySnapshot, heartbeatExternalAgent } from "../services/externalAgentRegistryService.js";
 import { claimCodingBridgeCommand, completeCodingBridgeCommand, renewCodingBridgeCommandClaim, recordClaimedCodingBridgeProgress, getCodingBridgeCommandExecutionState } from "../services/localCodingControlBridgeService.js";
 import { OPENCLAW_PC_CLIENT_IDS } from "../services/openClawFailoverSelectionService.js";
@@ -834,6 +835,13 @@ router.get(
   "/ai/agent-runtime/health",
   requireAgentServiceScope("model:chat"),
   (_req, res) => {
+    // The dedicated SC915 identity has no live gateway admission yet.
+    if (res.locals["aiAgentService"]?.name === SC915_REVIEWER_NAME) {
+      res.json({ status: "degraded", service: "ai-core-agent-runtime",
+        model: AGENT_MODEL_ID, providers: [], upstreamConfigured: false,
+        upstreamAuthorized: false });
+      return;
+    }
     const upstreams = configuredUpstreams();
     const openAiAuthorized = allowOpenAiForAuthenticatedService(res.locals["aiAgentService"]);
     const allowedUpstreams = upstreams.filter(
@@ -873,6 +881,15 @@ router.post(
   "/ai/agent-runtime/v1/chat/completions",
   requireAgentServiceScope("model:chat"),
   async (req, res): Promise<void> => {
+    // Reserved review identity must never fall through to the general model proxy.
+    // Keep this fence until the independently reviewed source-only admission is wired.
+    if (res.locals["aiAgentService"]?.name === SC915_REVIEWER_NAME) {
+      res.status(403).json({ error: {
+        message: "Dedicated source review is not activated.",
+        type: "provider_not_authorized",
+      } });
+      return;
+    }
     const parsed = ChatCompletionRequest.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({

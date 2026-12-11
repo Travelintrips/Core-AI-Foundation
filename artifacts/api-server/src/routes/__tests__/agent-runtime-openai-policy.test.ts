@@ -1,7 +1,22 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import express from "express";
 import request from "supertest";
 import { allowOpenAiForAuthenticatedService } from "../agentRuntimeOpenAiPolicy.js";
+
+// This suite exercises the existing HTTP gateway with synthetic identities and
+// stubbed provider responses. Any unexpected database operation must fail.
+vi.mock("@workspace/db", async () => {
+  const schema = await import("@workspace/db/schema");
+  return {
+    ...schema,
+    db: new Proxy({}, {
+      get(_target, key) {
+        if (key === "then") return undefined;
+        throw new Error("ISOLATED_TEST_DB_ACCESS_DENIED");
+      },
+    }),
+  };
+});
 
 const APPROVED = "11111111-1111-4111-8111-111111111111";
 const OTHER = "22222222-2222-4222-8222-222222222222";
@@ -63,6 +78,10 @@ const upstreamResponse = () => new Response(JSON.stringify({
 }), { status: 200, headers: { "content-type": "application/json" } });
 
 describe("OpenAI default-off HTTP enforcement with synthetic service identity", () => {
+  beforeAll(async () => {
+    // Windows cold imports can take longer than an individual HTTP test.
+    await app();
+  }, 15000);
   beforeEach(() => {
     delete process.env["AI_AGENT_RUNTIME_OPENAI_APPROVAL_MODE"];
     delete process.env["AI_AGENT_RUNTIME_OPENAI_APPROVED_SERVICE_IDS"];
@@ -74,6 +93,31 @@ describe("OpenAI default-off HTTP enforcement with synthetic service identity", 
     vi.unstubAllGlobals();
     delete process.env["AI_AGENT_RUNTIME_OPENAI_APPROVAL_MODE"];
     delete process.env["AI_AGENT_RUNTIME_OPENAI_APPROVED_SERVICE_IDS"];
+  });
+
+  it("keeps the reserved SC915 review identity unavailable even under a general allowlist", async () => {
+    process.env["AI_AGENT_RUNTIME_OPENAI_APPROVAL_MODE"] = "dedicated-service";
+    process.env["AI_AGENT_RUNTIME_OPENAI_APPROVED_SERVICE_IDS"] = APPROVED;
+    mockService.current = { id: APPROVED, name: "openclaw-sportcenter915-reviewer-dev", scopes: ["model:chat"] };
+    mockGetProviderApiKey.mockClear();
+    mockGetProviderApiKey.mockReturnValue("synthetic-key");
+    const response = await request(await app()).get("/ai/agent-runtime/health");
+    expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({status: "degraded", providers: [], upstreamAuthorized: false});
+    expect(mockGetProviderApiKey).not.toHaveBeenCalled();
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
+  it("denies reserved SC915 model traffic without any provider lookup or dispatch", async () => {
+    process.env["AI_AGENT_RUNTIME_OPENAI_APPROVAL_MODE"] = "dedicated-service";
+    process.env["AI_AGENT_RUNTIME_OPENAI_APPROVED_SERVICE_IDS"] = APPROVED;
+    mockService.current = { id: APPROVED, name: "openclaw-sportcenter915-reviewer-dev", scopes: ["model:chat"] };
+    mockGetProviderApiKey.mockClear();
+    mockGetProviderApiKey.mockReturnValue("synthetic-key");
+    const response = await request(await app()).post(endpoint).send(body);
+    expect(response.status).toBe(403);
+    expect(response.body.error.type).toBe("provider_not_authorized");
+    expect(mockGetProviderApiKey).not.toHaveBeenCalled();
+    expect(globalThis.fetch).not.toHaveBeenCalled();
   });
 
   it("health is degraded when the only configured provider is not authorized", async () => {
