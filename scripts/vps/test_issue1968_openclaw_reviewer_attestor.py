@@ -13,6 +13,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 sys.path.insert(0, str(Path(__file__).parent))
 import issue1968_openclaw_reviewer_attestor as att
 
+HEAD = "439574cc0954c3113f593050d908adeae9d6e201"
 SESSION = "11111111-1111-4111-8111-111111111111"
 RUN = "openclaw-run-issue1968-1"
 SESSION_KEY = "agent:cst-engineering-reviewer:issue1968-pr360-439574cc0954c3113f593050d908adeae9d6e201"
@@ -108,10 +109,10 @@ class ReviewerAttestorTests(unittest.TestCase):
         report = att.read_json(self.report_path, att.MAX_REPORT_BYTES)
         att.validate_report(report, manifest, SESSION)
         events = att.read_audit_events(
-            self.db, run_id=RUN, session_key=SESSION_KEY, session_id=SESSION,
+            self.db, run_id=RUN, session_key=SESSION_KEY, session_id=SESSION, head_sha=HEAD,
         )
         result = att.validate_audit_events(
-            events, run_id=RUN, session_key=SESSION_KEY, session_id=SESSION,
+            events, run_id=RUN, session_key=SESSION_KEY, session_id=SESSION, head_sha=HEAD,
         )
         self.assertEqual(result["toolNames"], ["ls", "read"])
         self.assertEqual(result["toolCallCount"], 2)
@@ -120,24 +121,24 @@ class ReviewerAttestorTests(unittest.TestCase):
         bad = [dict(x) for x in self.events]
         bad[1]["tool_name"] = "exec"
         with self.assertRaisesRegex(att.Refuse, "NON_READONLY_TOOL"):
-            att.validate_audit_events(bad, run_id=RUN, session_key=SESSION_KEY, session_id=SESSION)
+            att.validate_audit_events(bad, run_id=RUN, session_key=SESSION_KEY, session_id=SESSION, head_sha=HEAD)
 
     def test_failed_tool_action_is_rejected(self):
         bad = [dict(x) for x in self.events]
         bad[2]["status"] = "failed"
         with self.assertRaisesRegex(att.Refuse, "NOT_SUCCESSFUL"):
-            att.validate_audit_events(bad, run_id=RUN, session_key=SESSION_KEY, session_id=SESSION)
+            att.validate_audit_events(bad, run_id=RUN, session_key=SESSION_KEY, session_id=SESSION, head_sha=HEAD)
 
     def test_wrong_session_or_agent_is_rejected(self):
         bad = [dict(x) for x in self.events]
         bad[0]["agent_id"] = "main"
         with self.assertRaisesRegex(att.Refuse, "IDENTITY_OR_ERROR"):
-            att.validate_audit_events(bad, run_id=RUN, session_key=SESSION_KEY, session_id=SESSION)
+            att.validate_audit_events(bad, run_id=RUN, session_key=SESSION_KEY, session_id=SESSION, head_sha=HEAD)
 
     def test_missing_successful_run_is_rejected(self):
         bad = [dict(x) for x in self.events if not (x["kind"] == "agent_run" and x["status"] == "succeeded")]
         with self.assertRaisesRegex(att.Refuse, "AGENT_RUN_NOT_SUCCESSFUL"):
-            att.validate_audit_events(bad, run_id=RUN, session_key=SESSION_KEY, session_id=SESSION)
+            att.validate_audit_events(bad, run_id=RUN, session_key=SESSION_KEY, session_id=SESSION, head_sha=HEAD)
 
     def test_incomplete_review_coverage_is_rejected(self):
         report = dict(self.report)
