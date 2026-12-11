@@ -17,6 +17,7 @@ export interface AuthenticatedService {
   scopes?: unknown;
   createdAt?: unknown;
   expiresAt?: unknown;
+  metadata?: unknown;
 }
 
 // Approval is only for the exact one-use reviewer principal. Service UUID
@@ -28,7 +29,6 @@ export function allowOpenAiForAuthenticatedService(
   nowMs: number = Date.now(),
 ): boolean {
   if (mode !== "dedicated-service" ||
-      typeof ids !== "string" || !ids || ids.length > 512 ||
       !service || typeof service !== "object" || Array.isArray(service) ||
       !Number.isSafeInteger(nowMs) || nowMs <= 0) return false;
 
@@ -60,6 +60,7 @@ export function allowOpenAiForAuthenticatedService(
     }
     return true;
   }
+  if (typeof ids !== "string" || !ids || ids.length > 512) return false;
   const serviceId = record.id;
   if (typeof serviceId !== "string" || !UUID.test(serviceId) ||
       record.name !== B00106_REVIEWER_NAME ||

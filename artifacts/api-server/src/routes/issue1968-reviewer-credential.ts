@@ -138,7 +138,7 @@ export function createIssue1968ReviewerCredentialRouter() {
           ttlMs: ISSUE1968_REVIEWER_TTL_MS,
           candidateSha: ISSUE1968_REVIEWER_CANDIDATE_SHA,
           delivery: "response_only",
-          tokenPersisted: false,
+          plaintextTokenPersisted: false,
         },
       });
       res.status(201).json({ ...issued, token });
