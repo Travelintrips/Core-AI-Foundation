@@ -76,6 +76,8 @@ describe("Issue #1968 atomic model-request budget (separate from B001-06)", () =
     expect(where.sql).toContain("owner-issue1968-one-time-issuance");
     expect(where.sql).toContain("reviewerAgent");
     expect(where.sql).toContain("executorAgent");
+    expect(where.sql).toContain("reviewTargetRepo");
+    expect(where.sql).toContain("reviewTargetPr");
     expect(where.sql).toContain("reviewTargetSha");
     expect(where.sql).toContain("BETWEEN 0 AND");
     expect(where.params).toContain(ISSUE1968_REVIEW_TARGET_SHA);
