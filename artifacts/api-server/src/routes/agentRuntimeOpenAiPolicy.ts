@@ -14,6 +14,40 @@ export { ISSUE1968_REVIEWER_NAME, ISSUE1968_REVIEW_TARGET_REPO, ISSUE1968_REVIEW
  * and an independent Owner release gate remain prerequisites for live activation.
  */
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+/**
+ * Binds each Issue #1968 model call to the exact review target and the
+ * currently authenticated credential generation. Client metadata is not
+ * authorization by itself: every field must match the server-pinned contract
+ * and the generation stored on the authenticated token row.
+ */
+export function allowIssue1968ReviewerRequestContext(
+  requestContext: unknown,
+  authenticatedService: unknown,
+): boolean {
+  if (!requestContext || typeof requestContext !== "object" || Array.isArray(requestContext) ||
+      !authenticatedService || typeof authenticatedService !== "object" || Array.isArray(authenticatedService)) return false;
+  const context = requestContext as Record<string, unknown>;
+  const service = authenticatedService as AuthenticatedService;
+  const metadata = service.metadata;
+  if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) return false;
+  const credentialMetadata = metadata as Record<string, unknown>;
+  const expectedKeys = [
+    "issue", "purpose", "reviewerAgent", "executorAgent",
+    "reviewTargetRepo", "reviewTargetPr", "reviewTargetSha", "generationId",
+  ].sort();
+  if (Object.keys(context).sort().join("|") !== expectedKeys.join("|")) return false;
+  return context["issue"] === 1968 &&
+    context["purpose"] === "source-only-review" &&
+    context["reviewerAgent"] === "cst-engineering-reviewer" &&
+    context["executorAgent"] === "gpt02-dev" &&
+    context["reviewTargetRepo"] === ISSUE1968_REVIEW_TARGET_REPO &&
+    context["reviewTargetPr"] === ISSUE1968_REVIEW_TARGET_PR &&
+    context["reviewTargetSha"] === ISSUE1968_REVIEW_TARGET_SHA &&
+    typeof context["generationId"] === "string" &&
+    UUID.test(context["generationId"]) &&
+    context["generationId"] === credentialMetadata["generationId"];
+}
+
 export const B00106_REVIEWER_NAME = "openclaw-pc-worker-413";
 export const B00106_REVIEWER_MAX_LEASE_MINUTES = 15;
 
@@ -61,6 +95,8 @@ export function allowOpenAiForAuthenticatedService(
         expiresAt.getTime() <= nowMs || expiresAt.getTime() <= issuedAt.getTime() ||
         expiresAt.getTime() - issuedAt.getTime() > ISSUE1968_REVIEWER_MAX_LEASE_MINUTES * 60_000 ||
         !metadata || typeof metadata !== "object" || Array.isArray(metadata) ||
+        typeof (metadata as Record<string, unknown>)["generationId"] !== "string" ||
+        !UUID.test((metadata as Record<string, unknown>)["generationId"] as string) ||
         (metadata as Record<string, unknown>)["source"] !== "owner-issue1968-one-time-issuance" ||
         (metadata as Record<string, unknown>)["environment"] !== "CST-DEV" ||
         (metadata as Record<string, unknown>)["reviewTargetRepo"] !== ISSUE1968_REVIEW_TARGET_REPO ||
