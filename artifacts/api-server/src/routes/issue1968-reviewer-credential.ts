@@ -1,5 +1,5 @@
-import { randomBytes } from "node:crypto";
-import { and, eq, lte, or } from "drizzle-orm";
+import { randomBytes, randomUUID } from "node:crypto";
+import { and, eq, lte, or, sql } from "drizzle-orm";
 import { Router, type Request, type Response, type NextFunction } from "express";
 import { z } from "zod";
 import { aiAgentServiceTokensTable, aiAuditLogsTable, db } from "@workspace/db";
@@ -26,6 +26,7 @@ function sameOrigin(req: Request, res: Response, next: NextFunction): void {
 }
 
 const EmptyRequest = z.object({}).strict();
+const ReviewerRevokeRequest = z.object({ generationId: z.string().uuid() }).strict();
 
 export function createIssue1968ReviewerCredentialRouter() {
   const router = Router();
@@ -58,6 +59,7 @@ export function createIssue1968ReviewerCredentialRouter() {
 
       const now = new Date();
       const issuedAt = now.toISOString();
+      const generationId = randomUUID();
       const expiresAt = new Date(now.getTime() + ISSUE1968_REVIEWER_TTL_MS);
       const token = randomBytes(48).toString("base64url");
       try {
@@ -66,6 +68,7 @@ export function createIssue1968ReviewerCredentialRouter() {
             id: aiAgentServiceTokensTable.id,
             isActive: aiAgentServiceTokensTable.isActive,
             expiresAt: aiAgentServiceTokensTable.expiresAt,
+            generationId: sql<string | null>`${aiAgentServiceTokensTable.metadata}->>'generationId'`,
           }).from(aiAgentServiceTokensTable)
             .where(eq(aiAgentServiceTokensTable.name, ISSUE1968_REVIEWER_CREDENTIAL_NAME))
             .limit(1);
@@ -73,6 +76,7 @@ export function createIssue1968ReviewerCredentialRouter() {
           const metadata = {
             source: "owner-issue1968-one-time-issuance",
             issuedAt,
+            generationId,
             issue: 1968,
             environment: "CST-DEV",
             purpose: "source-only-review",
@@ -83,7 +87,7 @@ export function createIssue1968ReviewerCredentialRouter() {
             reviewTargetSha: ISSUE1968_REVIEW_TARGET_SHA,
             ownerId: owner.id,
           };
-          let row: { id: string; name: string; expiresAt: Date | null } | undefined;
+          let row: { id: string; name: string; expiresAt: Date | null; generationId: string | null } | undefined;
 
           if (existing.length > 0) {
             const current = existing[0]!;
@@ -99,6 +103,7 @@ export function createIssue1968ReviewerCredentialRouter() {
               metadata,
             }).where(and(
               eq(aiAgentServiceTokensTable.id, current.id),
+              sql`${aiAgentServiceTokensTable.metadata}->>'generationId' IS NOT DISTINCT FROM ${current.generationId}`,
               or(
                 eq(aiAgentServiceTokensTable.isActive, false),
                 lte(aiAgentServiceTokensTable.expiresAt, now),
@@ -107,6 +112,7 @@ export function createIssue1968ReviewerCredentialRouter() {
               id: aiAgentServiceTokensTable.id,
               name: aiAgentServiceTokensTable.name,
               expiresAt: aiAgentServiceTokensTable.expiresAt,
+              generationId: sql<string>`${aiAgentServiceTokensTable.metadata}->>'generationId'`,
             });
             row = updated;
           } else {
@@ -122,11 +128,12 @@ export function createIssue1968ReviewerCredentialRouter() {
                 id: aiAgentServiceTokensTable.id,
                 name: aiAgentServiceTokensTable.name,
                 expiresAt: aiAgentServiceTokensTable.expiresAt,
+                generationId: sql<string>`${aiAgentServiceTokensTable.metadata}->>'generationId'`,
               });
             row = created;
           }
 
-          if (!row || !row.expiresAt) return null;
+          if (!row || !row.expiresAt || row.generationId !== generationId) return null;
           await tx.insert(aiAuditLogsTable).values({
             module: "agent_runtime_credentials",
             action: "issue_issue1968_reviewer_credential",
@@ -167,9 +174,14 @@ export function createIssue1968ReviewerCredentialRouter() {
     requirePasswordChanged,
     sameOrigin,
     async (req, res): Promise<void> => {
+      if (process.env["APP_ENV"] !== "development") {
+        res.status(403).json({ error: "ISSUE1968_REVIEWER_DEV_ONLY" });
+        return;
+      }
       const id = z.string().uuid().safeParse(req.params["id"]);
-      if (!id.success) {
-        res.status(400).json({ error: "Invalid reviewer credential ID" });
+      const request = ReviewerRevokeRequest.safeParse(req.body ?? {});
+      if (!id.success || !request.success) {
+        res.status(400).json({ error: "Invalid reviewer credential ID or generation" });
         return;
       }
       const owner = req.internalUser as { id?: unknown } | undefined;
@@ -179,20 +191,13 @@ export function createIssue1968ReviewerCredentialRouter() {
       }
       try {
         const revoked = await db.transaction(async (tx) => {
-          const [candidate] = await tx.select({
-            id: aiAgentServiceTokensTable.id,
-            name: aiAgentServiceTokensTable.name,
-          }).from(aiAgentServiceTokensTable)
-            .where(eq(aiAgentServiceTokensTable.id, id.data))
-            .limit(1);
-          if (candidate?.name !== ISSUE1968_REVIEWER_CREDENTIAL_NAME) return null;
-
           const [row] = await tx.update(aiAgentServiceTokensTable)
             .set({ isActive: false, updatedAt: new Date() })
             .where(and(
               eq(aiAgentServiceTokensTable.id, id.data),
               eq(aiAgentServiceTokensTable.name, ISSUE1968_REVIEWER_CREDENTIAL_NAME),
               eq(aiAgentServiceTokensTable.isActive, true),
+              sql`${aiAgentServiceTokensTable.metadata}->>'generationId' = ${request.data.generationId}`,
             ))
             .returning({ id: aiAgentServiceTokensTable.id, name: aiAgentServiceTokensTable.name });
           if (!row) return null;
@@ -208,6 +213,7 @@ export function createIssue1968ReviewerCredentialRouter() {
             details: {
               issue: 1968,
               environment: "CST-DEV",
+              generationId: request.data.generationId,
               reviewTargetRepo: ISSUE1968_REVIEW_TARGET_REPO,
               reviewTargetPr: ISSUE1968_REVIEW_TARGET_PR,
               reviewTargetSha: ISSUE1968_REVIEW_TARGET_SHA,
@@ -219,7 +225,7 @@ export function createIssue1968ReviewerCredentialRouter() {
           res.status(404).json({ error: "Issue #1968 reviewer credential not found or already revoked" });
           return;
         }
-        res.json({ revoked: true, id: revoked.id });
+        res.json({ revoked: true, id: revoked.id, generationId: request.data.generationId });
       } catch {
         res.status(503).json({ error: "ISSUE1968_REVIEWER_REVOCATION_TRANSACTION_FAILED" });
       }
