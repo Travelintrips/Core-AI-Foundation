@@ -9,7 +9,7 @@ import { getProviderApiKey } from "../services/aiSecretService.js";
 import { requireAgentServiceScope } from "../middleware/agentServiceAuth.js";
 import { logger } from "../lib/logger.js";
 import { extractAgentRuntimeUsage, sanitizeClientJobClaim, sanitizeUpstreamRequestId } from "./agentRuntimeUsageAudit.js";
-import { allowOpenAiForAuthenticatedService, B00106_REVIEWER_NAME, ISSUE1968_REVIEWER_NAME, ISSUE1968_REVIEW_TARGET_SHA } from "./agentRuntimeOpenAiPolicy.js";
+import { allowOpenAiForAuthenticatedService, allowIssue1968ReviewerRequestContext, B00106_REVIEWER_NAME, ISSUE1968_REVIEWER_NAME, ISSUE1968_REVIEW_TARGET_REPO, ISSUE1968_REVIEW_TARGET_PR, ISSUE1968_REVIEW_TARGET_SHA } from "./agentRuntimeOpenAiPolicy.js";
 import { B00106_REVIEWER_SOURCE_COMMIT, B00106_REVIEWER_SOURCE_BUNDLE_SHA256, consumeB00106ReviewerModelRequest } from "./b00106ReviewerModelBudget.js";
 import { consumeIssue1968ReviewerModelRequest } from "./issue1968ReviewerModelBudget.js";
 import { ExternalAgentRegistryError, getExternalAgentRegistrySnapshot, heartbeatExternalAgent } from "../services/externalAgentRegistryService.js";
@@ -56,6 +56,7 @@ router.get("/ai/agent-runtime/credentials", ...credentialAdmin, async (_req, res
     createdAt: aiAgentServiceTokensTable.createdAt,
     lastUsedAt: aiAgentServiceTokensTable.lastUsedAt,
     expiresAt: aiAgentServiceTokensTable.expiresAt,
+    generationId: sql<string | null>`${aiAgentServiceTokensTable.metadata}->>'generationId'`,
   }).from(aiAgentServiceTokensTable).orderBy(desc(aiAgentServiceTokensTable.createdAt));
   res.setHeader("Cache-Control", "no-store");
   res.json({ credentials: rows.filter(row => row.name.startsWith("openclaw-pc-worker-") || row.name === "openclaw-vps-dev-consumer" || row.name === "openclaw-dell-chatgpt-wake-dev" || row.name === "openclaw-vmsc-chatgpt-wake-dev" || row.name === "openclaw-pchp-dev" || row.name === "openclaw-issue1968-reviewer-dev"), issue1968ReviewerIssuanceEnabled: process.env["APP_ENV"] === "development" && process.env["ISSUE1968_REVIEWER_ISSUANCE_ENABLED"] === "true" && process.env["ISSUE1968_REVIEW_TARGET_SHA"] === ISSUE1968_REVIEW_TARGET_SHA, issue1968ReviewTargetSha: ISSUE1968_REVIEW_TARGET_SHA });
@@ -298,6 +299,7 @@ const ChatCompletionRequest = z.object({
     role: z.string().min(1).max(40),
     content: z.unknown(),
   }).passthrough()).min(1).max(500),
+  metadata: z.record(z.string(), z.unknown()).optional(),
   stream: z.boolean().optional(),
 }).passthrough();
 
@@ -929,6 +931,20 @@ router.post(
       return;
     }
 
+    const authenticatedService = res.locals["aiAgentService"] as {
+      id?: unknown; name?: unknown; tokenHash?: unknown; metadata?: unknown;
+    } | undefined;
+    if (authenticatedService?.name === ISSUE1968_REVIEWER_NAME &&
+        !allowIssue1968ReviewerRequestContext(parsed.data.metadata, authenticatedService)) {
+      res.status(403).json({
+        error: {
+          message: "Issue #1968 reviewer request is not bound to its pinned target and credential generation.",
+          type: "reviewer_target_context_denied",
+        },
+      });
+      return;
+    }
+
     const requestedModel = parsed.data.model.trim().toLowerCase();
     const allowedModelRefs = new Set([
       AGENT_MODEL_ID,
@@ -979,7 +995,6 @@ router.post(
     // Consume credit atomically *before* any paid upstream request.
     // A missing/invalid DB receipt must not fall back to unmetered access.
     let claimed = false;
-    const authenticatedService = res.locals["aiAgentService"] as { id?: unknown; name?: unknown; tokenHash?: unknown } | undefined;
     try {
       if (authenticatedService?.name === ISSUE1968_REVIEWER_NAME) {
         claimed = await consumeIssue1968ReviewerModelRequest(authenticatedService.id, authenticatedService.tokenHash);
