@@ -53,6 +53,10 @@ export function allowIssue1968ReviewerRequestContext(
     context["generationId"] === credentialMetadata["generationId"];
 }
 
+export function canManageIssue1968Reviewer(role: unknown): boolean {
+  return role === "owner";
+}
+
 export const B00106_REVIEWER_NAME = "openclaw-pc-worker-413";
 export const B00106_REVIEWER_MAX_LEASE_MINUTES = 15;
 
