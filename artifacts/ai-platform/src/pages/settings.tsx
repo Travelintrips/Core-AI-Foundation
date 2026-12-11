@@ -371,8 +371,8 @@ function AgentCredentialsPanel() {
       if (!issue1968ReviewerCanManage || !issue1968ReviewTarget) throw new Error("Owner-only review target is unavailable");
       const confirmed = window.confirm(
         "Issue one 10-minute reviewer credential for " + issue1968ReviewTarget.repo +
-        " PR #" + issue1968ReviewTarget.pr + "\\nTarget SHA: " + issue1968ReviewTarget.sha +
-        "\\nPatch SHA-256: " + issue1968ReviewTarget.patchSha256 +
+        " PR #" + issue1968ReviewTarget.pr + "\nTarget SHA: " + issue1968ReviewTarget.sha +
+        "\nPatch SHA-256: " + issue1968ReviewTarget.patchSha256 +
         "\\nThis grants only the pinned source-review request contract. Continue?",
       );
       if (!confirmed) return;
