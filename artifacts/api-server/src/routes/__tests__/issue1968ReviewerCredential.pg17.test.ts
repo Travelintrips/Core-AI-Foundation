@@ -127,6 +127,7 @@ describe.skipIf(!enabled)("Issue #1968 reviewer issuer against isolated PostgreS
     expect(firstRows[0].token_hash).toBe(hashAgentServiceToken(first.body.token));
     expect(firstRows[0].scopes).toEqual(["model:chat"]);
     expect(firstRows[0].metadata.generationId).toBe(first.body.generationId);
+    expect(firstRows[0].metadata.reviewTargetPatchSha256).toBe("ce5a771d1fe2e71ece0495aba326d73ce0064426d542fefad9dad50e745d7137");
     expect(JSON.stringify(firstRows[0])).not.toContain(first.body.token);
     const { rows: firstAudit } = await pool.query(
       `SELECT action FROM ${auditTable} WHERE resource_id=$1`,
