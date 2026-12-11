@@ -57,7 +57,7 @@ const EXPLICIT_SOURCE_TARGET =
   /\b(?:kode|code|codebase|source(?:\s+code)?|file|function|fungsi|class|module|modul|typescript|javascript|python|golang|rust|java|csharp|routing|intent|logic|alur|behavior|behaviour|bug|fitur|feature|src\/|artifacts\/|lib\/|routes\/|test\s+(?:file|case|suite|coverage|assertion))\b|\.(?:tsx?|jsx?|py|go|rs|java|cs|cpp|c|h|php)\b/i;
 
 const NEGATED_SOURCE_CHANGE =
-  /\b(?:jangan|tanpa|do\s+not|don't|never|no)\b[^.!?;\n]{0,180}/gi;
+  /\b(?:jangan|tanpa|do\s+not|don't|never)\b[^.!?;\n]{0,180}|\bno\s+(?:need|reason|requirement)\s+to\b[^.!?;\n]{0,180}|\bno\s+(?:code|source(?:\s+code)?|repository|repo|file|function|class|module|endpoint|api|changes?|edits?|patch(?:es)?|modifications?)\b[^.!?;\n]{0,180}/gi;
 
 /** OpenClaw may review and execute checks, but may not author source code. */
 export function isExternalAgentSourceCodeMutation(instruction: string): boolean {
