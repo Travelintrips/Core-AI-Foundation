@@ -12,59 +12,78 @@ const ID = "22222222-2222-4222-8222-222222222222";
 const TOKEN_HASH = "a".repeat(64);
 const dialect = new PgDialect();
 
-function stubUpdate(rows: Array<{ id: string }>, throwOnReturning = false) {
-  const seen: { values?: Record<string, unknown>; predicate?: unknown } = {};
-  const update = vi.spyOn(db, "update").mockImplementation((() => ({
-    set: (values: Record<string, unknown>) => {
-      seen.values = values;
-      return {
-        where: (predicate: unknown) => {
-          seen.predicate = predicate;
-          return {
-            returning: async () => {
-              if (throwOnReturning) throw new Error("DB_UNAVAILABLE");
-              return rows;
+function stubTransaction(rows: Array<{ id: string }>, throwOnReturning = false) {
+  const seen: { values?: Record<string, unknown>; predicate?: unknown; locked?: boolean } = {};
+  const tx = {
+    select: () => ({
+      from: () => ({
+        where: () => ({
+          limit: () => ({
+            for: async (mode: string) => {
+              expect(mode).toBe("update");
+              seen.locked = true;
+              return [{ id: ID }];
             },
-          };
-        },
-      };
-    },
-  })) as never);
-  return { seen, update };
+          }),
+        }),
+      }),
+    }),
+    update: () => ({
+      set: (values: Record<string, unknown>) => {
+        seen.values = values;
+        return {
+          where: (predicate: unknown) => {
+            seen.predicate = predicate;
+            return {
+              returning: async () => {
+                if (throwOnReturning) throw new Error("DB_UNAVAILABLE");
+                return rows;
+              },
+            };
+          },
+        };
+      },
+    }),
+  };
+  const transaction = vi.spyOn(db, "transaction").mockImplementation(
+    (async (callback: (tx: unknown) => Promise<unknown>) => callback(tx)) as never,
+  );
+  return { seen, transaction };
 }
 
 describe("Issue #1968 atomic model-request budget (separate from B001-06)", () => {
   afterEach(() => vi.restoreAllMocks());
 
   it("rejects invalid service IDs without a database write", async () => {
-    const { update } = stubUpdate([{ id: ID }]);
+    const { transaction } = stubTransaction([{ id: ID }]);
     expect(await consumeIssue1968ReviewerModelRequest("not-a-uuid", TOKEN_HASH)).toBe(false);
     expect(await consumeIssue1968ReviewerModelRequest(null, TOKEN_HASH)).toBe(false);
     expect(await consumeIssue1968ReviewerModelRequest(ID, "not-a-token-hash")).toBe(false);
-    expect(update).not.toHaveBeenCalled();
+    expect(transaction).not.toHaveBeenCalled();
   });
 
   it("accepts only the exact returned Issue #1968 service ID with one UPDATE", async () => {
-    const { seen, update } = stubUpdate([{ id: ID }]);
+    const { seen, transaction } = stubTransaction([{ id: ID }]);
     expect(await consumeIssue1968ReviewerModelRequest(ID, TOKEN_HASH)).toBe(true);
-    expect(update).toHaveBeenCalledTimes(1);
+    expect(transaction).toHaveBeenCalledTimes(1);
+    expect(seen.locked).toBe(true);
     expect(seen.predicate).toBeTruthy();
     expect(seen.values).toBeTruthy();
   });
 
   it("fails closed for inactive, expired, wrong-scope or exhausted credentials", async () => {
-    const { update } = stubUpdate([]);
+    const { transaction } = stubTransaction([]);
     expect(await consumeIssue1968ReviewerModelRequest(ID, TOKEN_HASH)).toBe(false);
-    expect(update).toHaveBeenCalledTimes(1);
+    expect(transaction).toHaveBeenCalledTimes(1);
   });
 
   it("does not turn database failures into approved credits", async () => {
-    stubUpdate([], true);
+    stubTransaction([], true);
     await expect(consumeIssue1968ReviewerModelRequest(ID, TOKEN_HASH)).rejects.toThrow("DB_UNAVAILABLE");
   });
 
   it("uses a distinct counter and pins Issue, environment, identity, SHA and ten-minute TTL", async () => {
-    const { seen } = stubUpdate([{ id: ID }]);
+    const { seen } = stubTransaction([{ id: ID }]);
     await consumeIssue1968ReviewerModelRequest(ID, TOKEN_HASH);
     const where = dialect.sqlToQuery(seen.predicate as never);
     expect(where.sql).toContain("is_active");
