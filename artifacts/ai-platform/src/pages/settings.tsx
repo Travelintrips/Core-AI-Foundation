@@ -293,7 +293,7 @@ function DevPingTestPanel() {
 }
 
 function AgentCredentialsPanel() {
-  const [items, setItems] = useState<Array<{ id: string; name: string; scopes: string[]; isActive: boolean; expiresAt?: string | null }>>([]);
+  const [items, setItems] = useState<Array<{ id: string; name: string; scopes: string[]; isActive: boolean; expiresAt?: string | null; generationId?: string | null }>>([]);
   const [issue1968ReviewerIssuanceEnabled, setIssue1968ReviewerIssuanceEnabled] = useState(false);
   const [issued, setIssued] = useState("");
   // Retain only the encrypted ciphertext in this page session for a direct user-initiated retry.
@@ -446,15 +446,18 @@ function AgentCredentialsPanel() {
       setPchpTestBusy(false);
     }
   }
-  async function revoke(id: string, name: string) {
+  async function revoke(id: string, name: string, generationId?: string | null) {
     if (!window.confirm("Revoke this worker credential? Running workers using it will disconnect.")) return;
     setLoading(true); setError(""); setIssued(""); setEncryptedPchpDownload("");
     try {
       const revokePath = name === "openclaw-issue1968-reviewer-dev"
         ? "/api/ai/agent-runtime/credentials/issue1968-reviewer/" + encodeURIComponent(id) + "/revoke"
         : "/api/ai/agent-runtime/credentials/" + encodeURIComponent(id) + "/revoke";
+      const isReviewerCredential = name === "openclaw-issue1968-reviewer-dev";
+      if (isReviewerCredential && !generationId) throw new Error("Reviewer credential generation is missing; refresh before revoking.");
       const response = await fetch(revokePath, {
         method: "POST", headers, credentials: "same-origin",
+        ...(isReviewerCredential ? { body: JSON.stringify({ generationId }) } : {}),
       });
       if (!response.ok) throw new Error("Revocation failed (" + response.status + ")");
       await refresh();
@@ -515,7 +518,7 @@ function AgentCredentialsPanel() {
         {issued && <div className="space-y-2"><Label htmlFor="issued-worker-token">One-time token (store securely; do not send via chat)</Label><Input id="issued-worker-token" value={issued} readOnly autoComplete="off" /><Button variant="outline" onClick={() => setIssued("")}>Hide token</Button></div>}
         {items.map(item => <div key={item.id} className="flex items-center justify-between gap-3 border-b py-2 text-sm">
           <span>{item.name} — {isCredentialExpired(item) ? "Expired" : item.isActive ? "Active" : "Revoked"} ({item.scopes.join(", ")})</span>
-          {item.isActive && <Button variant="outline" disabled={loading} onClick={() => void revoke(item.id, item.name)}>Revoke</Button>}
+          {item.isActive && <Button variant="outline" disabled={loading} onClick={() => void revoke(item.id, item.name, item.generationId)}>Revoke</Button>}
         </div>)}
       </CardContent>
     </Card>
