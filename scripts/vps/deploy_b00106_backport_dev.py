@@ -69,6 +69,8 @@ EXPECTED_PR_FILES = {
 DEV_DOMAIN = "dev.cstlogistic.co.id"
 PROD_DOMAIN = "aicore.cstlogistic.co.id"
 TASK_PROD_DOMAIN = "ai-task.cstlogistic.co.id"
+NGINX_DEV_SITE = Path("/etc/nginx/sites-enabled/dev.cstlogistic.co.id")
+MODEL_COMPLETIONS_PATH = "/api/ai/agent-runtime/v1/chat/completions"
 DEV_VPS_IP = "72.61.210.205"
 SOURCE_ROOT = Path("/opt/cst-vps-b00106-backport")
 RECEIPT_ROOT = Path("/var/lib/cst-b00106-backport-release/receipts")
@@ -262,6 +264,101 @@ def docker_env(name: str) -> tuple[dict, dict]:
     return item, values
 
 
+def parse_nginx_model_route_port(config_text: str) -> int:
+    if not isinstance(config_text, str) or not config_text or len(config_text) > 1_000_000:
+        raise GateError("DEV Nginx configuration is unavailable or oversized")
+    location_pattern = (
+        r"(?m)^\s*location\s*=\s*"
+        + re.escape(MODEL_COMPLETIONS_PATH)
+        + r"\s*\{([^{}]*)\}"
+    )
+    blocks = re.findall(location_pattern, config_text)
+    if len(blocks) != 1:
+        raise GateError("DEV Nginx model-completions route is missing or duplicated")
+    proxy_passes = re.findall(
+        r"(?m)^\s*proxy_pass\s+http://127\.0\.0\.1:(\d+)\s*;",
+        blocks[0],
+    )
+    all_proxy_passes = re.findall(r"(?m)^\s*proxy_pass\s+[^;]+;", blocks[0])
+    if len(proxy_passes) != 1 or len(all_proxy_passes) != 1:
+        raise GateError("DEV Nginx model route must have exactly one loopback proxy_pass")
+    port = int(proxy_passes[0])
+    if not 1024 <= port <= 65535:
+        raise GateError("DEV Nginx model route port is invalid")
+    return port
+
+
+def read_dev_model_route_port() -> int:
+    if not NGINX_DEV_SITE.is_file():
+        raise GateError("DEV Nginx site configuration is unavailable")
+    if NGINX_DEV_SITE.is_symlink():
+        target = NGINX_DEV_SITE.resolve(strict=True)
+        if target.parent != Path("/etc/nginx/sites-available"):
+            raise GateError("DEV Nginx symlink target is outside the approved sites-available directory")
+    else:
+        target = NGINX_DEV_SITE
+        if target.parent != Path("/etc/nginx/sites-enabled"):
+            raise GateError("DEV Nginx site file is outside the approved sites-enabled directory")
+    metadata = target.stat()
+    if metadata.st_uid != 0 or metadata.st_gid != 0 or metadata.st_mode & 0o022:
+        raise GateError("DEV Nginx site configuration ownership or permissions are unsafe")
+    return parse_nginx_model_route_port(target.read_text(encoding="utf-8"))
+
+
+def validate_routed_policy_container(item: dict, port: int) -> dict:
+    if not isinstance(item, dict):
+        raise GateError("Routed DEV model gateway container is malformed")
+    name = str(item.get("Name") or "").lstrip("/")
+    if not name.startswith("core-ai-usage-policy-dev"):
+        raise GateError("Nginx model route does not target the approved DEV usage-policy container")
+    state = item.get("State") or {}
+    health = (state.get("Health") or {}).get("Status")
+    if state.get("Status") != "running" or not state.get("Running") or health != "healthy":
+        raise GateError("Nginx-routed DEV model gateway must be running and Docker-healthy")
+    host = item.get("HostConfig") or {}
+    if host.get("NetworkMode") != "ai-core-workers_control":
+        raise GateError("Nginx-routed DEV model gateway network is unexpected")
+    if host.get("ReadonlyRootfs") is not True or "no-new-privileges" not in (host.get("SecurityOpt") or []):
+        raise GateError("Nginx-routed DEV model gateway security posture is unsafe")
+    if "ALL" not in (host.get("CapDrop") or []):
+        raise GateError("Nginx-routed DEV model gateway must drop all capabilities")
+    bindings = (host.get("PortBindings") or {}).get("3000/tcp") or []
+    matching = [
+        binding for binding in bindings
+        if binding.get("HostIp") == "127.0.0.1" and binding.get("HostPort") == str(port)
+    ]
+    if len(matching) != 1:
+        raise GateError("Nginx model route does not match exactly one container loopback port binding")
+    return {"containerId": item.get("Id"), "containerName": name, "hostPort": port, "health": health}
+
+
+def docker_routed_policy_container(port: int) -> tuple[dict, dict, dict]:
+    ids = subprocess.check_output(["docker", "ps", "-aq"], text=True, timeout=20).splitlines()
+    if not ids or len(ids) > 200:
+        raise GateError("Docker container inventory is empty or oversized")
+    raw = subprocess.check_output(["docker", "inspect", *ids], text=True, timeout=30)
+    items = json.loads(raw)
+    matches = []
+    for item in items:
+        host = item.get("HostConfig") or {}
+        bindings = (host.get("PortBindings") or {}).get("3000/tcp") or []
+        if any(
+            binding.get("HostIp") == "127.0.0.1" and binding.get("HostPort") == str(port)
+            for binding in bindings
+        ):
+            matches.append(item)
+    if len(matches) != 1:
+        raise GateError("DEV Nginx model route does not resolve to exactly one Docker container")
+    item = matches[0]
+    route = validate_routed_policy_container(item, port)
+    env = {}
+    for entry in (item.get("Config") or {}).get("Env") or []:
+        if isinstance(entry, str) and "=" in entry:
+            key, value = entry.split("=", 1)
+            env[key] = value
+    return item, env, route
+
+
 def validate_b00106_flags(env: dict, require_production_workers_off: bool = True) -> None:
     mode = str(env.get("AI_AGENT_RUNTIME_OPENAI_APPROVAL_MODE", "")).strip().lower()
     if mode not in ("", "disabled"):
@@ -368,15 +465,14 @@ def preflight() -> dict:
     validate_b00106_flags(dev_env)
     baseline_worker_flags = read_worker_flags(dev_env)
 
-    policy_item, policy_env = docker_env("core-ai-usage-policy-dev")
-    if not (policy_item.get("State") or {}).get("Running"):
-        raise GateError("DEV shared usage-policy container is not running")
+    policy_host_port = read_dev_model_route_port()
+    policy_item, policy_env, policy_route = docker_routed_policy_container(policy_host_port)
+    validate_b00106_flags(policy_env)
     if (
         str(policy_env.get("AI_AGENT_RUNTIME_OPENAI_APPROVAL_MODE", "")).strip().lower() != "disabled"
         or str(policy_env.get("AI_AGENT_RUNTIME_OPENAI_APPROVED_SERVICE_IDS", "")).strip()
     ):
-        raise GateError("DEV shared usage-policy container is not OpenAI default-OFF")
-    validate_b00106_flags(policy_env)
+        raise GateError("Nginx-routed DEV model gateway is not OpenAI default-OFF")
 
     local_status, local_headers, local_body = release.endpoint(18082)
     if (
@@ -421,6 +517,8 @@ def preflight() -> dict:
         "artifact": artifact,
         "devContainerId": dev_item["Id"],
         "policyContainerId": policy_item["Id"],
+        "policyContainerName": policy_route["containerName"],
+        "policyHostPort": policy_route["hostPort"],
         "taskProdContainerId": task_item["Id"],
         "taskProdHealth": task_prod_health,
         "prodContainerId": prod_item["Id"],
@@ -656,6 +754,9 @@ def write_receipt(report: dict, rollback: str, prod_sha: str) -> Path:
         "artifact": report["artifact"],
         "prodShaUnchanged": prod_sha,
         "rollbackContainer": rollback,
+        "policyGatewayContainerId": report["policyContainerId"],
+        "policyGatewayContainerName": report["policyContainerName"],
+        "policyGatewayHostPort": report["policyHostPort"],
         "openAiApprovalMode": "disabled",
         "approvedServiceIds": "empty",
         "reviewerIssuance": "false",
@@ -788,7 +889,7 @@ def execute() -> None:
             # Recheck PR approval, CI, public/local baseline, and PROD identity
             # after the canary but immediately before the live-container swap.
             latest = preflight()
-            for key in ("devContainerId", "policyContainerId", "prodContainerId", "taskProdContainerId", "taskProdHealth", "prodSha", "baselineWorkerFlags"):
+            for key in ("devContainerId", "policyContainerId", "policyContainerName", "policyHostPort", "prodContainerId", "taskProdContainerId", "taskProdHealth", "prodSha", "baselineWorkerFlags"):
                 if latest[key] != report[key]:
                     raise GateError("Release baseline changed during canary: " + key)
 
@@ -854,10 +955,20 @@ def execute() -> None:
             ):
                 raise GateError("Public PROD SHA or health changed during DEV release")
 
-            policy_after, policy_env_after = docker_env("core-ai-usage-policy-dev")
-            if policy_after["Id"] != report["policyContainerId"]:
-                raise GateError("Shared DEV usage-policy container identity changed")
+            policy_port_after = read_dev_model_route_port()
+            policy_after, policy_env_after, policy_route_after = docker_routed_policy_container(policy_port_after)
+            if (
+                policy_after["Id"] != report["policyContainerId"]
+                or policy_route_after["containerName"] != report["policyContainerName"]
+                or policy_port_after != report["policyHostPort"]
+            ):
+                raise GateError("Nginx-routed DEV model gateway identity or route changed")
             validate_b00106_flags(policy_env_after)
+            if (
+                str(policy_env_after.get("AI_AGENT_RUNTIME_OPENAI_APPROVAL_MODE", "")).strip().lower() != "disabled"
+                or str(policy_env_after.get("AI_AGENT_RUNTIME_OPENAI_APPROVED_SERVICE_IDS", "")).strip()
+            ):
+                raise GateError("Nginx-routed DEV model gateway is not OpenAI default-OFF after DEV release")
             receipt = write_receipt(report, rollback, report["prodSha"])
             complete = True
             print(

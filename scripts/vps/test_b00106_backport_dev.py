@@ -31,6 +31,8 @@ from deploy_b00106_backport_dev import (
     validate_compare,
     validate_pr_snapshot,
     validate_run_snapshot,
+    parse_nginx_model_route_port,
+    validate_routed_policy_container,
 )
 
 
@@ -484,3 +486,95 @@ class RollbackOrderingTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class NginxModelRouteTests(unittest.TestCase):
+    CONFIG = """
+server {
+    location = /api/ai/agent-runtime/v1/chat/completions {
+        proxy_pass http://127.0.0.1:18086;
+        proxy_set_header Host $host;
+    }
+}
+"""
+
+    def test_reads_exact_loopback_model_route_port(self):
+        self.assertEqual(parse_nginx_model_route_port(self.CONFIG), 18086)
+
+    def test_rejects_missing_model_route(self):
+        with self.assertRaisesRegex(GateError, "missing or duplicated"):
+            parse_nginx_model_route_port("server { location /health { return 200; } }")
+
+    def test_rejects_duplicate_model_routes(self):
+        with self.assertRaisesRegex(GateError, "missing or duplicated"):
+            parse_nginx_model_route_port(self.CONFIG + self.CONFIG)
+
+    def test_rejects_non_loopback_or_named_upstream(self):
+        config = self.CONFIG.replace("127.0.0.1:18086", "localhost:18086")
+        with self.assertRaisesRegex(GateError, "exactly one loopback"):
+            parse_nginx_model_route_port(config)
+
+    def test_rejects_multiple_proxy_pass_directives(self):
+        config = self.CONFIG.replace(
+            "proxy_set_header Host $host;",
+            "proxy_pass http://127.0.0.1:18085;\n        proxy_set_header Host $host;",
+        )
+        with self.assertRaisesRegex(GateError, "exactly one loopback"):
+            parse_nginx_model_route_port(config)
+
+
+class RoutedPolicyContainerTests(unittest.TestCase):
+    def container(self, port=18086):
+        return {
+            "Id": "policy-container-id",
+            "Name": "/core-ai-usage-policy-dev-next-20261211",
+            "State": {
+                "Running": True,
+                "Status": "running",
+                "Health": {"Status": "healthy"},
+            },
+            "HostConfig": {
+                "NetworkMode": "ai-core-workers_control",
+                "ReadonlyRootfs": True,
+                "SecurityOpt": ["no-new-privileges"],
+                "CapDrop": ["ALL"],
+                "PortBindings": {
+                    "3000/tcp": [{"HostIp": "127.0.0.1", "HostPort": str(port)}],
+                },
+            },
+        }
+
+    def test_exact_active_routed_container_passes(self):
+        result = validate_routed_policy_container(self.container(), 18086)
+        self.assertEqual(result, {
+            "containerId": "policy-container-id",
+            "containerName": "core-ai-usage-policy-dev-next-20261211",
+            "hostPort": 18086,
+            "health": "healthy",
+        })
+
+    def test_rejects_unhealthy_routed_container(self):
+        item = self.container()
+        item["State"]["Health"]["Status"] = "unhealthy"
+        with self.assertRaisesRegex(GateError, "running and Docker-healthy"):
+            validate_routed_policy_container(item, 18086)
+
+    def test_rejects_wrong_container_name(self):
+        item = self.container()
+        item["Name"] = "/unrelated-api"
+        with self.assertRaisesRegex(GateError, "approved DEV usage-policy"):
+            validate_routed_policy_container(item, 18086)
+
+    def test_rejects_route_port_mismatch(self):
+        with self.assertRaisesRegex(GateError, "loopback port binding"):
+            validate_routed_policy_container(self.container(18085), 18086)
+
+    def test_rejects_unexpected_network_or_unsafe_container(self):
+        item = self.container()
+        item["HostConfig"]["NetworkMode"] = "bridge"
+        with self.assertRaisesRegex(GateError, "network is unexpected"):
+            validate_routed_policy_container(item, 18086)
+        item = self.container()
+        item["HostConfig"]["ReadonlyRootfs"] = False
+        with self.assertRaisesRegex(GateError, "security posture is unsafe"):
+            validate_routed_policy_container(item, 18086)
