@@ -71,6 +71,8 @@ describe("Issue #1968 atomic model-request budget (separate from B001-06)", () =
     expect(where.sql).toContain("token_hash");
     expect(where.params).toContain(TOKEN_HASH);
     expect(where.sql).toContain("expires_at");
+    expect(where.sql).toContain("clock_timestamp()");
+    expect(where.sql).toContain("generationId");
     expect(where.sql).toContain("issuedAt");
     expect(where.sql).toContain("ARRAY['model:chat']::text[]");
     expect(where.params).toContain(ISSUE1968_REVIEWER_COUNTER_KEY);
