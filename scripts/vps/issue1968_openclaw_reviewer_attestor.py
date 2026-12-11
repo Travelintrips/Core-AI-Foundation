@@ -186,10 +186,14 @@ def read_audit_events(
 
 def validate_audit_events(
     events: list[dict[str, Any]], *, run_id: str, session_key: str, session_id: str,
+    head_sha: str,
 ) -> dict[str, Any]:
     if not UUID.fullmatch(session_id) or not isinstance(run_id, str) or not run_id or len(run_id) > 128:
         deny("OPENCLAW_RUN_OR_SESSION_ID_INVALID")
-    if session_key != f"agent:{REVIEWER_AGENT}:issue1968-pr360-439574cc0954c3113f593050d908adeae9d6e201":
+    if not GIT40.fullmatch(head_sha):
+        deny("OPENCLAW_REVIEW_HEAD_SHA_INVALID")
+    expected_session_key = f"agent:{REVIEWER_AGENT}:issue1968-pr360-{head_sha}"
+    if session_key != expected_session_key:
         deny("OPENCLAW_REVIEW_SESSION_KEY_MISMATCH")
     if not events or len(events) > MAX_AUDIT_EVENTS:
         deny("OPENCLAW_AUDIT_EVENT_COUNT_INVALID")
@@ -438,6 +442,7 @@ def attest(
     )
     audit = validate_audit_events(
         events, run_id=run_id, session_key=session_key, session_id=session_id,
+        head_sha=manifest["headSha"],
     )
     issued = int(time.time() * 1000)
     claims = build_claims(manifest, session_id, issued)
