@@ -28,6 +28,7 @@ export function allowIssue1968ReviewerRequestContext(
       !authenticatedService || typeof authenticatedService !== "object" || Array.isArray(authenticatedService)) return false;
   const context = requestContext as Record<string, unknown>;
   const service = authenticatedService as AuthenticatedService;
+  if (service.name !== ISSUE1968_REVIEWER_NAME) return false;
   const metadata = service.metadata;
   if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) return false;
   const credentialMetadata = metadata as Record<string, unknown>;
