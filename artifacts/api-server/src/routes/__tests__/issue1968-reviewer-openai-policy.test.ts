@@ -17,6 +17,8 @@ function service(overrides: Record<string, unknown> = {}) {
     createdAt: new Date(now - 60_000),
     expiresAt: new Date(now + 9 * 60_000),
     metadata: {
+      source: "owner-issue1968-one-time-issuance",
+      environment: "CST-DEV",
       issuedAt: new Date(now - 60_000).toISOString(),
       issue: 1968,
       purpose: "source-only-review",
