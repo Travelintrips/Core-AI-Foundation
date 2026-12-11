@@ -1,4 +1,6 @@
 import {
+  aiCoreCodingDeniedResponse,
+  isAiCoreCodingCommandBlocked,
 } from "../services/aiCoreCodingPolicyGuardService.js";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { Router, type Request } from "express";
@@ -392,7 +394,7 @@ const tools = [
   {
     name: "send_ai_core_command",
     description:
-      "Send an authenticated operational instruction to AI Core. Routing is intent-dependent: read-only operations, GitHub-direct-required source changes, explicitly requested coding control-plane work, infrastructure operations, or bounded external-agent delegation. No @ prefix is required. A returned command/job ID is not proof of execution or a ChatGPT round-trip ACK. This tool can cause code, configuration, deployment, or other operational changes; critical gates still apply.",
+      "Send an authenticated non-coding operational instruction to AI Core/OpenClaw. Supports read-only checks, authorized infrastructure operations, bounded OpenClaw execution, exact-SHA review, and build/test/DEV verification. Source-code authoring is reserved for ChatGPT through GitHub and is denied on this route. No @ prefix is required. A returned command/job ID is not proof of execution or a ChatGPT round-trip ACK; critical gates still apply.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -1092,6 +1094,18 @@ router.post(["/ai/core-chat/mcp", "/ai/core-chat/mcp-v2"], async (req, res): Pro
         );
         return;
       }
+      // Source-code authoring is reserved for ChatGPT/GitHub. Block it before
+      // confirmation or dispatch; operational OpenClaw review/test commands remain allowed.
+      if (isAiCoreCodingCommandBlocked(command.instruction)) {
+        const denied = aiCoreCodingDeniedResponse();
+        res.status(200).json(rpcResult(body.id ?? null, {
+          content: [{ type: "text", text: String(denied.reply ?? "POLICY_DENIED") }],
+          structuredContent: denied,
+          isError: true,
+        }));
+        return;
+      }
+
       // A callback to the originating ChatGPT session cannot be verified without
       // an explicit conversation binding. Do not enqueue a job that promises an
       // ACK or delivery to an unknown session.
