@@ -10,7 +10,13 @@ vi.mock("../../middleware/internalAuth.js", async (importOriginal) => {
   return {
     ...actual,
     requireAuth: (req: { internalUser?: unknown, headers: Record<string, string> }, _res: unknown, next: () => void) => {
-      req.internalUser = { mustChangePassword: req.headers["x-test-password-change-required"] === "true" };
+      req.internalUser = {
+        id: 42,
+        role: req.headers["x-test-role"] ?? "guest",
+        status: "active",
+        accountType: "internal",
+        mustChangePassword: req.headers["x-test-password-change-required"] === "true",
+      };
       next();
     },
     requireInternalRole: (...roles: string[]) =>
@@ -24,10 +30,16 @@ vi.mock("../../lib/logger.js", () => ({
 }));
 
 const ENDPOINT = "/ai/agent-runtime/credentials/b00106-reviewer";
+const REVIEWER_ID = "33333333-3333-4333-8333-333333333333";
+const REVOKE_ENDPOINT = ENDPOINT + "/" + REVIEWER_ID + "/revoke";
 const host = "dev.cstlogistic.co.id";
 const origin = "https://" + host;
 let recorded: Record<string, unknown> | null = null;
 let forceConflict = false;
+let updateRows = 1;
+let auditRows = 1;
+let auditRecorded: Record<string, unknown> | null = null;
+let transactionCalls = 0;
 
 async function app() {
   const { default: router } = await import("../agent-runtime.js");
@@ -47,6 +59,31 @@ describe("B001-06 one-time-issuance reviewer credential HTTP (synthetic DB + aut
     process.env["B00106_REVIEWER_ISSUANCE_ENABLED"] = "true";
     forceConflict = false;
     recorded = null;
+    updateRows = 1;
+    auditRows = 1;
+    auditRecorded = null;
+    transactionCalls = 0;
+    vi.spyOn(db, "transaction").mockImplementation((async (operation: (tx: any) => Promise<unknown>) => {
+      transactionCalls += 1;
+      const tx = {
+        update: () => ({
+          set: () => ({
+            where: () => ({
+              execute: async () => ({ rowCount: updateRows }),
+            }),
+          }),
+        }),
+        insert: () => ({
+          values: (row: Record<string, unknown>) => ({
+            execute: async () => {
+              auditRecorded = row;
+              return { rowCount: auditRows };
+            },
+          }),
+        }),
+      };
+      return operation(tx);
+    }) as never);
     vi.spyOn(db, "insert").mockImplementation((() => ({
       values: (row: Record<string, unknown>) => {
         recorded = row;
@@ -138,5 +175,55 @@ describe("B001-06 one-time-issuance reviewer credential HTTP (synthetic DB + aut
     const res = await asOwner(request(await app()).post(ENDPOINT)).send({});
     expect(res.status).toBe(409);
     expect(res.body.token).toBeUndefined();
+  });
+
+  it("revokes only the exact reviewer principal and writes an atomic Owner audit", async () => {
+    const res = await asOwner(request(await app()).post(REVOKE_ENDPOINT)).send({});
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ revoked: true, id: REVIEWER_ID });
+    expect(transactionCalls).toBe(1);
+    expect(auditRecorded).toMatchObject({
+      module: "b00106_reviewer",
+      action: "revoke_reviewer_credential",
+      resourceId: REVIEWER_ID,
+      resourceType: "ai_agent_service_token",
+      actorId: "42",
+      actorType: "internal_user",
+      status: "success",
+      details: {
+        purpose: "source-only-review",
+        sourceBundleSha256: B00106_REVIEWER_SOURCE_BUNDLE_SHA256,
+      },
+    });
+    expect(JSON.stringify(auditRecorded)).not.toMatch(/tokenHash|apiKey|secret/i);
+  });
+
+  it("does not revoke when the Owner audit insert cannot be confirmed", async () => {
+    auditRows = 0;
+    const res = await asOwner(request(await app()).post(REVOKE_ENDPOINT)).send({});
+    expect(res.status).toBe(503);
+    expect(res.body.error).toBe("B001-06 reviewer revocation could not be confirmed.");
+    expect(transactionCalls).toBe(1);
+  });
+
+  it("returns not found when no active B001-06 reviewer credential matches", async () => {
+    updateRows = 0;
+    const res = await asOwner(request(await app()).post(REVOKE_ENDPOINT)).send({});
+    expect(res.status).toBe(404);
+    expect(auditRecorded).toBeNull();
+  });
+
+  it("requires a password-changed Owner session for revocation", async () => {
+    const res = await asOwner(request(await app()).post(REVOKE_ENDPOINT))
+      .set("x-test-password-change-required", "true").send({});
+    expect(res.status).toBe(403);
+    expect(transactionCalls).toBe(0);
+  });
+
+  it("keeps reviewer revocation DEV-only", async () => {
+    process.env["APP_ENV"] = "production";
+    const res = await asOwner(request(await app()).post(REVOKE_ENDPOINT)).send({});
+    expect(res.status).toBe(403);
+    expect(transactionCalls).toBe(0);
   });
 });

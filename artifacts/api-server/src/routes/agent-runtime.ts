@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { and, eq, desc, sql } from "drizzle-orm";
-import { aiAgentServiceTokensTable, db } from "@workspace/db";
+import { aiAgentServiceTokensTable, aiAuditLogsTable, db } from "@workspace/db";
 import { requireAuth, requireInternalRole, requirePasswordChanged } from "../middleware/internalAuth.js";
 import { hashAgentServiceToken } from "../middleware/agentServiceAuth.js";
 import { Router } from "express";
@@ -137,6 +137,67 @@ router.post(
     }
     res.setHeader("Cache-Control", "no-store");
     res.status(201).json({ ...issued, token });
+  },
+);
+
+// B001-06 reviewer revocation is Owner-only and audited atomically.
+router.post(
+  "/ai/agent-runtime/credentials/b00106-reviewer/:id/revoke",
+  requireAuth,
+  requireInternalRole("owner"),
+  requirePasswordChanged,
+  requireSameOrigin,
+  async (req, res): Promise<void> => {
+    const id = z.string().uuid().safeParse(req.params["id"]);
+    if (!id.success || !req.internalUser) {
+      res.status(400).json({ error: "Invalid reviewer credential ID" });
+      return;
+    }
+    const actorId = String(req.internalUser.id);
+    if (process.env["APP_ENV"] !== "development") {
+      res.status(403).json({ error: "B001-06 reviewer credentials are DEV only." });
+      return;
+    }
+
+    try {
+      const revoked = await db.transaction(async (tx) => {
+        const update = await tx.update(aiAgentServiceTokensTable)
+          .set({ isActive: false, updatedAt: new Date() })
+          .where(and(
+            eq(aiAgentServiceTokensTable.id, id.data),
+            eq(aiAgentServiceTokensTable.name, B00106_REVIEWER_NAME),
+            eq(aiAgentServiceTokensTable.isActive, true),
+          ))
+          .execute();
+        if (update.rowCount !== 1) return false;
+
+        const audit = await tx.insert(aiAuditLogsTable).values({
+          module: "b00106_reviewer",
+          action: "revoke_reviewer_credential",
+          resourceId: id.data,
+          resourceType: "ai_agent_service_token",
+          actorId,
+          actorType: "internal_user",
+          status: "success",
+          details: {
+            purpose: "source-only-review",
+            sourceCommit: B00106_REVIEWER_SOURCE_COMMIT,
+            sourceBundleSha256: B00106_REVIEWER_SOURCE_BUNDLE_SHA256,
+          },
+        }).execute();
+        if (audit.rowCount !== 1) throw new Error("B00106_REVIEWER_AUDIT_NOT_CONFIRMED");
+        return true;
+      });
+
+      if (!revoked) {
+        res.status(404).json({ error: "Active B001-06 reviewer credential not found." });
+        return;
+      }
+      res.setHeader("Cache-Control", "no-store");
+      res.json({ revoked: true, id: id.data });
+    } catch {
+      res.status(503).json({ error: "B001-06 reviewer revocation could not be confirmed." });
+    }
   },
 );
 

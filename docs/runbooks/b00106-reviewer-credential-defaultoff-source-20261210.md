@@ -14,8 +14,16 @@ provider activation, OpenClaw review, deployment, OTP, event13 replay, or worker
   flag `B00106_REVIEWER_ISSUANCE_ENABLED=true` (default OFF) and creates one
   credential with 10-minute expiry. It returns plaintext token once
   (`Cache-Control: no-store`); only the SHA-256 hash is stored in DB.
-- Generic credential issuance rejects the reserved reviewer name. Unique-name
-  conflict also rejects any reuse. Existing revoke endpoint remains available.
+- Generic credential issuance rejects the reserved reviewer name. The
+  dedicated Owner-only, password-changed, same-origin, DEV-only
+  `POST /ai/agent-runtime/credentials/b00106-reviewer/:id/revoke` endpoint
+  revokes only the exact reviewer principal. Revocation and its immutable
+  `ai_audit_logs` event commit in one database transaction; an unconfirmed
+  audit insert rolls back the revocation. The generic worker revoke endpoint
+  cannot revoke the reserved reviewer principal.
+- One issued token is reused across the review's bounded four model POST calls;
+  it is not reissued per assistant turn. The one-shot issuer rejects a duplicate
+  issuance for the same reserved principal.
 - Auth middleware independently rejects inactive and expired service tokens.
 - Provider admission additionally requires exact server-owned UUID allowlist
   and `AI_AGENT_RUNTIME_OPENAI_APPROVAL_MODE=dedicated-service`.
