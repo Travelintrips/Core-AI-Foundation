@@ -3,6 +3,10 @@ import { createRequire } from "node:module";
 import { drizzle } from "drizzle-orm/node-postgres";
 import {
   ISSUE1968_REVIEW_TARGET_SHA,
+  ISSUE1968_REVIEW_TARGET_REPO,
+  ISSUE1968_REVIEW_TARGET_PR,
+  ISSUE1968_REVIEWER_NAME,
+  ISSUE1968_REVIEWER_TTL_MS,
   ISSUE1968_REVIEWER_MAX_MODEL_REQUESTS,
   consumeIssue1968ReviewerModelRequest,
 } from "../issue1968ReviewerModelBudget.js";
@@ -27,8 +31,8 @@ function leaseMetadata(issuedAt: Date, overrides: Record<string, unknown> = {}) 
     purpose: "source-only-review",
     reviewerAgent: "cst-engineering-reviewer",
     executorAgent: "gpt02-dev",
-    reviewTargetRepo: "Travelintrips/AI-Task-Hub",
-    reviewTargetPr: 360,
+    reviewTargetRepo: ISSUE1968_REVIEW_TARGET_REPO,
+    reviewTargetPr: ISSUE1968_REVIEW_TARGET_PR,
     reviewTargetSha: ISSUE1968_REVIEW_TARGET_SHA,
     ...overrides,
   };
@@ -42,14 +46,14 @@ async function insert(overrides: {
   metadata?: Record<string, unknown>;
 } = {}) {
   const issuedAt = overrides.issuedAt ?? new Date(Date.now() - 60_000);
-  const expiresAt = overrides.expiresAt ?? new Date(issuedAt.getTime() + 10 * 60_000);
+  const expiresAt = overrides.expiresAt ?? new Date(issuedAt.getTime() + ISSUE1968_REVIEWER_TTL_MS);
   await pool.query(
     `INSERT INTO ${table}
       (id, name, token_hash, scopes, is_active, created_at, expires_at, metadata)
      VALUES ($1, $2, $3, $4::text[], true, $5, $6, $7::jsonb)`,
     [
       ID,
-      "openclaw-issue1968-reviewer-dev",
+      ISSUE1968_REVIEWER_NAME,
       overrides.tokenHash ?? OLD_TOKEN_HASH,
       overrides.scopes ?? ["model:chat"],
       new Date(Date.now() - 24 * 60 * 60_000),
@@ -106,7 +110,7 @@ describe.skipIf(!enabled)("Issue #1968 reviewer atomic budget against isolated P
     expect(await consumeIssue1968ReviewerModelRequest(ID, OLD_TOKEN_HASH, database)).toBe(true);
 
     const renewedAt = new Date();
-    const renewedExpiry = new Date(renewedAt.getTime() + 10 * 60_000);
+    const renewedExpiry = new Date(renewedAt.getTime() + ISSUE1968_REVIEWER_TTL_MS);
     await pool.query(
       `UPDATE ${table}
           SET token_hash=$2, is_active=true, expires_at=$3, updated_at=now(), metadata=$4::jsonb
