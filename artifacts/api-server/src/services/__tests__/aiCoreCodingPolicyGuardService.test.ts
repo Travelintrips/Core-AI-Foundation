@@ -12,15 +12,22 @@ describe("ChatGPT sole source-code author policy", () => {
   it("blocks source-changing coding requests through AI Core", () => {
     expect(isAiCoreCodingCommandBlocked("Perbaiki kode login dan update repository")).toBe(true);
     expect(isAiCoreCodingCommandBlocked("implementasikan endpoint baru di repository")).toBe(true);
+    expect(isAiCoreCodingCommandBlocked("change the code in the repository")).toBe(true);
+    expect(isAiCoreCodingCommandBlocked("modify the source file")).toBe(true);
+    expect(isAiCoreCodingCommandBlocked("add a new endpoint")).toBe(true);
+    expect(isAiCoreCodingCommandBlocked("remove the source file")).toBe(true);
 
     const denied = aiCoreCodingDeniedResponse();
     expect(denied.route).toBe("POLICY_DENIED");
     expect(denied.reason).toBe("coding_not_permitted");
   });
 
-  it("keeps bounded OpenClaw operations available", () => {
+  it("keeps bounded OpenClaw operations and operational status updates available", () => {
     expect(isAiCoreCodingCommandBlocked("suruh OpenClaw PC cek deployment")).toBe(false);
     expect(isAiCoreCodingCommandBlocked("cek status worker OpenClaw")).toBe(false);
+    expect(isAiCoreCodingCommandBlocked("update API service status")).toBe(false);
+    expect(isAiCoreCodingCommandBlocked("update repository status")).toBe(false);
+    expect(isAiCoreCodingCommandBlocked("update test results")).toBe(false);
   });
 
   it("enforces the policy at JSON, streaming, and MCP command boundaries", () => {
