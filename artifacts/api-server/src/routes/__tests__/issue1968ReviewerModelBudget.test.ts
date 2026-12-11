@@ -101,6 +101,7 @@ describe("Issue #1968 atomic model-request budget (separate from B001-06)", () =
     expect(where.sql).toContain("reviewTargetRepo");
     expect(where.sql).toContain("reviewTargetPr");
     expect(where.sql).toContain("reviewTargetSha");
+    expect(where.sql).toContain("reviewTargetPatchSha256");
     expect(where.sql).toContain("BETWEEN 0 AND");
     expect(where.params).toContain(ISSUE1968_REVIEW_TARGET_SHA);
     expect(where.params).toContain(ISSUE1968_REVIEWER_MAX_MODEL_REQUESTS - 1);
