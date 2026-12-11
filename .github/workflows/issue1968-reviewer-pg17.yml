@@ -59,4 +59,4 @@ jobs:
       - name: Pin synthetic Supabase database identity to loopback
         run: echo '127.0.0.1 ci-test-only.pooler.supabase.com ci-test-only.supabase.co' | sudo tee -a /etc/hosts
       - name: Run isolated PostgreSQL 17 integration tests
-        run: pnpm --filter @workspace/api-server exec vitest run src/routes/__tests__/issue1968ReviewerModelBudget.pg17.test.ts src/routes/__tests__/issue1968ReviewerCredential.pg17.test.ts
+        run: pnpm --filter @workspace/api-server exec vitest run --no-file-parallelism src/routes/__tests__/issue1968ReviewerModelBudget.pg17.test.ts src/routes/__tests__/issue1968ReviewerCredential.pg17.test.ts
