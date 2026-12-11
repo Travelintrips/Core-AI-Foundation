@@ -1,6 +1,6 @@
 /** Issue #1986 source-only candidate. NOT mounted in agent-runtime.ts. */
 import { randomBytes, randomUUID } from "node:crypto";
-import { eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { Router, type Request, type Response, type NextFunction } from "express";
 import { aiAgentServiceTokensTable, aiAuditLogsTable, db } from "@workspace/db";
 import { requireAuth, requireInternalRole, requirePasswordChanged } from "../middleware/internalAuth.js";
@@ -95,5 +95,58 @@ export function createSc915ReviewerIssuerRouter(database: Pick<typeof db, "trans
       }
     },
   );
-  return router;
+  router.post(`${REVIEWER_ENDPOINT}/:id/revoke`,
+    requireAuth,
+    requireInternalRole("owner"),
+    requirePasswordChanged,
+    sameOrigin,
+    async (req, res): Promise<void> => {
+      res.setHeader("Cache-Control", "no-store");
+      const owner = req.internalUser as { id?: unknown } | undefined;
+      const id = req.params["id"];
+      const body = req.body;
+      const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+      if (process.env.APP_ENV !== "development" ||
+          !Number.isSafeInteger(owner?.id) || Number(owner!.id) < 1 ||
+          typeof id !== "string" || !UUID.test(id) ||
+          !body || typeof body !== "object" || Array.isArray(body) ||
+          Object.keys(body).length !== 1 ||
+          typeof body.generationId !== "string" || !UUID.test(body.generationId)) {
+        res.status(403).json({ error: "SC915_REVOCATION_NOT_AUTHORIZED" });
+        return;
+      }
+      try {
+        const revoked = await database.transaction(async (tx) => {
+          const [row] = await tx.update(aiAgentServiceTokensTable)
+            .set({ isActive: false, updatedAt: new Date() })
+            .where(and(
+              eq(aiAgentServiceTokensTable.id, id),
+              eq(aiAgentServiceTokensTable.name, SC915_REVIEWER_NAME),
+              eq(aiAgentServiceTokensTable.isActive, true),
+              sql`${aiAgentServiceTokensTable.metadata}->>'generationId' = ${body.generationId}`,
+              sql`${aiAgentServiceTokensTable.metadata}->>'reviewTargetSha' = ${SC915_TARGET_SHA}`,
+              sql`${aiAgentServiceTokensTable.metadata}->>'reviewTargetPatchSha256' = ${SC915_PATCH_SHA256}`,
+            ))
+            .returning({ id: aiAgentServiceTokensTable.id });
+          if (!row) return null;
+          await tx.insert(aiAuditLogsTable).values({
+            module: "agent_runtime_credentials",
+            action: "revoke_sc915_reviewer_credential",
+            resourceId: row.id, resourceType: "ai_agent_service_token",
+            actorId: String(owner!.id), actorType: "internal_user",
+            status: "success",
+            details: { issue: 1986, generationId: body.generationId,
+              reviewTargetRepo: SC915_TARGET_REPO, reviewTargetPr: SC915_TARGET_PR,
+              reviewTargetSha: SC915_TARGET_SHA,
+              reviewTargetPatchSha256: SC915_PATCH_SHA256 },
+          });
+          return row;
+        });
+        if (!revoked) { res.status(404).json({ error: "SC915_REVIEWER_NOT_ACTIVE_OR_WRONG_GENERATION" }); return; }
+        res.json({ revoked: true, id: revoked.id, generationId: body.generationId });
+      } catch {
+        res.status(503).json({ error: "SC915_REVOCATION_TRANSACTION_FAILED" });
+      }
+    },
+  );  return router;
 }

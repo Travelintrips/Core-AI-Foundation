@@ -9,7 +9,18 @@ const valid = () => ({
 });
 const allow = (patch: Record<string, unknown>) =>
   canIssueSc915ReviewerInDev({ ...valid(), ...patch });
-describe("Issue1986 source-only Owner issuer contract",()=>{ it("candidate issuer remains unmounted and transactionally audits token issuance",()=>{
+describe("Issue1986 source-only Owner issuer contract",()=>{ it("candidate revoke endpoint requires Owner and generation-pinned transactional audit",()=>{
+  const issuer=readFileSync(new URL("../sportCenter915ReviewerIssuer.ts",import.meta.url),"utf8");
+  const runtime=readFileSync(new URL("../agent-runtime.ts",import.meta.url),"utf8");
+  expect(issuer).toContain('`${REVIEWER_ENDPOINT}/:id/revoke`');
+  expect(issuer).toContain('requireInternalRole("owner")');
+  expect(issuer).toContain('requirePasswordChanged');
+  expect(issuer).toContain('revoke_sc915_reviewer_credential');
+  expect(issuer).toContain('SC915_REVOCATION_TRANSACTION_FAILED');
+  expect(issuer).toContain('SC915_REVIEWER_NOT_ACTIVE_OR_WRONG_GENERATION');
+  expect(issuer).toContain("metadata}->>'generationId'");
+  expect(runtime).not.toContain('sportCenter915ReviewerIssuer');
+ }); it("candidate issuer remains unmounted and transactionally audits token issuance",()=>{
   const issuer=readFileSync(new URL("../sportCenter915ReviewerIssuer.ts",import.meta.url),"utf8");
   const runtime=readFileSync(new URL("../agent-runtime.ts",import.meta.url),"utf8");
   expect(issuer).toContain('database.transaction');
