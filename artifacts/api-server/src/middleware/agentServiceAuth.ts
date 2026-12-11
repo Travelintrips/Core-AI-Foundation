@@ -65,6 +65,7 @@ export function requireAgentServiceScope(requiredScope: string, credentialBindin
         scopes,
         createdAt: record.createdAt,
         expiresAt: record.expiresAt,
+        metadata: record.metadata,
         ...(credentialBinding && { credentialBinding: credentialBinding(tokenHash) }),
       };
 

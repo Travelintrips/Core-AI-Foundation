@@ -1,0 +1,78 @@
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  allowOpenAiForAuthenticatedService,
+  ISSUE1968_REVIEWER_CANDIDATE_SHA,
+  ISSUE1968_REVIEWER_NAME,
+} from "../agentRuntimeOpenAiPolicy.js";
+
+const ID = "33333333-3333-4333-8333-333333333333";
+function service(overrides: Record<string, unknown> = {}) {
+  const now = Date.now();
+  return {
+    id: ID,
+    name: ISSUE1968_REVIEWER_NAME,
+    scopes: ["model:chat"],
+    createdAt: new Date(now - 60_000),
+    expiresAt: new Date(now + 9 * 60_000),
+    metadata: {
+      issue: 1968,
+      purpose: "source-only-review",
+      reviewerAgent: "cst-engineering-reviewer",
+      executorAgent: "gpt02-dev",
+      candidateSha: ISSUE1968_REVIEWER_CANDIDATE_SHA,
+    },
+    ...overrides,
+  };
+}
+describe("Issue #1968 OpenAI reviewer policy", () => {
+  afterEach(() => {
+    delete process.env["APP_ENV"];
+    delete process.env["ISSUE1968_REVIEWER_OPENAI_ENABLED"];
+    delete process.env["ISSUE1968_REVIEWER_CANDIDATE_SHA"];
+    delete process.env["ISSUE1968_REVIEWER_APPROVED_SERVICE_ID"];
+  });
+  function enable() {
+    process.env["APP_ENV"] = "development";
+    process.env["ISSUE1968_REVIEWER_OPENAI_ENABLED"] = "true";
+    process.env["ISSUE1968_REVIEWER_CANDIDATE_SHA"] = ISSUE1968_REVIEWER_CANDIDATE_SHA;
+    process.env["ISSUE1968_REVIEWER_APPROVED_SERVICE_ID"] = ID;
+  }
+  it("is denied by default even when the service has model:chat", () => {
+    expect(allowOpenAiForAuthenticatedService(service(), "dedicated-service", "")).toBe(false);
+  });
+  it("allows only the exact active, approved, short-lived Issue #1968 reviewer", () => {
+    enable();
+    expect(allowOpenAiForAuthenticatedService(service(), "dedicated-service", "")).toBe(true);
+  });
+  it("rejects wrong service ID and wrong name", () => {
+    enable();
+    expect(allowOpenAiForAuthenticatedService(service({ id: "44444444-4444-4444-8444-444444444444" }), "dedicated-service", "")).toBe(false);
+    expect(allowOpenAiForAuthenticatedService(service({ name: "openclaw-pc-worker-dev" }), "dedicated-service", "")).toBe(false);
+  });
+  it("rejects extra scopes and missing expiry", () => {
+    enable();
+    expect(allowOpenAiForAuthenticatedService(service({ scopes: ["model:chat", "agent:work"] }), "dedicated-service", "")).toBe(false);
+    expect(allowOpenAiForAuthenticatedService(service({ expiresAt: null }), "dedicated-service", "")).toBe(false);
+  });
+  it("rejects a changed candidate, issue, reviewer, or purpose", () => {
+    enable();
+    for (const metadata of [
+      { ...service().metadata, candidateSha: "0".repeat(40) },
+      { ...service().metadata, issue: 1947 },
+      { ...service().metadata, reviewerAgent: "other" },
+      { ...service().metadata, purpose: "routine" },
+    ]) {
+      expect(allowOpenAiForAuthenticatedService(service({ metadata }), "dedicated-service", "")).toBe(false);
+    }
+  });
+  it("rejects disabled flag, non-DEV, and leases longer than ten minutes", () => {
+    enable();
+    process.env["ISSUE1968_REVIEWER_OPENAI_ENABLED"] = "false";
+    expect(allowOpenAiForAuthenticatedService(service(), "dedicated-service", "")).toBe(false);
+    enable();
+    process.env["APP_ENV"] = "production";
+    expect(allowOpenAiForAuthenticatedService(service(), "dedicated-service", "")).toBe(false);
+    enable();
+    expect(allowOpenAiForAuthenticatedService(service({ expiresAt: new Date(Date.now() + 11 * 60_000) }), "dedicated-service", "")).toBe(false);
+  });
+});

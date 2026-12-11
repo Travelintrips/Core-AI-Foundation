@@ -21,10 +21,12 @@ import { getExternalAgentRule } from "../services/externalAgentRegistryService.j
 import { subscribeExternalAgentWork } from "../services/externalAgentWorkEventService.js";
 import { DEV_DELL_WAKE_CLIENT_ID, listDevDellQueuedWakeCommandIds } from "../services/gpt02DevQueuedWakeService.js";
 import { createGpt02ReaderCustodyWorkerIssuerRouter } from "./gpt02-reader-custody-worker-issuer.js";
+import { createIssue1968ReviewerCredentialRouter } from "./issue1968-reviewer-credential.js";
 import { createIssue238ReadonlyClaimRouter } from "./dev-issue238-readonly-claim.js";
 
 const router = Router();
 router.use(createGpt02ReaderCustodyWorkerIssuerRouter());
+router.use(createIssue1968ReviewerCredentialRouter());
 router.use("/ai/agent-runtime/dev/issue238/claim-readiness", createIssue238ReadonlyClaimRouter());
 
 // Agent credentials management. Secrets are returned once, never persisted in plaintext.
@@ -52,9 +54,10 @@ router.get("/ai/agent-runtime/credentials", ...credentialAdmin, async (_req, res
     isActive: aiAgentServiceTokensTable.isActive,
     createdAt: aiAgentServiceTokensTable.createdAt,
     lastUsedAt: aiAgentServiceTokensTable.lastUsedAt,
+    expiresAt: aiAgentServiceTokensTable.expiresAt,
   }).from(aiAgentServiceTokensTable).orderBy(desc(aiAgentServiceTokensTable.createdAt));
   res.setHeader("Cache-Control", "no-store");
-  res.json({ credentials: rows.filter(row => row.name.startsWith("openclaw-pc-worker-") || row.name === "openclaw-vps-dev-consumer" || row.name === "openclaw-dell-chatgpt-wake-dev" || row.name === "openclaw-vmsc-chatgpt-wake-dev" || row.name === "openclaw-pchp-dev") });
+  res.json({ credentials: rows.filter(row => row.name.startsWith("openclaw-pc-worker-") || row.name === "openclaw-vps-dev-consumer" || row.name === "openclaw-dell-chatgpt-wake-dev" || row.name === "openclaw-vmsc-chatgpt-wake-dev" || row.name === "openclaw-pchp-dev" || row.name === "openclaw-issue1968-reviewer-dev"), issue1968ReviewerIssuanceEnabled: process.env["APP_ENV"] === "development" && process.env["ISSUE1968_REVIEWER_ISSUANCE_ENABLED"] === "true" && process.env["ISSUE1968_REVIEWER_CANDIDATE_SHA"] === "439574cc0954c3113f593050d908adeae9d6e201" });
 });
 
 router.post("/ai/agent-runtime/credentials", ...credentialAdmin, requireSameOrigin, async (req, res): Promise<void> => {
@@ -146,7 +149,7 @@ router.post("/ai/agent-runtime/credentials/:id/revoke", ...credentialAdmin, requ
   const id = z.string().uuid().safeParse(req.params["id"]);
   if (!id.success) { res.status(400).json({ error: "Invalid credential ID" }); return; }
   const [candidate] = await db.select({ name: aiAgentServiceTokensTable.name }).from(aiAgentServiceTokensTable).where(eq(aiAgentServiceTokensTable.id, id.data)).limit(1);
-  if (!(candidate?.name.startsWith("openclaw-pc-worker-") || candidate?.name === "openclaw-vps-dev-consumer" || candidate?.name === "openclaw-dell-chatgpt-wake-dev" || candidate?.name === "openclaw-vmsc-chatgpt-wake-dev" || candidate?.name === "openclaw-pchp-dev")) { res.status(404).json({ error: "Worker credential not found" }); return; }
+  if (!(candidate?.name.startsWith("openclaw-pc-worker-") || candidate?.name === "openclaw-vps-dev-consumer" || candidate?.name === "openclaw-dell-chatgpt-wake-dev" || candidate?.name === "openclaw-vmsc-chatgpt-wake-dev" || candidate?.name === "openclaw-pchp-dev" || candidate?.name === "openclaw-issue1968-reviewer-dev")) { res.status(404).json({ error: "Worker credential not found" }); return; }
   const [row] = await db.update(aiAgentServiceTokensTable)
     .set({ isActive: false, updatedAt: new Date() })
     .where(and(eq(aiAgentServiceTokensTable.id, id.data), eq(aiAgentServiceTokensTable.isActive, true)))

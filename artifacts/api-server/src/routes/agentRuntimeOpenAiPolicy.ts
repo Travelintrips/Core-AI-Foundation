@@ -7,6 +7,9 @@
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 export const B00106_REVIEWER_NAME = "openclaw-pc-worker-413";
 export const B00106_REVIEWER_MAX_LEASE_MINUTES = 15;
+export const ISSUE1968_REVIEWER_NAME = "openclaw-issue1968-reviewer-dev";
+export const ISSUE1968_REVIEWER_CANDIDATE_SHA = "439574cc0954c3113f593050d908adeae9d6e201";
+export const ISSUE1968_REVIEWER_MAX_LEASE_MINUTES = 10;
 
 export interface AuthenticatedService {
   id?: unknown;
@@ -30,6 +33,33 @@ export function allowOpenAiForAuthenticatedService(
       !Number.isSafeInteger(nowMs) || nowMs <= 0) return false;
 
   const record = service as AuthenticatedService;
+  if (record.name === ISSUE1968_REVIEWER_NAME) {
+    const metadata = record.metadata;
+    const reviewerId = typeof record.id === "string" ? record.id : "";
+    const approvedId = process.env["ISSUE1968_REVIEWER_APPROVED_SERVICE_ID"] ?? "";
+    const createdAt = record.createdAt;
+    const expiresAt = record.expiresAt;
+    if (process.env["APP_ENV"] !== "development" ||
+        process.env["ISSUE1968_REVIEWER_OPENAI_ENABLED"] !== "true" ||
+        process.env["ISSUE1968_REVIEWER_CANDIDATE_SHA"] !== ISSUE1968_REVIEWER_CANDIDATE_SHA ||
+        !UUID.test(reviewerId) || approvedId !== reviewerId ||
+        !Array.isArray(record.scopes) || record.scopes.length !== 1 ||
+        record.scopes[0] !== "model:chat" ||
+        !(createdAt instanceof Date) || !(expiresAt instanceof Date) ||
+        !Number.isFinite(createdAt.getTime()) || !Number.isFinite(expiresAt.getTime()) ||
+        createdAt.getTime() > nowMs || expiresAt.getTime() <= nowMs ||
+        expiresAt.getTime() <= createdAt.getTime() ||
+        expiresAt.getTime() - createdAt.getTime() > ISSUE1968_REVIEWER_MAX_LEASE_MINUTES * 60_000 ||
+        !metadata || typeof metadata !== "object" || Array.isArray(metadata) ||
+        (metadata as Record<string, unknown>)["issue"] !== 1968 ||
+        (metadata as Record<string, unknown>)["purpose"] !== "source-only-review" ||
+        (metadata as Record<string, unknown>)["reviewerAgent"] !== "cst-engineering-reviewer" ||
+        (metadata as Record<string, unknown>)["executorAgent"] !== "gpt02-dev" ||
+        (metadata as Record<string, unknown>)["candidateSha"] !== ISSUE1968_REVIEWER_CANDIDATE_SHA) {
+      return false;
+    }
+    return true;
+  }
   const serviceId = record.id;
   if (typeof serviceId !== "string" || !UUID.test(serviceId) ||
       record.name !== B00106_REVIEWER_NAME ||

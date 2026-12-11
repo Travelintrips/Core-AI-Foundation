@@ -293,7 +293,8 @@ function DevPingTestPanel() {
 }
 
 function AgentCredentialsPanel() {
-  const [items, setItems] = useState<Array<{ id: string; name: string; scopes: string[]; isActive: boolean }>>([]);
+  const [items, setItems] = useState<Array<{ id: string; name: string; scopes: string[]; isActive: boolean; expiresAt?: string | null }>>([]);
+  const [issue1968ReviewerIssuanceEnabled, setIssue1968ReviewerIssuanceEnabled] = useState(false);
   const [issued, setIssued] = useState("");
   // Retain only the encrypted ciphertext in this page session for a direct user-initiated retry.
   const [encryptedPchpDownload, setEncryptedPchpDownload] = useState("");
@@ -320,6 +321,7 @@ function AgentCredentialsPanel() {
       const body = await response.json();
       if (!Array.isArray(body.credentials)) throw new Error("Invalid credentials response");
       setItems(body.credentials);
+      setIssue1968ReviewerIssuanceEnabled(body.issue1968ReviewerIssuanceEnabled === true);
       setLastRefresh(new Date().toLocaleTimeString());
     } catch (err) {
       setError(String(err));
@@ -349,6 +351,23 @@ function AgentCredentialsPanel() {
       } else {
         setIssued(body.token);
       }
+      await refresh();
+    } catch (err) { setError(String(err)); } finally { setLoading(false); }
+  }
+  async function issue1968Reviewer() {
+    setLoading(true); setError(""); setIssued(""); setEncryptedPchpDownload("");
+    try {
+      if (window.location.hostname !== "dev.cstlogistic.co.id") throw new Error("Issue #1968 reviewer issuance is DEV only");
+      const response = await fetch("/api/ai/agent-runtime/credentials/issue1968-reviewer", {
+        method: "POST", headers, credentials: "same-origin", cache: "no-store",
+        body: JSON.stringify({}),
+      });
+      const body: unknown = await response.json().catch(() => null);
+      const result = body && typeof body === "object" ? body as Record<string, unknown> : {};
+      if (!response.ok) throw new Error("Issue #1968 reviewer issuance failed (" + response.status + "): " + String(result.error ?? "Unknown error"));
+      if (typeof result.token !== "string" || typeof result.id !== "string" ||
+          result.name !== "openclaw-issue1968-reviewer-dev") throw new Error("Invalid reviewer credential response");
+      setIssued(result.token);
       await refresh();
     } catch (err) { setError(String(err)); } finally { setLoading(false); }
   }
@@ -468,6 +487,8 @@ function AgentCredentialsPanel() {
         </div>
         <p className="text-sm text-muted-foreground">Issue a scoped credential for PCHP DEV, PC Worker DEV, Travelintrips DEV, PC Worker 3, the isolated VPS DEV consumer, or the DELL ChatGPT wake worker. Secrets are displayed only once; store in approved secret management.</p>
         <div className="grid grid-cols-1 gap-3 lg:grid-cols-2 2xl:grid-cols-3 [&>button]:h-auto [&>button]:min-h-12 [&>button]:w-full [&>button]:whitespace-normal [&>button]:px-4 [&>button]:py-3 [&>button]:text-center [&>button]:text-sm">
+          <Button variant="outline" onClick={() => void issue1968Reviewer()} disabled={loading || refreshing || !issue1968ReviewerIssuanceEnabled || items.some(item => item.name === "openclaw-issue1968-reviewer-dev" && item.isActive)}>Issue #1968 reviewer credential (10 min)</Button>
+          {!issue1968ReviewerIssuanceEnabled && <p className="col-span-full text-xs text-muted-foreground">Issue #1968 reviewer issuance is disabled until the exact DEV candidate SHA and Owner issuance gate are configured.</p>}
           <Button className="col-span-full" onClick={() => void issue("openclaw-pchp-dev")} disabled={loading || refreshing || items.some(item => item.name === "openclaw-pchp-dev" && item.isActive)}>Issue PCHP Wake DEV (encrypted)</Button>
           <Button onClick={() => void issue("openclaw-pc-worker-dev")} disabled={loading || refreshing || items.some(item => item.name === "openclaw-pc-worker-dev" && item.isActive)}>Issue PC DEV credential</Button>
           <Button onClick={() => void issue("openclaw-travelintrips-dev")} disabled={loading || refreshing || items.some(item => item.name === "openclaw-travelintrips-dev" && item.isActive)}>Issue Travelintrips DEV credential</Button>
