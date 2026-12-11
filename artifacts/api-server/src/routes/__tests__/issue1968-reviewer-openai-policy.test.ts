@@ -15,6 +15,7 @@ function service(overrides: Record<string, unknown> = {}) {
     createdAt: new Date(now - 60_000),
     expiresAt: new Date(now + 9 * 60_000),
     metadata: {
+      issuedAt: new Date(now - 60_000).toISOString(),
       issue: 1968,
       purpose: "source-only-review",
       reviewerAgent: "cst-engineering-reviewer",
@@ -65,13 +66,15 @@ describe("Issue #1968 OpenAI reviewer policy", () => {
       expect(allowOpenAiForAuthenticatedService(service({ metadata }), "dedicated-service", "")).toBe(false);
     }
   });
-  it("rejects disabled flag, non-DEV, and leases longer than ten minutes", () => {
+  it("rejects disabled flag, non-DEV, missing issuance time, and leases longer than ten minutes", () => {
     enable();
     process.env["ISSUE1968_REVIEWER_OPENAI_ENABLED"] = "false";
     expect(allowOpenAiForAuthenticatedService(service(), "dedicated-service", "")).toBe(false);
     enable();
     process.env["APP_ENV"] = "production";
     expect(allowOpenAiForAuthenticatedService(service(), "dedicated-service", "")).toBe(false);
+    enable();
+    expect(allowOpenAiForAuthenticatedService(service({ metadata: { ...service().metadata, issuedAt: undefined } }), "dedicated-service", "")).toBe(false);
     enable();
     expect(allowOpenAiForAuthenticatedService(service({ expiresAt: new Date(Date.now() + 11 * 60_000) }), "dedicated-service", "")).toBe(false);
   });

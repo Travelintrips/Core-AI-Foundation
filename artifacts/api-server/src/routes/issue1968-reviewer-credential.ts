@@ -76,6 +76,7 @@ export function createIssue1968ReviewerCredentialRouter() {
           updatedAt: now,
           metadata: {
             source: "owner-issue1968-one-time-issuance",
+            issuedAt: now.toISOString(),
             issue: 1968,
             environment: "CST-DEV",
             purpose: "source-only-review",
@@ -102,6 +103,7 @@ export function createIssue1968ReviewerCredentialRouter() {
           expiresAt,
           metadata: {
             source: "owner-issue1968-one-time-issuance",
+            issuedAt: now.toISOString(),
             issue: 1968,
             environment: "CST-DEV",
             purpose: "source-only-review",

@@ -66,7 +66,7 @@ describe("Issue #1968 atomic model-request budget (separate from B001-06)", () =
     const where = dialect.sqlToQuery(seen.predicate as never);
     expect(where.sql).toContain("is_active");
     expect(where.sql).toContain("expires_at");
-    expect(where.sql).toContain("created_at");
+    expect(where.sql).toContain("issuedAt");
     expect(where.sql).toContain("ARRAY['model:chat']::text[]");
     expect(where.sql).toContain("issue1968_model_requests_used");
     expect(where.sql).toContain("owner-issue1968-one-time-issuance");

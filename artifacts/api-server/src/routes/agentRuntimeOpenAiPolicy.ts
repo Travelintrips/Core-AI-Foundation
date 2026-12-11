@@ -39,6 +39,9 @@ export function allowOpenAiForAuthenticatedService(
     const approvedId = process.env["ISSUE1968_REVIEWER_APPROVED_SERVICE_ID"] ?? "";
     const createdAt = record.createdAt;
     const expiresAt = record.expiresAt;
+    const metadataIssuedAt = metadata && typeof metadata === "object" && !Array.isArray(metadata)
+      ? (metadata as Record<string, unknown>)["issuedAt"] : undefined;
+    const issuedAt = typeof metadataIssuedAt === "string" ? new Date(metadataIssuedAt) : null;
     if (process.env["APP_ENV"] !== "development" ||
         process.env["ISSUE1968_REVIEWER_OPENAI_ENABLED"] !== "true" ||
         process.env["ISSUE1968_REVIEWER_CANDIDATE_SHA"] !== ISSUE1968_REVIEWER_CANDIDATE_SHA ||
@@ -47,9 +50,10 @@ export function allowOpenAiForAuthenticatedService(
         record.scopes[0] !== "model:chat" ||
         !(createdAt instanceof Date) || !(expiresAt instanceof Date) ||
         !Number.isFinite(createdAt.getTime()) || !Number.isFinite(expiresAt.getTime()) ||
-        createdAt.getTime() > nowMs || expiresAt.getTime() <= nowMs ||
-        expiresAt.getTime() <= createdAt.getTime() ||
-        expiresAt.getTime() - createdAt.getTime() > ISSUE1968_REVIEWER_MAX_LEASE_MINUTES * 60_000 ||
+        createdAt.getTime() > nowMs || !issuedAt || !Number.isFinite(issuedAt.getTime()) ||
+        issuedAt.toISOString() !== metadataIssuedAt || issuedAt.getTime() > nowMs ||
+        expiresAt.getTime() <= nowMs || expiresAt.getTime() <= issuedAt.getTime() ||
+        expiresAt.getTime() - issuedAt.getTime() > ISSUE1968_REVIEWER_MAX_LEASE_MINUTES * 60_000 ||
         !metadata || typeof metadata !== "object" || Array.isArray(metadata) ||
         (metadata as Record<string, unknown>)["issue"] !== 1968 ||
         (metadata as Record<string, unknown>)["purpose"] !== "source-only-review" ||
