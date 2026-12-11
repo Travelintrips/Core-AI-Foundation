@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import express from "express";
 import request from "supertest";
 import { PgDialect } from "drizzle-orm/pg-core";
+import { ISSUE1968_REVIEW_TARGET_PATCH_SHA256 } from "../issue1968ReviewerContract.js";
 
 const state = vi.hoisted(() => ({
   rows: [] as Array<Record<string, unknown>>,
@@ -178,6 +179,7 @@ describe("Issue #1968 Owner-only reviewer credential issuer", () => {
         reviewTargetRepo: "Travelintrips/AI-Task-Hub",
         reviewTargetPr: 360,
         reviewTargetSha: "439574cc0954c3113f593050d908adeae9d6e201",
+        reviewTargetPatchSha256: ISSUE1968_REVIEW_TARGET_PATCH_SHA256,
         generationId: res.body.generationId,
       },
     });
