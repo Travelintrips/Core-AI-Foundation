@@ -41,7 +41,7 @@ export function canPrepareSportCenter915Reviewer(
       gate.issue1986Enabled !== true || gate.routineOpenAiEnabled !== false ||
       gate.ownerApprovedTargetSha !== SC915_TARGET_SHA ||
       gate.ownerApprovedPatchSha256 !== SC915_PATCH_SHA256) return false;
-  if (service.name !== SC915_REVIEWER_NAME || !Array.isArray(service.scopes) ||
+  if (service.isActive !== true || service.name !== SC915_REVIEWER_NAME || !Array.isArray(service.scopes) ||
       service.scopes.length !== 1 || service.scopes[0] !== "model:chat" ||
       typeof service.id !== "string" || !UUID.test(service.id) ||
       gate.approvedServiceId !== service.id || !object(service.metadata)) return false;
