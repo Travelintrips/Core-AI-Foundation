@@ -2,8 +2,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import express from "express";
 import request from "supertest";
 import { db } from "@workspace/db";
-import { B00106_REVIEWER_NAME } from "../agentRuntimeOpenAiPolicy.js";
-import { B00106_REVIEWER_SOURCE_BUNDLE_SHA256 } from "../b00106ReviewerModelBudget.js";
+import {
+  B00106_REVIEWER_NAME,
+  B00106_REVIEWER_ISSUER_SOURCE,
+  B00106_REVIEWER_LEGACY_ISSUER_SOURCE,
+} from "../agentRuntimeOpenAiPolicy.js";
+import {
+  B00106_REVIEWER_SOURCE_COMMIT,
+  B00106_REVIEWER_SOURCE_BUNDLE_SHA256,
+} from "../b00106ReviewerModelBudget.js";
 
 vi.mock("../../middleware/internalAuth.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../middleware/internalAuth.js")>();
@@ -30,16 +37,80 @@ vi.mock("../../lib/logger.js", () => ({
 }));
 
 const ENDPOINT = "/ai/agent-runtime/credentials/b00106-reviewer";
+const STATUS_ENDPOINT = ENDPOINT + "/status";
 const REVIEWER_ID = "33333333-3333-4333-8333-333333333333";
+const GENERATION_ID = "44444444-4444-4444-8444-444444444444";
+const STALE_GENERATION_ID = "55555555-5555-4555-8555-555555555555";
 const REVOKE_ENDPOINT = ENDPOINT + "/" + REVIEWER_ID + "/revoke";
 const host = "dev.cstlogistic.co.id";
 const origin = "https://" + host;
-let recorded: Record<string, unknown> | null = null;
-let forceConflict = false;
+
+type ReviewerRow = {
+  id: string;
+  name: string;
+  scopes: string[];
+  isActive: boolean;
+  expiresAt: Date | null;
+  createdAt: Date;
+  metadata: Record<string, unknown>;
+  tokenHash?: string;
+};
+let reviewerRows: ReviewerRow[] = [];
 let updateRows = 1;
 let auditRows = 1;
+let updatedCredential: Record<string, unknown> | null = null;
 let auditRecorded: Record<string, unknown> | null = null;
 let transactionCalls = 0;
+
+function legacyRow(overrides: Partial<ReviewerRow> = {}): ReviewerRow {
+  return {
+    id: REVIEWER_ID,
+    name: B00106_REVIEWER_NAME,
+    scopes: ["model:chat"],
+    isActive: true,
+    expiresAt: new Date(Date.now() - 60_000),
+    createdAt: new Date(Date.now() - 11 * 60_000),
+    tokenHash: "legacy-hash",
+    metadata: {
+      source: B00106_REVIEWER_LEGACY_ISSUER_SOURCE,
+      purpose: "source-only-review",
+      candidateSha: B00106_REVIEWER_SOURCE_COMMIT,
+      sourceBundleSha256: B00106_REVIEWER_SOURCE_BUNDLE_SHA256,
+    },
+    ...overrides,
+  };
+}
+
+function currentRow(overrides: Partial<ReviewerRow> = {}): ReviewerRow {
+  return legacyRow({
+    isActive: true,
+    expiresAt: new Date(Date.now() + 9 * 60_000),
+    createdAt: new Date(Date.now() - 60_000),
+    tokenHash: "current-hash",
+    metadata: {
+      source: B00106_REVIEWER_ISSUER_SOURCE,
+      purpose: "source-only-review",
+      candidateSha: B00106_REVIEWER_SOURCE_COMMIT,
+      sourceBundleSha256: B00106_REVIEWER_SOURCE_BUNDLE_SHA256,
+      generationId: GENERATION_ID,
+      issuedAt: new Date().toISOString(),
+      b00106_model_requests_used: 1,
+    },
+    ...overrides,
+  });
+}
+
+function queryFor(rows: ReviewerRow[]) {
+  const query: any = {
+    where: () => query,
+    orderBy: () => query,
+    for: () => query,
+    limit: async (count: number) => rows.slice(0, count),
+    then: (resolve: (value: ReviewerRow[]) => unknown, reject: (reason: unknown) => unknown) =>
+      Promise.resolve(rows).then(resolve, reject),
+  };
+  return query;
+}
 
 async function app() {
   const { default: router } = await import("../agent-runtime.js");
@@ -53,23 +124,48 @@ function asOwner(req: request.Test) {
   return req.set("Host", host).set("Origin", origin).set("x-test-role", "owner");
 }
 
-describe("B001-06 one-time-issuance reviewer credential HTTP (synthetic DB + auth)", () => {
+describe("B001-06 Owner reviewer credential lifecycle (synthetic DB + auth)", () => {
   beforeEach(() => {
     process.env["APP_ENV"] = "development";
     process.env["B00106_REVIEWER_ISSUANCE_ENABLED"] = "true";
-    forceConflict = false;
-    recorded = null;
+    reviewerRows = [legacyRow()];
     updateRows = 1;
     auditRows = 1;
+    updatedCredential = null;
     auditRecorded = null;
     transactionCalls = 0;
+
+    vi.spyOn(db, "select").mockImplementation((() => ({
+      from: () => ({
+        where: () => queryFor(reviewerRows),
+      }),
+    })) as never);
+
     vi.spyOn(db, "transaction").mockImplementation((async (operation: (tx: any) => Promise<unknown>) => {
       transactionCalls += 1;
+      const before = reviewerRows.map((row) => structuredClone(row));
       const tx = {
+        execute: async () => ({ rows: [] }),
+        select: () => ({
+          from: () => ({
+            where: () => queryFor(reviewerRows),
+          }),
+        }),
         update: () => ({
-          set: () => ({
+          set: (values: Record<string, unknown>) => ({
             where: () => ({
-              execute: async () => ({ rowCount: updateRows }),
+              returning: async () => {
+                updatedCredential = values;
+                if (updateRows !== 1 || !reviewerRows[0]) return [];
+                reviewerRows[0] = { ...reviewerRows[0], ...values } as ReviewerRow;
+                return [{ id: reviewerRows[0].id, expiresAt: reviewerRows[0].expiresAt }];
+              },
+              execute: async () => {
+                if (updateRows === 1 && reviewerRows[0]) {
+                  reviewerRows[0] = { ...reviewerRows[0], ...values } as ReviewerRow;
+                }
+                return { rowCount: updateRows };
+              },
             }),
           }),
         }),
@@ -82,23 +178,15 @@ describe("B001-06 one-time-issuance reviewer credential HTTP (synthetic DB + aut
           }),
         }),
       };
-      return operation(tx);
+      try {
+        return await operation(tx);
+      } catch (error) {
+        reviewerRows = before;
+        throw error;
+      }
     }) as never);
-    vi.spyOn(db, "insert").mockImplementation((() => ({
-      values: (row: Record<string, unknown>) => {
-        recorded = row;
-        return {
-          onConflictDoNothing: () => ({
-            returning: async () => forceConflict ? [] : [{
-              id: "33333333-3333-4333-8333-333333333333",
-              name: row["name"],
-              expiresAt: row["expiresAt"],
-            }],
-          }),
-        };
-      },
-    })) as never);
   });
+
   afterEach(() => {
     vi.restoreAllMocks();
     delete process.env["APP_ENV"];
@@ -109,79 +197,189 @@ describe("B001-06 one-time-issuance reviewer credential HTTP (synthetic DB + aut
     const res = await asOwner(request(await app()).post("/ai/agent-runtime/credentials"))
       .send({ name: B00106_REVIEWER_NAME, scopes: ["model:chat"] });
     expect(res.status).toBe(403);
-    expect(recorded).toBeNull();
+    expect(updatedCredential).toBeNull();
   });
+
   it("requires the Owner role, not an admin role", async () => {
     const res = await request(await app()).post(ENDPOINT)
       .set("Host", host).set("Origin", origin).set("x-test-role", "admin").send({});
     expect(res.status).toBe(403);
-    expect(recorded).toBeNull();
+    expect(transactionCalls).toBe(0);
   });
+
   it("refuses Owner session with pending mandatory password change", async () => {
     const res = await asOwner(request(await app()).post(ENDPOINT))
       .set("x-test-password-change-required", "true").send({});
     expect(res.status).toBe(403);
     expect(res.body.code).toBe("MUST_CHANGE_PASSWORD");
-    expect(recorded).toBeNull();
+    expect(transactionCalls).toBe(0);
   });
+
   it("rejects missing same-origin proof", async () => {
     const res = await request(await app()).post(ENDPOINT)
       .set("Host", host).set("x-test-role", "owner").send({});
     expect(res.status).toBe(403);
-    expect(recorded).toBeNull();
+    expect(transactionCalls).toBe(0);
   });
+
+  it("rejects a non-DEV host even when the Owner session is valid", async () => {
+    const res = await request(await app()).post(ENDPOINT)
+      .set("Host", "cstlogistic.co.id").set("Origin", "https://cstlogistic.co.id")
+      .set("x-test-role", "owner").send({});
+    expect(res.status).toBe(403);
+    expect(transactionCalls).toBe(0);
+  });
+
   it("fails closed outside DEV", async () => {
     process.env["APP_ENV"] = "production";
     const res = await asOwner(request(await app()).post(ENDPOINT)).send({});
     expect(res.status).toBe(403);
-    expect(recorded).toBeNull();
+    expect(transactionCalls).toBe(0);
   });
+
   it("requires an explicit server-owned DEV issuance flag (default OFF)", async () => {
     delete process.env["B00106_REVIEWER_ISSUANCE_ENABLED"];
     const res = await asOwner(request(await app()).post(ENDPOINT))
       .set("x-owner-approval", "true").send({});
     expect(res.status).toBe(403);
-    expect(recorded).toBeNull();
+    expect(transactionCalls).toBe(0);
   });
+
   it("rejects non-exact issuance flag values", async () => {
     process.env["B00106_REVIEWER_ISSUANCE_ENABLED"] = "yes";
     const res = await asOwner(request(await app()).post(ENDPOINT)).send({});
     expect(res.status).toBe(403);
-    expect(recorded).toBeNull();
+    expect(transactionCalls).toBe(0);
   });
-  it("issues only model:chat with short expiry when synthetic Owner is verified", async () => {
+
+  it("rotates an expired legacy credential in place and returns only the new secret once", async () => {
+    const beforeHash = reviewerRows[0].tokenHash;
+    const beforeId = reviewerRows[0].id;
     const before = Date.now();
     const res = await asOwner(request(await app()).post(ENDPOINT)).send({});
     expect(res.status).toBe(201);
-    expect(res.headers["cache-control"]).toBe("no-store");
+    expect(res.headers["cache-control"]).toBe("no-store, private");
+    expect(res.body.id).toBe(beforeId);
     expect(res.body.name).toBe(B00106_REVIEWER_NAME);
+    expect(res.body.generationId).toMatch(/^[0-9a-f-]{36}$/i);
     expect(res.body.token).toMatch(/^[A-Za-z0-9_-]{64}$/);
-    expect(recorded).toMatchObject({
+    expect(updatedCredential).toMatchObject({
       name: B00106_REVIEWER_NAME,
       scopes: ["model:chat"],
       isActive: true,
       metadata: {
+        source: B00106_REVIEWER_ISSUER_SOURCE,
         purpose: "source-only-review",
+        candidateSha: B00106_REVIEWER_SOURCE_COMMIT,
         sourceBundleSha256: B00106_REVIEWER_SOURCE_BUNDLE_SHA256,
+        b00106_model_requests_used: 0,
       },
     });
-    const expiry = recorded?.["expiresAt"];
+    expect(updatedCredential?.["tokenHash"]).not.toBe(beforeHash);
+    expect(reviewerRows[0].id).toBe(beforeId);
+    expect(reviewerRows[0].tokenHash).not.toBe(beforeHash);
+    expect(reviewerRows[0].metadata["generationId"]).toBe(res.body.generationId);
+    const expiry = updatedCredential?.["expiresAt"];
     expect(expiry).toBeInstanceOf(Date);
     expect((expiry as Date).getTime()).toBeGreaterThanOrEqual(before + 9 * 60_000);
     expect((expiry as Date).getTime()).toBeLessThanOrEqual(Date.now() + 10 * 60_000);
+    expect(auditRecorded).toMatchObject({
+      action: "rotate_reviewer_credential",
+      resourceId: beforeId,
+      actorId: "42",
+      details: {
+        previousServiceId: beforeId,
+        previousGenerationId: null,
+        generationId: res.body.generationId,
+        leaseMinutes: 10,
+        maxModelRequests: 4,
+      },
+    });
+    expect(JSON.stringify(auditRecorded)).not.toMatch(/tokenHash|apiKey|secret/i);
   });
-  it("rejects re-issuance after a unique-name collision", async () => {
-    forceConflict = true;
+
+  it("rotates a revoked generation without changing the already-approved service UUID", async () => {
+    reviewerRows = [currentRow({ isActive: false, expiresAt: new Date(Date.now() - 60_000) })];
+    const previousHash = reviewerRows[0].tokenHash;
+    const res = await asOwner(request(await app()).post(ENDPOINT)).send({});
+    expect(res.status).toBe(201);
+    expect(res.body.id).toBe(REVIEWER_ID);
+    expect(res.body.generationId).not.toBe(GENERATION_ID);
+    expect(reviewerRows[0].tokenHash).not.toBe(previousHash);
+    expect(reviewerRows[0].metadata["generationId"]).toBe(res.body.generationId);
+    expect(auditRecorded).toMatchObject({
+      action: "rotate_reviewer_credential",
+      resourceId: REVIEWER_ID,
+      details: {
+        previousServiceId: REVIEWER_ID,
+        previousGenerationId: GENERATION_ID,
+        generationId: res.body.generationId,
+      },
+    });
+  });
+
+  it("rolls back token rotation if the Owner audit cannot be confirmed", async () => {
+    const previousHash = reviewerRows[0].tokenHash;
+    auditRows = 0;
+    const res = await asOwner(request(await app()).post(ENDPOINT)).send({});
+    expect(res.status).toBe(503);
+    expect(res.body.token).toBeUndefined();
+    expect(reviewerRows[0].tokenHash).toBe(previousHash);
+    expect(reviewerRows[0].metadata["source"]).toBe(B00106_REVIEWER_LEGACY_ISSUER_SOURCE);
+  });
+
+  it("blocks duplicate issuance while the current reviewer lease is active", async () => {
+    reviewerRows = [currentRow()];
     const res = await asOwner(request(await app()).post(ENDPOINT)).send({});
     expect(res.status).toBe(409);
     expect(res.body.token).toBeUndefined();
+    expect(updatedCredential).toBeNull();
+    expect(auditRecorded).toBeNull();
   });
 
-  it("revokes only the exact reviewer principal and writes an atomic Owner audit", async () => {
-    const res = await asOwner(request(await app()).post(REVOKE_ENDPOINT)).send({});
+  it("fails closed if the Owner-approved principal is not provisioned", async () => {
+    reviewerRows = [];
+    const res = await asOwner(request(await app()).post(ENDPOINT)).send({});
+    expect(res.status).toBe(409);
+    expect(res.body.error).toMatch(/not provisioned/i);
+    expect(res.body.token).toBeUndefined();
+  });
+
+  it("does not return token hashes or secrets from the status endpoint", async () => {
+    const res = await asOwner(request(await app()).get(STATUS_ENDPOINT));
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ revoked: true, id: REVIEWER_ID });
+    expect(res.body).toMatchObject({
+      state: "expired",
+      id: REVIEWER_ID,
+      name: B00106_REVIEWER_NAME,
+      canReissue: true,
+      canRevoke: true,
+      maxRequests: 4,
+      leaseMinutes: 10,
+    });
+    expect(res.body.token).toBeUndefined();
+    expect(res.body.tokenHash).toBeUndefined();
+  });
+
+  it("reports a missing reserved principal without inventing a new allowlist identity", async () => {
+    reviewerRows = [];
+    const res = await asOwner(request(await app()).get(STATUS_ENDPOINT));
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({
+      state: "not_provisioned",
+      canReissue: false,
+      canRevoke: false,
+    });
+  });
+
+  it("revokes only the current generation and writes an atomic Owner audit", async () => {
+    reviewerRows = [currentRow()];
+    const res = await asOwner(request(await app()).post(REVOKE_ENDPOINT))
+      .send({ generationId: GENERATION_ID });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ revoked: true, id: REVIEWER_ID, generationId: GENERATION_ID });
     expect(transactionCalls).toBe(1);
+    expect(reviewerRows[0].isActive).toBe(false);
     expect(auditRecorded).toMatchObject({
       module: "b00106_reviewer",
       action: "revoke_reviewer_credential",
@@ -193,36 +391,52 @@ describe("B001-06 one-time-issuance reviewer credential HTTP (synthetic DB + aut
       details: {
         purpose: "source-only-review",
         sourceBundleSha256: B00106_REVIEWER_SOURCE_BUNDLE_SHA256,
+        generationId: GENERATION_ID,
       },
     });
     expect(JSON.stringify(auditRecorded)).not.toMatch(/tokenHash|apiKey|secret/i);
   });
 
-  it("does not revoke when the Owner audit insert cannot be confirmed", async () => {
-    auditRows = 0;
-    const res = await asOwner(request(await app()).post(REVOKE_ENDPOINT)).send({});
-    expect(res.status).toBe(503);
-    expect(res.body.error).toBe("B001-06 reviewer revocation could not be confirmed.");
-    expect(transactionCalls).toBe(1);
-  });
-
-  it("returns not found when no active B001-06 reviewer credential matches", async () => {
-    updateRows = 0;
-    const res = await asOwner(request(await app()).post(REVOKE_ENDPOINT)).send({});
+  it("does not revoke a replacement when a stale page submits the previous generation", async () => {
+    reviewerRows = [currentRow()];
+    const res = await asOwner(request(await app()).post(REVOKE_ENDPOINT))
+      .send({ generationId: STALE_GENERATION_ID });
     expect(res.status).toBe(404);
+    expect(reviewerRows[0].isActive).toBe(true);
     expect(auditRecorded).toBeNull();
   });
 
-  it("requires a password-changed Owner session for revocation", async () => {
+  it("rolls back revocation if the Owner audit cannot be confirmed", async () => {
+    reviewerRows = [currentRow()];
+    auditRows = 0;
     const res = await asOwner(request(await app()).post(REVOKE_ENDPOINT))
-      .set("x-test-password-change-required", "true").send({});
+      .send({ generationId: GENERATION_ID });
+    expect(res.status).toBe(503);
+    expect(reviewerRows[0].isActive).toBe(true);
+    expect(transactionCalls).toBe(1);
+  });
+
+  it("requires the generation field for revocation", async () => {
+    reviewerRows = [currentRow()];
+    const res = await asOwner(request(await app()).post(REVOKE_ENDPOINT)).send({});
+    expect(res.status).toBe(400);
+    expect(transactionCalls).toBe(0);
+  });
+
+  it("requires a password-changed Owner session for revocation", async () => {
+    reviewerRows = [currentRow()];
+    const res = await asOwner(request(await app()).post(REVOKE_ENDPOINT))
+      .set("x-test-password-change-required", "true")
+      .send({ generationId: GENERATION_ID });
     expect(res.status).toBe(403);
     expect(transactionCalls).toBe(0);
   });
 
   it("keeps reviewer revocation DEV-only", async () => {
     process.env["APP_ENV"] = "production";
-    const res = await asOwner(request(await app()).post(REVOKE_ENDPOINT)).send({});
+    reviewerRows = [currentRow()];
+    const res = await asOwner(request(await app()).post(REVOKE_ENDPOINT))
+      .send({ generationId: GENERATION_ID });
     expect(res.status).toBe(403);
     expect(transactionCalls).toBe(0);
   });

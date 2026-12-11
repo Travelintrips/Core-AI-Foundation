@@ -10,6 +10,11 @@ import {
   B00106_REVIEWER_MAX_MODEL_REQUESTS,
   consumeB00106ReviewerModelRequest,
 } from "../b00106ReviewerModelBudget.js";
+import {
+  B00106_REVIEWER_ISSUER_SOURCE,
+  B00106_REVIEWER_LEGACY_ISSUER_SOURCE,
+  B00106_REVIEWER_NAME,
+} from "../agentRuntimeOpenAiPolicy.js";
 
 const URL = "postgresql://b00106qa@127.0.0.1:55491/postgres";
 const enabled = process.env["B00106_PG17_LOCAL_URL"] === URL;
@@ -24,21 +29,32 @@ async function insert(metadata: Record<string, unknown>, overrides: {
   createdAt?: Date;
   name?: string;
 } = {}) {
+  const createdAt = overrides.createdAt ?? new Date(Date.now() - 60_000);
+  const expiresAt = overrides.expiresAt ?? new Date(createdAt.getTime() + 9 * 60_000);
   await pool.query(
     `INSERT INTO ${table} (id, name, token_hash, scopes, is_active, created_at, expires_at, metadata)
      VALUES ($1, $2, $3, $4::text[], true, $5, $6, $7::jsonb)`,
     [
-      ID, overrides.name ?? "openclaw-pc-worker-413",
+      ID, overrides.name ?? B00106_REVIEWER_NAME,
       "synthetic-sha256-not-secret", overrides.scopes ?? ["model:chat"],
-      overrides.createdAt ?? new Date(Date.now() - 60_000),
-      overrides.expiresAt ?? new Date(Date.now() + 9 * 60_000),
+      createdAt,
+      expiresAt,
       JSON.stringify(metadata),
     ],
   );
 }
 
 const validMetadata = () => ({
-  source: "owner-b00106-one-time-issuance",
+  source: B00106_REVIEWER_ISSUER_SOURCE,
+  purpose: "source-only-review",
+  candidateSha: B00106_REVIEWER_SOURCE_COMMIT,
+  sourceBundleSha256: B00106_REVIEWER_SOURCE_BUNDLE_SHA256,
+  generationId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+  b00106_model_requests_used: 0,
+});
+
+const legacyMetadata = () => ({
+  source: B00106_REVIEWER_LEGACY_ISSUER_SOURCE,
   purpose: "source-only-review",
   candidateSha: B00106_REVIEWER_SOURCE_COMMIT,
   sourceBundleSha256: B00106_REVIEWER_SOURCE_BUNDLE_SHA256,
@@ -79,6 +95,17 @@ describe.skipIf(!enabled)("B001-06 atomic budget against isolated local PostgreS
     expect(rows[0].is_active).toBe(true);
   });
 
+  it("accepts the already-approved legacy credential and starts its budget without a generation id", async () => {
+    await insert(legacyMetadata());
+    expect(await consumeB00106ReviewerModelRequest(ID, database)).toBe(true);
+    const { rows } = await pool.query(`SELECT metadata, is_active FROM ${table} WHERE id=$1`, [ID]);
+    expect(rows[0].metadata.b00106_model_requests_used).toBe(1);
+    expect(rows[0].is_active).toBe(true);
+    await pool.query(`TRUNCATE TABLE ${table}`);
+    await insert({ ...legacyMetadata(), generationId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" });
+    expect(await consumeB00106ReviewerModelRequest(ID, database)).toBe(false);
+  });
+
   it("serializes concurrent requests, never exceeds budget, and revokes", async () => {
     await insert(validMetadata());
     const results = await Promise.all(Array.from({ length: 12 }, () =>
@@ -114,11 +141,14 @@ describe.skipIf(!enabled)("B001-06 atomic budget against isolated local PostgreS
     expect(await consumeB00106ReviewerModelRequest(ID, database)).toBe(false);
   });
 
-  it("does not treat explicit JSON null or numeric strings as a fresh budget", async () => {
+  it("does not treat explicit JSON null, numeric strings, or oversized numeric values as a fresh budget", async () => {
     await insert({ ...validMetadata(), b00106_model_requests_used: null });
     expect(await consumeB00106ReviewerModelRequest(ID, database)).toBe(false);
     await pool.query(`TRUNCATE TABLE ${table}`);
     await insert({ ...validMetadata(), b00106_model_requests_used: "1" });
+    expect(await consumeB00106ReviewerModelRequest(ID, database)).toBe(false);
+    await pool.query(`TRUNCATE TABLE ${table}`);
+    await insert({ ...validMetadata(), b00106_model_requests_used: 2147483648 });
     expect(await consumeB00106ReviewerModelRequest(ID, database)).toBe(false);
   });
 });

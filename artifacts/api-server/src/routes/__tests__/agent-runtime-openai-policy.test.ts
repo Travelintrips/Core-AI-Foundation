@@ -8,12 +8,13 @@ vi.mock("../b00106ReviewerModelBudget.js", () => ({
   B00106_REVIEWER_SOURCE_BUNDLE_SHA256: "3788683299d5a9d037b69170d225e0a87a283c3e7b0f7a7a8dd27594c674a963",
   consumeB00106ReviewerModelRequest: mockBudgetClaim,
 }));
-import { allowOpenAiForAuthenticatedService, B00106_REVIEWER_NAME } from "../agentRuntimeOpenAiPolicy.js";
+import { allowOpenAiForAuthenticatedService, B00106_REVIEWER_NAME, B00106_REVIEWER_MAX_LEASE_MINUTES, isB00106ReviewerName } from "../agentRuntimeOpenAiPolicy.js";
 
 const APPROVED = "11111111-1111-4111-8111-111111111111";
 const OTHER = "22222222-2222-4222-8222-222222222222";
-const service = (id: string = APPROVED, scopes: string[] = ["model:chat"]) => ({
-  id, name: B00106_REVIEWER_NAME, scopes,
+const GENERATION = "33333333-3333-4333-8333-333333333333";
+const service = (id: string = APPROVED, scopes: string[] = ["model:chat"], name: string = B00106_REVIEWER_NAME) => ({
+  id, name, scopes,
   createdAt: new Date(Date.now() - 60_000),
   expiresAt: new Date(Date.now() + 9 * 60_000),
 });
@@ -27,6 +28,12 @@ describe("OpenAI default-off policy contract", () => {
     expect(allowOpenAiForAuthenticatedService(service(), "dedicated-service", APPROVED)).toBe(true);
     expect(allowOpenAiForAuthenticatedService(service(OTHER), "dedicated-service", APPROVED)).toBe(false);
     expect(allowOpenAiForAuthenticatedService(service(), "true", APPROVED)).toBe(false);
+  });
+  it("accepts only the stable Owner-approved reviewer principal name", () => {
+    expect(isB00106ReviewerName(B00106_REVIEWER_NAME)).toBe(true);
+    expect(isB00106ReviewerName(`${B00106_REVIEWER_NAME}:${GENERATION}`)).toBe(false);
+    expect(isB00106ReviewerName("openclaw-pc-worker-999")).toBe(false);
+    expect(allowOpenAiForAuthenticatedService(service(), "dedicated-service", APPROVED)).toBe(true);
   });
   it("fails closed without scoped authenticated identity", () => {
     expect(allowOpenAiForAuthenticatedService({ id: APPROVED }, "dedicated-service", APPROVED)).toBe(false);
@@ -48,7 +55,8 @@ describe("OpenAI default-off policy contract", () => {
       service(APPROVED, ["model:chat", "agent:work"]), "dedicated-service", APPROVED,
     )).toBe(false);
   });
-  it("rejects expiry missing, expired, or exceeding the one-shot lease", () => {
+  it("uses the exact ten-minute lease and rejects expiry missing, expired, or over limit", () => {
+    expect(B00106_REVIEWER_MAX_LEASE_MINUTES).toBe(10);
     const now = Date.now();
     const s = service();
     expect(allowOpenAiForAuthenticatedService(
@@ -58,7 +66,7 @@ describe("OpenAI default-off policy contract", () => {
       { ...s, expiresAt: new Date(now - 1) }, "dedicated-service", APPROVED, now,
     )).toBe(false);
     expect(allowOpenAiForAuthenticatedService(
-      { ...s, createdAt: new Date(now - 60_000), expiresAt: new Date(now + 16 * 60_000) },
+      { ...s, createdAt: new Date(now - 60_000), expiresAt: new Date(now + 11 * 60_000) },
       "dedicated-service", APPROVED, now,
     )).toBe(false);
     expect(allowOpenAiForAuthenticatedService(
@@ -75,6 +83,7 @@ vi.mock("../../services/aiSecretService.js", () => ({
   getProviderApiKey: mockGetProviderApiKey,
 }));
 vi.mock("../../middleware/agentServiceAuth.js", () => ({
+  hashAgentServiceToken: (token: string) => `synthetic-hash:${token.length}`,
   requireAgentServiceScope: () =>
     (_req: unknown, res: { locals: Record<string, unknown> }, next: () => void) => {
       res.locals["aiAgentService"] = mockService.current;

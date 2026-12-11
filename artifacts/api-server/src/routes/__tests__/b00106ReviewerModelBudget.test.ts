@@ -7,6 +7,7 @@ import {
   B00106_REVIEWER_SOURCE_BUNDLE_SHA256,
   consumeB00106ReviewerModelRequest,
 } from "../b00106ReviewerModelBudget.js";
+import { B00106_REVIEWER_LEGACY_ISSUER_SOURCE } from "../agentRuntimeOpenAiPolicy.js";
 
 const ID = "11111111-1111-4111-8111-111111111111";
 const dialect = new PgDialect();
@@ -69,6 +70,10 @@ describe("B001-06 atomic model-request budget (synthetic DB, source only)", () =
     expect(whereSql).toContain("is_active");
     expect(whereSql).toContain("expires_at");
     expect(whereSql).toContain("created_at");
+    expect(whereSql).toContain("clock_timestamp()");
+    expect(whereSql).toContain("make_interval");
+    expect(whereSql).toContain("generationId");
+    expect(where.params).toContain(B00106_REVIEWER_LEGACY_ISSUER_SOURCE);
     expect(whereSql).toContain("ARRAY['model:chat']::text[]");
     expect(whereSql).toContain("CASE");
     expect(whereSql).toContain("jsonb_typeof");
@@ -76,6 +81,8 @@ describe("B001-06 atomic model-request budget (synthetic DB, source only)", () =
     expect(whereSql).toContain("candidateSha");
     expect(whereSql).toContain("sourceBundleSha256");
     expect(whereSql).toContain("BETWEEN 0 AND");
+    expect(whereSql).toContain("~");
+    expect(whereSql).toContain("^(0|1|2|3)$");
     expect(where.params).toContain(B00106_REVIEWER_SOURCE_COMMIT);
     expect(where.params).toContain(B00106_REVIEWER_SOURCE_BUNDLE_SHA256);
     expect(where.params).toContain(B00106_REVIEWER_MAX_MODEL_REQUESTS - 1);

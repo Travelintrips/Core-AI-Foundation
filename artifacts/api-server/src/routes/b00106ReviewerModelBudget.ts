@@ -6,11 +6,18 @@
  * do not pretend that a request budget authenticates the source or job.
  *
  * PostgreSQL's UPDATE row lock + WHERE predicate is the concurrency gate.
+ * clock_timestamp() is intentional: now() is transaction-start time and can
+ * remain stale after waiting for a row lock near the lease expiry boundary.
  * No local cache, client-supplied claim or retry/fallback can grant credit.
  */
 import { and, eq, sql } from "drizzle-orm";
 import { aiAgentServiceTokensTable, db } from "@workspace/db";
-import { B00106_REVIEWER_NAME } from "./agentRuntimeOpenAiPolicy.js";
+import {
+  B00106_REVIEWER_NAME,
+  B00106_REVIEWER_ISSUER_SOURCE,
+  B00106_REVIEWER_LEGACY_ISSUER_SOURCE,
+  B00106_REVIEWER_MAX_LEASE_MINUTES,
+} from "./agentRuntimeOpenAiPolicy.js";
 
 export const B00106_REVIEWER_SOURCE_COMMIT =
   "700ee8ecb121c56dc830cf0d8552277b1a3f4aa5";
@@ -20,11 +27,14 @@ export const B00106_REVIEWER_MAX_MODEL_REQUESTS = 4;
 export const B00106_REVIEWER_COUNTER_KEY = "b00106_model_requests_used";
 
 const t = aiAgentServiceTokensTable;
-// Malformed counter makes the UPDATE fail closed rather than resetting credit.
+const reviewerPrincipalName = eq(t.name, B00106_REVIEWER_NAME);
+
+// Only 0..3 are valid before a request. Bounding the text before the cast
+// prevents oversized JSON numbers from throwing integer-overflow/503 errors.
 const priorCount = sql<number | null>`CASE
   WHEN NOT (${t.metadata} ? ${B00106_REVIEWER_COUNTER_KEY}) THEN 0
   WHEN jsonb_typeof(${t.metadata}->${B00106_REVIEWER_COUNTER_KEY}) = 'number'
-    AND (${t.metadata}->>${B00106_REVIEWER_COUNTER_KEY}) ~ '^(0|[1-9][0-9]*)$'
+    AND (${t.metadata}->>${B00106_REVIEWER_COUNTER_KEY}) ~ '^(0|1|2|3)$'
     THEN (${t.metadata}->>${B00106_REVIEWER_COUNTER_KEY})::integer
   ELSE NULL
 END`;
@@ -47,13 +57,22 @@ export async function consumeB00106ReviewerModelRequest(
     updatedAt: new Date(),
   }).where(and(
     eq(t.id, serviceId),
-    eq(t.name, B00106_REVIEWER_NAME),
+    reviewerPrincipalName,
     eq(t.isActive, true),
     sql`${t.scopes} = ARRAY['model:chat']::text[]`,
-    sql`${t.createdAt} <= now()`,
-    sql`${t.expiresAt} IS NOT NULL AND ${t.expiresAt} > now()`,
-    sql`${t.expiresAt} <= ${t.createdAt} + interval '15 minutes'`,
-    sql`${t.metadata}->>'source' = 'owner-b00106-one-time-issuance'`,
+    sql`${t.createdAt} <= clock_timestamp()`,
+    sql`${t.expiresAt} IS NOT NULL AND ${t.expiresAt} > clock_timestamp()`,
+    sql`${t.expiresAt} <= ${t.createdAt} + make_interval(mins => ${B00106_REVIEWER_MAX_LEASE_MINUTES})`,
+    sql`(
+      (
+        ${t.metadata}->>'source' = ${B00106_REVIEWER_ISSUER_SOURCE}
+        AND ${t.metadata}->>'generationId' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
+      )
+      OR (
+        ${t.metadata}->>'source' = ${B00106_REVIEWER_LEGACY_ISSUER_SOURCE}
+        AND NOT (${t.metadata} ? 'generationId')
+      )
+    )`,
     sql`${t.metadata}->>'purpose' = 'source-only-review'`,
     sql`${t.metadata}->>'candidateSha' = ${B00106_REVIEWER_SOURCE_COMMIT}`,
     sql`${t.metadata}->>'sourceBundleSha256' = ${B00106_REVIEWER_SOURCE_BUNDLE_SHA256}`,

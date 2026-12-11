@@ -6,7 +6,16 @@
  */
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 export const B00106_REVIEWER_NAME = "openclaw-pc-worker-413";
-export const B00106_REVIEWER_MAX_LEASE_MINUTES = 15;
+export const B00106_REVIEWER_ISSUER_SOURCE = "owner-b00106-generation-issuance";
+export const B00106_REVIEWER_LEGACY_ISSUER_SOURCE = "owner-b00106-one-time-issuance";
+export const B00106_REVIEWER_MAX_LEASE_MINUTES = 10;
+
+export function isB00106ReviewerName(value: unknown): boolean {
+  // Keep the reserved principal stable: its UUID is already Owner-approved in
+  // server configuration. Reissue rotates the hash and generation metadata,
+  // never the principal ID or allowlist entry.
+  return value === B00106_REVIEWER_NAME;
+}
 
 export interface AuthenticatedService {
   id?: unknown;
@@ -16,8 +25,9 @@ export interface AuthenticatedService {
   expiresAt?: unknown;
 }
 
-// Approval is only for the exact one-use reviewer principal. Service UUID
-// is authenticated from the token DB, never accepted from client headers.
+// Approval is only for the exact, generation-scoped reviewer principal.
+// The service UUID is authenticated from the token DB, never accepted from client headers.
+// Reissued generations rotate the token hash and lease while retaining the same approved service UUID.
 export function allowOpenAiForAuthenticatedService(
   service: unknown,
   mode: unknown = process.env["AI_AGENT_RUNTIME_OPENAI_APPROVAL_MODE"],
@@ -32,7 +42,7 @@ export function allowOpenAiForAuthenticatedService(
   const record = service as AuthenticatedService;
   const serviceId = record.id;
   if (typeof serviceId !== "string" || !UUID.test(serviceId) ||
-      record.name !== B00106_REVIEWER_NAME ||
+      !isB00106ReviewerName(record.name) ||
       !Array.isArray(record.scopes) ||
       record.scopes.length !== 1 || record.scopes[0] !== "model:chat" ||
       !(record.createdAt instanceof Date) || !(record.expiresAt instanceof Date)) return false;
