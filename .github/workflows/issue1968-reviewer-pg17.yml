@@ -1,0 +1,48 @@
+name: Issue #1968 Reviewer PostgreSQL 17
+
+on:
+  pull_request:
+    branches: [main, develop]
+    paths:
+      - "artifacts/api-server/src/routes/issue1968ReviewerModelBudget.ts"
+      - "artifacts/api-server/src/routes/__tests__/issue1968ReviewerModelBudget.pg17.test.ts"
+      - ".github/workflows/issue1968-reviewer-pg17.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  reviewer-budget-pg17:
+    name: Reviewer token generation and atomic budget on PostgreSQL 17
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: issue1968qa
+          POSTGRES_PASSWORD: issue1968qa
+          POSTGRES_DB: issue1968qa
+        ports:
+          - 55492:5432
+        options: >-
+          --health-cmd "pg_isready -U issue1968qa -d issue1968qa"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      ISSUE1968_PG17_LOCAL_URL: postgresql://issue1968qa:issue1968qa@127.0.0.1:55492/issue1968qa
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+        with:
+          run_install: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Run isolated PostgreSQL 17 integration tests
+        run: pnpm --filter @workspace/api-server exec vitest run src/routes/__tests__/issue1968ReviewerModelBudget.pg17.test.ts

@@ -1,0 +1,150 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { createRequire } from "node:module";
+import { drizzle } from "drizzle-orm/node-postgres";
+import {
+  ISSUE1968_REVIEW_TARGET_SHA,
+  ISSUE1968_REVIEWER_MAX_MODEL_REQUESTS,
+  consumeIssue1968ReviewerModelRequest,
+} from "../issue1968ReviewerModelBudget.js";
+
+const URL = "postgresql://issue1968qa:issue1968qa@127.0.0.1:55492/issue1968qa";
+const enabled = process.env["ISSUE1968_PG17_LOCAL_URL"] === URL;
+const ID = "22222222-2222-4222-8222-222222222222";
+const OLD_TOKEN_HASH = "a".repeat(64);
+const NEW_TOKEN_HASH = "b".repeat(64);
+const table = "ai_platform.ai_agent_service_tokens";
+const requireForDb = createRequire(new globalThis.URL("../../../../../lib/db/package.json", import.meta.url));
+const { Pool } = requireForDb("pg") as { Pool: new (...args: any[]) => any };
+let pool: any;
+let database: NonNullable<Parameters<typeof consumeIssue1968ReviewerModelRequest>[2]>;
+
+function leaseMetadata(issuedAt: Date, overrides: Record<string, unknown> = {}) {
+  return {
+    source: "owner-issue1968-one-time-issuance",
+    issuedAt: issuedAt.toISOString(),
+    issue: 1968,
+    environment: "CST-DEV",
+    purpose: "source-only-review",
+    reviewerAgent: "cst-engineering-reviewer",
+    executorAgent: "gpt02-dev",
+    reviewTargetRepo: "Travelintrips/AI-Task-Hub",
+    reviewTargetPr: 360,
+    reviewTargetSha: ISSUE1968_REVIEW_TARGET_SHA,
+    ...overrides,
+  };
+}
+
+async function insert(overrides: {
+  tokenHash?: string;
+  scopes?: string[];
+  issuedAt?: Date;
+  expiresAt?: Date;
+  metadata?: Record<string, unknown>;
+} = {}) {
+  const issuedAt = overrides.issuedAt ?? new Date(Date.now() - 60_000);
+  const expiresAt = overrides.expiresAt ?? new Date(issuedAt.getTime() + 10 * 60_000);
+  await pool.query(
+    `INSERT INTO ${table}
+      (id, name, token_hash, scopes, is_active, created_at, expires_at, metadata)
+     VALUES ($1, $2, $3, $4::text[], true, $5, $6, $7::jsonb)`,
+    [
+      ID,
+      "openclaw-issue1968-reviewer-dev",
+      overrides.tokenHash ?? OLD_TOKEN_HASH,
+      overrides.scopes ?? ["model:chat"],
+      new Date(Date.now() - 24 * 60 * 60_000),
+      expiresAt,
+      JSON.stringify(overrides.metadata ?? leaseMetadata(issuedAt)),
+    ],
+  );
+}
+
+describe.skipIf(!enabled)("Issue #1968 reviewer atomic budget against isolated PostgreSQL 17", () => {
+  beforeAll(async () => {
+    pool = new Pool({ connectionString: URL, max: 16, connectionTimeoutMillis: 2500 });
+    database = drizzle(pool) as unknown as NonNullable<Parameters<typeof consumeIssue1968ReviewerModelRequest>[2]>;
+    await pool.query("CREATE SCHEMA IF NOT EXISTS ai_platform");
+    await pool.query(`CREATE TABLE IF NOT EXISTS ${table} (
+      id uuid PRIMARY KEY,
+      name text NOT NULL UNIQUE,
+      token_hash text NOT NULL UNIQUE,
+      scopes text[] NOT NULL,
+      is_active boolean NOT NULL DEFAULT true,
+      last_used_at timestamptz,
+      expires_at timestamptz,
+      metadata jsonb NOT NULL DEFAULT '{}'::jsonb,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      updated_at timestamptz NOT NULL DEFAULT now()
+    )`);
+  });
+
+  beforeEach(async () => {
+    await pool.query(`DELETE FROM ${table} WHERE id=$1`, [ID]);
+  });
+
+  afterAll(async () => {
+    if (pool) {
+      await pool.query(`DROP TABLE IF EXISTS ${table}`);
+      await pool.query("DROP SCHEMA IF EXISTS ai_platform");
+      await pool.end();
+    }
+  });
+
+  it("serializes concurrent requests and revokes after exactly four accepted model turns", async () => {
+    await insert();
+    const results = await Promise.all(Array.from({ length: 12 }, () =>
+      consumeIssue1968ReviewerModelRequest(ID, OLD_TOKEN_HASH, database)));
+    expect(results.filter(Boolean)).toHaveLength(ISSUE1968_REVIEWER_MAX_MODEL_REQUESTS);
+    const { rows } = await pool.query(`SELECT metadata, is_active FROM ${table} WHERE id=$1`, [ID]);
+    expect(rows[0].metadata.issue1968_model_requests_used).toBe(ISSUE1968_REVIEWER_MAX_MODEL_REQUESTS);
+    expect(rows[0].is_active).toBe(false);
+    expect(await consumeIssue1968ReviewerModelRequest(ID, OLD_TOKEN_HASH, database)).toBe(false);
+  });
+
+  it("rejects an in-flight request authenticated with the previous token hash after renewal", async () => {
+    await insert();
+    expect(await consumeIssue1968ReviewerModelRequest(ID, OLD_TOKEN_HASH, database)).toBe(true);
+
+    const renewedAt = new Date();
+    const renewedExpiry = new Date(renewedAt.getTime() + 10 * 60_000);
+    await pool.query(
+      `UPDATE ${table}
+          SET token_hash=$2, is_active=true, expires_at=$3, updated_at=now(), metadata=$4::jsonb
+        WHERE id=$1`,
+      [ID, NEW_TOKEN_HASH, renewedExpiry, JSON.stringify(leaseMetadata(renewedAt))],
+    );
+
+    expect(await consumeIssue1968ReviewerModelRequest(ID, OLD_TOKEN_HASH, database)).toBe(false);
+    expect(await consumeIssue1968ReviewerModelRequest(ID, NEW_TOKEN_HASH, database)).toBe(true);
+    const { rows } = await pool.query(`SELECT metadata FROM ${table} WHERE id=$1`, [ID]);
+    expect(rows[0].metadata.issue1968_model_requests_used).toBe(1);
+  });
+
+  it("rejects a wrong token hash, wrong scope, or wrong review-target SHA", async () => {
+    await insert();
+    expect(await consumeIssue1968ReviewerModelRequest(ID, NEW_TOKEN_HASH, database)).toBe(false);
+
+    await pool.query(`UPDATE ${table} SET scopes=$2::text[] WHERE id=$1`, [ID, ["model:chat", "agent:work"]]);
+    expect(await consumeIssue1968ReviewerModelRequest(ID, OLD_TOKEN_HASH, database)).toBe(false);
+
+    await pool.query(
+      `UPDATE ${table} SET scopes=$2::text[], metadata=jsonb_set(metadata, '{reviewTargetSha}', to_jsonb($3::text)) WHERE id=$1`,
+      [ID, ["model:chat"], "f".repeat(40)],
+    );
+    expect(await consumeIssue1968ReviewerModelRequest(ID, OLD_TOKEN_HASH, database)).toBe(false);
+  });
+
+  it("fails closed for an expired lease", async () => {
+    const issuedAt = new Date(Date.now() - 20 * 60_000);
+    await insert({
+      issuedAt,
+      expiresAt: new Date(Date.now() - 10 * 60_000),
+    });
+    expect(await consumeIssue1968ReviewerModelRequest(ID, OLD_TOKEN_HASH, database)).toBe(false);
+  });
+
+  it("fails closed for a malformed request counter", async () => {
+    await insert({ metadata: leaseMetadata(new Date(Date.now() - 60_000), { issue1968_model_requests_used: "not-an-integer" }) });
+    await expect(consumeIssue1968ReviewerModelRequest(ID, OLD_TOKEN_HASH, database)).rejects.toThrow();
+  });
+});
