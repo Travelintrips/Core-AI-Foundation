@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import {
   allowOpenAiForAuthenticatedService,
+  allowIssue1968ReviewerRequestContext,
   ISSUE1968_REVIEW_TARGET_SHA,
   ISSUE1968_REVIEW_TARGET_REPO,
   ISSUE1968_REVIEW_TARGET_PR,
@@ -20,6 +21,7 @@ function service(overrides: Record<string, unknown> = {}) {
       source: "owner-issue1968-one-time-issuance",
       environment: "CST-DEV",
       issuedAt: new Date(now - 60_000).toISOString(),
+      generationId: ID,
       issue: 1968,
       purpose: "source-only-review",
       reviewerAgent: "cst-engineering-reviewer",
@@ -60,6 +62,26 @@ describe("Issue #1968 OpenAI reviewer policy", () => {
       metadata: { ...service().metadata, issuedAt: new Date(now - 60_000).toISOString() },
     });
     expect(allowOpenAiForAuthenticatedService(renewed, "dedicated-service", "")).toBe(true);
+  });
+  it("binds each reviewer request to the exact target and authenticated generation", () => {
+    const credential = service();
+    const context = {
+      issue: 1968,
+      purpose: "source-only-review",
+      reviewerAgent: "cst-engineering-reviewer",
+      executorAgent: "gpt02-dev",
+      reviewTargetRepo: ISSUE1968_REVIEW_TARGET_REPO,
+      reviewTargetPr: ISSUE1968_REVIEW_TARGET_PR,
+      reviewTargetSha: ISSUE1968_REVIEW_TARGET_SHA,
+      generationId: ID,
+    };
+    expect(allowIssue1968ReviewerRequestContext(context, credential)).toBe(true);
+    expect(allowIssue1968ReviewerRequestContext({ ...context, generationId: "44444444-4444-4444-8444-444444444444" }, credential)).toBe(false);
+    expect(allowIssue1968ReviewerRequestContext({ ...context, reviewTargetSha: "0".repeat(40) }, credential)).toBe(false);
+    expect(allowIssue1968ReviewerRequestContext({ ...context, reviewTargetRepo: "Travelintrips/Core-AI-Foundation" }, credential)).toBe(false);
+    expect(allowIssue1968ReviewerRequestContext({ ...context, reviewTargetPr: 1984 }, credential)).toBe(false);
+    expect(allowIssue1968ReviewerRequestContext({ ...context, extra: true }, credential)).toBe(false);
+    expect(allowIssue1968ReviewerRequestContext(context, service({ name: "openclaw-pc-worker-dev" }))).toBe(false);
   });
   it("rejects wrong service ID and wrong name", () => {
     enable();
