@@ -76,19 +76,19 @@ const REPOSITORY_READONLY_CONTEXT =
   /\b(diff|pull\s*request|pr|kode|code|source|repository|repo|build|compile|test|testing|uji|ci|log|konfigurasi|config|arsitektur|architecture|typescript|javascript|python|file|module|modul)\b/i;
 
 const EXPLICIT_SOURCE_CHANGE =
-  /\b(?:fix|perbaiki|ubah|change|modify|alter|revise|rewrite|replace|edit|patch|implement(?:asikan)?|refactor|tambah(?:kan)?|add|hapus|delete|remove|create|update|write|tulis|generate)\b.{0,120}\b(?:kode|code|codebase|source|repository|repo|file|function|fungsi|class|module|modul|typescript|javascript|python|routing|intent|logic|alur|behavior|behaviour|bug|fitur|feature|api|endpoint|service|test|tests|regression)\b|\b(?:kode|code|codebase|source|repository|repo|file|function|fungsi|class|module|modul|routing|intent|logic|alur|behavior|behaviour|bug|fitur|feature|api|endpoint|service|test|tests|regression)\b.{0,120}\b(?:fix|perbaiki|ubah|change|modify|alter|revise|rewrite|replace|edit|patch|implement(?:asikan)?|refactor|tambah(?:kan)?|add|hapus|delete|remove|create|update|write|tulis|generate)\b/i;
+  /\b(?:fix|perbaiki|ubah|change|modify|alter|revise|rewrite|replace|edit|patch|implement(?:asikan)?|refactor|tambah(?:kan)?|add|hapus|delete|remove|create|update|write|tulis|generate)\b.{0,120}\b(?:kode|code|codebase|source|repository|repo|file|script|migration|powershell|bash|shell|function|fungsi|class|module|modul|typescript|javascript|python|routing|intent|logic|alur|behavior|behaviour|bug|fitur|feature|api|endpoint|service|test|tests|regression)\b|\b(?:kode|code|codebase|source|repository|repo|file|script|migration|powershell|bash|shell|function|fungsi|class|module|modul|routing|intent|logic|alur|behavior|behaviour|bug|fitur|feature|api|endpoint|service|test|tests|regression)\b.{0,120}\b(?:fix|perbaiki|ubah|change|modify|alter|revise|rewrite|replace|edit|patch|implement(?:asikan)?|refactor|tambah(?:kan)?|add|hapus|delete|remove|create|update|write|tulis|generate)\b/i;
 
 const OPERATIONAL_STATUS_ONLY =
   /\b(?:status|health|heartbeat|presence|availability|uptime|metrics|logs?|results?|summary|report)\b/i;
 
 const EXPLICIT_SOURCE_TARGET =
-  /\b(?:kode|code|codebase|source(?:\s+code)?|file|function|fungsi|class|module|modul|typescript|javascript|python|golang|rust|java|csharp|routing|intent|logic|alur|behavior|behaviour|bug|fitur|feature|src\/|artifacts\/|lib\/|routes\/|test\s+(?:file|case|suite|coverage|assertion))\b|\.(?:tsx?|jsx?|py|go|rs|java|cs|cpp|c|h|php)\b/i;
+  /\b(?:kode|code|codebase|source(?:\s+code)?|file|script|migration|powershell|bash|shell|function|fungsi|class|module|modul|typescript|javascript|python|golang|rust|java|csharp|routing|intent|logic|alur|behavior|behaviour|bug|fitur|feature|src\/|artifacts\/|lib\/|routes\/|test\s+(?:file|case|suite|coverage|assertion))\b|\.(?:tsx?|jsx?|py|go|rs|java|cs|cpp|c|h|php)\b/i;
 
 const NEGATED_SOURCE_CHANGE_CLAUSE =
   /\b(?:jangan|tanpa|do\s+not|don't|without)\b[^.!?;\n]{0,180}/gi;
 
 const CONDITIONAL_SOURCE_CHANGE_CLAUSE =
-  /\b(?:hanya|only)\s+(?:jika|kalau|apabila|if)\b[^.!?;\n]{0,220}\b(?:ubah|change|modify|alter|revise|rewrite|replace|edit|patch|fix|perbaiki|implement(?:asikan)?|refactor|tambah(?:kan)?|add|hapus|delete|remove|create|update|write|tulis|generate)\b[^.!?;\n]{0,160}\b(?:kode|code|codebase|source|repository|repo|file|function|fungsi|class|module|modul|routing|intent|logic|alur|behavior|behaviour|bug|fitur|feature|api|endpoint|service|test|tests|regression)\b/gi;
+  /\b(?:hanya|only)\s+(?:jika|kalau|apabila|if)\b[^.!?;\n]{0,220}\b(?:ubah|change|modify|alter|revise|rewrite|replace|edit|patch|fix|perbaiki|implement(?:asikan)?|refactor|tambah(?:kan)?|add|hapus|delete|remove|create|update|write|tulis|generate)\b[^.!?;\n]{0,160}\b(?:kode|code|codebase|source|repository|repo|file|script|migration|powershell|bash|shell|function|fungsi|class|module|modul|routing|intent|logic|alur|behavior|behaviour|bug|fitur|feature|api|endpoint|service|test|tests|regression)\b/gi;
 
 export function isExplicitCodingOrchestratorRequest(message: string): boolean {
   const value = message.trim().toLowerCase();
