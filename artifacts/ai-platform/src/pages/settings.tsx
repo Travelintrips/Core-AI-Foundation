@@ -307,7 +307,21 @@ function AgentCredentialsPanel() {
   const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [lastRefresh, setLastRefresh] = useState<string | null>(null);
-  useEffect(() => { void refresh(); }, []);
+  const isB00106Dev = typeof window !== "undefined" && window.location.hostname === "dev.cstlogistic.co.id";
+  const [reviewerStatus, setReviewerStatus] = useState<{
+    state: string; id: string | null; name: string; expiresAt: string | null; generationId: string | null;
+    requestCount: number; maxRequests: number; leaseMinutes: number; canReissue: boolean; canRevoke: boolean; sourceSha: string;
+  } | null>(null);
+  const [reviewerToken, setReviewerToken] = useState("");
+  const [reviewerTokenVisible, setReviewerTokenVisible] = useState(false);
+  const [reviewerBusy, setReviewerBusy] = useState(false);
+  const [reviewerRefreshing, setReviewerRefreshing] = useState(false);
+  const [reviewerError, setReviewerError] = useState("");
+  const [reviewerNotice, setReviewerNotice] = useState("");
+  useEffect(() => {
+    void refresh();
+    if (isB00106Dev) void refreshReviewerStatus();
+  }, []);
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   if (ADMIN_KEY) headers["x-admin-api-key"] = ADMIN_KEY;
   async function refresh() {
@@ -325,6 +339,101 @@ function AgentCredentialsPanel() {
       setError(String(err));
     } finally {
       setRefreshing(false);
+    }
+  }
+  async function refreshReviewerStatus() {
+    if (!isB00106Dev) return;
+    setReviewerRefreshing(true);
+    setReviewerError("");
+    try {
+      const response = await fetch("/api/ai/agent-runtime/credentials/b00106-reviewer/status", {
+        headers, credentials: "same-origin", cache: "no-store",
+      });
+      const body: unknown = await response.json().catch(() => null);
+      const payload = body && typeof body === "object" ? body as Record<string, unknown> : {};
+      if (!response.ok) throw new Error(String(payload.error ?? "Reviewer status failed (" + response.status + ")"));
+      if (typeof payload.state !== "string") throw new Error("Invalid B001-06 reviewer status response");
+      setReviewerStatus({
+        state: payload.state,
+        id: typeof payload.id === "string" ? payload.id : null,
+        name: typeof payload.name === "string" ? payload.name : "openclaw-pc-worker-413",
+        expiresAt: typeof payload.expiresAt === "string" ? payload.expiresAt : null,
+        generationId: typeof payload.generationId === "string" ? payload.generationId : null,
+        requestCount: typeof payload.requestCount === "number" ? payload.requestCount : 0,
+        maxRequests: typeof payload.maxRequests === "number" ? payload.maxRequests : 4,
+        leaseMinutes: typeof payload.leaseMinutes === "number" ? payload.leaseMinutes : 10,
+        canReissue: payload.canReissue === true,
+        canRevoke: payload.canRevoke === true,
+        sourceSha: typeof payload.sourceSha === "string" ? payload.sourceSha : "",
+      });
+    } catch (err) {
+      setReviewerStatus(null);
+      setReviewerError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setReviewerRefreshing(false);
+    }
+  }
+  async function reissueReviewerCredential() {
+    if (!reviewerStatus?.canReissue || reviewerBusy) return;
+    if (!window.confirm("Rotate the existing B001-06 reviewer credential in DEV? The approved service UUID stays the same, but the previous token becomes invalid. The new token expires after 10 minutes or 4 model requests.")) return;
+    setReviewerBusy(true);
+    setReviewerError("");
+    setReviewerNotice("");
+    setReviewerToken("");
+    try {
+      const response = await fetch("/api/ai/agent-runtime/credentials/b00106-reviewer", {
+        method: "POST", headers, credentials: "same-origin", cache: "no-store", body: JSON.stringify({}),
+      });
+      const body: unknown = await response.json().catch(() => null);
+      const payload = body && typeof body === "object" ? body as Record<string, unknown> : {};
+      if (!response.ok) throw new Error(String(payload.error ?? "Reviewer credential rotation failed (" + response.status + ")"));
+      if (typeof payload.token !== "string" || payload.token.length !== 64 ||
+          typeof payload.id !== "string" || payload.id !== reviewerStatus.id ||
+          payload.name !== reviewerStatus.name || typeof payload.generationId !== "string" ||
+          typeof payload.expiresAt !== "string") {
+        throw new Error("Reviewer rotation response did not match the exact Owner-approved service UUID and one-time token contract");
+      }
+      setReviewerToken(payload.token);
+      setReviewerTokenVisible(false);
+      setReviewerNotice("Token tersedia satu kali. Salin ke konfigurasi service OpenClaw reviewer; jangan kirim melalui chat.");
+      await refreshReviewerStatus();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      await refreshReviewerStatus();
+      setReviewerError(message);
+    } finally {
+      setReviewerBusy(false);
+    }
+  }
+  async function revokeReviewerCredential() {
+    if (!reviewerStatus?.canRevoke || !reviewerStatus.id || reviewerBusy) return;
+    if (!window.confirm("Revoke the current B001-06 reviewer token now? OpenClaw calls using it will fail. Only do this if the current token is already unusable; the same service UUID can then be reissued.")) return;
+    setReviewerBusy(true);
+    setReviewerError("");
+    setReviewerNotice("");
+    try {
+      const response = await fetch("/api/ai/agent-runtime/credentials/b00106-reviewer/" + encodeURIComponent(reviewerStatus.id) + "/revoke", {
+        method: "POST", headers, credentials: "same-origin", cache: "no-store",
+        body: JSON.stringify({ generationId: reviewerStatus.generationId }),
+      });
+      const body: unknown = await response.json().catch(() => null);
+      const payload = body && typeof body === "object" ? body as Record<string, unknown> : {};
+      if (!response.ok) throw new Error(String(payload.error ?? "Reviewer revocation failed (" + response.status + ")"));
+      setReviewerNotice("Credential revoked. Refresh status, then reissue the same approved reviewer UUID if needed.");
+      await refreshReviewerStatus();
+    } catch (err) {
+      setReviewerError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setReviewerBusy(false);
+    }
+  }
+  async function copyReviewerToken() {
+    if (!reviewerToken) return;
+    try {
+      await navigator.clipboard.writeText(reviewerToken);
+      setReviewerNotice("Token copied. Paste it only into the OpenClaw reviewer service configuration.");
+    } catch {
+      setReviewerError("Clipboard unavailable. Reveal the token and copy it manually.");
     }
   }
   async function issue(name: "openclaw-pc-worker-3" | "openclaw-pc-worker-dev" | "openclaw-travelintrips-dev" | "openclaw-vps-dev-consumer" | "openclaw-dell-chatgpt-wake-dev" | "openclaw-pchp-dev") {
@@ -443,6 +552,62 @@ function AgentCredentialsPanel() {
       <CardHeader><CardTitle>Agent Credentials</CardTitle></CardHeader>
       <CardContent className="space-y-3">
         <Gpt02CustodyAttestationPanel credentials={items} credentialsReady={!!lastRefresh && !refreshing && !loading && !error} />
+        {isB00106Dev && (
+          <div className="space-y-3 rounded-md border p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="text-sm font-semibold">B001-06 OpenClaw Reviewer</p>
+                <p className="text-xs text-muted-foreground">Owner only · AI Task DEV · preserves the existing approved reviewer UUID</p>
+              </div>
+              <Badge variant={reviewerStatus?.state === "active" ? "default" : "secondary"}>
+                {reviewerRefreshing ? "Checking…" : reviewerStatus?.state ?? "Not checked"}
+              </Badge>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Button type="button" variant="outline" onClick={() => void refreshReviewerStatus()} disabled={reviewerRefreshing || reviewerBusy}>
+                {reviewerRefreshing ? "Checking…" : "Refresh reviewer status"}
+              </Button>
+              {reviewerStatus?.canReissue && (
+                <Button type="button" onClick={() => void reissueReviewerCredential()} disabled={reviewerBusy || reviewerRefreshing}>
+                  {reviewerBusy ? "Working…" : "Reissue same reviewer ID"}
+                </Button>
+              )}
+              {reviewerStatus?.canRevoke && (
+                <Button type="button" variant="outline" onClick={() => void revokeReviewerCredential()} disabled={reviewerBusy || reviewerRefreshing}>
+                  Revoke current token
+                </Button>
+              )}
+            </div>
+            {reviewerStatus && (
+              <div className="space-y-1 text-xs text-muted-foreground">
+                <p>Reviewer: <span className="font-mono text-foreground">{reviewerStatus.name}</span></p>
+                <p>Service UUID: <span className="font-mono break-all text-foreground">{reviewerStatus.id ?? "not provisioned"}</span></p>
+                <p>Budget: <span className="font-mono text-foreground">{reviewerStatus.requestCount}/{reviewerStatus.maxRequests} model requests</span> · lease {reviewerStatus.leaseMinutes} minutes</p>
+                <p>Expiry: <span className="font-mono text-foreground">{reviewerStatus.expiresAt ? new Date(reviewerStatus.expiresAt).toLocaleString() : "—"}</span></p>
+                <p>Source SHA: <span className="font-mono break-all text-foreground">{reviewerStatus.sourceSha || "—"}</span></p>
+                {reviewerStatus.state === "approval_not_configured" && <p>The Owner-approved reviewer service UUID is not configured. No new allowlist identity will be created automatically.</p>}
+                {reviewerStatus.state === "approved_principal_not_provisioned" && <p>The exact Owner-approved reviewer UUID is missing; this panel will not create a replacement identity.</p>}
+                {reviewerStatus.state === "invalid" && <p>Existing reviewer metadata or scopes are inconsistent. Rotation is blocked until the stored record is reconciled.</p>}
+                {reviewerStatus.state === "active" && <p>The existing credential is active. Do not revoke it unless OpenClaw already cannot authenticate with the configured token.</p>}
+              </div>
+            )}
+            {reviewerError && <p role="alert" className="text-sm text-destructive">{reviewerError}</p>}
+            {reviewerNotice && <p role="status" className="text-sm text-muted-foreground">{reviewerNotice}</p>}
+            {reviewerToken && (
+              <div className="space-y-2 border-t pt-3">
+                <Label htmlFor="b00106-reviewer-token">One-time reviewer token · keep out of chat</Label>
+                <Input id="b00106-reviewer-token" type={reviewerTokenVisible ? "text" : "password"} value={reviewerToken} readOnly autoComplete="off" />
+                <div className="flex flex-wrap gap-2">
+                  <Button type="button" variant="outline" onClick={() => void copyReviewerToken()}>Copy token</Button>
+                  <Button type="button" variant="outline" onClick={() => setReviewerTokenVisible(value => !value)}>
+                    {reviewerTokenVisible ? "Hide token" : "Show token"}
+                  </Button>
+                  <Button type="button" variant="ghost" onClick={() => { setReviewerToken(""); setReviewerTokenVisible(false); }}>Clear from page</Button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
         <div className="space-y-3 rounded-md border p-4">
           <p className="text-sm font-semibold">Uji Handshake SOP PCHP — tanpa Console</p>
           <p className="text-sm text-muted-foreground">
