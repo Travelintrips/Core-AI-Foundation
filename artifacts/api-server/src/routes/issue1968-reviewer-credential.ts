@@ -222,6 +222,7 @@ export function createIssue1968ReviewerCredentialRouter(database: Issue1968Revie
               reviewTargetRepo: ISSUE1968_REVIEW_TARGET_REPO,
               reviewTargetPr: ISSUE1968_REVIEW_TARGET_PR,
               reviewTargetSha: ISSUE1968_REVIEW_TARGET_SHA,
+              reviewTargetPatchSha256: ISSUE1968_REVIEW_TARGET_PATCH_SHA256,
             },
           });
           return row;
