@@ -5,7 +5,7 @@ import {
   isExternalAgentSourceCodeMutation,
 } from "../externalAgentDispatchService.js";
 
-const dispatchSource = readFileSync(new URL("../externalAgentDispatchService.js", import.meta.url), "utf8");
+const dispatchSource = readFileSync(new URL("../externalAgentDispatchService.ts", import.meta.url), "utf8");
 
 describe("Issue #980: explicit external-agent routing", () => {
   it("routes a deliberate OpenClaw PC delegation to the PC worker", () => {
