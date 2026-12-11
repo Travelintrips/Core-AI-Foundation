@@ -1,3 +1,12 @@
+import {
+  ISSUE1968_REVIEWER_NAME,
+  ISSUE1968_REVIEW_TARGET_REPO,
+  ISSUE1968_REVIEW_TARGET_PR,
+  ISSUE1968_REVIEW_TARGET_SHA,
+  ISSUE1968_REVIEWER_MAX_LEASE_MINUTES,
+} from "./issue1968ReviewerContract.js";
+export { ISSUE1968_REVIEWER_NAME, ISSUE1968_REVIEW_TARGET_REPO, ISSUE1968_REVIEW_TARGET_PR, ISSUE1968_REVIEW_TARGET_SHA, ISSUE1968_REVIEWER_MAX_LEASE_MINUTES } from "./issue1968ReviewerContract.js";
+
 /** OpenAI is OFF for automated gateway calls unless a dedicated authenticated
  * service identity is explicitly allowlisted in server-owned configuration.
  * HTTP headers, model aliases and client job labels are NEVER authorization.
@@ -7,9 +16,6 @@
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 export const B00106_REVIEWER_NAME = "openclaw-pc-worker-413";
 export const B00106_REVIEWER_MAX_LEASE_MINUTES = 15;
-export const ISSUE1968_REVIEWER_NAME = "openclaw-issue1968-reviewer-dev";
-export const ISSUE1968_REVIEW_TARGET_SHA = "439574cc0954c3113f593050d908adeae9d6e201";
-export const ISSUE1968_REVIEWER_MAX_LEASE_MINUTES = 10;
 
 export interface AuthenticatedService {
   id?: unknown;
@@ -55,6 +61,10 @@ export function allowOpenAiForAuthenticatedService(
         expiresAt.getTime() <= nowMs || expiresAt.getTime() <= issuedAt.getTime() ||
         expiresAt.getTime() - issuedAt.getTime() > ISSUE1968_REVIEWER_MAX_LEASE_MINUTES * 60_000 ||
         !metadata || typeof metadata !== "object" || Array.isArray(metadata) ||
+        (metadata as Record<string, unknown>)["source"] !== "owner-issue1968-one-time-issuance" ||
+        (metadata as Record<string, unknown>)["environment"] !== "CST-DEV" ||
+        (metadata as Record<string, unknown>)["reviewTargetRepo"] !== ISSUE1968_REVIEW_TARGET_REPO ||
+        (metadata as Record<string, unknown>)["reviewTargetPr"] !== ISSUE1968_REVIEW_TARGET_PR ||
         (metadata as Record<string, unknown>)["issue"] !== 1968 ||
         (metadata as Record<string, unknown>)["purpose"] !== "source-only-review" ||
         (metadata as Record<string, unknown>)["reviewerAgent"] !== "cst-engineering-reviewer" ||
