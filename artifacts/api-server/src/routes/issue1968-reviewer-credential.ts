@@ -10,10 +10,11 @@ import {
   ISSUE1968_REVIEW_TARGET_REPO,
   ISSUE1968_REVIEW_TARGET_PR,
   ISSUE1968_REVIEW_TARGET_SHA,
+  ISSUE1968_REVIEW_TARGET_PATCH_SHA256,
   ISSUE1968_REVIEWER_TTL_MS,
 } from "./issue1968ReviewerContract.js";
 
-export { ISSUE1968_REVIEWER_NAME as ISSUE1968_REVIEWER_CREDENTIAL_NAME, ISSUE1968_REVIEW_TARGET_REPO, ISSUE1968_REVIEW_TARGET_PR, ISSUE1968_REVIEW_TARGET_SHA, ISSUE1968_REVIEWER_TTL_MS } from "./issue1968ReviewerContract.js";
+export { ISSUE1968_REVIEWER_NAME as ISSUE1968_REVIEWER_CREDENTIAL_NAME, ISSUE1968_REVIEW_TARGET_REPO, ISSUE1968_REVIEW_TARGET_PR, ISSUE1968_REVIEW_TARGET_SHA, ISSUE1968_REVIEW_TARGET_PATCH_SHA256, ISSUE1968_REVIEWER_TTL_MS } from "./issue1968ReviewerContract.js";
 const DEV_HOST = "dev.cstlogistic.co.id";
 const DEV_ORIGIN = "https://" + DEV_HOST;
 
@@ -87,6 +88,7 @@ export function createIssue1968ReviewerCredentialRouter(database: Issue1968Revie
             reviewTargetRepo: ISSUE1968_REVIEW_TARGET_REPO,
             reviewTargetPr: ISSUE1968_REVIEW_TARGET_PR,
             reviewTargetSha: ISSUE1968_REVIEW_TARGET_SHA,
+            reviewTargetPatchSha256: ISSUE1968_REVIEW_TARGET_PATCH_SHA256,
             ownerId: owner.id,
           };
           let row: { id: string; name: string; expiresAt: Date | null; generationId: string | null } | undefined;
@@ -152,6 +154,7 @@ export function createIssue1968ReviewerCredentialRouter(database: Issue1968Revie
               reviewTargetRepo: ISSUE1968_REVIEW_TARGET_REPO,
               reviewTargetPr: ISSUE1968_REVIEW_TARGET_PR,
               reviewTargetSha: ISSUE1968_REVIEW_TARGET_SHA,
+              reviewTargetPatchSha256: ISSUE1968_REVIEW_TARGET_PATCH_SHA256,
               delivery: "response_only",
               plaintextTokenPersisted: false,
             },
