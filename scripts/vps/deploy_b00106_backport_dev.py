@@ -34,25 +34,26 @@ REPO = "Travelintrips/Core-AI-Foundation"
 REPO_URL = "https://github.com/" + REPO + ".git"
 API = "https://api.github.com"
 BASELINE_SOURCE = Path("/opt/cst-vps-dev-release/source")
-CANDIDATE_SHA = "81b2dc090c4efa284e15f876e49a2868b1e48d35"
+CANDIDATE_SHA = "d00da25b92db0c0f9ff3c9ef564ec6915f3b5780"
 BASELINE_SHA = "387c802f8b2d6e92d6653b88ccb72496fec16510"
 PR_NUMBER = 1982
 PR_BASE_SHA = "49b44c3cb6b17b7141678e8c6df2db068f4e1353"
 PR_BRANCH = "feat/b00106-dev-backport-387c802f"
 REVIEWER_LOGIN = "bizportal"
 CI_RUNS = {
-    48749551034: "CI Verify",
-    48749550994: "B001-06 DEV Backport PostgreSQL 17 QA",
-    48749551025: "Task 189 DEV delegation",
+    48753609633: "CI Verify",
+    48753609547: "B001-06 DEV Backport PostgreSQL 17 QA",
+    48753609634: "Task 189 DEV delegation",
 }
-ARTIFACT_RUN_ID = 48749551034
-ARTIFACT_ID = 16503250488
+ARTIFACT_RUN_ID = 48753609633
+ARTIFACT_ID = 16504032718
 ARTIFACT_NAME = "core-ai-foundation-build"
-ARTIFACT_DIGEST = "sha256:1b94751dd8f43fbdff1c7342b4cddc9771dc355587ee97e210c6956285385d47"
+ARTIFACT_DIGEST = "sha256:ebd0a58a2319cc7aa0edfe3a509fc772d972abc8a33992055a2b4bd8463d5331"
 EXPECTED_FILES = {
     ".github/workflows/b00106-dev-backport-pg17-qa.yml": "added",
     "artifacts/api-server/src/middleware/agentServiceAuth.ts": "modified",
     "artifacts/api-server/src/routes/__tests__/agent-runtime-b00106-credential.test.ts": "added",
+    "artifacts/api-server/src/routes/__tests__/agent-runtime-work-claim-gate.test.ts": "added",
     "artifacts/api-server/src/routes/__tests__/agent-runtime-openai-policy.test.ts": "added",
     "artifacts/api-server/src/routes/__tests__/agent-runtime.test.ts": "modified",
     "artifacts/api-server/src/routes/__tests__/b00106ReviewerModelBudget.pg17.test.ts": "added",
@@ -167,13 +168,13 @@ def validate_compare(data: dict) -> dict:
     files = data.get("files")
     if (
         data.get("status") != "ahead"
-        or data.get("ahead_by") != 8
+        or data.get("ahead_by") != 9
         or data.get("behind_by") != 0
-        or data.get("total_commits") != 8
+        or data.get("total_commits") != 9
         or base.get("sha") != PR_BASE_SHA
         or merge_base.get("sha") != PR_BASE_SHA
         or not isinstance(commits, list)
-        or len(commits) != 8
+        or len(commits) != 9
         or (commits[-1] or {}).get("sha") != CANDIDATE_SHA
         or not isinstance(files, list)
         or len(files) != len(EXPECTED_PR_FILES)
@@ -192,7 +193,7 @@ def validate_compare(data: dict) -> dict:
     return {
         "prBaseSha": PR_BASE_SHA,
         "candidateSha": CANDIDATE_SHA,
-        "aheadBy": 8,
+        "aheadBy": 9,
         "changedFileCount": len(actual),
         "changedFiles": sorted(actual),
     }
@@ -571,10 +572,10 @@ def validate_live_baseline_source() -> dict:
 
 
 def validate_baseline_candidate_diff(commit_count: int, actual: dict) -> dict:
-    if commit_count != 11:
-        raise GateError("Live baseline to candidate ancestry must contain exactly eleven commits")
+    if commit_count != 12:
+        raise GateError("Live baseline to candidate ancestry must contain exactly twelve commits")
     if actual != EXPECTED_FILES:
-        raise GateError("Local candidate tree does not match the exact eleven-file baseline allowlist")
+        raise GateError("Local candidate tree does not match the exact twelve-file baseline allowlist")
     return {
         "baselineSha": BASELINE_SHA,
         "candidateSha": CANDIDATE_SHA,
