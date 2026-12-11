@@ -39,12 +39,12 @@ from deploy_b00106_backport_dev import (
 def compare_fixture():
     return {
         "status": "ahead",
-        "ahead_by": 7,
+        "ahead_by": 8,
         "behind_by": 0,
-        "total_commits": 7,
+        "total_commits": 8,
         "base_commit": {"sha": PR_BASE_SHA},
         "merge_base_commit": {"sha": PR_BASE_SHA},
-        "commits": [{"sha": f"{i:040x}"} for i in range(6)] + [{"sha": CANDIDATE_SHA}],
+        "commits": [{"sha": f"{i:040x}"} for i in range(7)] + [{"sha": CANDIDATE_SHA}],
         "files": [
             {"filename": path, "status": status}
             for path, status in EXPECTED_PR_FILES.items()
@@ -77,7 +77,7 @@ class ExactCandidateCompareTests(unittest.TestCase):
         result = validate_compare(compare_fixture())
         self.assertEqual(result["prBaseSha"], PR_BASE_SHA)
         self.assertEqual(result["candidateSha"], CANDIDATE_SHA)
-        self.assertEqual(result["aheadBy"], 7)
+        self.assertEqual(result["aheadBy"], 8)
         self.assertEqual(result["changedFileCount"], 10)
 
     def test_rejects_truncated_file_list(self):
@@ -138,20 +138,20 @@ class LiveBaselineIdentityTests(unittest.TestCase):
             validate_live_baseline_identity(BASELINE_SHA, "", "missing")
 
     def test_exact_baseline_to_candidate_diff_passes(self):
-        result = validate_baseline_candidate_diff(10, dict(EXPECTED_FILES))
-        self.assertEqual(result["commitCount"], 10)
+        result = validate_baseline_candidate_diff(11, dict(EXPECTED_FILES))
+        self.assertEqual(result["commitCount"], 11)
         self.assertEqual(result["changedFileCount"], 11)
         self.assertEqual(result["baselineSha"], BASELINE_SHA)
 
     def test_rejects_wrong_baseline_to_candidate_commit_count(self):
-        with self.assertRaisesRegex(GateError, "exactly ten commits"):
-            validate_baseline_candidate_diff(9, dict(EXPECTED_FILES))
+        with self.assertRaisesRegex(GateError, "exactly eleven commits"):
+            validate_baseline_candidate_diff(10, dict(EXPECTED_FILES))
 
     def test_rejects_incomplete_baseline_to_candidate_file_list(self):
         actual = dict(EXPECTED_FILES)
         actual.pop(next(iter(actual)))
         with self.assertRaisesRegex(GateError, "eleven-file baseline allowlist"):
-            validate_baseline_candidate_diff(10, actual)
+            validate_baseline_candidate_diff(11, actual)
 
 
 class TaskProdHealthTests(unittest.TestCase):
@@ -229,7 +229,7 @@ class IndependentApprovalTests(unittest.TestCase):
 
 class ExactCiAndArtifactTests(unittest.TestCase):
     def test_exact_ci_run_passes(self):
-        run_id = 48576027434
+        run_id = 48749551034
         result = validate_run_snapshot({
             "id": run_id,
             "name": CI_RUNS[run_id],
@@ -242,7 +242,7 @@ class ExactCiAndArtifactTests(unittest.TestCase):
         self.assertEqual(result["conclusion"], "success")
 
     def test_rejects_success_for_wrong_sha(self):
-        run_id = 48576027627
+        run_id = 48749550994
         with self.assertRaises(GateError):
             validate_run_snapshot({
                 "id": run_id,
@@ -255,7 +255,7 @@ class ExactCiAndArtifactTests(unittest.TestCase):
             }, run_id, CI_RUNS[run_id])
 
     def test_rejects_skipped_postgres_qa(self):
-        run_id = 48576027627
+        run_id = 48749550994
         with self.assertRaises(GateError):
             validate_run_snapshot({
                 "id": run_id,

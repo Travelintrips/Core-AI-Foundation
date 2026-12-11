@@ -6,12 +6,16 @@ This is a one-shot, root-only deployment path for exactly one candidate:
 
 - Repository: `Travelintrips/Core-AI-Foundation`
 - PR: #1982
-- Candidate: `9edff4826b402a6413af43277fb3cd159399a58f`
+- Candidate: `81b2dc090c4efa284e15f876e49a2868b1e48d35`
+- One-time human review exception: bizportal approval on the exact candidate
+  SHA is required for this DEV-only backport. The release receipt explicitly
+  records openClawAdvisoryReceiptVerified=false; this does not claim OpenClaw
+  provenance or cryptographic reviewer signature.
 - Required live DEV rollback baseline: `387c802f8b2d6e92d6653b88ccb72496fec16510`
 - Target: `https://dev.cstlogistic.co.id`
 - PROD is never a target.
 
-It does not merge the candidate to `develop`, does not deploy the current `develop` HEAD, and does not import the unrelated 88-commit line. The candidate must remain a strict descendant of the deployed baseline with exactly ten commits and the exact eleven-file allowlist embedded in the script.
+It does not merge the candidate to `develop`, does not deploy the current `develop` HEAD, and does not import the unrelated 88-commit line. The candidate must remain a strict descendant of the deployed baseline with exactly eleven commits and the exact eleven-file allowlist embedded in the script.
 
 ## Gates enforced by the script
 
@@ -19,7 +23,7 @@ It does not merge the candidate to `develop`, does not deploy the current `devel
 2. The latest review from `bizportal` on that exact SHA must be `APPROVED`. An approval on another SHA is rejected.
 3. CI Verify, PostgreSQL 17 QA, and Task 189 delegation runs must all be completed-success on the exact candidate SHA.
 4. The CI build artifact must exist, be unexpired, and match its pinned artifact ID and SHA-256 digest.
-5. GitHub Compare must prove the exact PR-base-to-candidate scope: seven commits and the exact ten PR paths. Before execution, the VPS validates its root-owned live source checkout at the exact deployed baseline with no tracked modifications, imports that baseline commit into the isolated candidate checkout, then verifies baseline-to-candidate ancestry of exactly ten commits and the exact eleven-file allowlist.
+5. GitHub Compare must prove the exact PR-base-to-candidate scope: eight commits and the exact ten PR paths. Before execution, the VPS validates its root-owned live source checkout at the exact deployed baseline with no tracked modifications, imports that baseline commit into the isolated candidate checkout, then verifies baseline-to-candidate ancestry of exactly eleven commits and the exact eleven-file allowlist.
 6. Public and local DEV health must still report the exact rollback baseline before deployment.
 7. PROD AI Core must pass its public health/SHA check. AI Task PROD must have Docker health `healthy` and `https://ai-task.cstlogistic.co.id/api/healthz` must return HTTP 200 with `status=ok`. Both PROD container identities are rechecked after the DEV swap; AI Task public health is rechecked as well.
 8. OpenAI approval must be explicitly disabled in the new DEV container; approved service IDs must be empty; B001-06 reviewer credential issuance must be explicitly false.
