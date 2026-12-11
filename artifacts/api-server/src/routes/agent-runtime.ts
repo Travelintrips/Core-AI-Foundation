@@ -1029,13 +1029,15 @@ router.post(
     const normalizedRequest = normalizeAgentRuntimeRequest(
       req.body as Record<string, unknown>,
     );
+    const upstreamRequestBody = { ...normalizedRequest.body };
+    if (authenticatedService?.name === ISSUE1968_REVIEWER_NAME) delete upstreamRequestBody["metadata"];
 
     try {
       for (let index = 0; index < upstreams.length; index += 1) {
         const upstreamConfig = upstreams[index]!;
         const upstream = await proxyUpstream(
           upstreamConfig,
-          normalizedRequest.body,
+          upstreamRequestBody,
         );
 
         lastStatus = upstream.status;
