@@ -2,10 +2,9 @@ import { randomBytes } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { Router, type Request, type Response, type NextFunction } from "express";
 import { z } from "zod";
-import { aiAgentServiceTokensTable, db } from "@workspace/db";
+import { aiAgentServiceTokensTable, aiAuditLogsTable, db } from "@workspace/db";
 import { requireAuth, requireInternalRole, requirePasswordChanged } from "../middleware/internalAuth.js";
 import { hashAgentServiceToken } from "../middleware/agentServiceAuth.js";
-import { logAudit } from "../services/aiAuditService.js";
 
 export const ISSUE1968_REVIEWER_CREDENTIAL_NAME = "openclaw-issue1968-reviewer-dev";
 export const ISSUE1968_REVIEWER_CANDIDATE_SHA = "439574cc0954c3113f593050d908adeae9d6e201";
@@ -123,24 +122,34 @@ export function createIssue1968ReviewerCredentialRouter() {
         res.status(409).json({ error: "ISSUE1968_REVIEWER_CREDENTIAL_CHANGED_REFRESH_AND_RETRY" });
         return;
       }
-      await logAudit({
-        module: "agent_runtime_credentials",
-        action: "issue_issue1968_reviewer_credential",
-        resourceId: issued.id,
-        resourceType: "ai_agent_service_token",
-        actorId: String(owner.id),
-        actorType: "internal_user",
-        status: "success",
-        details: {
-          issue: 1968,
-          environment: "CST-DEV",
-          scopes: ["model:chat"],
-          ttlMs: ISSUE1968_REVIEWER_TTL_MS,
-          candidateSha: ISSUE1968_REVIEWER_CANDIDATE_SHA,
-          delivery: "response_only",
-          plaintextTokenPersisted: false,
-        },
-      });
+      try {
+        await db.insert(aiAuditLogsTable).values({
+          module: "agent_runtime_credentials",
+          action: "issue_issue1968_reviewer_credential",
+          resourceId: issued.id,
+          resourceType: "ai_agent_service_token",
+          actorId: String(owner.id),
+          actorType: "internal_user",
+          status: "success",
+          details: {
+            issue: 1968,
+            environment: "CST-DEV",
+            scopes: ["model:chat"],
+            ttlMs: ISSUE1968_REVIEWER_TTL_MS,
+            candidateSha: ISSUE1968_REVIEWER_CANDIDATE_SHA,
+            delivery: "response_only",
+            plaintextTokenPersisted: false,
+          },
+        });
+      } catch {
+        // Do not disclose a one-time token if the issuance audit cannot be persisted.
+        await db.update(aiAgentServiceTokensTable)
+          .set({ isActive: false, updatedAt: new Date() })
+          .where(eq(aiAgentServiceTokensTable.id, issued.id))
+          .catch(() => undefined);
+        res.status(503).json({ error: "ISSUE1968_REVIEWER_AUDIT_UNAVAILABLE" });
+        return;
+      }
       res.status(201).json({ ...issued, token });
     },
   );

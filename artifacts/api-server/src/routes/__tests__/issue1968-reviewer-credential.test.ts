@@ -8,7 +8,7 @@ const state = vi.hoisted(() => ({
   ownerId: 7,
   insertCalled: 0,
   updateCalled: 0,
-  audit: vi.fn(),
+  auditRows: [] as Array<Record<string, unknown>>,
 }));
 vi.mock("@workspace/db", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@workspace/db")>();
@@ -20,8 +20,12 @@ vi.mock("@workspace/db", async (importOriginal) => {
           where: () => ({ limit: async () => state.rows.filter(x => x.name === "openclaw-issue1968-reviewer-dev") }),
         }),
       }),
-      insert: () => ({
+      insert: (table: unknown) => ({
         values: (row: Record<string, unknown>) => {
+          if (table === actual.aiAuditLogsTable) {
+            state.auditRows.push(row);
+            return Promise.resolve();
+          }
           state.insertCalled++;
           return {
             onConflictDoNothing: () => ({
@@ -61,7 +65,6 @@ vi.mock("../middleware/internalAuth.js", () => ({
   },
   requirePasswordChanged: (_req: unknown, _res: unknown, next: () => void) => next(),
 }));
-vi.mock("../services/aiAuditService.js", () => ({ logAudit: state.audit }));
 
 const HOST = "dev.cstlogistic.co.id";
 const ORIGIN = "https://" + HOST;
@@ -85,7 +88,7 @@ describe("Issue #1968 Owner-only reviewer credential issuer", () => {
     state.ownerRole = "owner";
     state.insertCalled = 0;
     state.updateCalled = 0;
-    state.audit.mockReset();
+    state.auditRows = [];
   });
   afterEach(() => {
     delete process.env["APP_ENV"];
@@ -144,7 +147,8 @@ describe("Issue #1968 Owner-only reviewer credential issuer", () => {
     });
     expect((state.rows[0]!.expiresAt as Date).getTime()).toBeGreaterThanOrEqual(before + 9 * 60_000);
     expect((state.rows[0]!.expiresAt as Date).getTime()).toBeLessThanOrEqual(Date.now() + 10 * 60_000);
-    expect(state.audit).toHaveBeenCalledTimes(1);
+    expect(state.auditRows).toHaveLength(1);
+    expect(state.auditRows[0]).toMatchObject({ action: "issue_issue1968_reviewer_credential", status: "success" });
   });
   it("does not issue a second token while a prior credential remains active", async () => {
     state.rows = [{ id: "33333333-3333-4333-8333-333333333333", name: "openclaw-issue1968-reviewer-dev", isActive: true }];
