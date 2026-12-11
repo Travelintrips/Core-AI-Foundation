@@ -46,6 +46,9 @@ describe("CST role policy: OpenClaw reviews and executes, ChatGPT authors source
     expect(isExternalAgentSourceCodeMutation("suruh OpenClaw modify the source file")).toBe(true);
     expect(isExternalAgentSourceCodeMutation("suruh OpenClaw add a new endpoint")).toBe(true);
     expect(isExternalAgentSourceCodeMutation("suruh OpenClaw remove the source file")).toBe(true);
+    expect(isExternalAgentSourceCodeMutation("suruh OpenClaw create a PowerShell script")).toBe(true);
+    expect(isExternalAgentSourceCodeMutation("suruh OpenClaw write a bash script")).toBe(true);
+    expect(isExternalAgentSourceCodeMutation("suruh OpenClaw create a database migration")).toBe(true);
     expect(isExternalAgentSourceCodeMutation("no, suruh OpenClaw modify the source file")).toBe(true);
   });
 
