@@ -12,8 +12,9 @@ import {
   ISSUE1968_REVIEW_TARGET_SHA,
   ISSUE1968_REVIEWER_MAX_MODEL_REQUESTS,
   ISSUE1968_REVIEWER_COUNTER_KEY,
+  ISSUE1968_REVIEWER_MAX_LEASE_MINUTES,
 } from "./issue1968ReviewerContract.js";
-export { ISSUE1968_REVIEWER_NAME, ISSUE1968_REVIEW_TARGET_REPO, ISSUE1968_REVIEW_TARGET_PR, ISSUE1968_REVIEW_TARGET_SHA, ISSUE1968_REVIEWER_MAX_MODEL_REQUESTS, ISSUE1968_REVIEWER_COUNTER_KEY } from "./issue1968ReviewerContract.js";
+export { ISSUE1968_REVIEWER_NAME, ISSUE1968_REVIEW_TARGET_REPO, ISSUE1968_REVIEW_TARGET_PR, ISSUE1968_REVIEW_TARGET_SHA, ISSUE1968_REVIEWER_MAX_MODEL_REQUESTS, ISSUE1968_REVIEWER_COUNTER_KEY, ISSUE1968_REVIEWER_MAX_LEASE_MINUTES } from "./issue1968ReviewerContract.js";
 
 
 const t = aiAgentServiceTokensTable;
@@ -47,7 +48,7 @@ export async function consumeIssue1968ReviewerModelRequest(
     sql`${t.expiresAt} IS NOT NULL AND ${t.expiresAt} > now()`,
     sql`${t.metadata}->>'issuedAt' IS NOT NULL`,
     sql`(${t.metadata}->>'issuedAt')::timestamptz <= now()`,
-    sql`${t.expiresAt} <= ((${t.metadata}->>'issuedAt')::timestamptz + interval '10 minutes')`,
+    sql`${t.expiresAt} <= ((${t.metadata}->>'issuedAt')::timestamptz + (${ISSUE1968_REVIEWER_MAX_LEASE_MINUTES} * interval '1 minute'))`,
     sql`${t.metadata}->>'source' = 'owner-issue1968-one-time-issuance'`,
     sql`${t.metadata}->>'issue' = '1968'`,
     sql`${t.metadata}->>'environment' = 'CST-DEV'`,
