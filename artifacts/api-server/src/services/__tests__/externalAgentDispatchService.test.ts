@@ -42,12 +42,19 @@ describe("CST role policy: OpenClaw reviews and executes, ChatGPT authors source
     expect(isExternalAgentSourceCodeMutation("suruh OpenClaw perbaiki kode login di repository")).toBe(true);
     expect(isExternalAgentSourceCodeMutation("suruh OpenClaw implementasikan endpoint baru")).toBe(true);
     expect(isExternalAgentSourceCodeMutation("suruh OpenClaw review kode dan patch jika perlu")).toBe(true);
+    expect(isExternalAgentSourceCodeMutation("suruh OpenClaw change the code")).toBe(true);
+    expect(isExternalAgentSourceCodeMutation("suruh OpenClaw modify the source file")).toBe(true);
+    expect(isExternalAgentSourceCodeMutation("suruh OpenClaw add a new endpoint")).toBe(true);
+    expect(isExternalAgentSourceCodeMutation("suruh OpenClaw remove the source file")).toBe(true);
   });
 
   it("allows exact-SHA review, build, tests, and non-coding operations", () => {
     expect(isExternalAgentSourceCodeMutation("suruh OpenClaw review PR #1985 dan jalankan unit tests untuk SHA 123abc")).toBe(false);
     expect(isExternalAgentSourceCodeMutation("suruh OpenClaw cek status deployment")).toBe(false);
     expect(isExternalAgentSourceCodeMutation("review kode dan jangan patch")).toBe(false);
+    expect(isExternalAgentSourceCodeMutation("suruh OpenClaw update API service status")).toBe(false);
+    expect(isExternalAgentSourceCodeMutation("suruh OpenClaw update repository status")).toBe(false);
+    expect(isExternalAgentSourceCodeMutation("suruh OpenClaw update test results")).toBe(false);
   });
 
   it("enforces the role boundary before dispatching any external-agent command", () => {
