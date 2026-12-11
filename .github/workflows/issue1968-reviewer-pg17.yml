@@ -33,6 +33,8 @@ jobs:
           --health-retries 12
     env:
       ISSUE1968_PG17_LOCAL_URL: postgresql://issue1968qa:issue1968qa@127.0.0.1:55492/issue1968qa
+      SUPABASE_URL_DEV: https://ci-test-only.supabase.co
+      SUPABASE_DEV_DATABASE_URL: postgresql://postgres.ci-test-only:postgres@ci-test-only.pooler.supabase.com:5432/ci_test
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -44,5 +46,7 @@ jobs:
           cache: pnpm
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+      - name: Pin synthetic Supabase database identity to loopback
+        run: echo '127.0.0.1 ci-test-only.pooler.supabase.com ci-test-only.supabase.co' | sudo tee -a /etc/hosts
       - name: Run isolated PostgreSQL 17 integration tests
         run: pnpm --filter @workspace/api-server exec vitest run src/routes/__tests__/issue1968ReviewerModelBudget.pg17.test.ts
