@@ -34,6 +34,7 @@ export function allowIssue1968ReviewerRequestContext(
   const metadata = service.metadata;
   if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) return false;
   const credentialMetadata = metadata as Record<string, unknown>;
+  if (credentialMetadata["reviewTargetPatchSha256"] !== expectedPatchSha256) return false;
   const expectedKeys = [
     "issue", "purpose", "reviewerAgent", "executorAgent",
     "reviewTargetRepo", "reviewTargetPr", "reviewTargetSha", "reviewTargetPatchSha256", "generationId",
