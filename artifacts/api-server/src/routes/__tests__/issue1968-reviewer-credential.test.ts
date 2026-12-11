@@ -55,7 +55,7 @@ vi.mock("@workspace/db", async (importOriginal) => {
     },
   };
 });
-vi.mock("../middleware/internalAuth.js", () => ({
+vi.mock("../../middleware/internalAuth.js", () => ({
   requireAuth: (req: { internalUser?: unknown }, _res: unknown, next: () => void) => {
     req.internalUser = { id: state.ownerId };
     next();
