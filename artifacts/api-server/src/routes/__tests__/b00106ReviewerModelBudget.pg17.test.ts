@@ -30,8 +30,11 @@ let databaseOid: string | null = null;
 let databaseComment: string | null = null;
 let schemaOid: string | null = null;
 let publicSchemaOid: string | null = null;
+let publicSchemaOwner: string | null = null;
 let tableOid: string | null = null;
 let expectedUserObjectInventory: string[] | null = null;
+let expectedDatabaseScopedInventory: string | null = null;
+let expectedTableObjectInventory: string | null = null;
 let database: NonNullable<Parameters<typeof consumeB00106ReviewerModelRequest>[2]>;
 const originalAppEnv = process.env["APP_ENV"];
 const originalCandidateSha = process.env["B00106_REVIEWER_CANDIDATE_SHA"];
@@ -58,6 +61,7 @@ function isPrivateServerAddress(value: unknown): boolean {
 
 function assertPostgres17Identity(target: any, expectedDatabase: string): void {
   if (target?.database !== expectedDatabase || target?.role !== "b00106qa" ||
+      target?.is_superuser !== true ||
       ![5432, 55491].includes(target?.port) ||
       !isPrivateServerAddress(target?.address) ||
       target?.version_num < 170000 || target?.version_num >= 180000) {
@@ -85,6 +89,127 @@ async function readUserObjectInventory(client: any, schemaOids: string[]): Promi
     String(row.class_id) + ":" + String(row.object_id) + ":" +
     String(row.object_sub_id) + ":" + String(row.dependency_type),
   );
+}
+
+async function readDatabaseScopedInventory(client: any): Promise<string> {
+  const result = await client.query(
+    `SELECT
+       (SELECT json_build_object(
+          'owner', r.rolname,
+          'acl', d.datacl,
+          'connection_limit', d.datconnlimit,
+          'is_template', d.datistemplate,
+          'encoding', pg_encoding_to_char(d.encoding),
+          'collation', d.datcollate,
+          'ctype', d.datctype,
+          'tablespace', t.spcname,
+          'comment', shobj_description(d.oid, 'pg_database')
+        )
+        FROM pg_database d
+        JOIN pg_roles r ON r.oid=d.datdba
+        JOIN pg_tablespace t ON t.oid=d.dattablespace
+        WHERE d.datname=current_database()) AS database_properties,
+       COALESCE((SELECT array_agg(extname ORDER BY extname) FROM pg_extension), ARRAY[]::text[]) AS extensions,
+       COALESCE((SELECT array_agg(lanname ORDER BY lanname) FROM pg_language), ARRAY[]::text[]) AS languages,
+       (SELECT count(*)::integer FROM pg_event_trigger) AS event_triggers,
+       (SELECT count(*)::integer FROM pg_publication) AS publications,
+       (SELECT count(*)::integer FROM pg_publication_rel) AS publication_relations,
+       (SELECT count(*)::integer FROM pg_publication_namespace) AS publication_namespaces,
+       (SELECT count(*)::integer FROM pg_subscription) AS subscriptions,
+       (SELECT count(*)::integer FROM pg_subscription_rel) AS subscription_relations,
+       (SELECT count(*)::integer FROM pg_largeobject_metadata) AS large_objects,
+       (SELECT count(*)::integer FROM pg_largeobject) AS large_object_pages,
+       (SELECT count(*)::integer FROM pg_replication_origin) AS replication_origins,
+       (SELECT count(*)::integer FROM pg_foreign_data_wrapper) AS foreign_data_wrappers,
+       (SELECT count(*)::integer FROM pg_foreign_server) AS foreign_servers,
+       (SELECT count(*)::integer FROM pg_user_mapping) AS user_mappings,
+       (SELECT count(*)::integer FROM pg_default_acl) AS default_acls,
+       (SELECT count(*)::integer FROM pg_db_role_setting
+        WHERE setdatabase=(SELECT oid FROM pg_database WHERE datname=current_database())) AS database_role_settings,
+       (SELECT count(*)::integer FROM pg_seclabel) AS security_labels,
+       (SELECT count(*)::integer FROM pg_transform) AS transforms,
+       (SELECT count(*)::integer FROM pg_cast c
+        JOIN pg_type s ON s.oid=c.castsource JOIN pg_namespace sn ON sn.oid=s.typnamespace
+        JOIN pg_type t ON t.oid=c.casttarget JOIN pg_namespace tn ON tn.oid=t.typnamespace
+        WHERE sn.nspname <> 'pg_catalog' OR tn.nspname <> 'pg_catalog') AS user_casts,
+       COALESCE((
+         SELECT json_agg(json_build_array(
+           d.classid::text, d.objid::text, d.objsubid,
+           d.refclassid::text, d.refobjid::text, d.deptype
+         ) ORDER BY d.classid, d.objid, d.objsubid, d.refclassid, d.refobjid, d.deptype)
+         FROM pg_shdepend d
+         WHERE d.dbid=(SELECT oid FROM pg_database WHERE datname=current_database())
+       ), '[]'::json) AS shared_dependencies`,
+  );
+  return JSON.stringify(result.rows[0] ?? null);
+}
+
+function assertCleanTemplate0Inventory(inventory: string): void {
+  const actual = JSON.parse(inventory) as Record<string, unknown>;
+  const databaseProperties = actual["database_properties"] as Record<string, unknown> | null;
+  const sharedDependencies = actual["shared_dependencies"];
+  const {
+    database_properties: _databaseProperties,
+    shared_dependencies: _sharedDependencies,
+    ...actualObjects
+  } = actual;
+  if (!databaseProperties ||
+      databaseProperties["owner"] !== "b00106qa" ||
+      databaseProperties["acl"] !== null ||
+      databaseProperties["connection_limit"] !== -1 ||
+      databaseProperties["is_template"] !== false ||
+      databaseProperties["encoding"] !== "UTF8" ||
+      typeof databaseProperties["collation"] !== "string" ||
+      typeof databaseProperties["ctype"] !== "string" ||
+      databaseProperties["tablespace"] !== "pg_default" ||
+      typeof databaseProperties["comment"] !== "string" ||
+      !databaseProperties["comment"].toString().startsWith("B00106_PG17_TEST_RUN:") ||
+      !Array.isArray(sharedDependencies) || sharedDependencies.length !== 0) {
+    throw new Error("B00106_REFUSING_NONSTANDARD_DATABASE_PROPERTIES");
+  }
+  const expected = {
+    extensions: ["plpgsql"],
+    languages: ["c", "internal", "plpgsql", "sql"],
+    event_triggers: 0,
+    publications: 0,
+    publication_relations: 0,
+    publication_namespaces: 0,
+    subscriptions: 0,
+    subscription_relations: 0,
+    large_objects: 0,
+    large_object_pages: 0,
+    replication_origins: 0,
+    foreign_data_wrappers: 0,
+    foreign_servers: 0,
+    user_mappings: 0,
+    default_acls: 0,
+    database_role_settings: 0,
+    security_labels: 0,
+    transforms: 0,
+    user_casts: 0,
+  };
+  if (JSON.stringify(actualObjects) !== JSON.stringify(expected)) {
+    throw new Error("B00106_REFUSING_NONSTANDARD_DATABASE_SCOPED_OBJECTS");
+  }
+}
+
+async function readTestTableObjectInventory(client: any, targetTableOid: string): Promise<string> {
+  if (!/^\d+$/.test(targetTableOid)) throw new Error("B00106_TEST_TABLE_OID_INVALID");
+  const result = await client.query(
+    `SELECT
+       (SELECT count(*)::integer FROM pg_attribute
+        WHERE attrelid=$1::oid AND attnum>0 AND NOT attisdropped) AS columns,
+       (SELECT count(*)::integer FROM pg_constraint WHERE conrelid=$1::oid) AS constraints,
+       (SELECT count(*)::integer FROM pg_index WHERE indrelid=$1::oid) AS indexes,
+       (SELECT count(*)::integer FROM pg_trigger WHERE tgrelid=$1::oid) AS triggers,
+       (SELECT count(*)::integer FROM pg_rewrite WHERE ev_class=$1::oid) AS rewrite_rules,
+       (SELECT count(*)::integer FROM pg_policy WHERE polrelid=$1::oid) AS policies,
+       (SELECT count(*)::integer FROM pg_attrdef WHERE adrelid=$1::oid) AS defaults,
+       (SELECT count(*)::integer FROM pg_inherits
+        WHERE inhparent=$1::oid OR inhrelid=$1::oid) AS inheritance_links`,
+    [targetTableOid],
+  );
+  return JSON.stringify(result.rows[0] ?? null);
 }
 
 async function insert(metadata: Record<string, unknown>, overrides: {
@@ -177,8 +302,8 @@ describe.skipIf(!enabled)("B001-06 atomic budget against a disposable PostgreSQL
     );
     const admin = adminIdentity.rows[0];
     assertPostgres17Identity(admin, "postgres");
-    if (admin?.is_superuser !== true && admin?.can_create_database !== true) {
-      throw new Error("B00106_TEST_ROLE_CANNOT_CREATE_DISPOSABLE_DATABASE");
+    if (admin?.is_superuser !== true) {
+      throw new Error("B00106_TEST_ROLE_MUST_BE_SUPERUSER_FOR_COMPLETE_INVENTORY");
     }
 
     const runId = randomUUID().replace(/-/g, "");
@@ -210,9 +335,12 @@ describe.skipIf(!enabled)("B001-06 atomic budget against a disposable PostgreSQL
     const testIdentity = await pool.query(
       `SELECT current_database() AS database, current_user AS role,
               inet_server_port() AS port, inet_server_addr()::text AS address,
-              current_setting('server_version_num')::integer AS version_num`,
+              current_setting('server_version_num')::integer AS version_num,
+              (SELECT rolsuper FROM pg_roles WHERE rolname=current_user) AS is_superuser`,
     );
     assertPostgres17Identity(testIdentity.rows[0], databaseName);
+    const cleanDatabaseScopedInventory = await readDatabaseScopedInventory(pool);
+    assertCleanTemplate0Inventory(cleanDatabaseScopedInventory);
 
     const client = await pool.connect();
     let transactionOpen = false;
@@ -220,10 +348,11 @@ describe.skipIf(!enabled)("B001-06 atomic budget against a disposable PostgreSQL
       await client.query("BEGIN");
       transactionOpen = true;
       const publicSchema = await client.query(
-        "SELECT oid::text AS oid FROM pg_namespace WHERE nspname='public'",
+        "SELECT oid::text AS oid, pg_get_userbyid(nspowner) AS owner FROM pg_namespace WHERE nspname='public'",
       );
       publicSchemaOid = publicSchema.rows[0]?.oid ?? null;
-      if (!publicSchemaOid) throw new Error("B00106_TEST_PUBLIC_SCHEMA_OID_MISSING");
+      publicSchemaOwner = publicSchema.rows[0]?.owner ?? null;
+      if (!publicSchemaOid || !publicSchemaOwner) throw new Error("B00106_TEST_PUBLIC_SCHEMA_IDENTITY_MISSING");
       const publicInventory = await readUserObjectInventory(client, [publicSchemaOid]);
       const existingCustomSchemas = await client.query(
         `SELECT count(*)::integer AS count FROM pg_namespace
@@ -270,6 +399,8 @@ describe.skipIf(!enabled)("B001-06 atomic budget against a disposable PostgreSQL
         throw new Error("B00106_TEST_OBJECT_OWNERSHIP_NOT_ESTABLISHED");
       }
       expectedUserObjectInventory = await readUserObjectInventory(client, [publicSchemaOid, schemaOid]);
+      expectedTableObjectInventory = await readTestTableObjectInventory(client, tableOid);
+      expectedDatabaseScopedInventory = await readDatabaseScopedInventory(client);
       await client.query("COMMIT");
       transactionOpen = false;
     } finally {
@@ -292,7 +423,8 @@ describe.skipIf(!enabled)("B001-06 atomic budget against a disposable PostgreSQL
     let databaseDropped = false;
     try {
       if (databaseName && databaseOid && databaseComment && schemaOid &&
-          publicSchemaOid && tableOid && expectedUserObjectInventory) {
+          publicSchemaOid && publicSchemaOwner && tableOid && expectedUserObjectInventory &&
+          expectedDatabaseScopedInventory && expectedTableObjectInventory) {
         if (pool) {
           await pool.end();
           pool = null;
@@ -331,13 +463,15 @@ describe.skipIf(!enabled)("B001-06 atomic budget against a disposable PostgreSQL
         const identity = await inspectionClient.query(
           `SELECT current_database() AS database, current_user AS role,
                   inet_server_port() AS port, inet_server_addr()::text AS address,
-                  current_setting('server_version_num')::integer AS version_num`,
+                  current_setting('server_version_num')::integer AS version_num,
+                  (SELECT rolsuper FROM pg_roles WHERE rolname=current_user) AS is_superuser`,
         );
         assertPostgres17Identity(identity.rows[0], databaseName);
 
         const schemas = await inspectionClient.query(
           `SELECT
              (SELECT oid::text FROM pg_namespace WHERE nspname='public') AS public_schema_oid,
+             (SELECT pg_get_userbyid(nspowner) FROM pg_namespace WHERE nspname='public') AS public_schema_owner,
              (SELECT oid::text FROM pg_namespace WHERE nspname='ai_platform') AS test_schema_oid,
              (SELECT pg_get_userbyid(nspowner) FROM pg_namespace WHERE nspname='ai_platform') AS test_schema_owner,
              (SELECT count(*)::integer FROM pg_namespace
@@ -356,6 +490,7 @@ describe.skipIf(!enabled)("B001-06 atomic budget against a disposable PostgreSQL
         );
         const schemaState = schemas.rows[0];
         if (schemaState?.public_schema_oid !== publicSchemaOid ||
+            schemaState?.public_schema_owner !== publicSchemaOwner ||
             schemaState?.test_schema_oid !== schemaOid ||
             schemaState?.test_schema_owner !== "b00106qa" ||
             schemaState?.custom_schemas !== 1 ||
@@ -366,7 +501,11 @@ describe.skipIf(!enabled)("B001-06 atomic budget against a disposable PostgreSQL
         }
 
         const inventory = await readUserObjectInventory(inspectionClient, [publicSchemaOid, schemaOid]);
-        if (JSON.stringify(inventory) !== JSON.stringify(expectedUserObjectInventory)) {
+        const databaseScopedInventory = await readDatabaseScopedInventory(inspectionClient);
+        const tableObjectInventory = await readTestTableObjectInventory(inspectionClient, tableOid);
+        if (JSON.stringify(inventory) !== JSON.stringify(expectedUserObjectInventory) ||
+            databaseScopedInventory !== expectedDatabaseScopedInventory ||
+            tableObjectInventory !== expectedTableObjectInventory) {
           throw new Error("B00106_TEST_DATABASE_USER_OBJECT_INVENTORY_CHANGED; PRESERVING_DATABASE");
         }
 
@@ -411,10 +550,41 @@ describe.skipIf(!enabled)("B001-06 atomic budget against a disposable PostgreSQL
       if (inspectionPool) {
         try { await inspectionPool.end(); } catch {}
       }
-      if (connectionsDisabled && !databaseDropped && adminPool && databaseName) {
+      if (connectionsDisabled && !databaseDropped && adminPool && databaseName && databaseOid && databaseComment) {
         try {
+          const beforeRestore = await adminPool.query(
+            `SELECT d.oid::text AS oid, r.rolname AS owner,
+                    shobj_description(d.oid, 'pg_database') AS comment,
+                    d.datallowconn AS allow_connections
+             FROM pg_database d JOIN pg_roles r ON r.oid=d.datdba WHERE d.datname=$1`,
+            [databaseName],
+          );
+          if (beforeRestore.rows[0]?.oid !== databaseOid ||
+              beforeRestore.rows[0]?.owner !== "b00106qa" ||
+              beforeRestore.rows[0]?.comment !== databaseComment ||
+              beforeRestore.rows[0]?.allow_connections !== false) {
+            throw new Error("B00106_REFUSING_TO_RESTORE_CONNECTIONS_ON_CHANGED_DATABASE_IDENTITY");
+          }
           await adminPool.query(`ALTER DATABASE ${quoteIdentifier(databaseName)} WITH ALLOW_CONNECTIONS true`);
-        } catch {}
+          const afterRestore = await adminPool.query(
+            `SELECT d.oid::text AS oid, r.rolname AS owner,
+                    shobj_description(d.oid, 'pg_database') AS comment,
+                    d.datallowconn AS allow_connections
+             FROM pg_database d JOIN pg_roles r ON r.oid=d.datdba WHERE d.datname=$1`,
+            [databaseName],
+          );
+          if (afterRestore.rows[0]?.oid !== databaseOid ||
+              afterRestore.rows[0]?.owner !== "b00106qa" ||
+              afterRestore.rows[0]?.comment !== databaseComment ||
+              afterRestore.rows[0]?.allow_connections !== true) {
+            throw new Error("B00106_DATABASE_CONNECTION_RESTORE_NOT_VERIFIED");
+          }
+          connectionsDisabled = false;
+        } catch (restoreError) {
+          const prior = cleanupError instanceof Error ? cleanupError.message : String(cleanupError ?? "cleanup-failed");
+          const restore = restoreError instanceof Error ? restoreError.message : String(restoreError);
+          cleanupError = new Error("B00106_CLEANUP_AND_CONNECTION_RESTORE_FAILED:" + prior + ":" + restore);
+        }
       }
       if (pool) {
         try { await pool.end(); } catch {}

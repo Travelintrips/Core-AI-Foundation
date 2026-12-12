@@ -261,6 +261,7 @@ function reviewerReissueEligibility(
   const targetMatches = metadata["source"] === B00106_REVIEWER_LEGACY_ISSUER_SOURCE ||
     (!!targetManifest && isValidB00106ReviewerMetadata(metadata, targetManifest));
   const activeLease = active && expiresAt !== null && expiresAt.getTime() > now.getTime();
+  const expired = expiresAt !== null && expiresAt.getTime() <= now.getTime();
   const activeCounterExhausted = active && requestCount === B00106_REVIEWER_MAX_MODEL_REQUESTS;
   const canReissue = !!targetManifest && structuralValid &&
     requestCount !== null && finalized && !activeLease && !activeCounterExhausted;
@@ -268,11 +269,15 @@ function reviewerReissueEligibility(
     ? "invalid"
     : activeLease
       ? "active"
-      : !targetMatches
+      : finalized && !targetMatches
         ? "stale"
-        : requestCount >= B00106_REVIEWER_MAX_MODEL_REQUESTS
-          ? "exhausted"
-          : "revoked";
+        : expired
+          ? "expired"
+          : !targetMatches
+            ? "invalid"
+            : requestCount >= B00106_REVIEWER_MAX_MODEL_REQUESTS
+              ? "exhausted"
+              : "revoked";
 
   return {
     metadata,

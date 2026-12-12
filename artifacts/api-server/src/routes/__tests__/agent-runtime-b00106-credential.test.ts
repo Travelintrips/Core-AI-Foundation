@@ -577,7 +577,7 @@ describe("B001-06 Owner reviewer credential lifecycle (synthetic DB + auth)", ()
     const res = await asOwner(request(await app()).get(STATUS_ENDPOINT));
     expect(res.status).toBe(200);
     expect(res.body).toMatchObject({
-      state: "revoked",
+      state: "expired",
       id: REVIEWER_ID,
       name: B00106_REVIEWER_NAME,
       canReissue: true,
@@ -587,6 +587,25 @@ describe("B001-06 Owner reviewer credential lifecycle (synthetic DB + auth)", ()
     });
     expect(res.body.token).toBeUndefined();
     expect(res.body.tokenHash).toBeUndefined();
+  });
+
+  it("keeps expired unfinalized generations expired and non-reissuable when the target is stale", async () => {
+    const now = Date.now();
+    const prior = currentRow();
+    reviewerRows = [currentRow({
+      isActive: true,
+      createdAt: new Date(now - 120_000),
+      expiresAt: new Date(now - 60_000),
+      metadata: { ...prior.metadata, candidateSha: "d".repeat(40) },
+    })];
+
+    const status = await asOwner(request(await app()).get(STATUS_ENDPOINT));
+    expect(status.status).toBe(200);
+    expect(status.body).toMatchObject({
+      state: "expired",
+      canReissue: false,
+      canRevoke: true,
+    });
   });
 
   it("reports a finalized stale target as reissuable and the issuer accepts the same eligibility", async () => {
@@ -647,7 +666,7 @@ describe("B001-06 Owner reviewer credential lifecycle (synthetic DB + auth)", ()
     const res = await asOwner(request(await app()).get(STATUS_ENDPOINT));
     expect(res.status).toBe(200);
     expect(res.body).toMatchObject({
-      state: "revoked",
+      state: "expired",
       id: REVIEWER_ID,
       name: B00106_REVIEWER_NAME,
       canReissue: true,
