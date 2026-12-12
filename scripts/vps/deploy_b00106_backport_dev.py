@@ -40,6 +40,8 @@ PR_NUMBER = 1982
 PR_BASE_SHA = "49b44c3cb6b17b7141678e8c6df2db068f4e1353"
 PR_BRANCH = "feat/b00106-dev-backport-387c802f"
 REVIEWER_LOGIN = "bizportal"
+OPENCLAW_ADVISORY_WORKFLOW_NAME = "OpenClaw Advisory Review"
+OPENCLAW_ADVISORY_WORKFLOW_ID = 442776735
 CI_RUNS = {
     48887988051: "CI Verify",
     48887988162: "B001-06 DEV Backport PostgreSQL 17 QA",
@@ -213,6 +215,66 @@ def validate_run_snapshot(run: dict, run_id: int, expected_name: str) -> dict:
     ):
         raise GateError(expected_name + " is not PASS on the exact candidate SHA")
     return {"runId": run_id, "name": expected_name, "conclusion": "success"}
+
+
+def validate_openclaw_advisory_snapshot(data: dict) -> dict:
+    runs = data.get("workflow_runs") if isinstance(data, dict) else None
+    if not isinstance(runs, list) or len(runs) > 100:
+        raise GateError("OpenClaw Advisory Review run listing is unavailable or oversized")
+
+    matches = []
+    for run in runs:
+        if not isinstance(run, dict):
+            continue
+        pull_requests = run.get("pull_requests")
+        if not isinstance(pull_requests, list):
+            continue
+        exact_pr = any(
+            isinstance(item, dict)
+            and item.get("number") == PR_NUMBER
+            and (item.get("head") or {}).get("sha") == CANDIDATE_SHA
+            and (item.get("base") or {}).get("sha") == PR_BASE_SHA
+            for item in pull_requests
+        )
+        head_repository = run.get("head_repository") or {}
+        if (
+            run.get("name") == OPENCLAW_ADVISORY_WORKFLOW_NAME
+            and run.get("workflow_id") == OPENCLAW_ADVISORY_WORKFLOW_ID
+            and run.get("head_sha") == CANDIDATE_SHA
+            and run.get("head_branch") == PR_BRANCH
+            and run.get("event") == "pull_request"
+            and head_repository.get("full_name") == REPO
+            and exact_pr
+            and isinstance(run.get("run_number"), int)
+            and isinstance(run.get("run_attempt"), int)
+            and isinstance(run.get("id"), int)
+        ):
+            matches.append(run)
+
+    if not matches:
+        raise GateError("OpenClaw Advisory Review has no exact-head run for PR #1982")
+
+    latest = max(
+        matches,
+        key=lambda item: (
+            item["run_number"],
+            item["run_attempt"],
+            str(item.get("updated_at") or ""),
+        ),
+    )
+    if latest.get("status") != "completed" or latest.get("conclusion") != "success":
+        raise GateError("Latest OpenClaw Advisory Review for exact PR #1982 head is not PASS")
+
+    return {
+        "runId": latest["id"],
+        "runNumber": latest["run_number"],
+        "runAttempt": latest["run_attempt"],
+        "workflowId": OPENCLAW_ADVISORY_WORKFLOW_ID,
+        "name": OPENCLAW_ADVISORY_WORKFLOW_NAME,
+        "headSha": CANDIDATE_SHA,
+        "conclusion": "success",
+        "pr": PR_NUMBER,
+    }
 
 
 def validate_artifacts(data: dict) -> dict:
@@ -438,6 +500,9 @@ def preflight() -> dict:
     pr = github_json(f"/repos/{REPO}/pulls/{PR_NUMBER}")
     reviews = github_json(f"/repos/{REPO}/pulls/{PR_NUMBER}/reviews")
     approval = validate_pr_snapshot(pr, reviews)
+    openclaw_advisory = validate_openclaw_advisory_snapshot(
+        github_json(f"/repos/{REPO}/actions/runs?head_sha={CANDIDATE_SHA}&per_page=100")
+    )
     baseline_source = validate_live_baseline_source()
 
     # The PR base ref is available to GitHub Compare. The deployed live
@@ -513,6 +578,7 @@ def preflight() -> dict:
         "candidateSha": CANDIDATE_SHA,
         "baselineSha": BASELINE_SHA,
         "approval": approval,
+        "openClawAdvisory": openclaw_advisory,
         "comparison": comparison,
         "baselineSource": baseline_source,
         "ci": runs,
@@ -752,9 +818,13 @@ def write_receipt(report: dict, rollback: str, prod_sha: str) -> Path:
         "pr": PR_NUMBER,
         "reviewer": REVIEWER_LOGIN,
         "reviewState": "APPROVED",
+        "openClawAdvisoryWorkflowPass": True,
+        "openClawAdvisoryRun": report["openClawAdvisory"],
+        # The advisory workflow checks exact-head receipt format and review
+        # state; it does not cryptographically authenticate OpenClaw provenance.
         "openClawAdvisoryReceiptVerified": False,
-        "humanReviewException": "BIZPORTAL_EXACT_SHA_DEV_ONLY",
-        "humanReviewExceptionSha": CANDIDATE_SHA,
+        "reviewerProvenanceVerified": False,
+        "reviewerSignatureVerified": False,
         "releaseScope": "DEV_ONLY",
         "ci": report["ci"],
         "artifact": report["artifact"],
