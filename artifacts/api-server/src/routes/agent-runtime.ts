@@ -258,8 +258,11 @@ function reviewerReissueEligibility(
     isValidB00106ReviewerLease(row.createdAt, expiresAt, now) &&
     !(archivedApprovedRow && active);
   const finalized = isB00106ReviewerGenerationFinalized(metadata, generationId, row.isActive);
-  const targetMatches = metadata["source"] === B00106_REVIEWER_LEGACY_ISSUER_SOURCE ||
-    (!!targetManifest && isValidB00106ReviewerMetadata(metadata, targetManifest));
+  const targetAvailable = !!targetManifest;
+  const targetMatches = targetAvailable && (
+    metadata["source"] === B00106_REVIEWER_LEGACY_ISSUER_SOURCE ||
+    isValidB00106ReviewerMetadata(metadata, targetManifest)
+  );
   const activeLease = active && expiresAt !== null && expiresAt.getTime() > now.getTime();
   const expired = expiresAt !== null && expiresAt.getTime() <= now.getTime();
   const activeCounterExhausted = active && requestCount === B00106_REVIEWER_MAX_MODEL_REQUESTS;
@@ -267,17 +270,19 @@ function reviewerReissueEligibility(
     requestCount !== null && finalized && !activeLease && !activeCounterExhausted;
   const state = !structuralValid || requestCount === null || activeCounterExhausted
     ? "invalid"
-    : activeLease
-      ? "active"
-      : finalized && !targetMatches
-        ? "stale"
-        : expired
-          ? "expired"
-          : !targetMatches
-            ? "invalid"
-            : requestCount >= B00106_REVIEWER_MAX_MODEL_REQUESTS
-              ? "exhausted"
-              : "revoked";
+    : !targetAvailable
+      ? "target_unavailable"
+      : activeLease
+        ? "active"
+        : finalized && !targetMatches
+          ? "stale"
+          : expired
+            ? "expired"
+            : !targetMatches
+              ? "invalid"
+              : requestCount >= B00106_REVIEWER_MAX_MODEL_REQUESTS
+                ? "exhausted"
+                : "revoked";
 
   return {
     metadata,

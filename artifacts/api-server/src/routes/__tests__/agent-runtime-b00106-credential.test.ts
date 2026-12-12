@@ -608,6 +608,41 @@ describe("B001-06 Owner reviewer credential lifecycle (synthetic DB + auth)", ()
     });
   });
 
+  it("does not label a generation stale when the current target manifest is unavailable", async () => {
+    const previousSha = process.env["B00106_REVIEWER_CANDIDATE_SHA"];
+    const previousBundle = process.env["B00106_REVIEWER_SOURCE_BUNDLE_SHA256"];
+    delete process.env["B00106_REVIEWER_CANDIDATE_SHA"];
+    delete process.env["B00106_REVIEWER_SOURCE_BUNDLE_SHA256"];
+    try {
+      const now = Date.now();
+      const prior = currentRow();
+      reviewerRows = [currentRow({
+        isActive: false,
+        createdAt: new Date(now - 120_000),
+        expiresAt: new Date(now - 60_000),
+        metadata: {
+          ...prior.metadata,
+          candidateSha: "d".repeat(40),
+          b00106_generation_finalized: true,
+          b00106_finalized_generation_id: GENERATION_ID,
+        },
+      })];
+
+      const status = await asOwner(request(await app()).get(STATUS_ENDPOINT));
+      expect(status.status).toBe(200);
+      expect(status.body).toMatchObject({
+        state: "target_unavailable",
+        canReissue: false,
+        canRevoke: false,
+      });
+    } finally {
+      if (previousSha === undefined) delete process.env["B00106_REVIEWER_CANDIDATE_SHA"];
+      else process.env["B00106_REVIEWER_CANDIDATE_SHA"] = previousSha;
+      if (previousBundle === undefined) delete process.env["B00106_REVIEWER_SOURCE_BUNDLE_SHA256"];
+      else process.env["B00106_REVIEWER_SOURCE_BUNDLE_SHA256"] = previousBundle;
+    }
+  });
+
   it("reports a finalized stale target as reissuable and the issuer accepts the same eligibility", async () => {
     const now = Date.now();
     const prior = currentRow();
