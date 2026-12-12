@@ -1,9 +1,16 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import express from "express";
 import request from "supertest";
 
-const { mockGetProviderApiKey } = vi.hoisted(() => ({
+const { mockGetProviderApiKey, mockBudgetClaim, mockService } = vi.hoisted(() => ({
   mockGetProviderApiKey: vi.fn(),
+  mockBudgetClaim: vi.fn(),
+  mockService: { current: null as Record<string, unknown> | null },
+}));
+vi.mock("../b00106ReviewerModelBudget.js", () => ({
+  B00106_REVIEWER_SOURCE_COMMIT: "700ee8ecb121c56dc830cf0d8552277b1a3f4aa5",
+  B00106_REVIEWER_SOURCE_BUNDLE_SHA256: "3788683299d5a9d037b69170d225e0a87a283c3e7b0f7a7a8dd27594c674a963",
+  consumeB00106ReviewerModelRequest: mockBudgetClaim,
 }));
 
 vi.mock("../../services/aiSecretService.js", () => ({
@@ -13,8 +20,10 @@ vi.mock("../../services/aiSecretService.js", () => ({
 vi.mock("../../middleware/agentServiceAuth.js", () => ({
   requireAgentServiceScope:
     () =>
-    (_req: unknown, _res: unknown, next: () => void) =>
-      next(),
+    (_req: unknown, res: { locals: Record<string, unknown> }, next: () => void) => {
+      res.locals["aiAgentService"] = mockService.current;
+      next();
+    },
 }));
 
 vi.mock("../../lib/logger.js", () => ({
@@ -32,10 +41,140 @@ async function buildApp() {
   return app;
 }
 
+const REVIEWER_SERVICE_ID = "11111111-1111-4111-8111-111111111111";
+const REVIEWER_TOKEN_HASH = "a".repeat(64);
+const originalAppEnv = process.env["APP_ENV"];
+
+function authorizeReviewerOpenAi() {
+  const now = Date.now();
+  process.env["APP_ENV"] = "development";
+  process.env["AI_AGENT_RUNTIME_OPENAI_APPROVAL_MODE"] = "dedicated-service";
+  process.env["AI_AGENT_RUNTIME_OPENAI_APPROVED_SERVICE_IDS"] = REVIEWER_SERVICE_ID;
+  mockService.current = {
+    id: REVIEWER_SERVICE_ID,
+    name: "openclaw-pc-worker-413",
+    scopes: ["model:chat"],
+    createdAt: new Date(now - 60_000),
+    expiresAt: new Date(now + 9 * 60_000),
+    authenticatedTokenHash: REVIEWER_TOKEN_HASH,
+  };
+}
+
 describe("agent runtime provider fallback", () => {
+  it("adapts a JSON chat completion into canonical SSE when upstream ignores stream=true", async () => {
+    authorizeReviewerOpenAi();
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(JSON.stringify({
+        id: "chatcmpl-json-fallback",
+        object: "chat.completion",
+        created: 1_797_099_000,
+        model: "gpt-4o-2024-08-06",
+        choices: [{
+          index: 0,
+          message: { role: "assistant", content: "JSON_STREAM_ADAPTED" },
+          finish_reason: "stop",
+        }],
+        usage: { prompt_tokens: 10, completion_tokens: 3, total_tokens: 13 },
+      }), {
+        status: 200,
+        headers: { "content-type": "application/json; charset=utf-8" },
+      }),
+    );
+
+    const app = await buildApp();
+    const res = await request(app)
+      .post("/ai/agent-runtime/v1/chat/completions")
+      .send({
+        model: "ai-core-agent",
+        messages: [{ role: "user", content: "Return JSON_STREAM_ADAPTED." }],
+        tools: [{ type: "function", function: { name: "read", description: "Read source", parameters: { type: "object", properties: {} } } }],
+        stream: true,
+      });
+
+    expect(res.status).toBe(200);
+    expect(res.headers["content-type"]).toContain("text/event-stream");
+    expect(res.text).toContain('"content":"JSON_STREAM_ADAPTED"');
+    expect(res.text).toContain('"finish_reason":"stop"');
+    expect(res.text).toContain('"usage":{"prompt_tokens":10,"completion_tokens":3,"total_tokens":13}');
+    expect(res.text.trimEnd().endsWith("data: [DONE]")).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(mockBudgetClaim).toHaveBeenCalledExactlyOnceWith(REVIEWER_SERVICE_ID, REVIEWER_TOKEN_HASH);
+  });
+
+  it("rejects a JSON error body instead of mislabeling it as a successful SSE stream", async () => {
+    authorizeReviewerOpenAi();
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: { type: "upstream_error", message: "private diagnostic" } }), {
+        status: 200,
+        headers: { "content-type": "application/json; charset=utf-8" },
+      }),
+    );
+
+    const app = await buildApp();
+    const res = await request(app)
+      .post("/ai/agent-runtime/v1/chat/completions")
+      .send({ model: "ai-core-agent", messages: [{ role: "user", content: "Return PASS." }], stream: true });
+
+    expect(res.status).toBe(502);
+    expect(res.body.error.type).toBe("upstream_stream_incompatible");
+    expect(res.text).not.toContain("private diagnostic");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves OpenAI SSE event framing byte-for-byte for dedicated reviewer requests", async () => {
+    authorizeReviewerOpenAi();
+    const sse = [
+      'data: {"id":"chatcmpl-sse","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}\r\n\r\n',
+      'data: {"id":"chatcmpl-sse","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"PASS"},"finish_reason":null}]}\r\n\r\n',
+      'data: {"id":"chatcmpl-sse","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\r\n\r\n',
+      'data: [DONE]\r\n\r\n',
+    ].join('');
+    const encoder = new TextEncoder();
+    const bytes = encoder.encode(sse);
+    const chunks = [bytes.slice(0, 23), bytes.slice(23, 97), bytes.slice(97, 151), bytes.slice(151)];
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const chunk of chunks) controller.enqueue(chunk);
+        controller.close();
+      },
+    });
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(stream, {
+        status: 200,
+        headers: { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache" },
+      }),
+    );
+    const app = await buildApp();
+    const res = await request(app)
+      .post("/ai/agent-runtime/v1/chat/completions")
+      .send({
+        model: "ai-core-agent",
+        messages: [{ role: "system", content: "Review source safely." }, { role: "user", content: "Return PASS." }],
+        tools: [{ type: "function", function: { name: "read", description: "Read source", parameters: { type: "object", properties: {} } } }],
+        stream: true,
+      });
+
+    expect(res.status).toBe(200);
+    expect(res.headers["content-type"]).toContain("text/event-stream");
+    expect(res.text).toBe(sse);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [, init] = fetchMock.mock.calls[0]!;
+    const forwarded = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    expect(forwarded.stream).toBe(true);
+    expect(mockBudgetClaim).toHaveBeenCalledExactlyOnceWith(REVIEWER_SERVICE_ID, REVIEWER_TOKEN_HASH);
+  });
+
   beforeEach(() => {
     vi.restoreAllMocks();
     mockGetProviderApiKey.mockReset();
+    mockBudgetClaim.mockReset();
+    mockBudgetClaim.mockImplementation(async (serviceId: unknown, tokenHash: unknown) =>
+      serviceId === REVIEWER_SERVICE_ID && tokenHash === REVIEWER_TOKEN_HASH,
+    );
+    mockService.current = null;
+    process.env["APP_ENV"] = "development";
+    delete process.env["AI_AGENT_RUNTIME_OPENAI_APPROVAL_MODE"];
+    delete process.env["AI_AGENT_RUNTIME_OPENAI_APPROVED_SERVICE_IDS"];
     mockGetProviderApiKey.mockImplementation((slug: string) =>
       ["openai", "gemini", "mistral", "anthropic"].includes(slug)
         ? "key-" + slug
@@ -46,6 +185,11 @@ describe("agent runtime provider fallback", () => {
     delete process.env["AI_AGENT_RUNTIME_GEMINI_MODEL"];
     delete process.env["AI_AGENT_RUNTIME_MISTRAL_MODEL"];
     delete process.env["AI_AGENT_RUNTIME_ANTHROPIC_MODEL"];
+  });
+
+  afterEach(() => {
+    if (originalAppEnv === undefined) delete process.env["APP_ENV"];
+    else process.env["APP_ENV"] = originalAppEnv;
   });
 
   it("uses the proven Codestral model as the default Mistral fallback", async () => {
@@ -79,6 +223,7 @@ describe("agent runtime provider fallback", () => {
   });
 
   it("strips OpenClaw tools for marked CHAT work even on the legacy model alias", async () => {
+    authorizeReviewerOpenAi();
     const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
       new Response(
         JSON.stringify({
@@ -183,6 +328,7 @@ describe("agent runtime provider fallback", () => {
   });
 
   it("accepts the tool-free OpenClaw chat model alias", async () => {
+    authorizeReviewerOpenAi();
     const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
       new Response(
         JSON.stringify({
@@ -224,6 +370,7 @@ describe("agent runtime provider fallback", () => {
   });
 
   it("returns bounded sanitized upstream rejection details", async () => {
+    authorizeReviewerOpenAi();
     mockGetProviderApiKey.mockImplementation((slug: string) =>
       slug === "openai" ? "key-openai" : null,
     );
@@ -273,10 +420,9 @@ describe("agent runtime provider fallback", () => {
     expect(JSON.stringify(res.body)).not.toContain("must-not-leak");
   });
 
-  it("falls back to Anthropic when earlier providers are rate limited", async () => {
+  it("falls back to Anthropic across non-OpenAI providers when they are rate limited", async () => {
     const fetchMock = vi
       .spyOn(globalThis, "fetch")
-      .mockResolvedValueOnce(new Response("{}", { status: 429 }))
       .mockResolvedValueOnce(new Response("{}", { status: 429 }))
       .mockResolvedValueOnce(new Response("{}", { status: 429 }))
       .mockResolvedValueOnce(
@@ -313,9 +459,9 @@ describe("agent runtime provider fallback", () => {
     expect(res.headers["x-ai-core-provider"]).toBe("anthropic");
     expect(res.headers["x-ai-core-model"]).toBe("claude-opus-4-8");
     expect(res.body.choices[0].message.content).toBe("AICORE_SMOKE_OK");
-    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
 
-    const [url, init] = fetchMock.mock.calls[3]!;
+    const [url, init] = fetchMock.mock.calls[2]!;
     expect(String(url)).toBe("https://api.anthropic.com/v1/chat/completions");
     expect(init?.headers).toMatchObject({
       authorization: "Bearer key-anthropic",
