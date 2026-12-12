@@ -92,8 +92,11 @@ describe.skipIf(!enabled)("B001-06 atomic budget against isolated local PostgreS
       octets[0] === 127
     );
     const privateIPv6 = serverAddress === "::1" || /^(?:fc|fd)/i.test(serverAddress);
+    // The test always connects to 127.0.0.1:55491. Local PostgreSQL
+    // listens on 55491 directly; the GitHub service container maps runner
+    // port 55491 to its internal PostgreSQL port 5432.
     if (target?.database !== "postgres" || target?.role !== "b00106qa" ||
-        target?.port !== 55491 || !(privateIPv4 || privateIPv6) ||
+        ![5432, 55491].includes(target?.port) || !(privateIPv4 || privateIPv6) ||
         target?.version_num < 170000 || target?.version_num >= 180000) {
       throw new Error("B00106_PG17_TEST_TARGET_NOT_ISOLATED");
     }
