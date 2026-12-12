@@ -225,8 +225,13 @@ describe.skipIf(!enabled)("B001-06 atomic budget against a disposable PostgreSQL
       publicSchemaOid = publicSchema.rows[0]?.oid ?? null;
       if (!publicSchemaOid) throw new Error("B00106_TEST_PUBLIC_SCHEMA_OID_MISSING");
       const publicInventory = await readUserObjectInventory(client, [publicSchemaOid]);
-      if (publicInventory.length !== 0) {
-        throw new Error("B00106_REFUSING_TO_TOUCH_PREEXISTING_PUBLIC_OBJECTS");
+      const existingCustomSchemas = await client.query(
+        `SELECT count(*)::integer AS count FROM pg_namespace
+         WHERE nspname NOT IN ('pg_catalog','information_schema','public')
+           AND nspname !~ '^pg_'`,
+      );
+      if (publicInventory.length !== 0 || existingCustomSchemas.rows[0]?.count !== 0) {
+        throw new Error("B00106_REFUSING_TO_TOUCH_PREEXISTING_USER_OBJECTS");
       }
       const existingSchema = await client.query(
         "SELECT oid::text AS oid FROM pg_namespace WHERE nspname='ai_platform'",
