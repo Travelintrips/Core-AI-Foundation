@@ -11,6 +11,9 @@ import { logger } from "../lib/logger.js";
 import { extractAgentRuntimeUsage, sanitizeClientJobClaim, sanitizeUpstreamRequestId } from "./agentRuntimeUsageAudit.js";
 import { allowOpenAiForAuthenticatedService } from "./agentRuntimeOpenAiPolicy.js";
 import { SC915_REVIEWER_NAME } from "./sportCenter915ReviewerScope.js";
+import { loadSc915ReviewerAdmission, prepareSc915ReviewBody } from "./sportCenter915ReviewerGateway.js";
+import { consumeSc915ReviewerBudget } from "./sportCenter915ReviewerBudget.js";
+import { createSc915ReviewerIssuerRouter } from "./sportCenter915ReviewerIssuer.js";
 import { ExternalAgentRegistryError, getExternalAgentRegistrySnapshot, heartbeatExternalAgent } from "../services/externalAgentRegistryService.js";
 import { claimCodingBridgeCommand, completeCodingBridgeCommand, renewCodingBridgeCommandClaim, recordClaimedCodingBridgeProgress, getCodingBridgeCommandExecutionState } from "../services/localCodingControlBridgeService.js";
 import { OPENCLAW_PC_CLIENT_IDS } from "../services/openClawFailoverSelectionService.js";
@@ -24,6 +27,11 @@ import { createGpt02ReaderCustodyWorkerIssuerRouter } from "./gpt02-reader-custo
 import { createIssue238ReadonlyClaimRouter } from "./dev-issue238-readonly-claim.js";
 
 const router = Router();
+// Existing issuer and revoke handlers are available only in DEV; issuance
+// itself retains its separate Owner/target/default-OFF gate.
+if (process.env.APP_ENV === "development") {
+  router.use(createSc915ReviewerIssuerRouter());
+}
 router.use(createGpt02ReaderCustodyWorkerIssuerRouter());
 router.use("/ai/agent-runtime/dev/issue238/claim-readiness", createIssue238ReadonlyClaimRouter());
 
@@ -250,18 +258,21 @@ interface AgentUpstream {
   apiKey: string;
 }
 
+function configuredOpenAiUpstream(): AgentUpstream | undefined {
+  const apiKey = getProviderApiKey("openai");
+  if (!apiKey) return undefined;
+  return {
+    provider: "openai",
+    model: (process.env["AI_AGENT_RUNTIME_OPENAI_MODEL"] ?? "gpt-4o").trim() || "gpt-4o",
+    url: "https://api.openai.com/v1/chat/completions",
+    apiKey,
+  };
+}
+
 function configuredUpstreams(): AgentUpstream[] {
   const result: AgentUpstream[] = [];
-
-  const openaiKey = getProviderApiKey("openai");
-  if (openaiKey) {
-    result.push({
-      provider: "openai",
-      model: (process.env["AI_AGENT_RUNTIME_OPENAI_MODEL"] ?? "gpt-4o").trim() || "gpt-4o",
-      url: "https://api.openai.com/v1/chat/completions",
-      apiKey: openaiKey,
-    });
-  }
+  const openai = configuredOpenAiUpstream();
+  if (openai) result.push(openai);
 
   const geminiKey = getProviderApiKey("gemini");
   if (geminiKey) {
@@ -833,13 +844,15 @@ router.post("/ai/agent-runtime/native-checkpoint/:responseId/ack",
 
 router.get(
   "/ai/agent-runtime/health",
-  requireAgentServiceScope("model:chat"),
-  (_req, res) => {
-    // The dedicated SC915 identity has no live gateway admission yet.
+  requireAgentServiceScope("model:chat", hash => hash),
+  async (_req, res) => {
     if (res.locals["aiAgentService"]?.name === SC915_REVIEWER_NAME) {
-      res.json({ status: "degraded", service: "ai-core-agent-runtime",
-        model: AGENT_MODEL_ID, providers: [], upstreamConfigured: false,
-        upstreamAuthorized: false });
+      const admission = await loadSc915ReviewerAdmission(res.locals["aiAgentService"]);
+      const upstream = admission ? configuredOpenAiUpstream() : undefined;
+      res.json({ status: upstream ? "ok" : "degraded", service: "ai-core-agent-runtime",
+        model: AGENT_CHAT_MODEL_ID,
+        providers: upstream ? [{ provider: upstream.provider, model: upstream.model }] : [],
+        upstreamConfigured: !!upstream, upstreamAuthorized: !!upstream });
       return;
     }
     const upstreams = configuredUpstreams();
@@ -867,7 +880,7 @@ router.get(
   (_req, res) => {
     res.json({
       object: "list",
-      data: [AGENT_MODEL_ID, AGENT_CHAT_MODEL_ID].map((id) => ({
+      data: (res.locals["aiAgentService"]?.name === SC915_REVIEWER_NAME ? [AGENT_CHAT_MODEL_ID] : [AGENT_MODEL_ID, AGENT_CHAT_MODEL_ID]).map((id) => ({
         id,
         object: "model",
         created: 0,
@@ -879,15 +892,69 @@ router.get(
 
 router.post(
   "/ai/agent-runtime/v1/chat/completions",
-  requireAgentServiceScope("model:chat"),
+  requireAgentServiceScope("model:chat", hash => hash),
   async (req, res): Promise<void> => {
-    // Reserved review identity must never fall through to the general model proxy.
-    // Keep this fence until the independently reviewed source-only admission is wired.
+    // Reserved identity never enters general provider routing or fallback.
     if (res.locals["aiAgentService"]?.name === SC915_REVIEWER_NAME) {
-      res.status(403).json({ error: {
-        message: "Dedicated source review is not activated.",
-        type: "provider_not_authorized",
-      } });
+      const sourceBody = prepareSc915ReviewBody(req.body);
+      const claim = sourceBody ? await loadSc915ReviewerAdmission(res.locals["aiAgentService"]) : null;
+      if (!sourceBody || !claim) {
+        res.status(403).json({ error: {
+          message: "Dedicated source review is not authorized.",
+          type: "provider_not_authorized",
+        } });
+        return;
+      }
+      const upstream = configuredOpenAiUpstream();
+      if (!upstream) {
+        res.status(503).json(safeUpstreamFailure(503));
+        return;
+      }
+      // Count each paid attempt exactly once, including failures; no fallback.
+      if (!await consumeSc915ReviewerBudget(claim)) {
+        res.status(403).json({ error: {
+          message: "Dedicated review budget unavailable.",
+          type: "provider_not_authorized",
+        } });
+        return;
+      }
+      const gatewayRequestId = randomUUID();
+      res.setHeader("x-ai-core-gateway-request-id", gatewayRequestId);
+      try {
+        const response = await proxyUpstream(upstream, sourceBody);
+        const payload: unknown = response.ok ? await response.json() : null;
+        const usage = extractAgentRuntimeUsage(payload);
+        logger.info({
+          event: "agent_runtime_upstream_usage", gatewayRequestId,
+          upstreamRequestId: sanitizeUpstreamRequestId(response.headers.get("x-request-id")),
+          provider: upstream.provider, model: upstream.model, service: SC915_REVIEWER_NAME,
+          clientJobClaim: null, clientJobVerified: false, attempt: 1, status: response.status,
+          streaming: false, usage,
+          usageReported: usage.promptTokens !== null || usage.completionTokens !== null || usage.totalTokens !== null,
+        }, "[agent-runtime] SC915 source-only usage audit");
+        if (!response.ok) {
+          res.status(response.status).json(safeUpstreamFailure(response.status));
+          return;
+        }
+        // This path emits only review text, never tool or function calls.
+        if (!isRecord(payload) || !Array.isArray(payload.choices) || payload.choices.length !== 1) {
+          res.status(502).json(safeUpstreamFailure(502)); return;
+        }
+        const choice = payload.choices[0];
+        if (!isRecord(choice) || !isRecord(choice.message) ||
+            choice.message.role !== "assistant" || typeof choice.message.content !== "string" ||
+            choice.message.tool_calls !== undefined || choice.message.function_call !== undefined) {
+          res.status(502).json(safeUpstreamFailure(502)); return;
+        }
+        res.setHeader("x-ai-core-agent-runtime", "1");
+        res.setHeader("x-ai-core-provider", upstream.provider);
+        res.setHeader("x-ai-core-model", upstream.model);
+        res.status(200).json(payload);
+      } catch {
+        // Never log source contents, token hashes or upstream credentials.
+        logger.warn({ gatewayRequestId, service: SC915_REVIEWER_NAME }, "[agent-runtime] SC915 provider request failed");
+        res.status(503).json(safeUpstreamFailure(503));
+      }
       return;
     }
     const parsed = ChatCompletionRequest.safeParse(req.body);

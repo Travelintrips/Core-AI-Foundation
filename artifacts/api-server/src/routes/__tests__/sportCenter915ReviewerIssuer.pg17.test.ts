@@ -1,5 +1,6 @@
 import { beforeAll, afterAll, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import express from "express";
 import request from "supertest";
 
@@ -48,7 +49,8 @@ const __pool = (candidateStorage as unknown as { __pool: {
   end(): Promise<void>;
 } }).__pool;
 import { createSc915ReviewerIssuerRouter } from "../sportCenter915ReviewerIssuer.js";
-import { SC915_TARGET_SHA, SC915_PATCH_SHA256 } from "../sportCenter915ReviewerScope.js";
+import { SC915_TARGET_SHA, SC915_PATCH_SHA256, SC915_REVIEWER_NAME, SC915_TARGET_REPO, SC915_TARGET_PR } from "../sportCenter915ReviewerScope.js";
+import { loadSc915ReviewerAdmission, prepareSc915ReviewBody } from "../sportCenter915ReviewerGateway.js";
 import { consumeSc915ReviewerBudget } from "../sportCenter915ReviewerBudget.js";
 
 const app=express();app.use(express.json());app.use(createSc915ReviewerIssuerRouter(candidateDb));
@@ -104,7 +106,36 @@ afterAll(async()=>{await __pool.query("TRUNCATE ai_platform.ai_audit_logs,ai_pla
   expect(await consumeSc915ReviewerBudget({...claim,generationId:"33333333-3333-4333-8333-333333333333"},candidateDb)).toBe(false);
   const revoked=await headers(request(app).post(`${path}/${issued.body.id}/revoke`)).send({generationId:issued.body.generationId});expect(revoked.status).toBe(200);
   expect(await consumeSc915ReviewerBudget(claim,candidateDb)).toBe(false);
- }); it("audit write failure rolls back credential insert",async()=>{
+ });
+ it.skipIf(!process.env.SC915_TEST_PATCH_FILE)("actual gateway source admission and atomic budget on disposable PG17",async()=>{
+  await __pool.query("DELETE FROM ai_platform.ai_audit_logs");
+  await __pool.query("DELETE FROM ai_platform.ai_agent_service_tokens");
+  const issued=await run(); expect(issued.status).toBe(201);
+  const tokenHash=createHash("sha256").update(issued.body.token).digest("hex");
+  const service={id:issued.body.id,name:SC915_REVIEWER_NAME,scopes:["model:chat"],credentialBinding:tokenHash};
+  const env={
+   APP_ENV:"development",AI_AGENT_RUNTIME_OPENAI_APPROVAL_MODE:"disabled",AI_AGENT_RUNTIME_OPENAI_APPROVED_SERVICE_IDS:"",
+   SC915_REVIEWER_OPENAI_ENABLED:"true",SC915_REVIEWER_APPROVED_SERVICE_ID:issued.body.id,
+   SC915_REVIEWER_APPROVED_GENERATION_ID:issued.body.generationId,
+   SC915_REVIEW_TARGET_SHA:SC915_TARGET_SHA,SC915_REVIEW_TARGET_PATCH_SHA256:SC915_PATCH_SHA256,
+  };
+  const patch=readFileSync(process.env.SC915_TEST_PATCH_FILE!,"utf8");
+  const review={model:"ai-core-agent-chat",messages:[{role:"user",content:"SC915_REVIEW_TARGET_PATCH"}],stream:false,
+   reviewBundle:{repo:SC915_TARGET_REPO,pr:SC915_TARGET_PR,sha:SC915_TARGET_SHA,patch}};
+  expect(prepareSc915ReviewBody(review)).not.toBeNull();
+  expect(prepareSc915ReviewBody({...review,reviewBundle:{...review.reviewBundle,patch:patch+"\n"}})).toBeNull();
+  expect(await loadSc915ReviewerAdmission(service,candidateDb,{...env,SC915_REVIEWER_OPENAI_ENABLED:"false"})).toBeNull();
+  expect(await loadSc915ReviewerAdmission({...service,credentialBinding:"b".repeat(64)},candidateDb,env)).toBeNull();
+  const admissions=await Promise.all(Array.from({length:24},()=>loadSc915ReviewerAdmission(service,candidateDb,env)));
+  expect(admissions.filter(Boolean)).toHaveLength(24);
+  const accepted=await Promise.all(admissions.map(claim=>consumeSc915ReviewerBudget(claim,candidateDb)));
+  expect(accepted.filter(Boolean)).toHaveLength(4);
+  expect((await select("SELECT metadata->>'modelRequestsUsed' AS count FROM ai_platform.ai_agent_service_tokens"))[0].count).toBe("4");
+  expect(await loadSc915ReviewerAdmission(service,candidateDb,env)).toBeNull();
+  const revoked=await headers(request(app).post(`${path}/${issued.body.id}/revoke`)).send({generationId:issued.body.generationId});expect(revoked.status).toBe(200);
+  expect(await loadSc915ReviewerAdmission(service,candidateDb,env)).toBeNull();
+ });
+ it("audit write failure rolls back credential insert",async()=>{
   await __pool.query("DELETE FROM ai_platform.ai_audit_logs");await __pool.query("DELETE FROM ai_platform.ai_agent_service_tokens");
   await __pool.query("ALTER TABLE ai_platform.ai_audit_logs ADD CONSTRAINT sc915_fixture_audit_deny CHECK (action <> 'issue_sc915_reviewer_credential')");
   try {expect((await run()).status).toBe(503);expect((await select("SELECT id FROM ai_platform.ai_agent_service_tokens")).length).toBe(0)}

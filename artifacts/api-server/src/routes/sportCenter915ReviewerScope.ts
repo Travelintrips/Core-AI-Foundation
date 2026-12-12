@@ -1,5 +1,5 @@
 /** Issue #1986: source-only, fail-closed authorization *contract* for SC PR #915.
- * NOT wired to HTTP routes, credential issuance or the provider dispatcher.
+ * Used by the isolated DEV gateway candidate; not a live activation.
  * An independently reviewed Owner-only issuer/budget gate is required before use.
  */
 export const SC915_REVIEWER_NAME = "openclaw-sportcenter915-reviewer-dev";

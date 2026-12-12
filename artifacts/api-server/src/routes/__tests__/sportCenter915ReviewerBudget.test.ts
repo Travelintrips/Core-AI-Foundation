@@ -44,6 +44,6 @@ describe("SC915 atomic reviewer budget candidate — source-only",()=>{
   expect(code).toContain("input.tokenHash");
   expect(code).toContain("input.generationId");
   expect(code).toContain(".returning(");
-  expect(runtime).not.toContain("sportCenter915ReviewerBudget");
+  expect(runtime).toContain("consumeSc915ReviewerBudget(claim)");
  });
 });

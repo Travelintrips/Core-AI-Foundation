@@ -19,8 +19,8 @@ describe("Issue1986 source-only Owner issuer contract",()=>{ it("candidate revok
   expect(issuer).toContain('SC915_REVOCATION_TRANSACTION_FAILED');
   expect(issuer).toContain('SC915_REVIEWER_NOT_ACTIVE_OR_WRONG_GENERATION');
   expect(issuer).toContain("metadata}->>'generationId'");
-  expect(runtime).not.toContain('sportCenter915ReviewerIssuer');
- }); it("candidate issuer remains unmounted and transactionally audits token issuance",()=>{
+  expect(runtime).toContain('router.use(createSc915ReviewerIssuerRouter())');
+ }); it("DEV issuer remains gated and transactionally audits token issuance",()=>{
   const issuer=readFileSync(new URL("../sportCenter915ReviewerIssuer.ts",import.meta.url),"utf8");
   const runtime=readFileSync(new URL("../agent-runtime.ts",import.meta.url),"utf8");
   expect(issuer).toContain('database.transaction');
@@ -30,7 +30,7 @@ describe("Issue1986 source-only Owner issuer contract",()=>{ it("candidate revok
   expect(issuer).toContain('requirePasswordChanged');
   expect(issuer).toContain('SC915_REVIEWER_ISSUANCE_ENABLED');
   expect(issuer).not.toMatch(/process\.env\.OPENAI_API_KEY|model:complete|agent:work/);
-  expect(runtime).not.toContain('sportCenter915ReviewerIssuer');
+  expect(runtime).toContain('router.use(createSc915ReviewerIssuerRouter())');
  });
  it("matches explicitly enabled DEV Owner and exact pin",()=>expect(allow({})).toBe(true));
  it("default OFF rejects omitted approval",()=>{

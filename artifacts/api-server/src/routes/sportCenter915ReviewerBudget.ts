@@ -1,4 +1,4 @@
-/** Source-only candidate atomic budget for Issue #1986. NOT wired to the model gateway. */
+/** Atomic budget for Issue #1986 reviewer gateway candidate; live activation remains OFF. */
 import { and, eq, sql } from "drizzle-orm";
 import { aiAgentServiceTokensTable, db } from "@workspace/db";
 import {
@@ -17,7 +17,7 @@ export function isSc915BudgetClaim(input: unknown): input is { serviceId: string
 }
 /** Must be called only AFTER middleware authenticates token hash from server custody.
  * Transaction/UPDATE is atomic; no model upstream may be attempted before true.
- * This candidate is deliberately NOT imported into agent-runtime.ts.
+ * The dedicated gateway calls this before its one provider attempt.
  */
 export async function consumeSc915ReviewerBudget(input: unknown,
   database: Pick<typeof db, "update"> = db): Promise<boolean> {

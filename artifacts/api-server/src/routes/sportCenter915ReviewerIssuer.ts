@@ -1,4 +1,4 @@
-/** Issue #1986 source-only candidate. NOT mounted in agent-runtime.ts. */
+/** Issue #1986 source candidate: DEV-only registration and default-OFF issuance. */
 import { randomBytes, randomUUID } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
 import { Router, type Request, type Response, type NextFunction } from "express";
@@ -23,9 +23,9 @@ function sameOrigin(req: Request, res: Response, next: NextFunction): void {
   next();
 }
 
-/** Router factory exists only for isolated test construction, not runtime import.
- * First generation only; renewal/revoke/atomic budget must be reviewed separately.
- * Never enable this candidate without a reviewed revoke/usage-budget integration.
+/** Router factory for DEV-only candidate registration and isolated tests.
+ * First generation only; the revocation and budget implementation remain bounded.
+ * Never enable this candidate without separate review and Owner authorization.
  */
 export function createSc915ReviewerIssuerRouter(database: Pick<typeof db, "transaction"> = db) {
   const router = Router();
