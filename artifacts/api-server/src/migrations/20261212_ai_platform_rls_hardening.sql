@@ -56,6 +56,21 @@ ALTER TABLE ai_platform.gpt02_dev_command_archive_20261030 ENABLE ROW LEVEL SECU
 ALTER TABLE ai_platform.gpt02_legacy_commands_archive_20261105 ENABLE ROW LEVEL SECURITY;
 ALTER TABLE ai_platform.gpt02_legacy_responses_archive_20261105 ENABLE ROW LEVEL SECURITY;
 
+-- Make the policy portion safe to re-run against the already-hardened DEV database.
+DROP POLICY IF EXISTS issue1968_runtime_select ON ai_platform.ai_core_mcp_event_deliveries;
+DROP POLICY IF EXISTS issue1968_runtime_insert ON ai_platform.ai_core_mcp_event_deliveries;
+DROP POLICY IF EXISTS issue1968_runtime_update ON ai_platform.ai_core_mcp_event_deliveries;
+DROP POLICY IF EXISTS issue1968_runtime_select ON ai_platform.ai_core_mcp_event_subscriptions;
+DROP POLICY IF EXISTS issue1968_runtime_insert ON ai_platform.ai_core_mcp_event_subscriptions;
+DROP POLICY IF EXISTS issue1968_runtime_update ON ai_platform.ai_core_mcp_event_subscriptions;
+DROP POLICY IF EXISTS issue1968_runtime_select ON ai_platform.ai_core_chat_inbox_messages;
+DROP POLICY IF EXISTS issue1968_runtime_insert ON ai_platform.ai_core_chat_inbox_messages;
+DROP POLICY IF EXISTS issue1968_runtime_update_read_at ON ai_platform.ai_core_chat_inbox_messages;
+DROP POLICY IF EXISTS issue1968_runtime_select ON ai_platform.mcp_oauth_pairings;
+DROP POLICY IF EXISTS issue1968_runtime_insert ON ai_platform.mcp_oauth_pairings;
+DROP POLICY IF EXISTS issue1968_runtime_update_approval ON ai_platform.mcp_oauth_pairings;
+DROP POLICY IF EXISTS issue1968_runtime_delete ON ai_platform.mcp_oauth_pairings;
+
 -- MCP event deliveries: the active runtime needs read/enqueue/update only.
 CREATE POLICY issue1968_runtime_select
   ON ai_platform.ai_core_mcp_event_deliveries
