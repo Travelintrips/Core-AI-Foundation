@@ -308,12 +308,21 @@ function AgentCredentialsPanel() {
   const [refreshing, setRefreshing] = useState(false);
   const [lastRefresh, setLastRefresh] = useState<string | null>(null);
   const isB00106Dev = typeof window !== "undefined" && window.location.hostname === "dev.cstlogistic.co.id";
-  const [reviewerStatus, setReviewerStatus] = useState<{
+  type B00106ReviewerStatus = {
     state: string; id: string | null; name: string; expiresAt: string | null; generationId: string | null;
     requestCount: number; maxRequests: number; leaseMinutes: number; canReissue: boolean; canRevoke: boolean; sourceSha: string;
-  } | null>(null);
+  };
+  const [reviewerStatus, setReviewerStatus] = useState<B00106ReviewerStatus | null>(null);
   const [reviewerToken, setReviewerToken] = useState("");
   const [reviewerTokenVisible, setReviewerTokenVisible] = useState(false);
+  const [reviewerTokenBinding, setReviewerTokenBinding] = useState<{
+    id: string; generationId: string; expiresAt: string;
+  } | null>(null);
+  const clearReviewerToken = () => {
+    setReviewerToken("");
+    setReviewerTokenVisible(false);
+    setReviewerTokenBinding(null);
+  };
   const [reviewerBusy, setReviewerBusy] = useState(false);
   const [reviewerRefreshing, setReviewerRefreshing] = useState(false);
   const [reviewerError, setReviewerError] = useState("");
@@ -322,6 +331,21 @@ function AgentCredentialsPanel() {
     void refresh();
     if (isB00106Dev) void refreshReviewerStatus();
   }, []);
+  useEffect(() => {
+    if (!reviewerTokenBinding) return;
+    const expiresAt = Date.parse(reviewerTokenBinding.expiresAt);
+    const clear = () => {
+      setReviewerToken("");
+      setReviewerTokenVisible(false);
+      setReviewerTokenBinding(null);
+    };
+    if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
+      clear();
+      return;
+    }
+    const timer = window.setTimeout(clear, expiresAt - Date.now());
+    return () => window.clearTimeout(timer);
+  }, [reviewerTokenBinding]);
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   if (ADMIN_KEY) headers["x-admin-api-key"] = ADMIN_KEY;
   async function refresh() {
@@ -341,8 +365,8 @@ function AgentCredentialsPanel() {
       setRefreshing(false);
     }
   }
-  async function refreshReviewerStatus() {
-    if (!isB00106Dev) return;
+  async function refreshReviewerStatus(): Promise<B00106ReviewerStatus | null> {
+    if (!isB00106Dev) return null;
     setReviewerRefreshing(true);
     setReviewerError("");
     try {
@@ -353,7 +377,7 @@ function AgentCredentialsPanel() {
       const payload = body && typeof body === "object" ? body as Record<string, unknown> : {};
       if (!response.ok) throw new Error(String(payload.error ?? "Reviewer status failed (" + response.status + ")"));
       if (typeof payload.state !== "string") throw new Error("Invalid B001-06 reviewer status response");
-      setReviewerStatus({
+      const nextStatus: B00106ReviewerStatus = {
         state: payload.state,
         id: typeof payload.id === "string" ? payload.id : null,
         name: typeof payload.name === "string" ? payload.name : "openclaw-pc-worker-413",
@@ -365,10 +389,26 @@ function AgentCredentialsPanel() {
         canReissue: payload.canReissue === true,
         canRevoke: payload.canRevoke === true,
         sourceSha: typeof payload.sourceSha === "string" ? payload.sourceSha : "",
-      });
+      };
+      setReviewerStatus(nextStatus);
+
+      // A one-time secret is displayable only while the server still reports
+      // the same active service generation and expiry.
+      if (reviewerTokenBinding && (
+        nextStatus.state !== "active" ||
+        nextStatus.id !== reviewerTokenBinding.id ||
+        nextStatus.generationId !== reviewerTokenBinding.generationId ||
+        nextStatus.expiresAt !== reviewerTokenBinding.expiresAt ||
+        Date.parse(reviewerTokenBinding.expiresAt) <= Date.now()
+      )) {
+        clearReviewerToken();
+      }
+      return nextStatus;
     } catch (err) {
       setReviewerStatus(null);
+      clearReviewerToken();
       setReviewerError(err instanceof Error ? err.message : String(err));
+      return null;
     } finally {
       setReviewerRefreshing(false);
     }
@@ -376,10 +416,11 @@ function AgentCredentialsPanel() {
   async function reissueReviewerCredential() {
     if (!reviewerStatus?.canReissue || reviewerBusy) return;
     if (!window.confirm("Rotate the existing B001-06 reviewer credential in DEV? The approved service UUID stays the same, but the previous token becomes invalid. The new token expires after 10 minutes or 4 model requests.")) return;
+    const previousGenerationId = reviewerStatus.generationId;
     setReviewerBusy(true);
     setReviewerError("");
     setReviewerNotice("");
-    setReviewerToken("");
+    clearReviewerToken();
     try {
       const response = await fetch("/api/ai/agent-runtime/credentials/b00106-reviewer", {
         method: "POST", headers, credentials: "same-origin", cache: "no-store", body: JSON.stringify({}),
@@ -387,17 +428,37 @@ function AgentCredentialsPanel() {
       const body: unknown = await response.json().catch(() => null);
       const payload = body && typeof body === "object" ? body as Record<string, unknown> : {};
       if (!response.ok) throw new Error(String(payload.error ?? "Reviewer credential rotation failed (" + response.status + ")"));
+
+      const validGeneration = typeof payload.generationId === "string" &&
+        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(payload.generationId);
+      const expiryMs = typeof payload.expiresAt === "string" ? Date.parse(payload.expiresAt) : Number.NaN;
       if (typeof payload.token !== "string" || payload.token.length !== 64 ||
           typeof payload.id !== "string" || payload.id !== reviewerStatus.id ||
-          payload.name !== reviewerStatus.name || typeof payload.generationId !== "string" ||
-          typeof payload.expiresAt !== "string") {
-        throw new Error("Reviewer rotation response did not match the exact Owner-approved service UUID and one-time token contract");
+          payload.name !== reviewerStatus.name || !validGeneration ||
+          (previousGenerationId !== null && payload.generationId === previousGenerationId) ||
+          !Number.isFinite(expiryMs) || expiryMs <= Date.now() ||
+          expiryMs > Date.now() + 10 * 60_000 + 30_000) {
+        throw new Error("Reviewer rotation response did not match the approved UUID, fresh generation, and 10-minute lease contract");
       }
+
+      // Do not reveal the one-time secret until a separate status read confirms
+      // the same active generation and exact expiry in the database.
+      const latest = await refreshReviewerStatus();
+      if (!latest || latest.state !== "active" || latest.id !== payload.id ||
+          latest.generationId !== payload.generationId || latest.expiresAt !== payload.expiresAt) {
+        throw new Error("The new reviewer token was not confirmed by a matching active status read; the secret was withheld");
+      }
+
+      setReviewerTokenBinding({
+        id: payload.id,
+        generationId: payload.generationId as string,
+        expiresAt: payload.expiresAt as string,
+      });
       setReviewerToken(payload.token);
       setReviewerTokenVisible(false);
       setReviewerNotice("Token tersedia satu kali. Salin ke konfigurasi service OpenClaw reviewer; jangan kirim melalui chat.");
-      await refreshReviewerStatus();
     } catch (err) {
+      clearReviewerToken();
       const message = err instanceof Error ? err.message : String(err);
       await refreshReviewerStatus();
       setReviewerError(message);
@@ -419,16 +480,28 @@ function AgentCredentialsPanel() {
       const body: unknown = await response.json().catch(() => null);
       const payload = body && typeof body === "object" ? body as Record<string, unknown> : {};
       if (!response.ok) throw new Error(String(payload.error ?? "Reviewer revocation failed (" + response.status + ")"));
+      clearReviewerToken();
       setReviewerNotice("Credential revoked. Refresh status, then reissue the same approved reviewer UUID if needed.");
       await refreshReviewerStatus();
     } catch (err) {
+      await refreshReviewerStatus();
       setReviewerError(err instanceof Error ? err.message : String(err));
     } finally {
       setReviewerBusy(false);
     }
   }
   async function copyReviewerToken() {
-    if (!reviewerToken) return;
+    if (!reviewerToken || !reviewerTokenBinding) return;
+    const bindingIsCurrent = reviewerStatus?.state === "active" &&
+      reviewerStatus.id === reviewerTokenBinding.id &&
+      reviewerStatus.generationId === reviewerTokenBinding.generationId &&
+      reviewerStatus.expiresAt === reviewerTokenBinding.expiresAt &&
+      Date.parse(reviewerTokenBinding.expiresAt) > Date.now();
+    if (!bindingIsCurrent) {
+      clearReviewerToken();
+      setReviewerError("Token disembunyikan karena generasi reviewer tidak lagi aktif atau cocok dengan status server.");
+      return;
+    }
     try {
       await navigator.clipboard.writeText(reviewerToken);
       setReviewerNotice("Token copied. Paste it only into the OpenClaw reviewer service configuration.");
@@ -593,7 +666,12 @@ function AgentCredentialsPanel() {
             )}
             {reviewerError && <p role="alert" className="text-sm text-destructive">{reviewerError}</p>}
             {reviewerNotice && <p role="status" className="text-sm text-muted-foreground">{reviewerNotice}</p>}
-            {reviewerToken && (
+            {reviewerToken && reviewerTokenBinding &&
+              reviewerStatus?.state === "active" &&
+              reviewerStatus.id === reviewerTokenBinding.id &&
+              reviewerStatus.generationId === reviewerTokenBinding.generationId &&
+              reviewerStatus.expiresAt === reviewerTokenBinding.expiresAt &&
+              Date.parse(reviewerTokenBinding.expiresAt) > Date.now() && (
               <div className="space-y-2 border-t pt-3">
                 <Label htmlFor="b00106-reviewer-token">One-time reviewer token · keep out of chat</Label>
                 <Input id="b00106-reviewer-token" type={reviewerTokenVisible ? "text" : "password"} value={reviewerToken} readOnly autoComplete="off" />
@@ -602,7 +680,7 @@ function AgentCredentialsPanel() {
                   <Button type="button" variant="outline" onClick={() => setReviewerTokenVisible(value => !value)}>
                     {reviewerTokenVisible ? "Hide token" : "Show token"}
                   </Button>
-                  <Button type="button" variant="ghost" onClick={() => { setReviewerToken(""); setReviewerTokenVisible(false); }}>Clear from page</Button>
+                  <Button type="button" variant="ghost" onClick={clearReviewerToken}>Clear from page</Button>
                 </div>
               </div>
             )}

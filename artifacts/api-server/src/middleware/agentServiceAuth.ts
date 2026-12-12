@@ -12,6 +12,14 @@ export function hashAgentServiceToken(token: string): string {
   return createHash("sha256").update(token, "utf8").digest("hex");
 }
 
+export function buildTokenUsageTelemetryWhere(serviceId: string, tokenHash: string) {
+  return and(
+    eq(aiAgentServiceTokensTable.id, serviceId),
+    eq(aiAgentServiceTokensTable.tokenHash, tokenHash),
+    eq(aiAgentServiceTokensTable.isActive, true),
+  );
+}
+
 function readAgentToken(req: Request): string | null {
   const direct = req.headers["x-ai-agent-token"];
   if (typeof direct === "string" && direct.trim()) return direct.trim();
@@ -72,19 +80,23 @@ export function requireAgentServiceScope(requiredScope: string, credentialBindin
       // heartbeats can be frequent, and writing last_used_at on every request
       // doubles database pressure exactly when the connection pool is busy.
       const usageUpdateAt = Date.now();
-      const previousUsageUpdateAt = lastTokenUsageUpdateAt.get(record.id) ?? 0;
+      // A credential rotation keeps the approved service UUID stable but replaces
+      // its token hash. Throttle per token generation, and bind the best-effort
+      // telemetry write to the exact hash that authenticated this request.
+      const usageUpdateKey = `${record.id}:${tokenHash}`;
+      const previousUsageUpdateAt = lastTokenUsageUpdateAt.get(usageUpdateKey) ?? 0;
       if (usageUpdateAt - previousUsageUpdateAt >= TOKEN_USAGE_UPDATE_INTERVAL_MS) {
-        lastTokenUsageUpdateAt.set(record.id, usageUpdateAt);
+        lastTokenUsageUpdateAt.set(usageUpdateKey, usageUpdateAt);
         void withTransientDatabaseRetry(() => db
           .update(aiAgentServiceTokensTable)
           .set({ lastUsedAt: new Date(usageUpdateAt), updatedAt: new Date(usageUpdateAt) })
-          .where(eq(aiAgentServiceTokensTable.id, record.id)), {
+          .where(buildTokenUsageTelemetryWhere(record.id, tokenHash)), {
             attempts: 2,
             baseDelayMs: 250,
           })
           .catch((error) => {
-            if (lastTokenUsageUpdateAt.get(record.id) === usageUpdateAt) {
-              lastTokenUsageUpdateAt.delete(record.id);
+            if (lastTokenUsageUpdateAt.get(usageUpdateKey) === usageUpdateAt) {
+              lastTokenUsageUpdateAt.delete(usageUpdateKey);
             }
             logger.warn(
               { err: error, service: record.name },
