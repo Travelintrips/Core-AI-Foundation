@@ -242,7 +242,8 @@ describe.skipIf(!enabled)("B001-06 atomic budget against a disposable PostgreSQL
         const objects = await pool.query(
           `SELECT
              (SELECT count(*)::integer FROM pg_namespace
-              WHERE nspname NOT IN ('pg_catalog','information_schema','public')) AS custom_schemas,
+              WHERE nspname NOT IN ('pg_catalog','information_schema','public')
+                AND nspname !~ '^pg_') AS custom_schemas,
              (SELECT count(*)::integer FROM pg_class c
               JOIN pg_namespace n ON n.oid=c.relnamespace
               WHERE n.nspname='ai_platform' AND c.relkind IN ('r','p','v','m','S','f')) AS user_relations,
