@@ -6,7 +6,7 @@ This is a one-shot, root-only deployment path for exactly one candidate:
 
 - Repository: `Travelintrips/Core-AI-Foundation`
 - PR: #1982
-- Candidate: `d00da25b92db0c0f9ff3c9ef564ec6915f3b5780`
+- Candidate: `fa66f31238bb0024f077fea19af6e1286a116b6e`
 - One-time human review exception: bizportal approval on the exact candidate
   SHA is required for this DEV-only backport. The release receipt explicitly
   records openClawAdvisoryReceiptVerified=false; this does not claim OpenClaw
@@ -15,7 +15,7 @@ This is a one-shot, root-only deployment path for exactly one candidate:
 - Target: `https://dev.cstlogistic.co.id`
 - PROD is never a target.
 
-It does not merge the candidate to `develop`, does not deploy the current `develop` HEAD, and does not import the unrelated 88-commit line. The candidate must remain a strict descendant of the deployed baseline with exactly twelve commits and the exact twelve-file allowlist embedded in the script.
+It does not merge the candidate to `develop`, does not deploy the current `develop` HEAD, and does not import the unrelated 88-commit line. The candidate must remain a strict descendant of the deployed baseline with exactly fourteen commits and the exact thirteen-file allowlist embedded in the script.
 
 ## Gates enforced by the script
 
@@ -23,7 +23,7 @@ It does not merge the candidate to `develop`, does not deploy the current `devel
 2. The latest review from `bizportal` on that exact SHA must be `APPROVED`. An approval on another SHA is rejected.
 3. CI Verify, PostgreSQL 17 QA, and Task 189 delegation runs must all be completed-success on the exact candidate SHA.
 4. The CI build artifact must exist, be unexpired, and match its pinned artifact ID and SHA-256 digest.
-5. GitHub Compare must prove the exact PR-base-to-candidate scope: nine commits and the exact eleven PR paths. Before execution, the VPS validates its root-owned live source checkout at the exact deployed baseline with no tracked modifications, imports that baseline commit into the isolated candidate checkout, then verifies baseline-to-candidate ancestry of exactly twelve commits and the exact twelve-file allowlist.
+5. GitHub Compare must prove the exact PR-base-to-candidate scope: eleven commits and the exact twelve PR paths. Before execution, the VPS validates its root-owned live source checkout at the exact deployed baseline with no tracked modifications, imports that baseline commit into the isolated candidate checkout, then verifies baseline-to-candidate ancestry of exactly fourteen commits and the exact thirteen-file allowlist.
 6. Public and local DEV health must still report the exact rollback baseline before deployment.
 7. PROD AI Core must pass its public health/SHA check. AI Task PROD must have Docker health `healthy` and `https://ai-task.cstlogistic.co.id/api/healthz` must return HTTP 200 with `status=ok`. Both PROD container identities are rechecked after the DEV swap; AI Task public health is rechecked as well.
 8. OpenAI approval must be explicitly disabled in the new DEV container; approved service IDs must be empty; B001-06 reviewer credential issuance must be explicitly false.
@@ -45,7 +45,7 @@ Run the read-only check first:
 sudo -n /usr/bin/python3 /usr/local/sbin/cst-vps-b00106-backport-release.py --preflight
 ```
 
-The preflight does not build an image, create a container, change files, or restart services. It blocks while the independent `bizportal` approval is pending.
+The preflight does not build an image, create a container, change files, or restart services. The read-only preflight requires the independent `bizportal` approval on the exact candidate SHA and all other pinned evidence to remain current.
 
 Only after the exact approval and all other gates pass, the Owner's existing release authorization is represented by the explicit command flag:
 
@@ -58,7 +58,7 @@ The script has no user-supplied SHA parameter. It cannot be redirected to anothe
 ## Execution and rollback
 
 - A shared deployment lock prevents overlap with the normal DEV release.
-- The exact live baseline commit is imported from the root-owned `/opt/cst-vps-dev-release/source` checkout, whose tracked tree must have no modifications, using a shallow-aware local fetch before the PR head is fetched. Pre-existing untracked artifacts are ignored and are neither imported, deleted, nor modified. The isolated candidate checkout then verifies the ten-commit ancestry and eleven-file baseline diff. The existing DEV source checkout is not modified.
+- The exact live baseline commit is imported from the root-owned `/opt/cst-vps-dev-release/source` checkout, whose tracked tree must have no modifications, using a shallow-aware local fetch before the PR head is fetched. Pre-existing untracked artifacts are ignored and are neither imported, deleted, nor modified. The isolated candidate checkout then verifies the fourteen-commit ancestry and thirteen-file baseline diff. The existing DEV source checkout is not modified.
 - Source is prepared in a separate root-owned path under `/opt/cst-vps-b00106-backport/`.
 - The image is built from the exact candidate SHA using the VPS's existing pinned offline Corepack cache and constrained Docker builder.
 - The image must contain the exact `.cst-build-sha` marker.
@@ -72,4 +72,4 @@ The script has no user-supplied SHA parameter. It cannot be redirected to anothe
 
 ## Current status
 
-The source and unit tests are prepared locally. This path is not installed at `/usr/local/sbin` and has not been executed in deployment mode. PR #1982 has an exact-head `bizportal` approval and its required CI/QA runs are PASS; that evidence does not replace the Owner's separate release authorization. No DEV or PROD runtime changes are made by creating or reviewing this path.
+The source and unit tests are prepared locally. This path is not installed at `/usr/local/sbin` and has not been executed in deployment mode. On 2026-12-12, PR #1982 received exact-head `bizportal` approval for `fa66f31238bb0024f077fea19af6e1286a116b6e` at 2026-12-12T04:55:46Z. Exact-head CI Verify run `48887988051`, PostgreSQL 17 QA run `48887988162`, and Task 189 run `48887988598` all completed successfully. The CI build artifact is `16575282192`, SHA-256 `95b04de80f2e3dc6b598436fe8e331da1056d5b05a63169485600c29bc5fdc7c`. PR-base compare is exactly eleven commits and twelve paths; deployed-baseline ancestry is exactly fourteen commits and thirteen paths. OpenClaw advisory receipt remains absent and is explicitly recorded as unverified under the one-time human-review exception; this is not OpenClaw technical approval. The evidence does not replace the Owner's separate release authorization for this exact SHA. No DEV or PROD runtime changes have been made by creating or reviewing this path.
