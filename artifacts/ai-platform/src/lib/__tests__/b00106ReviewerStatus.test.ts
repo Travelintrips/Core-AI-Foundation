@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   canReissueB00106ReviewerCredential,
+  canRevokeB00106ReviewerCredential,
   confirmsFinalizedB00106ReviewerGeneration,
   parseB00106ReviewerStatusReadback,
 } from "../b00106ReviewerStatus";
@@ -71,6 +72,7 @@ describe("parseB00106ReviewerStatusReadback", () => {
     expect(parsed).not.toBeNull();
     expect(confirmsFinalizedB00106ReviewerGeneration(parsed, ID, GENERATION)).toBe(true);
     expect(canReissueB00106ReviewerCredential(parsed)).toBe(true);
+    expect(canRevokeB00106ReviewerCredential(parsed)).toBe(false);
   });
 
   it.each([
@@ -79,6 +81,16 @@ describe("parseB00106ReviewerStatusReadback", () => {
   ])("preserves valid informational state: %s", (_label, value) => {
     expect(parseB00106ReviewerStatusReadback(value)).not.toBeNull();
     expect(canReissueB00106ReviewerCredential(parseB00106ReviewerStatusReadback(value))).toBe(false);
+  });
+
+  it("allows revocation only for a validated non-finalized generation", () => {
+    const parsed = parseB00106ReviewerStatusReadback({
+      state: "active", id: ID, name: NAME, generationId: GENERATION,
+      canReissue: false, canRevoke: true,
+    });
+    expect(parsed).not.toBeNull();
+    expect(canRevokeB00106ReviewerCredential(parsed)).toBe(true);
+    expect(canReissueB00106ReviewerCredential(parsed)).toBe(false);
   });
 
   it.each([
@@ -95,6 +107,9 @@ describe("parseB00106ReviewerStatusReadback", () => {
     ["malformed service UUID", { ...raw(), id: "bad-id" }],
     ["malformed generation UUID", { ...raw(), generationId: "bad-generation" }],
     ["ambiguous stale legacy generation", { ...raw(), state: "stale", generationId: null }],
+    ["contradictory eligibility flags", { ...raw(), canRevoke: true }],
+    ["active status cannot allow reissue", { ...raw(), state: "active" }],
+    ["stale status must prove finalization", { ...raw(), state: "stale", canReissue: false }],
     ["numeric informational UUID", { state: "approval_not_configured", name: NAME, id: 7, canReissue: false, canRevoke: false }],
     ["numeric informational generation", { state: "approval_not_configured", name: NAME, generationId: 7, canReissue: false, canRevoke: false }],
   ])("rejects %s before finalization confirmation", (_label, value) => {

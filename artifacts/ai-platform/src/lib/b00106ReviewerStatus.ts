@@ -51,13 +51,16 @@ export function parseB00106ReviewerStatusReadback(value: unknown): B00106Reviewe
   const canReissue = value["canReissue"];
   const canRevoke = value["canRevoke"];
 
+  if (canReissue && canRevoke) return null;
   if (state === "approval_not_configured") {
     if (id !== null || generationId !== "" || canReissue || canRevoke) return null;
   } else if (state === "approved_principal_not_provisioned") {
     if (id === null || !UUID.test(id) || generationId !== "" || canReissue || canRevoke) return null;
   } else if (id === null || !UUID.test(id) || generationId === "" ||
       (generationId !== null && !GENERATION_UUID.test(generationId)) ||
-      (generationId === null && state === "stale")) {
+      (generationId === null && state === "stale") ||
+      ((state === "invalid" || state === "target_unavailable" || state === "active") && canReissue) ||
+      (state === "stale" && (!canReissue || canRevoke))) {
     return null;
   }
 
@@ -82,6 +85,19 @@ export function canReissueB00106ReviewerCredential(
     !(status.generationId === null && status.state === "stale") &&
     FINALIZED_STATES.has(status.state) &&
     status.canReissue === true && status.canRevoke === false;
+}
+
+/** Only a validated non-finalized principal may expose a revoke action. */
+export function canRevokeB00106ReviewerCredential(
+  status: B00106ReviewerStatusReadback | null,
+): boolean {
+  return !!status &&
+    KNOWN_STATES.has(status.state) &&
+    status.name === REVIEWER_NAME &&
+    typeof status.id === "string" && UUID.test(status.id) &&
+    (status.generationId === null || GENERATION_UUID.test(status.generationId)) &&
+    !(status.generationId === null && status.state === "stale") &&
+    status.canRevoke === true && status.canReissue === false;
 }
 
 /**

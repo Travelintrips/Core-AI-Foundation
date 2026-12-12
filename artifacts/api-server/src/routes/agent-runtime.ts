@@ -1143,8 +1143,10 @@ function buildOpenAiSseFromChatCompletion(payload: unknown): string[] | null {
         choice["message"]["role"] !== "assistant" ||
         !Object.prototype.hasOwnProperty.call(choice["message"], "content") ||
         (choice["message"]["content"] !== null && typeof choice["message"]["content"] !== "string") ||
-        typeof choice["finish_reason"] !== "string" ||
-        !OPENAI_CHAT_COMPLETION_FINISH_REASONS.has(choice["finish_reason"])) {
+        !Object.prototype.hasOwnProperty.call(choice, "finish_reason") ||
+        (choice["finish_reason"] !== null &&
+          (typeof choice["finish_reason"] !== "string" ||
+            !OPENAI_CHAT_COMPLETION_FINISH_REASONS.has(choice["finish_reason"])))) {
       return null;
     }
 

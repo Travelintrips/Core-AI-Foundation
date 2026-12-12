@@ -177,6 +177,11 @@ describe("agent runtime provider fallback", () => {
           message: { role: "assistant", content: "OK", function_call: null, tool_calls: null },
           finish_reason: "stop",
         },
+        {
+          index: 4,
+          message: { role: "assistant", content: "OK" },
+          finish_reason: null,
+        },
       ],
     }), { status: 200, headers: { "content-type": "application/json; charset=utf-8" } }));
 
@@ -187,7 +192,7 @@ describe("agent runtime provider fallback", () => {
     expect(res.status).toBe(200);
     const frames = res.text.split(/\r?\n\r?\n/).filter((frame: string) => frame.startsWith("data: "));
     const chunks = frames.filter((frame: string) => frame !== "data: [DONE]").map((frame: string) => JSON.parse(frame.slice(6)));
-    expect(chunks).toHaveLength(9);
+    expect(chunks).toHaveLength(11);
     expect(chunks[0].system_fingerprint).toBeNull();
     expect(chunks[0].service_tier).toBe("priority");
     expect(chunks[0].choices[0].delta.refusal).toBeNull();
@@ -203,8 +208,10 @@ describe("agent runtime provider fallback", () => {
     expect(chunks[6].choices[0].delta.function_call).toBeNull();
     expect(chunks[6].choices[0].delta.tool_calls).toBeNull();
     expect(chunks[7].choices[0].finish_reason).toBe("stop");
-    expect(chunks[8].choices).toEqual([]);
-    expect(chunks[8].usage).toBeNull();
+    expect(chunks[8].choices[0].finish_reason).toBeNull();
+    expect(chunks[9].choices[0].finish_reason).toBeNull();
+    expect(chunks[10].choices).toEqual([]);
+    expect(chunks[10].usage).toBeNull();
     expect(frames.filter((frame: string) => frame === "data: [DONE]")).toHaveLength(1);
   });
 
@@ -222,7 +229,7 @@ describe("agent runtime provider fallback", () => {
       missingId,
       { ...valid, object: "not-a-completion" },
       { ...valid, choices: [{ index: 0, message: {}, finish_reason: "stop" }] },
-      { ...valid, choices: [{ index: 0, message: { role: "assistant", content: "OK" }, finish_reason: null }] },
+      { ...valid, choices: [{ index: 0, message: { role: "assistant", content: "OK" } }] },
       { ...valid, error: { message: "error must not be hidden" } },
       { ...valid, choices: [{ index: 0, message: { role: "assistant", content: null, audio: {} }, finish_reason: "stop" }] },
       { ...valid, choices: [{ index: 0, message: { role: "assistant", content: null, audio: { id: "audio_1", expires_at: 1, data: "", transcript: "", format: "mp3", voice: "alloy" } }, finish_reason: "stop" }] },

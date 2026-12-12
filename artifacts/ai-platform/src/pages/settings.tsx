@@ -14,6 +14,7 @@ import { Label } from "@/components/ui/label";
 import { preflightPchpEncryption, encryptPchpWorkerToken, downloadEncryptedPchpCredential } from "@/lib/pchp-token-transport";
 import {
   canReissueB00106ReviewerCredential,
+  canRevokeB00106ReviewerCredential,
   confirmsFinalizedB00106ReviewerGeneration,
   parseB00106ReviewerStatusReadback,
 } from "@/lib/b00106ReviewerStatus";
@@ -691,7 +692,7 @@ function AgentCredentialsPanel() {
                   {reviewerBusy ? "Working…" : "Reissue same reviewer ID"}
                 </Button>
               )}
-              {reviewerStatus?.canRevoke && (
+              {canRevokeB00106ReviewerCredential(reviewerStatus) && (
                 <Button type="button" variant="outline" onClick={() => void revokeReviewerCredential()} disabled={reviewerBusy || reviewerRefreshing}>
                   Revoke current token
                 </Button>
