@@ -1845,6 +1845,7 @@ router.post(
       if (!res.writableEnded) clientAbortController.abort(new Error("Downstream client disconnected."));
     };
     res.once("close", abortOnClientDisconnect);
+    if (res.destroyed || res.writableEnded) abortOnClientDisconnect();
 
     try {
       for (let index = 0; index < upstreams.length; index += 1) {

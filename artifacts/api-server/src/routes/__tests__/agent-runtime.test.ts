@@ -361,6 +361,8 @@ describe("agent runtime provider fallback", () => {
         JSON.stringify({
           id: "chatcmpl-marked-chat",
           object: "chat.completion",
+          created: 1_797_099_004,
+          model: "gpt-4o",
           choices: [
             {
               index: 0,
