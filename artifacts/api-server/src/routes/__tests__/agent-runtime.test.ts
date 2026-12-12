@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import express from "express";
 import request from "supertest";
 
@@ -41,15 +41,22 @@ async function buildApp() {
   return app;
 }
 
+const REVIEWER_SERVICE_ID = "11111111-1111-4111-8111-111111111111";
+const REVIEWER_TOKEN_HASH = "a".repeat(64);
+const originalAppEnv = process.env["APP_ENV"];
+
 function authorizeReviewerOpenAi() {
+  const now = Date.now();
+  process.env["APP_ENV"] = "development";
   process.env["AI_AGENT_RUNTIME_OPENAI_APPROVAL_MODE"] = "dedicated-service";
-  process.env["AI_AGENT_RUNTIME_OPENAI_APPROVED_SERVICE_IDS"] = "11111111-1111-4111-8111-111111111111";
+  process.env["AI_AGENT_RUNTIME_OPENAI_APPROVED_SERVICE_IDS"] = REVIEWER_SERVICE_ID;
   mockService.current = {
-    id: "11111111-1111-4111-8111-111111111111",
+    id: REVIEWER_SERVICE_ID,
     name: "openclaw-pc-worker-413",
     scopes: ["model:chat"],
-    createdAt: new Date(Date.now() - 60_000),
-    expiresAt: new Date(Date.now() + 9 * 60_000),
+    createdAt: new Date(now - 60_000),
+    expiresAt: new Date(now + 9 * 60_000),
+    authenticatedTokenHash: REVIEWER_TOKEN_HASH,
   };
 }
 
@@ -58,8 +65,11 @@ describe("agent runtime provider fallback", () => {
     vi.restoreAllMocks();
     mockGetProviderApiKey.mockReset();
     mockBudgetClaim.mockReset();
-    mockBudgetClaim.mockResolvedValue(true);
+    mockBudgetClaim.mockImplementation(async (serviceId: unknown, tokenHash: unknown) =>
+      serviceId === REVIEWER_SERVICE_ID && tokenHash === REVIEWER_TOKEN_HASH,
+    );
     mockService.current = null;
+    process.env["APP_ENV"] = "development";
     delete process.env["AI_AGENT_RUNTIME_OPENAI_APPROVAL_MODE"];
     delete process.env["AI_AGENT_RUNTIME_OPENAI_APPROVED_SERVICE_IDS"];
     mockGetProviderApiKey.mockImplementation((slug: string) =>
@@ -72,6 +82,11 @@ describe("agent runtime provider fallback", () => {
     delete process.env["AI_AGENT_RUNTIME_GEMINI_MODEL"];
     delete process.env["AI_AGENT_RUNTIME_MISTRAL_MODEL"];
     delete process.env["AI_AGENT_RUNTIME_ANTHROPIC_MODEL"];
+  });
+
+  afterEach(() => {
+    if (originalAppEnv === undefined) delete process.env["APP_ENV"];
+    else process.env["APP_ENV"] = originalAppEnv;
   });
 
   it("uses the proven Codestral model as the default Mistral fallback", async () => {

@@ -134,7 +134,8 @@ describe("B001-06 atomic model-request budget (synthetic DB, source only)", () =
     expect(where.sql).toContain("candidateSha");
     expect(where.sql).toContain("sourceBundleSha256");
     expect(where.sql).toContain("BETWEEN 0 AND");
-    expect(where.sql).toContain("^(0|1|2|3)$");
+    expect(where.sql).toContain("^(0|1|2|3)");
+    expect(where.sql).toContain("0+)?$");
     expect(where.params).toContain(B00106_REVIEWER_SOURCE_COMMIT);
     expect(where.params).toContain(B00106_REVIEWER_SOURCE_BUNDLE_SHA256);
     expect(where.params).toContain(B00106_REVIEWER_MAX_MODEL_REQUESTS - 1);

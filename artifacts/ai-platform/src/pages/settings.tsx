@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import HandshakeSopSettings from "@/components/HandshakeSopSettings";
 import { Gpt02CustodyAttestationPanel } from "@/components/Gpt02CustodyAttestationPanel";
 import { useListSettings } from "@workspace/api-client-react";
@@ -318,7 +318,17 @@ function AgentCredentialsPanel() {
   const [reviewerTokenBinding, setReviewerTokenBinding] = useState<{
     id: string; generationId: string; expiresAt: string;
   } | null>(null);
+  const reviewerActionEpoch = useRef(0);
+  const reviewerComponentMounted = useRef(true);
+  useEffect(() => {
+    reviewerComponentMounted.current = true;
+    return () => {
+      reviewerComponentMounted.current = false;
+      reviewerActionEpoch.current += 1;
+    };
+  }, []);
   const clearReviewerToken = () => {
+    reviewerActionEpoch.current += 1;
     setReviewerToken("");
     setReviewerTokenVisible(false);
     setReviewerTokenBinding(null);
@@ -334,11 +344,7 @@ function AgentCredentialsPanel() {
   useEffect(() => {
     if (!reviewerTokenBinding) return;
     const expiresAt = Date.parse(reviewerTokenBinding.expiresAt);
-    const clear = () => {
-      setReviewerToken("");
-      setReviewerTokenVisible(false);
-      setReviewerTokenBinding(null);
-    };
+    const clear = clearReviewerToken;
     if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
       clear();
       return;
@@ -430,7 +436,7 @@ function AgentCredentialsPanel() {
       if (!response.ok) throw new Error(String(payload.error ?? "Reviewer credential rotation failed (" + response.status + ")"));
 
       const validGeneration = typeof payload.generationId === "string" &&
-        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(payload.generationId);
+        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(payload.generationId);
       const expiryMs = typeof payload.expiresAt === "string" ? Date.parse(payload.expiresAt) : Number.NaN;
       if (typeof payload.token !== "string" || payload.token.length !== 64 ||
           typeof payload.id !== "string" || payload.id !== reviewerStatus.id ||
@@ -449,6 +455,7 @@ function AgentCredentialsPanel() {
         throw new Error("The new reviewer token was not confirmed by a matching active status read; the secret was withheld");
       }
 
+      reviewerActionEpoch.current += 1;
       setReviewerTokenBinding({
         id: payload.id,
         generationId: payload.generationId as string,
@@ -478,7 +485,7 @@ function AgentCredentialsPanel() {
   }
   async function revokeReviewerCredential() {
     if (!reviewerStatus?.canRevoke || !reviewerStatus.id || reviewerBusy || reviewerRefreshing) return;
-    if (!window.confirm("Revoke the current B001-06 reviewer token now? OpenClaw calls using it will fail. Only do this if the current token is already unusable; the same service UUID can then be reissued.")) return;
+    if (!window.confirm("Finalize and revoke this exact B001-06 reviewer generation now? OpenClaw calls using it will fail. Do this immediately after the source review, regardless of the verdict. The same approved UUID can be reissued only after the inactive status and audit are confirmed.")) return;
     const expectedId = reviewerStatus.id;
     const expectedGenerationId = reviewerStatus.generationId;
     setReviewerBusy(true);
@@ -502,7 +509,7 @@ function AgentCredentialsPanel() {
           !["revoked", "exhausted"].includes(latest.state)) {
         throw new Error("The revoke response matched, but status readback did not confirm that exact generation as inactive.");
       }
-      setReviewerNotice("Credential revoked and the exact generation was confirmed inactive.");
+      setReviewerNotice("Reviewer generation finalized and the exact UUID/generation was confirmed inactive.");
     } catch (err) {
       await refreshReviewerStatus();
       setReviewerError(err instanceof Error ? err.message : String(err));
@@ -512,18 +519,22 @@ function AgentCredentialsPanel() {
   }
   async function copyReviewerToken() {
     if (!reviewerToken || !reviewerTokenBinding || reviewerBusy || reviewerRefreshing) return;
+    const actionEpoch = ++reviewerActionEpoch.current;
     const expectedToken = reviewerToken;
     const expectedBinding = reviewerTokenBinding;
     const latest = await refreshReviewerStatus();
-    if (!reviewerBindingMatches(latest, expectedBinding) || expectedToken !== reviewerToken) {
+    if (!reviewerComponentMounted.current || actionEpoch !== reviewerActionEpoch.current) return;
+    if (!reviewerBindingMatches(latest, expectedBinding)) {
       clearReviewerToken();
       setReviewerError("Token disembunyikan karena status server tidak lagi mengonfirmasi generasi aktif yang sama.");
       return;
     }
     try {
       await navigator.clipboard.writeText(expectedToken);
+      if (!reviewerComponentMounted.current || actionEpoch !== reviewerActionEpoch.current) return;
       setReviewerNotice("Token copied. Paste it only into the OpenClaw reviewer service configuration.");
     } catch {
+      if (!reviewerComponentMounted.current || actionEpoch !== reviewerActionEpoch.current) return;
       setReviewerError("Clipboard unavailable. Reveal the token and copy it manually.");
     }
   }
@@ -533,10 +544,11 @@ function AgentCredentialsPanel() {
       setReviewerTokenVisible(false);
       return;
     }
+    const actionEpoch = ++reviewerActionEpoch.current;
     const expectedBinding = reviewerTokenBinding;
-    const expectedToken = reviewerToken;
     const latest = await refreshReviewerStatus();
-    if (!reviewerBindingMatches(latest, expectedBinding) || expectedToken !== reviewerToken) {
+    if (!reviewerComponentMounted.current || actionEpoch !== reviewerActionEpoch.current) return;
+    if (!reviewerBindingMatches(latest, expectedBinding)) {
       clearReviewerToken();
       setReviewerError("Token tidak ditampilkan karena status server tidak lagi mengonfirmasi generasi aktif yang sama.");
       return;

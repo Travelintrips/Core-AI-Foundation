@@ -64,9 +64,12 @@ describe("OpenAI default-off policy contract", () => {
     expect(allowOpenAiForAuthenticatedService(service(), "dedicated-service", APPROVED, now, "test")).toBe(false);
   });
 
-  it("classifies archived reviewer names and allowlisted UUIDs as restricted identities", () => {
+  it("classifies archived names and malformed allowlist UUIDs as restricted identities", () => {
+    const ordinaryWorker = service(OTHER, ["model:chat"], "openclaw-pc-worker-88");
     expect(isB00106ReviewerIdentity(service(APPROVED, ["model:chat"], B00106_REVIEWER_NAME + "-expired-11111111"))).toBe(true);
-    expect(isB00106ReviewerIdentity(service(OTHER), " " + APPROVED + "," + OTHER)).toBe(true);
+    expect(isB00106ReviewerIdentity(ordinaryWorker, " " + APPROVED + " " + OTHER)).toBe(true);
+    expect(isB00106ReviewerIdentity(ordinaryWorker, "x".repeat(600) + " " + OTHER)).toBe(true);
+    expect(isB00106ReviewerIdentity(ordinaryWorker, "x".repeat(8193))).toBe(true);
   });
   it("rejects a shared worker even when its UUID is allowlisted", () => {
     expect(allowOpenAiForAuthenticatedService(

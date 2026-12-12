@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { PgDialect } from "drizzle-orm/pg-core";
 import { buildTokenUsageTelemetryWhere, hashAgentServiceToken } from "../agentServiceAuth.js";
 
@@ -26,5 +26,25 @@ describe("agentServiceAuth", () => {
     expect(query.sql).toContain('"token_hash" = $2');
     expect(query.sql).toContain('"is_active" = $3');
     expect(query.params).toEqual([serviceId, tokenHash, true]);
+  });
+
+  it("expires idle token-generation cache entries on a timer independent of request volume", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.resetModules();
+      const auth = await import("../agentServiceAuth.js");
+      const key = "synthetic-service-id:" + "a".repeat(64);
+      auth.rememberAgentTokenUsageUpdate(key, Date.now());
+      expect(auth.hasAgentTokenUsageUpdate(key)).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(9 * 60_000);
+      expect(auth.hasAgentTokenUsageUpdate(key)).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(2 * 60_000);
+      expect(auth.hasAgentTokenUsageUpdate(key)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+      vi.resetModules();
+    }
   });
 });

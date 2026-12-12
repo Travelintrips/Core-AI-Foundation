@@ -107,17 +107,30 @@ router.post("/ai/agent-runtime/credentials", ...credentialAdmin, requireSameOrig
     res.status(403).json({ error: "Use the Owner-only expiring B001-06 reviewer issuer." });
     return;
   }
-  const existing = await db.select({ id: aiAgentServiceTokensTable.id })
-    .from(aiAgentServiceTokensTable).where(eq(aiAgentServiceTokensTable.name, parsed.data.name)).limit(1);
+  const existing = await db.select({
+    id: aiAgentServiceTokensTable.id,
+    name: aiAgentServiceTokensTable.name,
+  }).from(aiAgentServiceTokensTable)
+    .where(eq(aiAgentServiceTokensTable.name, parsed.data.name)).limit(1);
   if (existing.length) {
+    // A reviewer UUID is reserved even if its stored name was changed to an
+    // ordinary worker name. Never reactivate it through the generic issuer.
+    if (isB00106ReviewerIdentity(existing[0])) {
+      res.status(403).json({ error: "This UUID is reserved for the Owner-only B001-06 reviewer lifecycle." });
+      return;
+    }
     const [active] = await db.select({ id: aiAgentServiceTokensTable.id })
       .from(aiAgentServiceTokensTable)
-      .where(and(eq(aiAgentServiceTokensTable.name, parsed.data.name), eq(aiAgentServiceTokensTable.isActive, true))).limit(1);
+      .where(and(eq(aiAgentServiceTokensTable.name, existing[0].name), eq(aiAgentServiceTokensTable.isActive, true))).limit(1);
     if (active) { res.status(409).json({ error: "Revoke the active worker credential before reissuing." }); return; }
     const token = randomBytes(48).toString("base64url");
     const [row] = await db.update(aiAgentServiceTokensTable)
       .set({ tokenHash: hashAgentServiceToken(token), scopes: [...new Set(parsed.data.scopes)], isActive: true, updatedAt: new Date(), lastUsedAt: null })
-      .where(and(eq(aiAgentServiceTokensTable.id, existing[0].id), eq(aiAgentServiceTokensTable.isActive, false)))
+      .where(and(
+        eq(aiAgentServiceTokensTable.id, existing[0].id),
+        eq(aiAgentServiceTokensTable.name, existing[0].name),
+        eq(aiAgentServiceTokensTable.isActive, false),
+      ))
       .returning({ id: aiAgentServiceTokensTable.id, name: aiAgentServiceTokensTable.name });
     if (!row) { res.status(409).json({ error: "Credential changed; refresh and retry." }); return; }
     res.setHeader("Cache-Control", "no-store");
@@ -173,6 +186,25 @@ function reviewerRequestCount(metadata: Record<string, unknown>): number | null 
     : null;
 }
 
+function isValidB00106ReviewerLease(createdAt: unknown, expiresAt: unknown, now: Date): boolean {
+  if (!(createdAt instanceof Date) || !(expiresAt instanceof Date)) return false;
+  const createdAtMs = createdAt.getTime();
+  const expiresAtMs = expiresAt.getTime();
+  const nowMs = now.getTime();
+  return Number.isFinite(createdAtMs) && Number.isFinite(expiresAtMs) &&
+    Number.isFinite(nowMs) && createdAtMs <= nowMs &&
+    expiresAtMs > createdAtMs &&
+    expiresAtMs - createdAtMs <= 10 * 60_000;
+}
+
+function isB00106ReviewerGenerationFinalized(
+  metadata: Record<string, unknown>,
+  generationId: string | null,
+): boolean {
+  return metadata["b00106_generation_finalized"] === true &&
+    metadata["b00106_finalized_generation_id"] === (generationId ?? "legacy");
+}
+
 // Sanitized state endpoint: never returns token hashes or plaintext credentials.
 router.get(
   "/ai/agent-runtime/credentials/b00106-reviewer/status",
@@ -206,6 +238,7 @@ router.get(
         name: aiAgentServiceTokensTable.name,
         scopes: aiAgentServiceTokensTable.scopes,
         isActive: aiAgentServiceTokensTable.isActive,
+        createdAt: aiAgentServiceTokensTable.createdAt,
         expiresAt: aiAgentServiceTokensTable.expiresAt,
         metadata: aiAgentServiceTokensTable.metadata,
       }).from(aiAgentServiceTokensTable)
@@ -237,12 +270,16 @@ router.get(
         row.scopes.length === 1 && row.scopes[0] === "model:chat";
       const active = row.isActive === true;
       const archivedApprovedRow = row.name !== B00106_REVIEWER_NAME;
+      const now = new Date();
       const valid = isValidB00106ReviewerMetadata(metadata) &&
-        scopesValid && requestCount !== null && !(archivedApprovedRow && active);
-      const now = Date.now();
-      const state = !valid || (active && !expiresAt)
+        scopesValid && requestCount !== null &&
+        isValidB00106ReviewerLease(row.createdAt, expiresAt, now) &&
+        !(archivedApprovedRow && active) &&
+        !(active && requestCount === 4);
+      const finalized = isB00106ReviewerGenerationFinalized(metadata, generationId);
+      const state = !valid
         ? "invalid"
-        : active && expiresAt!.getTime() > now
+        : active && expiresAt!.getTime() > now.getTime()
           ? "active"
           : active
             ? "expired"
@@ -260,7 +297,7 @@ router.get(
         maxRequests: 4,
         leaseMinutes: 10,
         canReissue: state !== "active" && state !== "invalid",
-        canRevoke: active && valid,
+        canRevoke: valid && !finalized,
         sourceSha: B00106_REVIEWER_SOURCE_COMMIT,
         sourceBundleSha256: B00106_REVIEWER_SOURCE_BUNDLE_SHA256,
       });
@@ -303,8 +340,6 @@ router.post(
     }
 
     const actorId = String(req.internalUser.id);
-    const now = new Date();
-    const expiresAt = new Date(now.getTime() + 10 * 60_000);
     const token = randomBytes(48).toString("base64url");
     const generationId = randomUUID();
 
@@ -318,6 +353,7 @@ router.post(
           name: aiAgentServiceTokensTable.name,
           scopes: aiAgentServiceTokensTable.scopes,
           isActive: aiAgentServiceTokensTable.isActive,
+          createdAt: aiAgentServiceTokensTable.createdAt,
           expiresAt: aiAgentServiceTokensTable.expiresAt,
           metadata: aiAgentServiceTokensTable.metadata,
         }).from(aiAgentServiceTokensTable)
@@ -336,15 +372,20 @@ router.post(
         const approvedMetadata = isRecord(approved.metadata) ? approved.metadata : {};
         const approvedScopesValid = Array.isArray(approved.scopes) &&
           approved.scopes.length === 1 && approved.scopes[0] === "model:chat";
+        const approvalCheckNow = new Date();
+        const approvedRequestCount = reviewerRequestCount(approvedMetadata);
         if (!isValidB00106ReviewerMetadata(approvedMetadata) ||
-            !approvedScopesValid || reviewerRequestCount(approvedMetadata) === null) {
+            !approvedScopesValid || approvedRequestCount === null ||
+            !isValidB00106ReviewerLease(approved.createdAt, approved.expiresAt, approvalCheckNow) ||
+            (approved.isActive && approved.name !== B00106_REVIEWER_NAME) ||
+            (approved.isActive && approvedRequestCount === 4)) {
           return { kind: "invalid" as const };
         }
 
         if (approved.isActive) {
           const oldExpiry = approved.expiresAt instanceof Date ? approved.expiresAt : null;
           if (!oldExpiry) return { kind: "invalid" as const };
-          if (oldExpiry.getTime() > now.getTime()) {
+          if (oldExpiry.getTime() > approvalCheckNow.getTime()) {
             return { kind: "active" as const, id: approved.id, expiresAt: oldExpiry };
           }
         }
@@ -354,11 +395,17 @@ router.post(
           name: aiAgentServiceTokensTable.name,
           scopes: aiAgentServiceTokensTable.scopes,
           isActive: aiAgentServiceTokensTable.isActive,
+          createdAt: aiAgentServiceTokensTable.createdAt,
           expiresAt: aiAgentServiceTokensTable.expiresAt,
           metadata: aiAgentServiceTokensTable.metadata,
         }).from(aiAgentServiceTokensTable)
           .where(B00106_REVIEWER_NAME_FILTER)
           .for("update");
+
+        // The replacement lease begins only after both the approved row and
+        // every duplicate row have been locked.
+        const issueNow = new Date();
+        const expiresAt = new Date(issueNow.getTime() + 10 * 60_000);
 
         // Validate every duplicate before writing anything. A later conflict must
         // never commit earlier retirements as a partial rotation.
@@ -368,14 +415,17 @@ router.post(
           const duplicateMetadata = isRecord(duplicate.metadata) ? duplicate.metadata : {};
           const duplicateScopesValid = Array.isArray(duplicate.scopes) &&
             duplicate.scopes.length === 1 && duplicate.scopes[0] === "model:chat";
+          const duplicateRequestCount = reviewerRequestCount(duplicateMetadata);
           if (!isValidB00106ReviewerMetadata(duplicateMetadata) ||
-              !duplicateScopesValid || reviewerRequestCount(duplicateMetadata) === null) {
+              !duplicateScopesValid || duplicateRequestCount === null ||
+              !isValidB00106ReviewerLease(duplicate.createdAt, duplicate.expiresAt, issueNow) ||
+              (duplicate.isActive && duplicateRequestCount === 4)) {
             return { kind: "invalid_duplicate" as const };
           }
           if (duplicate.isActive) {
             const duplicateExpiry = duplicate.expiresAt instanceof Date ? duplicate.expiresAt : null;
             if (!duplicateExpiry) return { kind: "invalid_duplicate" as const };
-            if (duplicateExpiry.getTime() > now.getTime()) {
+            if (duplicateExpiry.getTime() > issueNow.getTime()) {
               return { kind: "active_duplicate" as const, id: duplicate.id, expiresAt: duplicateExpiry };
             }
           }
@@ -385,7 +435,7 @@ router.post(
         for (const duplicate of duplicatePlans) {
           const archivedName = `${B00106_REVIEWER_NAME}-superseded-${duplicate.id.slice(0, 8)}`;
           const retired = await tx.update(aiAgentServiceTokensTable)
-            .set({ name: archivedName, isActive: false, updatedAt: now })
+            .set({ name: archivedName, isActive: false, updatedAt: issueNow })
             .where(and(
               eq(aiAgentServiceTokensTable.id, duplicate.id),
               eq(aiAgentServiceTokensTable.name, B00106_REVIEWER_NAME),
@@ -422,15 +472,15 @@ router.post(
           isActive: true,
           lastUsedAt: null,
           expiresAt,
-          createdAt: now,
-          updatedAt: now,
+          createdAt: issueNow,
+          updatedAt: issueNow,
           metadata: {
             source: B00106_REVIEWER_ISSUER_SOURCE,
             purpose: "source-only-review",
             candidateSha: B00106_REVIEWER_SOURCE_COMMIT,
             sourceBundleSha256: B00106_REVIEWER_SOURCE_BUNDLE_SHA256,
             generationId,
-            issuedAt: now.toISOString(),
+            issuedAt: issueNow.toISOString(),
             b00106_model_requests_used: 0,
           },
         }).where(and(
@@ -536,7 +586,10 @@ router.post(
         const [candidate] = await tx.select({
           id: aiAgentServiceTokensTable.id,
           name: aiAgentServiceTokensTable.name,
+          scopes: aiAgentServiceTokensTable.scopes,
           isActive: aiAgentServiceTokensTable.isActive,
+          createdAt: aiAgentServiceTokensTable.createdAt,
+          expiresAt: aiAgentServiceTokensTable.expiresAt,
           metadata: aiAgentServiceTokensTable.metadata,
         }).from(aiAgentServiceTokensTable)
           .where(eq(aiAgentServiceTokensTable.id, id.data))
@@ -544,23 +597,55 @@ router.post(
           .limit(1);
 
         const metadata = isRecord(candidate?.metadata) ? candidate.metadata : {};
-        if (!candidate || !isValidB00106ReviewerMetadata(metadata) ||
-            candidate.isActive !== true ||
-            reviewerGenerationId(metadata["generationId"]) !== body.data.generationId) return false;
+        const generationId = reviewerGenerationId(metadata["generationId"]);
+        const requestCount = reviewerRequestCount(metadata);
+        const now = new Date();
+        const scopesValid = Array.isArray(candidate?.scopes) &&
+          candidate.scopes.length === 1 && candidate.scopes[0] === "model:chat";
+        if (!candidate ||
+            (candidate.isActive && candidate.name !== B00106_REVIEWER_NAME) ||
+            !isValidB00106ReviewerMetadata(metadata) || !scopesValid ||
+            !isValidB00106ReviewerLease(candidate.createdAt, candidate.expiresAt, now) ||
+            requestCount === null || (candidate.isActive && requestCount === 4) ||
+            generationId !== body.data.generationId) return false;
 
+        if (isB00106ReviewerGenerationFinalized(metadata, generationId)) return true;
+
+        // Keep the locked pre-update state for audit classification; test doubles
+        // and some ORM adapters may expose a mutable row object.
+        const wasActive = candidate.isActive === true;
+        const finalizedGenerationKey = generationId ?? "legacy";
+        const exactGenerationPredicate = generationId === null
+          ? sql`NOT (${aiAgentServiceTokensTable.metadata} ? 'generationId')`
+          : sql`${aiAgentServiceTokensTable.metadata}->>'generationId' = ${generationId}`;
         const update = await tx.update(aiAgentServiceTokensTable)
-          .set({ isActive: false, updatedAt: new Date() })
+          .set({
+            isActive: false,
+            metadata: sql`jsonb_set(
+              jsonb_set(
+                ${aiAgentServiceTokensTable.metadata},
+                '{b00106_generation_finalized}', 'true'::jsonb, true
+              ),
+              '{b00106_finalized_generation_id}', to_jsonb(${finalizedGenerationKey}::text), true
+            )`,
+            updatedAt: now,
+          })
           .where(and(
             eq(aiAgentServiceTokensTable.id, id.data),
             eq(aiAgentServiceTokensTable.name, candidate.name),
-            eq(aiAgentServiceTokensTable.isActive, true),
+            eq(aiAgentServiceTokensTable.isActive, wasActive),
+            exactGenerationPredicate,
           ))
           .execute();
         if (update.rowCount !== 1) return false;
 
         const audit = await tx.insert(aiAuditLogsTable).values({
           module: "b00106_reviewer",
-          action: "revoke_reviewer_credential",
+          action: wasActive
+            ? "revoke_reviewer_credential"
+            : requestCount === 4
+              ? "finalize_exhausted_reviewer_generation"
+              : "finalize_inactive_reviewer_generation",
           resourceId: id.data,
           resourceType: "ai_agent_service_token",
           actorId,
@@ -571,6 +656,8 @@ router.post(
             sourceCommit: B00106_REVIEWER_SOURCE_COMMIT,
             sourceBundleSha256: B00106_REVIEWER_SOURCE_BUNDLE_SHA256,
             generationId: body.data.generationId,
+            wasActive,
+            requestCount,
           },
         }).execute();
         if (audit.rowCount !== 1) throw new Error("B00106_REVIEWER_AUDIT_NOT_CONFIRMED");

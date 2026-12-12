@@ -7,26 +7,52 @@ import { logger } from "../lib/logger.js";
 const MAX_TOKEN_LENGTH = 512;
 const TOKEN_USAGE_UPDATE_INTERVAL_MS = 60_000;
 const TOKEN_USAGE_CACHE_TTL_MS = 10 * 60_000;
+const TOKEN_USAGE_CACHE_PRUNE_INTERVAL_MS = 60_000;
 const TOKEN_USAGE_CACHE_MAX_ENTRIES = 2048;
 const lastTokenUsageUpdateAt = new Map<string, number>();
 
-function rememberTokenUsageUpdate(key: string, updatedAt: number): void {
-  lastTokenUsageUpdateAt.set(key, updatedAt);
-  if (lastTokenUsageUpdateAt.size % 64 !== 0 &&
-      lastTokenUsageUpdateAt.size <= TOKEN_USAGE_CACHE_MAX_ENTRIES) return;
-
+export function pruneAgentTokenUsageCache(nowMs = Date.now()): number {
+  let removed = 0;
   for (const [candidate, timestamp] of lastTokenUsageUpdateAt) {
-    if (updatedAt - timestamp > TOKEN_USAGE_CACHE_TTL_MS) {
+    if (nowMs - timestamp > TOKEN_USAGE_CACHE_TTL_MS) {
       lastTokenUsageUpdateAt.delete(candidate);
+      removed += 1;
     }
-    if (lastTokenUsageUpdateAt.size <= TOKEN_USAGE_CACHE_MAX_ENTRIES) return;
   }
+  return removed;
+}
 
+export function rememberAgentTokenUsageUpdate(key: string, updatedAt: number): void {
+  lastTokenUsageUpdateAt.set(key, updatedAt);
+  if (lastTokenUsageUpdateAt.size > TOKEN_USAGE_CACHE_MAX_ENTRIES) {
+    pruneAgentTokenUsageCache(updatedAt);
+  }
   while (lastTokenUsageUpdateAt.size > TOKEN_USAGE_CACHE_MAX_ENTRIES) {
     const oldest = lastTokenUsageUpdateAt.keys().next().value;
     if (oldest === undefined) break;
     lastTokenUsageUpdateAt.delete(oldest);
   }
+}
+
+export function hasAgentTokenUsageUpdate(key: string): boolean {
+  return lastTokenUsageUpdateAt.has(key);
+}
+
+// Expire entries on a fixed cadence even when request volume is low. unref()
+// ensures this maintenance timer never keeps an otherwise-idle process alive.
+const tokenUsageCachePruneTimer = setInterval(
+  () => pruneAgentTokenUsageCache(),
+  TOKEN_USAGE_CACHE_PRUNE_INTERVAL_MS,
+);
+tokenUsageCachePruneTimer.unref?.();
+
+function safeDatabaseErrorCode(error: unknown): string {
+  const code = error && typeof error === "object" && "code" in error
+    ? (error as { code?: unknown }).code
+    : null;
+  return typeof code === "string" && /^[A-Z0-9_]{1,32}$/.test(code)
+    ? code
+    : "UNKNOWN";
 }
 
 export function hashAgentServiceToken(token: string): string {
@@ -110,7 +136,7 @@ export function requireAgentServiceScope(requiredScope: string, credentialBindin
       const usageUpdateKey = `${record.id}:${tokenHash}`;
       const previousUsageUpdateAt = lastTokenUsageUpdateAt.get(usageUpdateKey) ?? 0;
       if (usageUpdateAt - previousUsageUpdateAt >= TOKEN_USAGE_UPDATE_INTERVAL_MS) {
-        rememberTokenUsageUpdate(usageUpdateKey, usageUpdateAt);
+        rememberAgentTokenUsageUpdate(usageUpdateKey, usageUpdateAt);
         void withTransientDatabaseRetry(() => db
           .update(aiAgentServiceTokensTable)
           .set({ lastUsedAt: new Date(usageUpdateAt), updatedAt: new Date(usageUpdateAt) })
@@ -123,7 +149,7 @@ export function requireAgentServiceScope(requiredScope: string, credentialBindin
               lastTokenUsageUpdateAt.delete(usageUpdateKey);
             }
             logger.warn(
-              { err: error, service: record.name },
+              { errorCode: safeDatabaseErrorCode(error), service: record.name },
               "[agent-runtime] failed to update scoped token usage telemetry",
             );
           });
@@ -131,7 +157,10 @@ export function requireAgentServiceScope(requiredScope: string, credentialBindin
 
       next();
     } catch (error) {
-      logger.error({ err: error }, "[agent-runtime] scoped token authentication failed");
+      logger.error(
+        { errorCode: safeDatabaseErrorCode(error) },
+        "[agent-runtime] scoped token authentication failed",
+      );
       res.status(503).json({ error: "AI agent service authentication temporarily unavailable" });
     }
   };

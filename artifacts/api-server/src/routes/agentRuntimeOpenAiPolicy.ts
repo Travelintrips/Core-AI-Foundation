@@ -3,6 +3,8 @@
  * server-owned configuration. Client headers and model aliases never authorize it.
  */
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const UUID_GLOBAL = /[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/gi;
+const MAX_REVIEWER_ALLOWLIST_SCAN_CHARS = 8192;
 const ARCHIVED_REVIEWER_NAME = /^openclaw-pc-worker-413-(?:expired|superseded)-[0-9a-f]{8}$/i;
 
 export const B00106_REVIEWER_NAME = "openclaw-pc-worker-413";
@@ -20,10 +22,11 @@ export function isB00106ReviewerManagedName(value: unknown): boolean {
 }
 
 function reviewerAllowlistCandidates(ids: unknown): string[] {
-  if (typeof ids !== "string" || !ids || ids.length > 512) return [];
-  return [...new Set(ids.split(/[,;]/).map((value) => value.trim())
-    .filter((value) => UUID.test(value))
-    .map((value) => value.toLowerCase()))];
+  if (typeof ids !== "string" || !ids) return [];
+  // Restriction is deliberately more permissive than approval: recognize UUIDs
+  // embedded in malformed/whitespace-separated lists so a broken allowlist
+  // cannot turn a reviewer-designated UUID into a routine provider identity.
+  return [...new Set((ids.match(UUID_GLOBAL) ?? []).map((value) => value.toLowerCase()))];
 }
 
 /** Returns one canonical UUID only. Lists, whitespace and malformed values fail closed. */
@@ -51,6 +54,9 @@ export function isB00106ReviewerIdentity(
   if (!service || typeof service !== "object" || Array.isArray(service)) return false;
   const record = service as AuthenticatedService;
   if (isB00106ReviewerManagedName(record.name)) return true;
+  // An unbounded server setting is unusable; fail closed for model identities
+  // rather than silently treating an unscannable reviewer UUID as routine.
+  if (typeof ids === "string" && ids.length > MAX_REVIEWER_ALLOWLIST_SCAN_CHARS) return true;
   return typeof record.id === "string" &&
     reviewerAllowlistCandidates(ids).includes(record.id.toLowerCase());
 }

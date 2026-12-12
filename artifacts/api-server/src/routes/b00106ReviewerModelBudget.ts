@@ -32,8 +32,8 @@ const priorCount = sql<number | null>`CASE
     AND NOT (${t.metadata} ? 'generationId')
     THEN 0
   WHEN jsonb_typeof(${t.metadata}->${B00106_REVIEWER_COUNTER_KEY}) = 'number'
-    AND (${t.metadata}->>${B00106_REVIEWER_COUNTER_KEY}) ~ '^(0|1|2|3)$'
-    THEN (${t.metadata}->>${B00106_REVIEWER_COUNTER_KEY})::integer
+    AND (${t.metadata}->>${B00106_REVIEWER_COUNTER_KEY}) ~ '^(0|1|2|3)(\\.0+)?$'
+    THEN (${t.metadata}->>${B00106_REVIEWER_COUNTER_KEY})::numeric::integer
   ELSE NULL
 END`;
 

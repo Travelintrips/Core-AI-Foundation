@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import express from "express";
 import request from "supertest";
 import { db } from "@workspace/db";
+import { PgDialect } from "drizzle-orm/pg-core";
 import {
   B00106_REVIEWER_NAME,
   B00106_REVIEWER_ISSUER_SOURCE,
@@ -64,13 +65,14 @@ let auditRecorded: Record<string, unknown> | null = null;
 let transactionCalls = 0;
 
 function legacyRow(overrides: Partial<ReviewerRow> = {}): ReviewerRow {
+  const now = Date.now();
   return {
     id: REVIEWER_ID,
     name: B00106_REVIEWER_NAME,
     scopes: ["model:chat"],
     isActive: true,
-    expiresAt: new Date(Date.now() - 60_000),
-    createdAt: new Date(Date.now() - 11 * 60_000),
+    expiresAt: new Date(now - 60_000),
+    createdAt: new Date(now - 11 * 60_000),
     tokenHash: "legacy-hash",
     metadata: {
       source: B00106_REVIEWER_LEGACY_ISSUER_SOURCE,
@@ -83,10 +85,11 @@ function legacyRow(overrides: Partial<ReviewerRow> = {}): ReviewerRow {
 }
 
 function currentRow(overrides: Partial<ReviewerRow> = {}): ReviewerRow {
+  const now = Date.now();
   return legacyRow({
     isActive: true,
-    expiresAt: new Date(Date.now() + 9 * 60_000),
-    createdAt: new Date(Date.now() - 60_000),
+    expiresAt: new Date(now + 9 * 60_000),
+    createdAt: new Date(now - 60_000),
     tokenHash: "current-hash",
     metadata: {
       source: B00106_REVIEWER_ISSUER_SOURCE,
@@ -106,7 +109,7 @@ function queryFor(rows: ReviewerRow[]) {
     where: () => query,
     orderBy: () => query,
     for: () => query,
-    limit: async (count: number) => rows.slice(0, count),
+    limit: async (count: number) => rows.slice(0, count).map((row) => structuredClone(row)),
     then: (resolve: (value: ReviewerRow[]) => unknown, reject: (reason: unknown) => unknown) =>
       Promise.resolve(rows).then(resolve, reject),
   };
@@ -163,15 +166,32 @@ describe("B001-06 Owner reviewer credential lifecycle (synthetic DB + auth)", ()
                 ? reviewerRows.find((row) => row.name === B00106_REVIEWER_NAME)
                 : reviewerRows.find((row) => row.id === REVIEWER_ID);
               const affectedRows = isDuplicateRetirement ? duplicateRetirementRows : approvedUpdateRows;
+              const applyValues = () => {
+                if (!target) return;
+                const nextValues = { ...values };
+                const metadataExpression = values["metadata"] as { queryChunks?: unknown[] } | undefined;
+                if (metadataExpression && Array.isArray(metadataExpression.queryChunks)) {
+                  const previousMetadata = target.metadata;
+                  nextValues["metadata"] = {
+                    ...previousMetadata,
+                    b00106_generation_finalized: true,
+                    b00106_finalized_generation_id:
+                      typeof previousMetadata["generationId"] === "string"
+                        ? previousMetadata["generationId"]
+                        : "legacy",
+                  };
+                }
+                Object.assign(target, nextValues);
+              };
               return {
                 returning: async () => {
                   updatedCredential = values;
                   if (affectedRows !== 1 || !target) return [];
-                  Object.assign(target, values);
+                  applyValues();
                   return [{ id: target.id, expiresAt: target.expiresAt }];
                 },
                 execute: async () => {
-                  if (affectedRows === 1 && target) Object.assign(target, values);
+                  if (affectedRows === 1 && target) applyValues();
                   return { rowCount: affectedRows };
                 },
               };
@@ -208,6 +228,64 @@ describe("B001-06 Owner reviewer credential lifecycle (synthetic DB + auth)", ()
       .send({ name: B00106_REVIEWER_NAME, scopes: ["model:chat"] });
     expect(res.status).toBe(403);
     expect(updatedCredential).toBeNull();
+  });
+
+  it("refuses generic reissue of an ordinary-name row whose UUID is reviewer-designated", async () => {
+    const reservedId = "88888888-8888-4888-8888-888888888888";
+    reviewerRows = [legacyRow({
+      id: reservedId,
+      name: "openclaw-pc-worker-88",
+      isActive: false,
+    })];
+    process.env["AI_AGENT_RUNTIME_OPENAI_APPROVED_SERVICE_IDS"] = REVIEWER_ID + " " + reservedId;
+    const update = vi.spyOn(db, "update").mockImplementation((() => {
+      throw new Error("UNEXPECTED_GENERIC_REVIEWER_REISSUE");
+    }) as never);
+    const res = await asOwner(request(await app()).post("/ai/agent-runtime/credentials"))
+      .send({ name: "openclaw-pc-worker-88", scopes: ["agent:work"] });
+    expect(res.status).toBe(403);
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it("binds generic reissue to the exact ordinary name observed before the update", async () => {
+    const row = legacyRow({
+      id: "99999999-9999-4999-8999-999999999999",
+      name: "openclaw-pc-worker-88",
+      isActive: false,
+    });
+    let selectCalls = 0;
+    let updatePredicate: unknown;
+    vi.spyOn(db, "select").mockImplementation((() => ({
+      from: () => ({
+        where: () => {
+          selectCalls += 1;
+          if (selectCalls === 1) return queryFor([row]);
+          // Simulate a concurrent rename after the initial name lookup but
+          // before the issuer checks active state and attempts its UPDATE.
+          row.name = B00106_REVIEWER_NAME;
+          return queryFor([]);
+        },
+      }),
+    })) as never);
+    vi.spyOn(db, "update").mockImplementation((() => ({
+      set: () => ({
+        where: (predicate: unknown) => {
+          updatePredicate = predicate;
+          return { returning: async () => [] };
+        },
+      }),
+    })) as never);
+
+    const res = await asOwner(request(await app()).post("/ai/agent-runtime/credentials"))
+      .send({ name: "openclaw-pc-worker-88", scopes: ["agent:work"] });
+    expect(res.status).toBe(409);
+    expect(row.name).toBe(B00106_REVIEWER_NAME);
+    expect(row.isActive).toBe(false);
+    const query = new PgDialect().sqlToQuery(updatePredicate as never);
+    expect(query.sql).toContain('"id" = $1');
+    expect(query.sql).toContain('"name" = $2');
+    expect(query.sql).toContain('"is_active" = $3');
+    expect(query.params).toContain("openclaw-pc-worker-88");
   });
 
   it("keeps canonical, expired, and superseded reviewer rows out of the generic worker list", async () => {
@@ -355,8 +433,15 @@ describe("B001-06 Owner reviewer credential lifecycle (synthetic DB + auth)", ()
   it("retires an expired duplicate identity and rotates only the allowlisted UUID", async () => {
     const duplicateId = "66666666-6666-4666-8666-666666666666";
     reviewerRows = [
-      legacyRow({ name: `${B00106_REVIEWER_NAME}-expired-${REVIEWER_ID.slice(0, 8)}` }),
-      currentRow({ id: duplicateId, expiresAt: new Date(Date.now() - 60_000) }),
+      legacyRow({
+        name: `${B00106_REVIEWER_NAME}-expired-${REVIEWER_ID.slice(0, 8)}`,
+        isActive: false,
+      }),
+      currentRow({
+        id: duplicateId,
+        createdAt: new Date(Date.now() - 10 * 60_000),
+        expiresAt: new Date(Date.now() - 60_000),
+      }),
     ];
     const res = await asOwner(request(await app()).post(ENDPOINT)).send({});
     expect(res.status).toBe(201);
@@ -371,8 +456,15 @@ describe("B001-06 Owner reviewer credential lifecycle (synthetic DB + auth)", ()
   it("rolls back duplicate retirement when the approved-row rotation loses its race", async () => {
     const duplicateId = "66666666-6666-4666-8666-666666666666";
     reviewerRows = [
-      legacyRow({ name: `${B00106_REVIEWER_NAME}-expired-${REVIEWER_ID.slice(0, 8)}` }),
-      currentRow({ id: duplicateId, expiresAt: new Date(Date.now() - 60_000) }),
+      legacyRow({
+        name: `${B00106_REVIEWER_NAME}-expired-${REVIEWER_ID.slice(0, 8)}`,
+        isActive: false,
+      }),
+      currentRow({
+        id: duplicateId,
+        createdAt: new Date(Date.now() - 10 * 60_000),
+        expiresAt: new Date(Date.now() - 60_000),
+      }),
     ];
     const before = reviewerRows.map((row) => structuredClone(row));
     approvedUpdateRows = 0;
@@ -384,7 +476,12 @@ describe("B001-06 Owner reviewer credential lifecycle (synthetic DB + auth)", ()
   });
 
   it("rotates a revoked generation without changing the already-approved service UUID", async () => {
-    reviewerRows = [currentRow({ isActive: false, expiresAt: new Date(Date.now() - 60_000) })];
+    const oldExpiry = new Date(Date.now() - 60_000);
+    reviewerRows = [currentRow({
+      isActive: false,
+      createdAt: new Date(oldExpiry.getTime() - 9 * 60_000),
+      expiresAt: oldExpiry,
+    })];
     const previousHash = reviewerRows[0].tokenHash;
     const res = await asOwner(request(await app()).post(ENDPOINT)).send({});
     expect(res.status).toBe(201);
@@ -482,7 +579,7 @@ describe("B001-06 Owner reviewer credential lifecycle (synthetic DB + auth)", ()
       id: REVIEWER_ID,
       name: B00106_REVIEWER_NAME,
       canReissue: true,
-      canRevoke: false,
+      canRevoke: true,
     });
     expect(res.body.tokenHash).toBeUndefined();
   });
@@ -537,6 +634,34 @@ describe("B001-06 Owner reviewer credential lifecycle (synthetic DB + auth)", ()
       },
     });
     expect(JSON.stringify(auditRecorded)).not.toMatch(/tokenHash|apiKey|secret/i);
+  });
+
+  it("finalizes an exhausted four-request generation and is idempotent", async () => {
+    const exhausted = currentRow();
+    exhausted.isActive = false;
+    exhausted.metadata["b00106_model_requests_used"] = 4;
+    reviewerRows = [exhausted];
+    const res = await asOwner(request(await app()).post(REVOKE_ENDPOINT))
+      .send({ generationId: GENERATION_ID });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ revoked: true, id: REVIEWER_ID, generationId: GENERATION_ID });
+    expect(reviewerRows[0].isActive).toBe(false);
+    expect(reviewerRows[0].metadata).toMatchObject({
+      b00106_generation_finalized: true,
+      b00106_finalized_generation_id: GENERATION_ID,
+    });
+    expect(auditRecorded).toMatchObject({
+      action: "finalize_exhausted_reviewer_generation",
+      resourceId: REVIEWER_ID,
+      details: { generationId: GENERATION_ID, wasActive: false, requestCount: 4 },
+    });
+    const firstAudit = structuredClone(auditRecorded);
+    const repeated = await asOwner(request(await app()).post(REVOKE_ENDPOINT))
+      .send({ generationId: GENERATION_ID });
+    expect(repeated.status).toBe(200);
+    expect(auditRecorded).toEqual(firstAudit);
+    const status = await asOwner(request(await app()).get(STATUS_ENDPOINT));
+    expect(status.body).toMatchObject({ state: "exhausted", canRevoke: false });
   });
 
   it("does not revoke a replacement when a stale page submits the previous generation", async () => {
