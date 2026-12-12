@@ -148,6 +148,9 @@ describe("agent runtime provider fallback", () => {
       object: "chat.completion",
       created: 1_797_099_005,
       model: "gpt-4o-2024-08-06",
+      system_fingerprint: null,
+      service_tier: "priority",
+      usage: null,
       choices: [
         {
           index: 0,
@@ -160,7 +163,7 @@ describe("agent runtime provider fallback", () => {
           message: {
             role: "assistant",
             content: null,
-            audio: { id: "audio_1", data: "AQID", expires_at: 1_797_099_999, transcript: "spoken", format: "mp3", voice: "alloy" },
+            audio: { id: "audio_1", data: "AQID", expires_at: 1_797_099_999, transcript: "spoken" },
           },
           finish_reason: "stop",
         },
@@ -171,7 +174,7 @@ describe("agent runtime provider fallback", () => {
         },
         {
           index: 3,
-          message: { role: "assistant", content: "OK", function_call: null },
+          message: { role: "assistant", content: "OK", function_call: null, tool_calls: null },
           finish_reason: "stop",
         },
       ],
@@ -184,19 +187,24 @@ describe("agent runtime provider fallback", () => {
     expect(res.status).toBe(200);
     const frames = res.text.split(/\r?\n\r?\n/).filter((frame: string) => frame.startsWith("data: "));
     const chunks = frames.filter((frame: string) => frame !== "data: [DONE]").map((frame: string) => JSON.parse(frame.slice(6)));
-    expect(chunks).toHaveLength(8);
+    expect(chunks).toHaveLength(9);
+    expect(chunks[0].system_fingerprint).toBeNull();
+    expect(chunks[0].service_tier).toBe("priority");
     expect(chunks[0].choices[0].delta.refusal).toBeNull();
     expect(chunks[0].choices[0].logprobs).toEqual(logprobs);
     expect(chunks[1].choices[0]).not.toHaveProperty("logprobs");
     expect(chunks[2].choices[0].delta.audio).toEqual({
-      id: "audio_1", data: "AQID", expires_at: 1_797_099_999, transcript: "spoken", format: "mp3", voice: "alloy",
+      id: "audio_1", data: "AQID", expires_at: 1_797_099_999, transcript: "spoken",
     });
     expect(chunks[3].choices[0]).not.toHaveProperty("logprobs");
     expect(chunks[4].choices[0].delta.refusal).toBe("safety");
     expect(chunks[4].choices[0].finish_reason).toBeNull();
     expect(chunks[5].choices[0].finish_reason).toBe("content_filter");
     expect(chunks[6].choices[0].delta.function_call).toBeNull();
+    expect(chunks[6].choices[0].delta.tool_calls).toBeNull();
     expect(chunks[7].choices[0].finish_reason).toBe("stop");
+    expect(chunks[8].choices).toEqual([]);
+    expect(chunks[8].usage).toBeNull();
     expect(frames.filter((frame: string) => frame === "data: [DONE]")).toHaveLength(1);
   });
 
@@ -216,6 +224,11 @@ describe("agent runtime provider fallback", () => {
       { ...valid, choices: [{ index: 0, message: {}, finish_reason: "stop" }] },
       { ...valid, choices: [{ index: 0, message: { role: "assistant", content: "OK" }, finish_reason: null }] },
       { ...valid, error: { message: "error must not be hidden" } },
+      { ...valid, choices: [{ index: 0, message: { role: "assistant", content: null, audio: {} }, finish_reason: "stop" }] },
+      { ...valid, choices: [{ index: 0, message: { role: "assistant", content: null, audio: { id: "audio_1", expires_at: 1, data: "", transcript: "", format: "mp3", voice: "alloy" } }, finish_reason: "stop" }] },
+      { ...valid, choices: [{ index: 0, message: { role: "assistant", content: null, audio: { id: "audio_1", expires_at: "later", data: "AQID", transcript: "spoken" } }, finish_reason: "stop" }] },
+      { ...valid, choices: [{ index: 0, message: { role: "assistant", content: null, audio: { expires_at: 1_797_099_999, data: "AQID", transcript: "spoken" } }, finish_reason: "stop" }] },
+      { ...valid, choices: [{ index: 0, message: { role: "assistant", content: null, audio: { id: "audio_1", expires_at: 1_797_099_999, data: "AQID" } }, finish_reason: "stop" }] },
     ];
     const fetchMock = vi.spyOn(globalThis, "fetch");
     for (const payload of invalid) {

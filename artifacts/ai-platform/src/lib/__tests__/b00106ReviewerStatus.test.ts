@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  canReissueB00106ReviewerCredential,
   confirmsFinalizedB00106ReviewerGeneration,
   parseB00106ReviewerStatusReadback,
 } from "../b00106ReviewerStatus";
@@ -69,6 +70,15 @@ describe("parseB00106ReviewerStatusReadback", () => {
     const parsed = parseB00106ReviewerStatusReadback(raw());
     expect(parsed).not.toBeNull();
     expect(confirmsFinalizedB00106ReviewerGeneration(parsed, ID, GENERATION)).toBe(true);
+    expect(canReissueB00106ReviewerCredential(parsed)).toBe(true);
+  });
+
+  it.each([
+    ["approval not configured", { state: "approval_not_configured", name: NAME, canReissue: false, canRevoke: false }],
+    ["approved principal not provisioned", { state: "approved_principal_not_provisioned", id: ID, name: NAME, canReissue: false, canRevoke: false }],
+  ])("preserves valid informational state: %s", (_label, value) => {
+    expect(parseB00106ReviewerStatusReadback(value)).not.toBeNull();
+    expect(canReissueB00106ReviewerCredential(parseB00106ReviewerStatusReadback(value))).toBe(false);
   });
 
   it.each([
@@ -80,6 +90,13 @@ describe("parseB00106ReviewerStatusReadback", () => {
     ["null canReissue", { ...raw(), canReissue: null }],
     ["string canReissue", { ...raw(), canReissue: "true" }],
     ["missing state", (() => { const value = raw(); delete (value as Partial<typeof value>).state; return value; })()],
+    ["unknown state", { ...raw(), state: "mystery" }],
+    ["wrong reviewer principal", { ...raw(), name: "other-worker" }],
+    ["malformed service UUID", { ...raw(), id: "bad-id" }],
+    ["malformed generation UUID", { ...raw(), generationId: "bad-generation" }],
+    ["ambiguous stale legacy generation", { ...raw(), state: "stale", generationId: null }],
+    ["numeric informational UUID", { state: "approval_not_configured", name: NAME, id: 7, canReissue: false, canRevoke: false }],
+    ["numeric informational generation", { state: "approval_not_configured", name: NAME, generationId: 7, canReissue: false, canRevoke: false }],
   ])("rejects %s before finalization confirmation", (_label, value) => {
     const parsed = parseB00106ReviewerStatusReadback(value);
     expect(parsed).toBeNull();

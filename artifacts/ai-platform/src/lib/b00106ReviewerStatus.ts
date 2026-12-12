@@ -11,6 +11,17 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-
 const GENERATION_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const REVIEWER_NAME = "openclaw-pc-worker-413";
 const FINALIZED_STATES = new Set(["revoked", "exhausted", "stale", "expired"]);
+const KNOWN_STATES = new Set([
+  "approval_not_configured",
+  "approved_principal_not_provisioned",
+  "invalid",
+  "target_unavailable",
+  "active",
+  "stale",
+  "expired",
+  "exhausted",
+  "revoked",
+]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -23,19 +34,54 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  */
 export function parseB00106ReviewerStatusReadback(value: unknown): B00106ReviewerStatusReadback | null {
   if (!isRecord(value) || typeof value["state"] !== "string" ||
+      !KNOWN_STATES.has(value["state"]) || value["name"] !== REVIEWER_NAME ||
       typeof value["canReissue"] !== "boolean" || typeof value["canRevoke"] !== "boolean") {
     return null;
   }
+
+  const state = value["state"];
+  if (Object.prototype.hasOwnProperty.call(value, "id") &&
+      value["id"] !== null && typeof value["id"] !== "string") return null;
+  if (Object.prototype.hasOwnProperty.call(value, "generationId") &&
+      value["generationId"] !== null && typeof value["generationId"] !== "string") return null;
+  const id = typeof value["id"] === "string" ? value["id"] : null;
+  const generationId = value["generationId"] === null
+    ? null
+    : typeof value["generationId"] === "string" ? value["generationId"] : "";
+  const canReissue = value["canReissue"];
+  const canRevoke = value["canRevoke"];
+
+  if (state === "approval_not_configured") {
+    if (id !== null || generationId !== "" || canReissue || canRevoke) return null;
+  } else if (state === "approved_principal_not_provisioned") {
+    if (id === null || !UUID.test(id) || generationId !== "" || canReissue || canRevoke) return null;
+  } else if (id === null || !UUID.test(id) || generationId === "" ||
+      (generationId !== null && !GENERATION_UUID.test(generationId)) ||
+      (generationId === null && state === "stale")) {
+    return null;
+  }
+
   return {
-    state: value["state"],
-    id: typeof value["id"] === "string" ? value["id"] : null,
-    name: typeof value["name"] === "string" ? value["name"] : "",
-    generationId: value["generationId"] === null
-      ? null
-      : typeof value["generationId"] === "string" ? value["generationId"] : "",
-    canReissue: value["canReissue"],
-    canRevoke: value["canRevoke"],
+    state,
+    id,
+    name: REVIEWER_NAME,
+    generationId: generationId === "" ? "" : generationId,
+    canReissue,
+    canRevoke,
   };
+}
+
+/** Only a fully validated finalized generation may expose a reissue action. */
+export function canReissueB00106ReviewerCredential(
+  status: B00106ReviewerStatusReadback | null,
+): boolean {
+  return !!status &&
+    status.name === REVIEWER_NAME &&
+    typeof status.id === "string" && UUID.test(status.id) &&
+    (status.generationId === null || GENERATION_UUID.test(status.generationId)) &&
+    !(status.generationId === null && status.state === "stale") &&
+    FINALIZED_STATES.has(status.state) &&
+    status.canReissue === true && status.canRevoke === false;
 }
 
 /**
@@ -48,18 +94,8 @@ export function confirmsFinalizedB00106ReviewerGeneration(
   expectedId: string,
   expectedGenerationId: string | null,
 ): boolean {
-  if (!status || !UUID.test(expectedId) ||
-      (expectedGenerationId !== null && !GENERATION_UUID.test(expectedGenerationId))) {
-    return false;
-  }
-  if (status.name !== REVIEWER_NAME ||
-      typeof status.id !== "string" || !UUID.test(status.id) || status.id !== expectedId ||
-      status.generationId !== expectedGenerationId ||
-      (status.generationId !== null && !GENERATION_UUID.test(status.generationId)) ||
-      !FINALIZED_STATES.has(status.state)) {
-    return false;
-  }
-  // A legacy generation has no generation UUID and cannot be reported as stale.
-  if (status.generationId === null && status.state === "stale") return false;
-  return status.canReissue === true && status.canRevoke === false;
+  return !!status && UUID.test(expectedId) &&
+    (expectedGenerationId === null || GENERATION_UUID.test(expectedGenerationId)) &&
+    canReissueB00106ReviewerCredential(status) &&
+    status.id === expectedId && status.generationId === expectedGenerationId;
 }

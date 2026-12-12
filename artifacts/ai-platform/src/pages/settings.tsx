@@ -13,6 +13,7 @@ import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
 import { preflightPchpEncryption, encryptPchpWorkerToken, downloadEncryptedPchpCredential } from "@/lib/pchp-token-transport";
 import {
+  canReissueB00106ReviewerCredential,
   confirmsFinalizedB00106ReviewerGeneration,
   parseB00106ReviewerStatusReadback,
 } from "@/lib/b00106ReviewerStatus";
@@ -420,7 +421,7 @@ function AgentCredentialsPanel() {
     }
   }
   async function reissueReviewerCredential() {
-    if (!reviewerStatus?.canReissue || reviewerBusy) return;
+    if (!reviewerStatus || !canReissueB00106ReviewerCredential(reviewerStatus) || reviewerBusy) return;
     if (!window.confirm("Rotate the existing B001-06 reviewer credential in DEV? The approved service UUID stays the same, but the previous token becomes invalid. The new token expires after 10 minutes or 4 model requests.")) return;
     const previousGenerationId = reviewerStatus.generationId;
     setReviewerBusy(true);
@@ -685,7 +686,7 @@ function AgentCredentialsPanel() {
               <Button type="button" variant="outline" onClick={() => void refreshReviewerStatus()} disabled={reviewerRefreshing || reviewerBusy}>
                 {reviewerRefreshing ? "Checking…" : "Refresh reviewer status"}
               </Button>
-              {reviewerStatus?.canReissue && (
+              {canReissueB00106ReviewerCredential(reviewerStatus) && (
                 <Button type="button" onClick={() => void reissueReviewerCredential()} disabled={reviewerBusy || reviewerRefreshing}>
                   {reviewerBusy ? "Working…" : "Reissue same reviewer ID"}
                 </Button>

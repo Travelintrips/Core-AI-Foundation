@@ -1091,6 +1091,14 @@ function isValidOpenAiToolCall(value: unknown): value is Record<string, unknown>
     isValidOpenAiFunctionCall(value["function"]);
 }
 
+function isValidOpenAiAudioOutput(value: unknown): value is Record<string, unknown> {
+  return isRecord(value) &&
+    typeof value["id"] === "string" && value["id"].trim().length > 0 &&
+    isNonNegativeSafeInteger(value["expires_at"]) &&
+    typeof value["data"] === "string" && value["data"].length > 0 &&
+    typeof value["transcript"] === "string";
+}
+
 function buildOpenAiSseFromChatCompletion(payload: unknown): string[] | null {
   if (!isRecord(payload) ||
       payload["object"] !== "chat.completion" ||
@@ -1105,12 +1113,16 @@ function buildOpenAiSseFromChatCompletion(payload: unknown): string[] | null {
   const id = payload["id"];
   const created = payload["created"];
   const model = payload["model"];
+  const systemFingerprintPresent = Object.prototype.hasOwnProperty.call(payload, "system_fingerprint");
   const systemFingerprint = payload["system_fingerprint"];
-  if (systemFingerprint !== undefined && systemFingerprint !== null && typeof systemFingerprint !== "string") {
+  if (systemFingerprintPresent && systemFingerprint !== null && typeof systemFingerprint !== "string") {
     return null;
   }
+  const serviceTierPresent = Object.prototype.hasOwnProperty.call(payload, "service_tier");
+  const serviceTier = payload["service_tier"];
+  if (serviceTierPresent && serviceTier !== null && typeof serviceTier !== "string") return null;
   const usagePresent = Object.prototype.hasOwnProperty.call(payload, "usage");
-  if (usagePresent && !isValidOpenAiUsage(payload["usage"])) return null;
+  if (usagePresent && payload["usage"] !== null && !isValidOpenAiUsage(payload["usage"])) return null;
 
   const events: string[] = [];
   const seenChoiceIndexes = new Set<number>();
@@ -1119,7 +1131,8 @@ function buildOpenAiSseFromChatCompletion(payload: unknown): string[] | null {
     object: "chat.completion.chunk",
     created,
     model,
-    ...(typeof systemFingerprint === "string" ? { system_fingerprint: systemFingerprint } : {}),
+    ...(systemFingerprintPresent ? { system_fingerprint: systemFingerprint } : {}),
+    ...(serviceTierPresent ? { service_tier: serviceTier } : {}),
   };
 
   for (const choice of payload["choices"]) {
@@ -1136,9 +1149,11 @@ function buildOpenAiSseFromChatCompletion(payload: unknown): string[] | null {
     }
 
     const message = choice["message"];
-    const toolCallsPresent = Object.prototype.hasOwnProperty.call(message, "tool_calls");
-    if (toolCallsPresent && (!Array.isArray(message["tool_calls"]) ||
-        !message["tool_calls"].every(isValidOpenAiToolCall))) return null;
+    if (Object.prototype.hasOwnProperty.call(message, "tool_calls") &&
+        message["tool_calls"] !== null &&
+        (!Array.isArray(message["tool_calls"]) || !message["tool_calls"].every(isValidOpenAiToolCall))) {
+      return null;
+    }
     const functionCallPresent = isRecord(message["function_call"]);
     if (Object.prototype.hasOwnProperty.call(message, "function_call") &&
         message["function_call"] !== null && !isValidOpenAiFunctionCall(message["function_call"])) return null;
@@ -1147,10 +1162,10 @@ function buildOpenAiSseFromChatCompletion(payload: unknown): string[] | null {
       return null;
     }
     if (Object.prototype.hasOwnProperty.call(message, "audio") &&
-        message["audio"] !== null && !isRecord(message["audio"])) {
+        message["audio"] !== null && !isValidOpenAiAudioOutput(message["audio"])) {
       return null;
     }
-    const hasAudioOutput = isRecord(message["audio"]);
+    const hasAudioOutput = isValidOpenAiAudioOutput(message["audio"]);
     if (message["content"] === null &&
         !(Array.isArray(message["tool_calls"]) && message["tool_calls"].length > 0) &&
         !functionCallPresent && typeof message["refusal"] !== "string" && !hasAudioOutput) {
