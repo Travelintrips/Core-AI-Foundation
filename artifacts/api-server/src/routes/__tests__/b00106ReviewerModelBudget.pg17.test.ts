@@ -72,16 +72,10 @@ function assertPostgres17Identity(target: any, expectedDatabase: string): void {
 async function assertNoClusterScopedObjects(client: any): Promise<void> {
   const result = await client.query(
     `SELECT
-       (SELECT count(*)::integer FROM pg_replication_origin) AS replication_origins,
-       (SELECT count(*)::integer FROM pg_foreign_data_wrapper) AS foreign_data_wrappers,
-       (SELECT count(*)::integer FROM pg_foreign_server) AS foreign_servers,
-       (SELECT count(*)::integer FROM pg_user_mapping) AS user_mappings`,
+       (SELECT count(*)::integer FROM pg_replication_origin) AS replication_origins`,
   );
   const counts = result.rows[0];
-  if (counts?.replication_origins !== 0 ||
-      counts?.foreign_data_wrappers !== 0 ||
-      counts?.foreign_servers !== 0 ||
-      counts?.user_mappings !== 0) {
+  if (counts?.replication_origins !== 0) {
     throw new Error("B00106_PG17_CLUSTER_HAS_UNEXPECTED_SHARED_OBJECTS:" + JSON.stringify(counts));
   }
 }
@@ -141,6 +135,9 @@ async function readDatabaseScopedInventory(client: any): Promise<string> {
         )) AS subscription_relations,
        (SELECT count(*)::integer FROM pg_largeobject_metadata) AS large_objects,
        (SELECT count(*)::integer FROM pg_largeobject) AS large_object_pages,
+       (SELECT count(*)::integer FROM pg_foreign_data_wrapper) AS foreign_data_wrappers,
+       (SELECT count(*)::integer FROM pg_foreign_server) AS foreign_servers,
+       (SELECT count(*)::integer FROM pg_user_mapping) AS user_mappings,
        (SELECT count(*)::integer FROM pg_default_acl) AS default_acls,
        (SELECT count(*)::integer FROM pg_db_role_setting
         WHERE setdatabase=(SELECT oid FROM pg_database WHERE datname=current_database())) AS database_role_settings,
@@ -194,6 +191,9 @@ function assertCleanTemplate0Inventory(inventory: string): void {
     subscription_relations: 0,
     large_objects: 0,
     large_object_pages: 0,
+    foreign_data_wrappers: 0,
+    foreign_servers: 0,
+    user_mappings: 0,
     default_acls: 0,
     database_role_settings: 0,
     security_labels: 0,
@@ -569,8 +569,15 @@ describe.skipIf(!enabled)("B001-06 atomic budget against a disposable PostgreSQL
       // This database is disposable. If cleanup fails after connection admission is
       // disabled, preserve it closed and surface the error; never reopen by name.
       if (connectionsDisabled && !databaseDropped) {
-        const prior = cleanupError instanceof Error ? cleanupError.message : String(cleanupError ?? "cleanup-failed");
-        cleanupError = new Error("B00106_TEST_DATABASE_PRESERVED_WITH_CONNECTIONS_DISABLED:" + prior);
+        const priorCleanupError = cleanupError;
+        const priorMessage = priorCleanupError instanceof Error
+          ? priorCleanupError.message
+          : String(priorCleanupError ?? "cleanup-failed");
+        const preservedError = new Error(
+          "B00106_TEST_DATABASE_PRESERVED_WITH_CONNECTIONS_DISABLED:" + priorMessage,
+        );
+        (preservedError as Error & { cause?: unknown }).cause = priorCleanupError;
+        cleanupError = preservedError;
       }
       if (pool) {
         try { await pool.end(); } catch {}
