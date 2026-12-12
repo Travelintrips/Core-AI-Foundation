@@ -12,6 +12,7 @@ import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
 import { preflightPchpEncryption, encryptPchpWorkerToken, downloadEncryptedPchpCredential } from "@/lib/pchp-token-transport";
+import { confirmsFinalizedB00106ReviewerGeneration } from "@/lib/b00106ReviewerStatus";
 
 const ADMIN_KEY = import.meta.env["VITE_ADMIN_API_KEY"] as string | undefined;
 
@@ -505,8 +506,7 @@ function AgentCredentialsPanel() {
         throw new Error("Reviewer revocation response did not confirm the exact UUID and generation; status must be rechecked.");
       }
       const latest = await refreshReviewerStatus();
-      if (!latest || latest.id !== expectedId || latest.generationId !== expectedGenerationId ||
-          !["revoked", "exhausted"].includes(latest.state)) {
+      if (!confirmsFinalizedB00106ReviewerGeneration(latest, expectedId, expectedGenerationId)) {
         throw new Error("The revoke response matched, but status readback did not confirm that exact generation as inactive.");
       }
       setReviewerNotice("Reviewer generation finalized and the exact UUID/generation was confirmed inactive.");
