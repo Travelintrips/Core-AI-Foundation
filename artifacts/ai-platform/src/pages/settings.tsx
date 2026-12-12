@@ -707,6 +707,7 @@ function AgentCredentialsPanel() {
                 {reviewerStatus.state === "approval_not_configured" && <p>The Owner-approved reviewer service UUID is not configured. No new allowlist identity will be created automatically.</p>}
                 {reviewerStatus.state === "approved_principal_not_provisioned" && <p>The exact Owner-approved reviewer UUID is missing; this panel will not create a replacement identity.</p>}
                 {reviewerStatus.state === "invalid" && <p>Existing reviewer metadata or scopes are inconsistent. Rotation is blocked until the stored record is reconciled.</p>}
+                {reviewerStatus.state === "stale" && <p>The previous generation is finalized, but its source target differs from the current approved SHA or bundle. Reissue creates a new generation bound to the current target.</p>}
                 {reviewerStatus.state === "active" && <p>The existing credential is active. Do not revoke it unless OpenClaw already cannot authenticate with the configured token.</p>}
               </div>
             )}

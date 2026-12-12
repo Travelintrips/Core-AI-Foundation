@@ -240,6 +240,53 @@ function isB00106ReviewerGenerationFinalized(
     metadata["b00106_finalized_generation_id"] === (generationId ?? "legacy");
 }
 
+function reviewerReissueEligibility(
+  row: any,
+  targetManifest: ReturnType<typeof getB00106ReviewerTargetManifest>,
+  now: Date,
+) {
+  const metadata = isRecord(row.metadata) ? row.metadata : {};
+  const expiresAt = row.expiresAt instanceof Date ? row.expiresAt : null;
+  const generationId = reviewerGenerationId(metadata["generationId"]);
+  const requestCount = reviewerRequestCount(metadata, row);
+  const scopesValid = Array.isArray(row.scopes) &&
+    row.scopes.length === 1 && row.scopes[0] === "model:chat";
+  const active = row.isActive === true;
+  const archivedApprovedRow = row.name !== B00106_REVIEWER_NAME;
+  const structuralValid = isValidB00106ReviewerMetadata(metadata, null) &&
+    scopesValid &&
+    isValidB00106ReviewerLease(row.createdAt, expiresAt, now) &&
+    !(archivedApprovedRow && active);
+  const finalized = isB00106ReviewerGenerationFinalized(metadata, generationId, row.isActive);
+  const targetMatches = metadata["source"] === B00106_REVIEWER_LEGACY_ISSUER_SOURCE ||
+    (!!targetManifest && isValidB00106ReviewerMetadata(metadata, targetManifest));
+  const activeLease = active && expiresAt !== null && expiresAt.getTime() > now.getTime();
+  const activeCounterExhausted = active && requestCount === B00106_REVIEWER_MAX_MODEL_REQUESTS;
+  const canReissue = !!targetManifest && structuralValid &&
+    requestCount !== null && finalized && !activeLease && !activeCounterExhausted;
+  const state = !structuralValid || requestCount === null || activeCounterExhausted
+    ? "invalid"
+    : activeLease
+      ? "active"
+      : !targetMatches
+        ? "stale"
+        : requestCount >= B00106_REVIEWER_MAX_MODEL_REQUESTS
+          ? "exhausted"
+          : "revoked";
+
+  return {
+    metadata,
+    expiresAt,
+    generationId,
+    requestCount,
+    structuralValid,
+    finalized,
+    canReissue,
+    canRevoke: structuralValid && !finalized,
+    state,
+  };
+}
+
 // Sanitized state endpoint: never returns token hashes or plaintext credentials.
 router.get(
   "/ai/agent-runtime/credentials/b00106-reviewer/status",
@@ -298,49 +345,21 @@ router.get(
         return;
       }
 
-      const metadata = isRecord(row.metadata) ? row.metadata : {};
-      const expiresAt = row.expiresAt instanceof Date ? row.expiresAt : null;
-      const generationId = reviewerGenerationId(metadata["generationId"]);
-      const requestCount = reviewerRequestCount(metadata, row);
-      const scopesValid = Array.isArray(row.scopes) &&
-        row.scopes.length === 1 && row.scopes[0] === "model:chat";
-      const active = row.isActive === true;
-      const archivedApprovedRow = row.name !== B00106_REVIEWER_NAME;
-      const now = new Date();
-      const structuralValid = isValidB00106ReviewerMetadata(metadata, null) &&
-        scopesValid &&
-        isValidB00106ReviewerLease(row.createdAt, expiresAt, now) &&
-        !(archivedApprovedRow && active);
-      const legacyGeneration = metadata["source"] === B00106_REVIEWER_LEGACY_ISSUER_SOURCE;
-      const targetValid = legacyGeneration ||
-        isValidB00106ReviewerMetadata(metadata, getB00106ReviewerTargetManifest());
-      const valid = structuralValid && targetValid &&
-        requestCount !== null && !(active && requestCount === 4);
-      const finalized = isB00106ReviewerGenerationFinalized(metadata, generationId, row.isActive);
-      const state = !valid
-        ? "invalid"
-        : active && expiresAt!.getTime() > now.getTime()
-          ? "active"
-          : active
-            ? "expired"
-            : requestCount! >= 4
-              ? "exhausted"
-              : "revoked";
+      const eligibility = reviewerReissueEligibility(row, getB00106ReviewerTargetManifest(), new Date());
 
       res.json({
-        state,
+        state: eligibility.state,
         name: B00106_REVIEWER_NAME,
         id: row.id,
-        generationId,
-        expiresAt: expiresAt?.toISOString() ?? null,
-        requestCount,
+        generationId: eligibility.generationId,
+        expiresAt: eligibility.expiresAt?.toISOString() ?? null,
+        requestCount: eligibility.requestCount,
         maxRequests: B00106_REVIEWER_MAX_MODEL_REQUESTS,
         leaseMinutes: 10,
-        canReissue: !!getB00106ReviewerTargetManifest() && finalized &&
-          state !== "active" && state !== "invalid",
-        canRevoke: structuralValid && !finalized,
-        sourceSha: typeof metadata["candidateSha"] === "string" ? metadata["candidateSha"] : "",
-        sourceBundleSha256: typeof metadata["sourceBundleSha256"] === "string" ? metadata["sourceBundleSha256"] : "",
+        canReissue: eligibility.canReissue,
+        canRevoke: eligibility.canRevoke,
+        sourceSha: typeof eligibility.metadata["candidateSha"] === "string" ? eligibility.metadata["candidateSha"] : "",
+        sourceBundleSha256: typeof eligibility.metadata["sourceBundleSha256"] === "string" ? eligibility.metadata["sourceBundleSha256"] : "",
       });
     } catch {
       res.status(503).json({ error: "B001-06 reviewer status could not be confirmed." });
@@ -417,16 +436,12 @@ router.post(
           return { kind: "not_provisioned" as const };
         }
 
-        const approvedMetadata = isRecord(approved.metadata) ? approved.metadata : {};
-        const approvedScopesValid = Array.isArray(approved.scopes) &&
-          approved.scopes.length === 1 && approved.scopes[0] === "model:chat";
         const approvalCheckNow = new Date();
-        const approvedRequestCount = reviewerRequestCount(approvedMetadata, approved);
-        if (!isValidB00106ReviewerMetadata(approvedMetadata, null) ||
-            !approvedScopesValid || approvedRequestCount === null ||
-            !isValidB00106ReviewerLease(approved.createdAt, approved.expiresAt, approvalCheckNow) ||
-            (approved.isActive && approved.name !== B00106_REVIEWER_NAME) ||
-            (approved.isActive && approvedRequestCount === 4)) {
+        const reissueEligibility = reviewerReissueEligibility(approved, targetManifest, approvalCheckNow);
+        const approvedMetadata = reissueEligibility.metadata;
+        const approvedRequestCount = reissueEligibility.requestCount;
+        if (!reissueEligibility.structuralValid || approvedRequestCount === null ||
+            (approved.isActive && approvedRequestCount === B00106_REVIEWER_MAX_MODEL_REQUESTS)) {
           return { kind: "invalid" as const };
         }
 
@@ -437,12 +452,11 @@ router.post(
             return { kind: "active" as const, id: approved.id, expiresAt: oldExpiry };
           }
         }
-        if (!isB00106ReviewerGenerationFinalized(
-          approvedMetadata,
-          reviewerGenerationId(approvedMetadata["generationId"]),
-          approved.isActive,
-        )) {
+        if (!reissueEligibility.finalized) {
           return { kind: "previous_generation_not_finalized" as const };
+        }
+        if (!reissueEligibility.canReissue) {
+          return { kind: "invalid" as const };
         }
 
         const duplicates = await tx.select({

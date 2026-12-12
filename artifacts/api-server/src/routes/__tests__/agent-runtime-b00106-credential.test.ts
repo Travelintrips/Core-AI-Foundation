@@ -589,6 +589,40 @@ describe("B001-06 Owner reviewer credential lifecycle (synthetic DB + auth)", ()
     expect(res.body.tokenHash).toBeUndefined();
   });
 
+  it("reports a finalized stale target as reissuable and the issuer accepts the same eligibility", async () => {
+    const now = Date.now();
+    const prior = currentRow();
+    reviewerRows = [currentRow({
+      isActive: false,
+      createdAt: new Date(now - 120_000),
+      expiresAt: new Date(now - 60_000),
+      metadata: {
+        ...prior.metadata,
+        candidateSha: "d".repeat(40),
+        b00106_generation_finalized: true,
+        b00106_finalized_generation_id: GENERATION_ID,
+      },
+    })];
+
+    const status = await asOwner(request(await app()).get(STATUS_ENDPOINT));
+    expect(status.status).toBe(200);
+    expect(status.body).toMatchObject({
+      state: "stale",
+      canReissue: true,
+      canRevoke: false,
+      generationId: GENERATION_ID,
+    });
+
+    const issued = await asOwner(request(await app()).post(ENDPOINT)).send({});
+    expect(issued.status).toBe(201);
+    expect(issued.body.id).toBe(REVIEWER_ID);
+    expect(issued.body.generationId).not.toBe(GENERATION_ID);
+    expect(updatedCredential?.["metadata"]).toMatchObject({
+      candidateSha: TEST_CANDIDATE_SHA,
+      sourceBundleSha256: TEST_SOURCE_BUNDLE_SHA256,
+    });
+  });
+
   it("rejects status requests with a noncanonical DEV host or foreign origin", async () => {
     const wrongHost = await request(await app()).get(STATUS_ENDPOINT)
       .set("Host", host + ":443").set("Origin", origin).set("x-test-role", "owner");
