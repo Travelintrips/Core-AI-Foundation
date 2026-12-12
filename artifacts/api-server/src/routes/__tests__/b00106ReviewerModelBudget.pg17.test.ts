@@ -189,7 +189,10 @@ function assertCleanTemplate0Inventory(inventory: string): void {
     user_casts: 0,
   };
   if (JSON.stringify(actualObjects) !== JSON.stringify(expected)) {
-    throw new Error("B00106_REFUSING_NONSTANDARD_DATABASE_SCOPED_OBJECTS");
+    throw new Error(
+      "B00106_REFUSING_NONSTANDARD_DATABASE_SCOPED_OBJECTS:" +
+      JSON.stringify({ actual: actualObjects, expected }),
+    );
   }
 }
 
