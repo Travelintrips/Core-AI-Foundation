@@ -61,6 +61,109 @@ function authorizeReviewerOpenAi() {
 }
 
 describe("agent runtime provider fallback", () => {
+  it("adapts a JSON chat completion into canonical SSE when upstream ignores stream=true", async () => {
+    authorizeReviewerOpenAi();
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(JSON.stringify({
+        id: "chatcmpl-json-fallback",
+        object: "chat.completion",
+        created: 1_797_099_000,
+        model: "gpt-4o-2024-08-06",
+        choices: [{
+          index: 0,
+          message: { role: "assistant", content: "JSON_STREAM_ADAPTED" },
+          finish_reason: "stop",
+        }],
+        usage: { prompt_tokens: 10, completion_tokens: 3, total_tokens: 13 },
+      }), {
+        status: 200,
+        headers: { "content-type": "application/json; charset=utf-8" },
+      }),
+    );
+
+    const app = await buildApp();
+    const res = await request(app)
+      .post("/ai/agent-runtime/v1/chat/completions")
+      .send({
+        model: "ai-core-agent",
+        messages: [{ role: "user", content: "Return JSON_STREAM_ADAPTED." }],
+        tools: [{ type: "function", function: { name: "read", description: "Read source", parameters: { type: "object", properties: {} } } }],
+        stream: true,
+      });
+
+    expect(res.status).toBe(200);
+    expect(res.headers["content-type"]).toContain("text/event-stream");
+    expect(res.text).toContain('"content":"JSON_STREAM_ADAPTED"');
+    expect(res.text).toContain('"finish_reason":"stop"');
+    expect(res.text).toContain('"usage":{"prompt_tokens":10,"completion_tokens":3,"total_tokens":13}');
+    expect(res.text.trimEnd().endsWith("data: [DONE]")).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(mockBudgetClaim).toHaveBeenCalledExactlyOnceWith(REVIEWER_SERVICE_ID, REVIEWER_TOKEN_HASH);
+  });
+
+  it("rejects a JSON error body instead of mislabeling it as a successful SSE stream", async () => {
+    authorizeReviewerOpenAi();
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: { type: "upstream_error", message: "private diagnostic" } }), {
+        status: 200,
+        headers: { "content-type": "application/json; charset=utf-8" },
+      }),
+    );
+
+    const app = await buildApp();
+    const res = await request(app)
+      .post("/ai/agent-runtime/v1/chat/completions")
+      .send({ model: "ai-core-agent", messages: [{ role: "user", content: "Return PASS." }], stream: true });
+
+    expect(res.status).toBe(502);
+    expect(res.body.error.type).toBe("upstream_stream_incompatible");
+    expect(res.text).not.toContain("private diagnostic");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves OpenAI SSE event framing byte-for-byte for dedicated reviewer requests", async () => {
+    authorizeReviewerOpenAi();
+    const sse = [
+      'data: {"id":"chatcmpl-sse","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}\r\n\r\n',
+      'data: {"id":"chatcmpl-sse","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"PASS"},"finish_reason":null}]}\r\n\r\n',
+      'data: {"id":"chatcmpl-sse","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\r\n\r\n',
+      'data: [DONE]\r\n\r\n',
+    ].join('');
+    const encoder = new TextEncoder();
+    const bytes = encoder.encode(sse);
+    const chunks = [bytes.slice(0, 23), bytes.slice(23, 97), bytes.slice(97, 151), bytes.slice(151)];
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const chunk of chunks) controller.enqueue(chunk);
+        controller.close();
+      },
+    });
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(stream, {
+        status: 200,
+        headers: { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache" },
+      }),
+    );
+    const app = await buildApp();
+    const res = await request(app)
+      .post("/ai/agent-runtime/v1/chat/completions")
+      .send({
+        model: "ai-core-agent",
+        messages: [{ role: "system", content: "Review source safely." }, { role: "user", content: "Return PASS." }],
+        tools: [{ type: "function", function: { name: "read", description: "Read source", parameters: { type: "object", properties: {} } } }],
+        stream: true,
+      });
+
+    expect(res.status).toBe(200);
+    expect(res.headers["content-type"]).toContain("text/event-stream");
+    expect(res.text).toBe(sse);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [, init] = fetchMock.mock.calls[0]!;
+    const forwarded = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    expect(forwarded.stream).toBe(true);
+    expect(mockBudgetClaim).toHaveBeenCalledExactlyOnceWith(REVIEWER_SERVICE_ID, REVIEWER_TOKEN_HASH);
+  });
+
   beforeEach(() => {
     vi.restoreAllMocks();
     mockGetProviderApiKey.mockReset();

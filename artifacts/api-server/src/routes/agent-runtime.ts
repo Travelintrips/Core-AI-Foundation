@@ -1044,6 +1044,73 @@ async function proxyUpstream(
   });
 }
 
+/**
+ * Some OpenAI-compatible upstreams ignore stream=true and return a normal
+ * chat.completion JSON object. OpenClaw's OpenAI transport still expects SSE
+ * when it requested streaming, so adapt that valid completion into canonical
+ * chat.completion.chunk events instead of forwarding JSON as a broken stream.
+ */
+function buildOpenAiSseFromChatCompletion(
+  payload: unknown,
+  fallbackModel: string,
+): string[] | null {
+  if (!isRecord(payload) || !Array.isArray(payload["choices"]) || payload["choices"].length === 0) {
+    return null;
+  }
+
+  const id = typeof payload["id"] === "string" && payload["id"].trim()
+    ? payload["id"]
+    : `chatcmpl-${randomUUID()}`;
+  const created = Number.isSafeInteger(payload["created"])
+    ? payload["created"] as number
+    : Math.floor(Date.now() / 1000);
+  const model = typeof payload["model"] === "string" && payload["model"].trim()
+    ? payload["model"]
+    : fallbackModel;
+  const systemFingerprint = typeof payload["system_fingerprint"] === "string"
+    ? payload["system_fingerprint"]
+    : undefined;
+  const events: string[] = [];
+
+  for (let position = 0; position < payload["choices"].length; position += 1) {
+    const choice = payload["choices"][position];
+    if (!isRecord(choice) || !isRecord(choice["message"])) return null;
+    const index = Number.isSafeInteger(choice["index"]) ? choice["index"] as number : position;
+    const common = {
+      id,
+      object: "chat.completion.chunk",
+      created,
+      model,
+      ...(systemFingerprint ? { system_fingerprint: systemFingerprint } : {}),
+    };
+    events.push(`data: ${JSON.stringify({
+      ...common,
+      choices: [{ index, delta: choice["message"], finish_reason: null }],
+    })}\n\n`);
+    const finishReason = typeof choice["finish_reason"] === "string"
+      ? choice["finish_reason"]
+      : "stop";
+    events.push(`data: ${JSON.stringify({
+      ...common,
+      choices: [{ index, delta: {}, finish_reason: finishReason }],
+    })}\n\n`);
+  }
+
+  if (isRecord(payload["usage"])) {
+    events.push(`data: ${JSON.stringify({
+      id,
+      object: "chat.completion.chunk",
+      created,
+      model,
+      choices: [],
+      usage: payload["usage"],
+      ...(systemFingerprint ? { system_fingerprint: systemFingerprint } : {}),
+    })}\n\n`);
+  }
+  events.push("data: [DONE]\n\n");
+  return events;
+}
+
 // Events are reported by the trusted VPS infrastructure monitor, never by visitors.
 // They are diagnostic data and cannot authorize shell commands, code changes or deployments.
 const InfrastructureMonitorEvent = z.object({
@@ -1716,9 +1783,53 @@ router.post(
         res.setHeader("x-ai-core-model", upstreamConfig.model);
 
         if (parsed.data.stream === true) {
+          const upstreamContentType = upstream.headers.get("content-type") ?? "";
+          if (!upstreamContentType.toLowerCase().includes("text/event-stream")) {
+            const upstreamText = await upstream.text().catch(() => "");
+            let upstreamPayload: unknown = null;
+            try {
+              upstreamPayload = upstreamText ? JSON.parse(upstreamText) : null;
+            } catch {
+              upstreamPayload = null;
+            }
+            const compatibleEvents = buildOpenAiSseFromChatCompletion(
+              upstreamPayload,
+              upstreamConfig.model,
+            );
+            if (!compatibleEvents) {
+              logger.warn(
+                {
+                  provider: upstreamConfig.provider,
+                  model: upstreamConfig.model,
+                  contentType: upstreamContentType || null,
+                  responseKind: isRecord(upstreamPayload) && isRecord(upstreamPayload["error"])
+                    ? "json_error"
+                    : "unexpected_non_stream_response",
+                },
+                "[agent-runtime] upstream ignored streaming request and returned no chat completion",
+              );
+              res.status(502).json({
+                error: {
+                  message: "AI Core upstream did not return a valid streaming response.",
+                  type: "upstream_stream_incompatible",
+                },
+              });
+              return;
+            }
+
+            res.status(200);
+            res.setHeader("content-type", "text/event-stream; charset=utf-8");
+            res.setHeader("cache-control", "no-cache, no-transform");
+            res.setHeader("x-accel-buffering", "no");
+            for (const event of compatibleEvents) res.write(event);
+            res.end();
+            return;
+          }
+
           res.status(200);
-          res.setHeader("content-type", upstream.headers.get("content-type") ?? "text/event-stream");
-          res.setHeader("cache-control", "no-cache");
+          res.setHeader("content-type", "text/event-stream; charset=utf-8");
+          res.setHeader("cache-control", "no-cache, no-transform");
+          res.setHeader("x-accel-buffering", "no");
           if (!upstream.body) {
             res.end();
             return;
