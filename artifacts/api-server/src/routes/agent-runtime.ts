@@ -1,13 +1,15 @@
-import { randomBytes } from "node:crypto";
-import { and, eq, desc, sql } from "drizzle-orm";
-import { aiAgentServiceTokensTable, db } from "@workspace/db";
-import { requireAuth, requireInternalRole } from "../middleware/internalAuth.js";
+import { randomBytes, randomUUID } from "node:crypto";
+import { and, desc, eq, sql } from "drizzle-orm";
+import { aiAgentServiceTokensTable, aiAuditLogsTable, db } from "@workspace/db";
+import { requireAuth, requireInternalRole, requirePasswordChanged } from "../middleware/internalAuth.js";
 import { hashAgentServiceToken } from "../middleware/agentServiceAuth.js";
 import { Router } from "express";
 import { z } from "zod";
 import { getProviderApiKey } from "../services/aiSecretService.js";
 import { requireAgentServiceScope } from "../middleware/agentServiceAuth.js";
 import { logger } from "../lib/logger.js";
+import { allowOpenAiForAuthenticatedService, getB00106ReviewerTargetManifest, B00106_REVIEWER_LEGACY_SOURCE_COMMIT, B00106_REVIEWER_LEGACY_SOURCE_BUNDLE_SHA256, isB00106ReviewerIdentity, B00106_REVIEWER_NAME, B00106_REVIEWER_ISSUER_SOURCE, B00106_REVIEWER_LEGACY_ISSUER_SOURCE, isB00106ReviewerManagedName, parseApprovedB00106ReviewerId } from "./agentRuntimeOpenAiPolicy.js";
+import { B00106_REVIEWER_MAX_MODEL_REQUESTS, B00106_REVIEWER_COUNTER_KEY, consumeB00106ReviewerModelRequest } from "./b00106ReviewerModelBudget.js";
 import { ExternalAgentRegistryError, getExternalAgentRegistrySnapshot, heartbeatExternalAgent } from "../services/externalAgentRegistryService.js";
 import { claimCodingBridgeCommand, completeCodingBridgeCommand, renewCodingBridgeCommandClaim, recordClaimedCodingBridgeProgress, getCodingBridgeCommandExecutionState } from "../services/localCodingControlBridgeService.js";
 import { OPENCLAW_PC_CLIENT_IDS } from "../services/openClawFailoverSelectionService.js";
@@ -35,6 +37,49 @@ function requireSameOrigin(req: import("express").Request, res: import("express"
   } catch { res.status(403).json({ error: "Invalid request origin" }); return; }
   next();
 }
+
+function requireB00106DevOrigin(req: import("express").Request, res: import("express").Response, next: import("express").NextFunction): void {
+  if (req.headers.host !== "dev.cstlogistic.co.id" ||
+      req.headers.origin !== "https://dev.cstlogistic.co.id") {
+    res.status(403).json({ error: "B001-06 mutations require the exact DEV Host and Origin." });
+    return;
+  }
+  next();
+}
+
+function requireB00106DevReadOrigin(req: import("express").Request, res: import("express").Response, next: import("express").NextFunction): void {
+  const expectedOrigin = "https://dev.cstlogistic.co.id";
+  if (req.headers.host !== "dev.cstlogistic.co.id") {
+    res.status(403).json({ error: "B001-06 status is restricted to the DEV host." });
+    return;
+  }
+  const origin = req.headers.origin;
+  if (origin !== undefined && origin !== expectedOrigin) {
+    res.status(403).json({ error: "B001-06 cross-origin status request denied." });
+    return;
+  }
+  const referer = req.headers.referer;
+  if (referer) {
+    try {
+      if (new URL(referer).origin !== expectedOrigin) {
+        res.status(403).json({ error: "B001-06 status referer is not the DEV origin." });
+        return;
+      }
+    } catch {
+      res.status(403).json({ error: "Invalid B001-06 status referer." });
+      return;
+    }
+  } else if (origin !== expectedOrigin && req.headers["sec-fetch-site"] !== "same-origin") {
+    res.status(403).json({ error: "B001-06 status requires a same-origin browser request." });
+    return;
+  }
+  next();
+}
+
+class B00106ReviewerRotationConflict extends Error {}
+
+const B00106ReviewerIssueRequest = z.object({}).strict();
+const B00106ReviewerRevokeRequest = z.object({ generationId: z.string().uuid().nullable() }).strict();
 const credentialAdmin = [requireAuth, requireInternalRole("owner", "admin")];
 const CredentialCreate = z.object({
   name: z.string().regex(/^(?:openclaw-pc-worker-[1-9][0-9]*|openclaw-pc-worker-dev|openclaw-travelintrips-dev|openclaw-pc-worker-dell-(?:browser|recovery|verifier)|openclaw-vps-dev-consumer|openclaw-dell-chatgpt-wake-dev|openclaw-vmsc-chatgpt-wake-dev|openclaw-pchp-dev)$/).max(100),
@@ -51,23 +96,41 @@ router.get("/ai/agent-runtime/credentials", ...credentialAdmin, async (_req, res
     lastUsedAt: aiAgentServiceTokensTable.lastUsedAt,
   }).from(aiAgentServiceTokensTable).orderBy(desc(aiAgentServiceTokensTable.createdAt));
   res.setHeader("Cache-Control", "no-store");
-  res.json({ credentials: rows.filter(row => row.name.startsWith("openclaw-pc-worker-") || row.name === "openclaw-vps-dev-consumer" || row.name === "openclaw-dell-chatgpt-wake-dev" || row.name === "openclaw-vmsc-chatgpt-wake-dev" || row.name === "openclaw-pchp-dev") });
+  res.json({ credentials: rows.filter(row => !isB00106ReviewerIdentity(row) && (row.name.startsWith("openclaw-pc-worker-") || row.name === "openclaw-vps-dev-consumer" || row.name === "openclaw-dell-chatgpt-wake-dev" || row.name === "openclaw-vmsc-chatgpt-wake-dev" || row.name === "openclaw-pchp-dev")) });
 });
 
 router.post("/ai/agent-runtime/credentials", ...credentialAdmin, requireSameOrigin, async (req, res): Promise<void> => {
   const parsed = CredentialCreate.safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: "Invalid worker name or scopes" }); return; }
-  const existing = await db.select({ id: aiAgentServiceTokensTable.id })
-    .from(aiAgentServiceTokensTable).where(eq(aiAgentServiceTokensTable.name, parsed.data.name)).limit(1);
+  // The B001-06 reviewer must never use the generic, non-expiring worker issuer.
+  if (isB00106ReviewerManagedName(parsed.data.name)) {
+    res.status(403).json({ error: "Use the Owner-only expiring B001-06 reviewer issuer." });
+    return;
+  }
+  const existing = await db.select({
+    id: aiAgentServiceTokensTable.id,
+    name: aiAgentServiceTokensTable.name,
+  }).from(aiAgentServiceTokensTable)
+    .where(eq(aiAgentServiceTokensTable.name, parsed.data.name)).limit(1);
   if (existing.length) {
+    // A reviewer UUID is reserved even if its stored name was changed to an
+    // ordinary worker name. Never reactivate it through the generic issuer.
+    if (isB00106ReviewerIdentity(existing[0])) {
+      res.status(403).json({ error: "This UUID is reserved for the Owner-only B001-06 reviewer lifecycle." });
+      return;
+    }
     const [active] = await db.select({ id: aiAgentServiceTokensTable.id })
       .from(aiAgentServiceTokensTable)
-      .where(and(eq(aiAgentServiceTokensTable.name, parsed.data.name), eq(aiAgentServiceTokensTable.isActive, true))).limit(1);
+      .where(and(eq(aiAgentServiceTokensTable.name, existing[0].name), eq(aiAgentServiceTokensTable.isActive, true))).limit(1);
     if (active) { res.status(409).json({ error: "Revoke the active worker credential before reissuing." }); return; }
     const token = randomBytes(48).toString("base64url");
     const [row] = await db.update(aiAgentServiceTokensTable)
       .set({ tokenHash: hashAgentServiceToken(token), scopes: [...new Set(parsed.data.scopes)], isActive: true, updatedAt: new Date(), lastUsedAt: null })
-      .where(and(eq(aiAgentServiceTokensTable.id, existing[0].id), eq(aiAgentServiceTokensTable.isActive, false)))
+      .where(and(
+        eq(aiAgentServiceTokensTable.id, existing[0].id),
+        eq(aiAgentServiceTokensTable.name, existing[0].name),
+        eq(aiAgentServiceTokensTable.isActive, false),
+      ))
       .returning({ id: aiAgentServiceTokensTable.id, name: aiAgentServiceTokensTable.name });
     if (!row) { res.status(409).json({ error: "Credential changed; refresh and retry." }); return; }
     res.setHeader("Cache-Control", "no-store");
@@ -85,14 +148,630 @@ router.post("/ai/agent-runtime/credentials", ...credentialAdmin, requireSameOrig
   res.status(201).json({ ...row, token });
 });
 
+// B001-06 reviewer lifecycle: Owner-only, generation-scoped, short-lived DEV credentials.
+// The approved service UUID remains stable while the token hash and generation rotate.
+const B00106_REVIEWER_NAME_FILTER = eq(aiAgentServiceTokensTable.name, B00106_REVIEWER_NAME);
+
+function approvedB00106ReviewerId(): string | null {
+  return parseApprovedB00106ReviewerId(process.env["AI_AGENT_RUNTIME_OPENAI_APPROVED_SERVICE_IDS"]);
+}
+
+function isValidB00106ReviewerMetadata(
+  value: unknown,
+  expectedTarget: ReturnType<typeof getB00106ReviewerTargetManifest> | null = getB00106ReviewerTargetManifest(),
+): value is Record<string, unknown> {
+  if (!isRecord(value) || value["purpose"] !== "source-only-review" ||
+      typeof value["candidateSha"] !== "string" || !/^[0-9a-f]{40}$/.test(value["candidateSha"]) ||
+      typeof value["sourceBundleSha256"] !== "string" || !/^[0-9a-f]{64}$/.test(value["sourceBundleSha256"])) {
+    return false;
+  }
+
+  if (value["source"] === B00106_REVIEWER_LEGACY_ISSUER_SOURCE) {
+    return value["generationId"] === undefined &&
+      value["candidateSha"] === B00106_REVIEWER_LEGACY_SOURCE_COMMIT &&
+      value["sourceBundleSha256"] === B00106_REVIEWER_LEGACY_SOURCE_BUNDLE_SHA256;
+  }
+
+  if (value["source"] !== B00106_REVIEWER_ISSUER_SOURCE ||
+      reviewerGenerationId(value["generationId"]) === null) return false;
+
+  // null means structural validation only (used for safe finalization/revocation);
+  // a manifest object means exact target binding; undefined uses current server config.
+  return expectedTarget === null ||
+    (!!expectedTarget &&
+      value["candidateSha"] === expectedTarget.candidateSha &&
+      value["sourceBundleSha256"] === expectedTarget.sourceBundleSha256);
+}
+
+type ReviewerCounterSnapshot = {
+  requestCountPresent?: unknown;
+  requestCountType?: unknown;
+  requestCountText?: unknown;
+};
+
+function reviewerCounterSelection() {
+  return {
+    requestCountPresent: sql<boolean>`${aiAgentServiceTokensTable.metadata} ? 'b00106_model_requests_used'`,
+    requestCountType: sql<string | null>`jsonb_typeof(${aiAgentServiceTokensTable.metadata}->'b00106_model_requests_used')`,
+    requestCountText: sql<string | null>`${aiAgentServiceTokensTable.metadata}->>'b00106_model_requests_used'`,
+  };
+}
+
+function reviewerRequestCount(
+  metadata: Record<string, unknown>,
+  snapshot: ReviewerCounterSnapshot,
+): number | null {
+  if (snapshot.requestCountPresent === false &&
+      metadata["source"] === B00106_REVIEWER_LEGACY_ISSUER_SOURCE &&
+      metadata["generationId"] === undefined) return 0;
+  if (snapshot.requestCountPresent !== true ||
+      snapshot.requestCountType !== "number" ||
+      typeof snapshot.requestCountText !== "string") return null;
+
+  const match = /^(0|1|2|3|4)(?:\.0+)?$/.exec(snapshot.requestCountText);
+  return match ? Number(match[1]) : null;
+}
+
+function reviewerGenerationId(value: unknown): string | null {
+  return typeof value === "string" &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value)
+    ? value
+    : null;
+}
+
+function isValidB00106ReviewerLease(createdAt: unknown, expiresAt: unknown, now: Date): boolean {
+  if (!(createdAt instanceof Date) || !(expiresAt instanceof Date)) return false;
+  const createdAtMs = createdAt.getTime();
+  const expiresAtMs = expiresAt.getTime();
+  const nowMs = now.getTime();
+  return Number.isFinite(createdAtMs) && Number.isFinite(expiresAtMs) &&
+    Number.isFinite(nowMs) && createdAtMs <= nowMs &&
+    expiresAtMs > createdAtMs &&
+    expiresAtMs - createdAtMs <= 10 * 60_000;
+}
+
+function isB00106ReviewerGenerationFinalized(
+  metadata: Record<string, unknown>,
+  generationId: string | null,
+  isActive: unknown,
+): boolean {
+  return isActive === false &&
+    metadata["b00106_generation_finalized"] === true &&
+    metadata["b00106_finalized_generation_id"] === (generationId ?? "legacy");
+}
+
+function reviewerReissueEligibility(
+  row: any,
+  targetManifest: ReturnType<typeof getB00106ReviewerTargetManifest>,
+  now: Date,
+) {
+  const metadata = isRecord(row.metadata) ? row.metadata : {};
+  const expiresAt = row.expiresAt instanceof Date ? row.expiresAt : null;
+  const generationId = reviewerGenerationId(metadata["generationId"]);
+  const requestCount = reviewerRequestCount(metadata, row);
+  const scopesValid = Array.isArray(row.scopes) &&
+    row.scopes.length === 1 && row.scopes[0] === "model:chat";
+  const active = row.isActive === true;
+  const archivedApprovedRow = row.name !== B00106_REVIEWER_NAME;
+  const structuralValid = isValidB00106ReviewerMetadata(metadata, null) &&
+    scopesValid &&
+    isValidB00106ReviewerLease(row.createdAt, expiresAt, now) &&
+    !(archivedApprovedRow && active);
+  const finalized = isB00106ReviewerGenerationFinalized(metadata, generationId, row.isActive);
+  const targetAvailable = !!targetManifest;
+  const targetMatches = targetAvailable && (
+    metadata["source"] === B00106_REVIEWER_LEGACY_ISSUER_SOURCE ||
+    isValidB00106ReviewerMetadata(metadata, targetManifest)
+  );
+  const activeLease = active && expiresAt !== null && expiresAt.getTime() > now.getTime();
+  const expired = expiresAt !== null && expiresAt.getTime() <= now.getTime();
+  const activeCounterExhausted = active && requestCount === B00106_REVIEWER_MAX_MODEL_REQUESTS;
+  const canReissue = !!targetManifest && structuralValid &&
+    requestCount !== null && finalized && !activeLease && !activeCounterExhausted;
+  const state = !structuralValid || requestCount === null || activeCounterExhausted
+    ? "invalid"
+    : !targetAvailable
+      ? "target_unavailable"
+      : activeLease
+        ? "active"
+        : finalized && !targetMatches
+          ? "stale"
+          : expired
+            ? "expired"
+            : !targetMatches
+              ? "invalid"
+              : requestCount >= B00106_REVIEWER_MAX_MODEL_REQUESTS
+                ? "exhausted"
+                : "revoked";
+
+  return {
+    metadata,
+    expiresAt,
+    generationId,
+    requestCount,
+    structuralValid,
+    finalized,
+    canReissue,
+    canRevoke: structuralValid && !finalized,
+    state,
+  };
+}
+
+// Sanitized state endpoint: never returns token hashes or plaintext credentials.
+router.get(
+  "/ai/agent-runtime/credentials/b00106-reviewer/status",
+  requireAuth,
+  requireInternalRole("owner"),
+  requirePasswordChanged,
+  requireB00106DevReadOrigin,
+  async (_req, res): Promise<void> => {
+    res.setHeader("Cache-Control", "no-store, private");
+    if (process.env["APP_ENV"] !== "development") {
+      res.status(403).json({ error: "B001-06 reviewer credentials are DEV only." });
+      return;
+    }
+
+    try {
+      const approvedId = approvedB00106ReviewerId();
+      if (!approvedId) {
+        res.json({
+          state: "approval_not_configured",
+          name: B00106_REVIEWER_NAME,
+          canReissue: false,
+          canRevoke: false,
+          maxRequests: 4,
+          leaseMinutes: 10,
+        });
+        return;
+      }
+
+      const [row] = await db.select({
+        id: aiAgentServiceTokensTable.id,
+        name: aiAgentServiceTokensTable.name,
+        scopes: aiAgentServiceTokensTable.scopes,
+        isActive: aiAgentServiceTokensTable.isActive,
+        createdAt: aiAgentServiceTokensTable.createdAt,
+        expiresAt: aiAgentServiceTokensTable.expiresAt,
+        metadata: aiAgentServiceTokensTable.metadata,
+        ...reviewerCounterSelection(),
+      }).from(aiAgentServiceTokensTable)
+        .where(eq(aiAgentServiceTokensTable.id, approvedId))
+        .limit(1);
+
+      const archivedNames = [
+        `${B00106_REVIEWER_NAME}-expired-${approvedId.slice(0, 8)}`,
+        `${B00106_REVIEWER_NAME}-superseded-${approvedId.slice(0, 8)}`,
+      ];
+      if (!row || (row.name !== B00106_REVIEWER_NAME && !archivedNames.includes(row.name))) {
+        res.json({
+          state: "approved_principal_not_provisioned",
+          name: B00106_REVIEWER_NAME,
+          id: approvedId,
+          canReissue: false,
+          canRevoke: false,
+          maxRequests: 4,
+          leaseMinutes: 10,
+        });
+        return;
+      }
+
+      const eligibility = reviewerReissueEligibility(row, getB00106ReviewerTargetManifest(), new Date());
+
+      res.json({
+        state: eligibility.state,
+        name: B00106_REVIEWER_NAME,
+        id: row.id,
+        generationId: eligibility.generationId,
+        expiresAt: eligibility.expiresAt?.toISOString() ?? null,
+        requestCount: eligibility.requestCount,
+        maxRequests: B00106_REVIEWER_MAX_MODEL_REQUESTS,
+        leaseMinutes: 10,
+        canReissue: eligibility.canReissue,
+        canRevoke: eligibility.canRevoke,
+        sourceSha: typeof eligibility.metadata["candidateSha"] === "string" ? eligibility.metadata["candidateSha"] : "",
+        sourceBundleSha256: typeof eligibility.metadata["sourceBundleSha256"] === "string" ? eligibility.metadata["sourceBundleSha256"] : "",
+      });
+    } catch {
+      res.status(503).json({ error: "B001-06 reviewer status could not be confirmed." });
+    }
+  },
+);
+
+// Owner explicitly clicks once. Rotate only the exact UUID already approved by Owner.
+// Any other reserved-name row is retired atomically so it cannot shadow the approved identity.
+router.post(
+  "/ai/agent-runtime/credentials/b00106-reviewer",
+  requireAuth,
+  requireInternalRole("owner"),
+  requirePasswordChanged,
+  requireB00106DevOrigin,
+  async (req, res): Promise<void> => {
+    res.setHeader("Cache-Control", "no-store, private");
+    if (process.env["APP_ENV"] !== "development") {
+      res.status(403).json({ error: "B001-06 reviewer credentials are DEV only." });
+      return;
+    }
+    if (process.env["B00106_REVIEWER_ISSUANCE_ENABLED"] !== "true") {
+      res.status(403).json({ error: "B001-06 reviewer issuance is not authorized." });
+      return;
+    }
+    if (!req.internalUser) {
+      res.status(401).json({ error: "Verified Owner session required." });
+      return;
+    }
+    if (!B00106ReviewerIssueRequest.safeParse(req.body ?? {}).success) {
+      res.status(400).json({ error: "B001-06 issuance accepts an empty request body only." });
+      return;
+    }
+    const approvedId = approvedB00106ReviewerId();
+    if (!approvedId) {
+      res.status(409).json({ error: "Exactly one Owner-approved reviewer service UUID must be configured before issuance." });
+      return;
+    }
+
+    const targetManifest = getB00106ReviewerTargetManifest();
+    if (!targetManifest) {
+      res.status(409).json({ error: "A server-owned, exact candidate SHA and source bundle digest must be configured before issuance." });
+      return;
+    }
+
+    const actorId = String(req.internalUser.id);
+    const token = randomBytes(48).toString("base64url");
+    const generationId = randomUUID();
+
+    try {
+      const result = await db.transaction(async (tx) => {
+        // Serialize rotations even when no row lock has yet been acquired.
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('cst:b00106-reviewer-credential-issuer'))`);
+
+        const [approved] = await tx.select({
+          id: aiAgentServiceTokensTable.id,
+          name: aiAgentServiceTokensTable.name,
+          scopes: aiAgentServiceTokensTable.scopes,
+          isActive: aiAgentServiceTokensTable.isActive,
+          createdAt: aiAgentServiceTokensTable.createdAt,
+          expiresAt: aiAgentServiceTokensTable.expiresAt,
+          metadata: aiAgentServiceTokensTable.metadata,
+          ...reviewerCounterSelection(),
+        }).from(aiAgentServiceTokensTable)
+          .where(eq(aiAgentServiceTokensTable.id, approvedId))
+          .for("update")
+          .limit(1);
+
+        const approvedArchivedNames = [
+          `${B00106_REVIEWER_NAME}-expired-${approvedId.slice(0, 8)}`,
+          `${B00106_REVIEWER_NAME}-superseded-${approvedId.slice(0, 8)}`,
+        ];
+        if (!approved || (approved.name !== B00106_REVIEWER_NAME && !approvedArchivedNames.includes(approved.name))) {
+          return { kind: "not_provisioned" as const };
+        }
+
+        const approvalCheckNow = new Date();
+        const reissueEligibility = reviewerReissueEligibility(approved, targetManifest, approvalCheckNow);
+        const approvedMetadata = reissueEligibility.metadata;
+        const approvedRequestCount = reissueEligibility.requestCount;
+        if (!reissueEligibility.structuralValid || approvedRequestCount === null ||
+            (approved.isActive && approvedRequestCount === B00106_REVIEWER_MAX_MODEL_REQUESTS)) {
+          return { kind: "invalid" as const };
+        }
+
+        if (approved.isActive) {
+          const oldExpiry = approved.expiresAt instanceof Date ? approved.expiresAt : null;
+          if (!oldExpiry) return { kind: "invalid" as const };
+          if (oldExpiry.getTime() > approvalCheckNow.getTime()) {
+            return { kind: "active" as const, id: approved.id, expiresAt: oldExpiry };
+          }
+        }
+        if (!reissueEligibility.finalized) {
+          return { kind: "previous_generation_not_finalized" as const };
+        }
+        if (!reissueEligibility.canReissue) {
+          return { kind: "invalid" as const };
+        }
+
+        const duplicates = await tx.select({
+          id: aiAgentServiceTokensTable.id,
+          name: aiAgentServiceTokensTable.name,
+          scopes: aiAgentServiceTokensTable.scopes,
+          isActive: aiAgentServiceTokensTable.isActive,
+          createdAt: aiAgentServiceTokensTable.createdAt,
+          expiresAt: aiAgentServiceTokensTable.expiresAt,
+          metadata: aiAgentServiceTokensTable.metadata,
+          ...reviewerCounterSelection(),
+        }).from(aiAgentServiceTokensTable)
+          .where(B00106_REVIEWER_NAME_FILTER)
+          .for("update");
+
+        // The replacement lease begins only after both the approved row and
+        // every duplicate row have been locked.
+        const issueNow = new Date();
+        const expiresAt = new Date(issueNow.getTime() + 10 * 60_000);
+
+        // Validate every duplicate before writing anything. A later conflict must
+        // never commit earlier retirements as a partial rotation.
+        const duplicatePlans: typeof duplicates = [];
+        for (const duplicate of duplicates) {
+          if (duplicate.id === approvedId) continue;
+          const duplicateMetadata = isRecord(duplicate.metadata) ? duplicate.metadata : {};
+          const duplicateScopesValid = Array.isArray(duplicate.scopes) &&
+            duplicate.scopes.length === 1 && duplicate.scopes[0] === "model:chat";
+          const duplicateRequestCount = reviewerRequestCount(duplicateMetadata, duplicate);
+          if (!isValidB00106ReviewerMetadata(duplicateMetadata, null) ||
+              !duplicateScopesValid || duplicateRequestCount === null ||
+              !isValidB00106ReviewerLease(duplicate.createdAt, duplicate.expiresAt, issueNow) ||
+              (duplicate.isActive && duplicateRequestCount === 4)) {
+            return { kind: "invalid_duplicate" as const };
+          }
+          if (duplicate.isActive) {
+            const duplicateExpiry = duplicate.expiresAt instanceof Date ? duplicate.expiresAt : null;
+            if (!duplicateExpiry) return { kind: "invalid_duplicate" as const };
+            if (duplicateExpiry.getTime() > issueNow.getTime()) {
+              return { kind: "active_duplicate" as const, id: duplicate.id, expiresAt: duplicateExpiry };
+            }
+          }
+          duplicatePlans.push(duplicate);
+        }
+
+        for (const duplicate of duplicatePlans) {
+          const duplicateMetadata = isRecord(duplicate.metadata) ? duplicate.metadata : {};
+          const archivedName = `${B00106_REVIEWER_NAME}-superseded-${duplicate.id.slice(0, 8)}`;
+          const retired = await tx.update(aiAgentServiceTokensTable)
+            .set({ name: archivedName, isActive: false, updatedAt: issueNow })
+            .where(and(
+              eq(aiAgentServiceTokensTable.id, duplicate.id),
+              eq(aiAgentServiceTokensTable.name, B00106_REVIEWER_NAME),
+            ))
+            .execute();
+          if (retired.rowCount !== 1) throw new B00106ReviewerRotationConflict("Duplicate reviewer row changed during retirement.");
+
+          const retirementAudit = await tx.insert(aiAuditLogsTable).values({
+            module: "b00106_reviewer",
+            action: "retire_unapproved_duplicate_reviewer",
+            resourceId: duplicate.id,
+            resourceType: "ai_agent_service_token",
+            actorId,
+            actorType: "internal_user",
+            status: "success",
+            details: {
+              purpose: "source-only-review",
+              approvedServiceId: approvedId,
+              sourceCommit: duplicateMetadata["candidateSha"],
+              sourceBundleSha256: duplicateMetadata["sourceBundleSha256"],
+              reason: "not-in-owner-approved-service-allowlist",
+            },
+          }).execute();
+          if (retirementAudit.rowCount !== 1) throw new Error("B00106_REVIEWER_DUPLICATE_AUDIT_NOT_CONFIRMED");
+        }
+
+        const previousGenerationId = reviewerGenerationId(approvedMetadata["generationId"]);
+        // Keep the approved service UUID and rotate the secret hash atomically.
+        // The previous token stops authenticating as soon as this UPDATE commits.
+        const [issued] = await tx.update(aiAgentServiceTokensTable).set({
+          name: B00106_REVIEWER_NAME,
+          tokenHash: hashAgentServiceToken(token),
+          scopes: ["model:chat"],
+          isActive: true,
+          lastUsedAt: null,
+          expiresAt,
+          createdAt: issueNow,
+          updatedAt: issueNow,
+          metadata: {
+            source: B00106_REVIEWER_ISSUER_SOURCE,
+            purpose: "source-only-review",
+            candidateSha: targetManifest.candidateSha,
+            sourceBundleSha256: targetManifest.sourceBundleSha256,
+            generationId,
+            issuedAt: issueNow.toISOString(),
+            b00106_model_requests_used: 0,
+          },
+        }).where(and(
+          eq(aiAgentServiceTokensTable.id, approvedId),
+          eq(aiAgentServiceTokensTable.name, approved.name),
+        )).returning({
+          id: aiAgentServiceTokensTable.id,
+          expiresAt: aiAgentServiceTokensTable.expiresAt,
+        });
+        if (!issued) throw new B00106ReviewerRotationConflict("Approved reviewer row changed during rotation.");
+
+        const audit = await tx.insert(aiAuditLogsTable).values({
+          module: "b00106_reviewer",
+          action: "rotate_reviewer_credential",
+          resourceId: issued.id,
+          resourceType: "ai_agent_service_token",
+          actorId,
+          actorType: "internal_user",
+          status: "success",
+          details: {
+            purpose: "source-only-review",
+            sourceCommit: targetManifest.candidateSha,
+            sourceBundleSha256: targetManifest.sourceBundleSha256,
+            generationId,
+            previousServiceId: approved.id,
+            previousGenerationId,
+            scopes: ["model:chat"],
+            leaseMinutes: 10,
+            maxModelRequests: 4,
+            expiresAt: issued.expiresAt?.toISOString() ?? expiresAt.toISOString(),
+          },
+        }).execute();
+        if (audit.rowCount !== 1) throw new Error("B00106_REVIEWER_AUDIT_NOT_CONFIRMED");
+
+        return {
+          kind: "issued" as const,
+          id: issued.id,
+          expiresAt: issued.expiresAt ?? expiresAt,
+        };
+      });
+
+      if (result.kind === "active" || result.kind === "active_duplicate") {
+        res.status(409).json({
+          error: "A B001-06 reviewer credential is still active.",
+          id: result.id,
+          expiresAt: result.expiresAt.toISOString(),
+        });
+        return;
+      }
+      if (result.kind === "not_provisioned") {
+        res.status(409).json({ error: "The exact Owner-approved B001-06 reviewer UUID is not provisioned; no new allowlist identity will be created automatically." });
+        return;
+      }
+      if (result.kind === "previous_generation_not_finalized") {
+        res.status(409).json({ error: "The exact previous reviewer generation must be finalized and audited before a new generation can be issued." });
+        return;
+      }
+      if (result.kind === "invalid" || result.kind === "invalid_duplicate") {
+        res.status(409).json({ error: "Existing B001-06 reviewer state is inconsistent; issuance is blocked." });
+        return;
+      }
+      res.status(201).json({
+        id: result.id,
+        name: B00106_REVIEWER_NAME,
+        expiresAt: result.expiresAt.toISOString(),
+        generationId,
+        token,
+      });
+    } catch (error) {
+      if (error instanceof B00106ReviewerRotationConflict) {
+        res.status(409).json({ error: "Reviewer state changed during rotation; the transaction was rolled back. Refresh status before retrying." });
+        return;
+      }
+      res.status(503).json({ error: "B001-06 reviewer issuance could not be confirmed." });
+    }
+  },
+);
+
+// Revocation is bound to one generation so a stale page cannot revoke its replacement.
+router.post(
+  "/ai/agent-runtime/credentials/b00106-reviewer/:id/revoke",
+  requireAuth,
+  requireInternalRole("owner"),
+  requirePasswordChanged,
+  requireB00106DevOrigin,
+  async (req, res): Promise<void> => {
+    res.setHeader("Cache-Control", "no-store, private");
+    const id = z.string().uuid().safeParse(req.params["id"]);
+    const body = B00106ReviewerRevokeRequest.safeParse(req.body ?? {});
+    if (!id.success || !body.success || !req.internalUser) {
+      res.status(400).json({ error: "Reviewer credential ID and generation ID are required." });
+      return;
+    }
+    if (process.env["APP_ENV"] !== "development") {
+      res.status(403).json({ error: "B001-06 reviewer credentials are DEV only." });
+      return;
+    }
+
+    const approvedId = approvedB00106ReviewerId();
+    if (!approvedId || id.data !== approvedId) {
+      res.status(404).json({ error: "Only the exact Owner-approved B001-06 reviewer principal can be revoked." });
+      return;
+    }
+    const actorId = String(req.internalUser.id);
+    try {
+      const revoked = await db.transaction(async (tx) => {
+        const [candidate] = await tx.select({
+          id: aiAgentServiceTokensTable.id,
+          name: aiAgentServiceTokensTable.name,
+          scopes: aiAgentServiceTokensTable.scopes,
+          isActive: aiAgentServiceTokensTable.isActive,
+          createdAt: aiAgentServiceTokensTable.createdAt,
+          expiresAt: aiAgentServiceTokensTable.expiresAt,
+          metadata: aiAgentServiceTokensTable.metadata,
+          ...reviewerCounterSelection(),
+        }).from(aiAgentServiceTokensTable)
+          .where(eq(aiAgentServiceTokensTable.id, id.data))
+          .for("update")
+          .limit(1);
+
+        const metadata = isRecord(candidate?.metadata) ? candidate.metadata : {};
+        const generationId = reviewerGenerationId(metadata["generationId"]);
+        const requestCount = reviewerRequestCount(metadata, candidate);
+        const now = new Date();
+        const scopesValid = Array.isArray(candidate?.scopes) &&
+          candidate.scopes.length === 1 && candidate.scopes[0] === "model:chat";
+        if (!candidate ||
+            (candidate.isActive && candidate.name !== B00106_REVIEWER_NAME) ||
+            !isValidB00106ReviewerMetadata(metadata, null) || !scopesValid ||
+            !isValidB00106ReviewerLease(candidate.createdAt, candidate.expiresAt, now) ||
+            (candidate.isActive && requestCount === 4) ||
+            generationId !== body.data.generationId) return false;
+
+        if (isB00106ReviewerGenerationFinalized(metadata, generationId, candidate.isActive)) return true;
+
+        // Keep the locked pre-update state for audit classification; test doubles
+        // and some ORM adapters may expose a mutable row object.
+        const wasActive = candidate.isActive === true;
+        const finalizedGenerationKey = generationId ?? "legacy";
+        const exactGenerationPredicate = generationId === null
+          ? sql`NOT (${aiAgentServiceTokensTable.metadata} ? 'generationId')`
+          : sql`${aiAgentServiceTokensTable.metadata}->>'generationId' = ${generationId}`;
+        const update = await tx.update(aiAgentServiceTokensTable)
+          .set({
+            isActive: false,
+            metadata: sql`jsonb_set(
+              jsonb_set(
+                ${aiAgentServiceTokensTable.metadata},
+                '{b00106_generation_finalized}', 'true'::jsonb, true
+              ),
+              '{b00106_finalized_generation_id}', to_jsonb(${finalizedGenerationKey}::text), true
+            )`,
+            updatedAt: now,
+          })
+          .where(and(
+            eq(aiAgentServiceTokensTable.id, id.data),
+            eq(aiAgentServiceTokensTable.name, candidate.name),
+            eq(aiAgentServiceTokensTable.isActive, wasActive),
+            exactGenerationPredicate,
+          ))
+          .execute();
+        if (update.rowCount !== 1) return false;
+
+        const audit = await tx.insert(aiAuditLogsTable).values({
+          module: "b00106_reviewer",
+          action: wasActive
+            ? "revoke_reviewer_credential"
+            : requestCount === 4
+              ? "finalize_exhausted_reviewer_generation"
+              : "finalize_inactive_reviewer_generation",
+          resourceId: id.data,
+          resourceType: "ai_agent_service_token",
+          actorId,
+          actorType: "internal_user",
+          status: "success",
+          details: {
+            purpose: "source-only-review",
+            sourceCommit: metadata["candidateSha"],
+            sourceBundleSha256: metadata["sourceBundleSha256"],
+            generationId: body.data.generationId,
+            wasActive,
+            requestCount,
+          },
+        }).execute();
+        if (audit.rowCount !== 1) throw new Error("B00106_REVIEWER_AUDIT_NOT_CONFIRMED");
+        return true;
+      });
+
+      if (!revoked) {
+        res.status(404).json({ error: "Active B001-06 reviewer generation not found." });
+        return;
+      }
+      res.json({ revoked: true, id: id.data, generationId: body.data.generationId });
+    } catch {
+      res.status(503).json({ error: "B001-06 reviewer revocation could not be confirmed." });
+    }
+  },
+);
+
 router.post("/ai/agent-runtime/credentials/:id/revoke", ...credentialAdmin, requireSameOrigin, async (req, res): Promise<void> => {
   const id = z.string().uuid().safeParse(req.params["id"]);
   if (!id.success) { res.status(400).json({ error: "Invalid credential ID" }); return; }
-  const [candidate] = await db.select({ name: aiAgentServiceTokensTable.name }).from(aiAgentServiceTokensTable).where(eq(aiAgentServiceTokensTable.id, id.data)).limit(1);
-  if (!(candidate?.name.startsWith("openclaw-pc-worker-") || candidate?.name === "openclaw-vps-dev-consumer" || candidate?.name === "openclaw-dell-chatgpt-wake-dev" || candidate?.name === "openclaw-vmsc-chatgpt-wake-dev" || candidate?.name === "openclaw-pchp-dev")) { res.status(404).json({ error: "Worker credential not found" }); return; }
+  const [candidate] = await db.select({
+    id: aiAgentServiceTokensTable.id,
+    name: aiAgentServiceTokensTable.name,
+  }).from(aiAgentServiceTokensTable).where(eq(aiAgentServiceTokensTable.id, id.data)).limit(1);
+  if (!candidate || isB00106ReviewerIdentity(candidate) || !(candidate.name.startsWith("openclaw-pc-worker-") || candidate.name === "openclaw-vps-dev-consumer" || candidate.name === "openclaw-dell-chatgpt-wake-dev" || candidate.name === "openclaw-vmsc-chatgpt-wake-dev" || candidate.name === "openclaw-pchp-dev")) { res.status(404).json({ error: "Worker credential not found" }); return; }
   const [row] = await db.update(aiAgentServiceTokensTable)
     .set({ isActive: false, updatedAt: new Date() })
-    .where(and(eq(aiAgentServiceTokensTable.id, id.data), eq(aiAgentServiceTokensTable.isActive, true)))
+    .where(and(eq(aiAgentServiceTokensTable.id, id.data), eq(aiAgentServiceTokensTable.name, candidate.name), eq(aiAgentServiceTokensTable.isActive, true)))
     .returning({ id: aiAgentServiceTokensTable.id, name: aiAgentServiceTokensTable.name });
   if (!row) {
     res.status(404).json({ error: "Worker credential not found" }); return;
@@ -676,6 +1355,15 @@ router.post(
       res.status(400).json({ error: parsed.error.message });
       return;
     }
+    // A live consumer may keep polling while DEV dispatch is intentionally OFF.
+    // Do not let it claim new work; existing claims may still report their result.
+    if (process.env["APP_ENV"] === "development" && (
+      process.env["AI_DEV_SAFE_WORKERS_ENABLED"] !== "true" ||
+      process.env["AI_DISPATCHER_ENABLED"] !== "true"
+    )) {
+      res.status(204).end();
+      return;
+    }
     const rule = (await import("../services/externalAgentRegistryService.js")).getExternalAgentRule(parsed.data.clientId);
     if (!rule) {
       res.status(404).json({ error: "Unknown external agent client ID" });
@@ -832,16 +1520,25 @@ router.get(
   "/ai/agent-runtime/health",
   requireAgentServiceScope("model:chat"),
   (_req, res) => {
+    const service = res.locals["aiAgentService"];
+    const reviewerOnly = isB00106ReviewerIdentity(service);
+    const openAiAuthorized = allowOpenAiForAuthenticatedService(service);
     const upstreams = configuredUpstreams();
+    // Routine services retain non-OpenAI providers; only the dedicated,
+    // expiring B001-06 principal can see OpenAI, and it cannot fall back.
+    const allowedUpstreams = upstreams.filter(item =>
+      item.provider === "openai" ? openAiAuthorized : !reviewerOnly,
+    );
     res.json({
-      status: upstreams.length > 0 ? "ok" : "degraded",
+      status: allowedUpstreams.length > 0 ? "ok" : "degraded",
       service: "ai-core-agent-runtime",
       model: AGENT_MODEL_ID,
-      providers: upstreams.map((item) => ({
+      providers: allowedUpstreams.map((item) => ({
         provider: item.provider,
         model: item.model,
       })),
       upstreamConfigured: upstreams.length > 0,
+      upstreamAuthorized: allowedUpstreams.length > 0,
     });
   },
 );
@@ -896,15 +1593,61 @@ router.post(
       return;
     }
 
-    const upstreams = configuredUpstreams();
+    const service = res.locals["aiAgentService"];
+    const reviewerOnly = isB00106ReviewerIdentity(service);
+    const openAiAuthorized = allowOpenAiForAuthenticatedService(service);
+    const configured = configuredUpstreams();
+    // Routine identities may use non-OpenAI providers but never OpenAI.
+    // The dedicated reviewer may use OpenAI only and cannot fall back.
+    const upstreams = configured.filter(item =>
+      item.provider === "openai" ? openAiAuthorized : !reviewerOnly,
+    );
     if (upstreams.length === 0) {
-      res.status(503).json({
+      const deniedByPolicy =
+        (reviewerOnly && !openAiAuthorized) ||
+        (!reviewerOnly && configured.length > 0 && configured.every(item => item.provider === "openai"));
+      res.status(deniedByPolicy ? 403 : 503).json({
         error: {
-          message: "AI Core agent runtime has no configured provider.",
-          type: "provider_unavailable",
+          message: deniedByPolicy
+            ? "Cloud OpenAI access is disabled for this service."
+            : "AI Core agent runtime has no available provider.",
+          type: deniedByPolicy ? "provider_not_authorized" : "provider_unavailable",
         },
       });
       return;
+    }
+
+    // Spend one atomic request credit before the dedicated reviewer can
+    // reach a paid upstream. DB failure and exhausted budgets fail closed.
+    if (reviewerOnly && openAiAuthorized) {
+      let claimed = false;
+      try {
+        const authenticatedService = service as {
+          id?: unknown;
+          authenticatedTokenHash?: unknown;
+        } | undefined;
+        claimed = await consumeB00106ReviewerModelRequest(
+          authenticatedService?.id,
+          authenticatedService?.authenticatedTokenHash,
+        );
+      } catch {
+        res.status(503).json({
+          error: {
+            message: "Reviewer request budget is temporarily unavailable.",
+            type: "reviewer_request_budget_unavailable",
+          },
+        });
+        return;
+      }
+      if (!claimed) {
+        res.status(403).json({
+          error: {
+            message: "Reviewer request budget is exhausted or invalid.",
+            type: "reviewer_request_budget_denied",
+          },
+        });
+        return;
+      }
     }
 
     let lastStatus = 503;
