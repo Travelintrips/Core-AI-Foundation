@@ -502,6 +502,7 @@ describe.skipIf(!enabled)("B001-06 atomic budget against a disposable PostgreSQL
               WHERE n.nspname='ai_platform' AND c.relname='ai_agent_service_tokens' AND c.relkind='r') AS table_owner,
              (SELECT count(*)::integer FROM pg_inherits i
               WHERE i.inhparent=$1::oid OR i.inhrelid=$1::oid) AS inheritance_links`,
+          [tableOid],
         );
         const schemaState = schemas.rows[0];
         if (schemaState?.public_schema_oid !== publicSchemaOid ||
