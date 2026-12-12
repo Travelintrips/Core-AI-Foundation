@@ -7,6 +7,8 @@ import {
   B00106_REVIEWER_NAME,
   B00106_REVIEWER_ISSUER_SOURCE,
   B00106_REVIEWER_LEGACY_ISSUER_SOURCE,
+  B00106_REVIEWER_LEGACY_SOURCE_COMMIT,
+  B00106_REVIEWER_LEGACY_SOURCE_BUNDLE_SHA256,
 } from "../agentRuntimeOpenAiPolicy.js";
 import {
   B00106_REVIEWER_SOURCE_COMMIT,
@@ -43,6 +45,8 @@ const REVIEWER_ID = "33333333-3333-4333-8333-333333333333";
 const GENERATION_ID = "44444444-4444-4444-8444-444444444444";
 const STALE_GENERATION_ID = "55555555-5555-4555-8555-555555555555";
 const REVOKE_ENDPOINT = ENDPOINT + "/" + REVIEWER_ID + "/revoke";
+const TEST_CANDIDATE_SHA = "e".repeat(40);
+const TEST_SOURCE_BUNDLE_SHA256 = "f".repeat(64);
 const host = "dev.cstlogistic.co.id";
 const origin = "https://" + host;
 
@@ -55,11 +59,15 @@ type ReviewerRow = {
   createdAt: Date;
   metadata: Record<string, unknown>;
   tokenHash?: string;
+  requestCountPresent?: boolean;
+  requestCountType?: string | null;
+  requestCountText?: string | null;
 };
 let reviewerRows: ReviewerRow[] = [];
 let duplicateRetirementRows = 1;
 let approvedUpdateRows = 1;
 let auditRows = 1;
+let auditInsertCalls = 0;
 let updatedCredential: Record<string, unknown> | null = null;
 let auditRecorded: Record<string, unknown> | null = null;
 let transactionCalls = 0;
@@ -70,15 +78,17 @@ function legacyRow(overrides: Partial<ReviewerRow> = {}): ReviewerRow {
     id: REVIEWER_ID,
     name: B00106_REVIEWER_NAME,
     scopes: ["model:chat"],
-    isActive: true,
+    isActive: false,
     expiresAt: new Date(now - 60_000),
-    createdAt: new Date(now - 11 * 60_000),
+    createdAt: new Date(now - 10 * 60_000),
     tokenHash: "legacy-hash",
     metadata: {
       source: B00106_REVIEWER_LEGACY_ISSUER_SOURCE,
       purpose: "source-only-review",
-      candidateSha: B00106_REVIEWER_SOURCE_COMMIT,
-      sourceBundleSha256: B00106_REVIEWER_SOURCE_BUNDLE_SHA256,
+      candidateSha: B00106_REVIEWER_LEGACY_SOURCE_COMMIT,
+      sourceBundleSha256: B00106_REVIEWER_LEGACY_SOURCE_BUNDLE_SHA256,
+      b00106_generation_finalized: true,
+      b00106_finalized_generation_id: "legacy",
     },
     ...overrides,
   };
@@ -94,8 +104,8 @@ function currentRow(overrides: Partial<ReviewerRow> = {}): ReviewerRow {
     metadata: {
       source: B00106_REVIEWER_ISSUER_SOURCE,
       purpose: "source-only-review",
-      candidateSha: B00106_REVIEWER_SOURCE_COMMIT,
-      sourceBundleSha256: B00106_REVIEWER_SOURCE_BUNDLE_SHA256,
+      candidateSha: TEST_CANDIDATE_SHA,
+      sourceBundleSha256: TEST_SOURCE_BUNDLE_SHA256,
       generationId: GENERATION_ID,
       issuedAt: new Date().toISOString(),
       b00106_model_requests_used: 1,
@@ -104,14 +114,33 @@ function currentRow(overrides: Partial<ReviewerRow> = {}): ReviewerRow {
   });
 }
 
+function materializeReviewerRow(row: ReviewerRow): ReviewerRow {
+  const copy = structuredClone(row);
+  const key = "b00106_model_requests_used";
+  if (copy.requestCountPresent === undefined) {
+    copy.requestCountPresent = Object.prototype.hasOwnProperty.call(copy.metadata, key);
+  }
+  if (copy.requestCountType === undefined) {
+    const value = copy.metadata[key];
+    copy.requestCountType = !copy.requestCountPresent
+      ? null
+      : value === null ? "null" : typeof value;
+  }
+  if (copy.requestCountText === undefined) {
+    const value = copy.metadata[key];
+    copy.requestCountText = copy.requestCountPresent && value !== null ? String(value) : null;
+  }
+  return copy;
+}
+
 function queryFor(rows: ReviewerRow[]) {
   const query: any = {
     where: () => query,
     orderBy: () => query,
     for: () => query,
-    limit: async (count: number) => rows.slice(0, count).map((row) => structuredClone(row)),
+    limit: async (count: number) => rows.slice(0, count).map(materializeReviewerRow),
     then: (resolve: (value: ReviewerRow[]) => unknown, reject: (reason: unknown) => unknown) =>
-      Promise.resolve(rows).then(resolve, reject),
+      Promise.resolve(rows.map(materializeReviewerRow)).then(resolve, reject),
   };
   return query;
 }
@@ -131,12 +160,15 @@ function asOwner(req: request.Test) {
 describe("B001-06 Owner reviewer credential lifecycle (synthetic DB + auth)", () => {
   beforeEach(() => {
     process.env["APP_ENV"] = "development";
+    process.env["B00106_REVIEWER_CANDIDATE_SHA"] = TEST_CANDIDATE_SHA;
+    process.env["B00106_REVIEWER_SOURCE_BUNDLE_SHA256"] = TEST_SOURCE_BUNDLE_SHA256;
     process.env["B00106_REVIEWER_ISSUANCE_ENABLED"] = "true";
     process.env["AI_AGENT_RUNTIME_OPENAI_APPROVED_SERVICE_IDS"] = REVIEWER_ID;
     reviewerRows = [legacyRow()];
     duplicateRetirementRows = 1;
     approvedUpdateRows = 1;
     auditRows = 1;
+    auditInsertCalls = 0;
     updatedCredential = null;
     auditRecorded = null;
     transactionCalls = 0;
@@ -201,6 +233,7 @@ describe("B001-06 Owner reviewer credential lifecycle (synthetic DB + auth)", ()
         insert: () => ({
           values: (row: Record<string, unknown>) => ({
             execute: async () => {
+              auditInsertCalls += 1;
               auditRecorded = row;
               return { rowCount: auditRows };
             },
@@ -219,6 +252,8 @@ describe("B001-06 Owner reviewer credential lifecycle (synthetic DB + auth)", ()
   afterEach(() => {
     vi.restoreAllMocks();
     delete process.env["APP_ENV"];
+    delete process.env["B00106_REVIEWER_CANDIDATE_SHA"];
+    delete process.env["B00106_REVIEWER_SOURCE_BUNDLE_SHA256"];
     delete process.env["B00106_REVIEWER_ISSUANCE_ENABLED"];
     delete process.env["AI_AGENT_RUNTIME_OPENAI_APPROVED_SERVICE_IDS"];
   });
@@ -402,8 +437,8 @@ describe("B001-06 Owner reviewer credential lifecycle (synthetic DB + auth)", ()
       metadata: {
         source: B00106_REVIEWER_ISSUER_SOURCE,
         purpose: "source-only-review",
-        candidateSha: B00106_REVIEWER_SOURCE_COMMIT,
-        sourceBundleSha256: B00106_REVIEWER_SOURCE_BUNDLE_SHA256,
+        candidateSha: TEST_CANDIDATE_SHA,
+        sourceBundleSha256: TEST_SOURCE_BUNDLE_SHA256,
         b00106_model_requests_used: 0,
       },
     });
@@ -477,11 +512,14 @@ describe("B001-06 Owner reviewer credential lifecycle (synthetic DB + auth)", ()
 
   it("rotates a revoked generation without changing the already-approved service UUID", async () => {
     const oldExpiry = new Date(Date.now() - 60_000);
-    reviewerRows = [currentRow({
+    const revokedRow = currentRow({
       isActive: false,
       createdAt: new Date(oldExpiry.getTime() - 9 * 60_000),
       expiresAt: oldExpiry,
-    })];
+    });
+    revokedRow.metadata["b00106_generation_finalized"] = true;
+    revokedRow.metadata["b00106_finalized_generation_id"] = GENERATION_ID;
+    reviewerRows = [revokedRow];
     const previousHash = reviewerRows[0].tokenHash;
     const res = await asOwner(request(await app()).post(ENDPOINT)).send({});
     expect(res.status).toBe(201);
@@ -539,11 +577,11 @@ describe("B001-06 Owner reviewer credential lifecycle (synthetic DB + auth)", ()
     const res = await asOwner(request(await app()).get(STATUS_ENDPOINT));
     expect(res.status).toBe(200);
     expect(res.body).toMatchObject({
-      state: "expired",
+      state: "revoked",
       id: REVIEWER_ID,
       name: B00106_REVIEWER_NAME,
       canReissue: true,
-      canRevoke: true,
+      canRevoke: false,
       maxRequests: 4,
       leaseMinutes: 10,
     });
@@ -579,7 +617,7 @@ describe("B001-06 Owner reviewer credential lifecycle (synthetic DB + auth)", ()
       id: REVIEWER_ID,
       name: B00106_REVIEWER_NAME,
       canReissue: true,
-      canRevoke: true,
+      canRevoke: false,
     });
     expect(res.body.tokenHash).toBeUndefined();
   });
@@ -629,7 +667,7 @@ describe("B001-06 Owner reviewer credential lifecycle (synthetic DB + auth)", ()
       status: "success",
       details: {
         purpose: "source-only-review",
-        sourceBundleSha256: B00106_REVIEWER_SOURCE_BUNDLE_SHA256,
+        sourceBundleSha256: TEST_SOURCE_BUNDLE_SHA256,
         generationId: GENERATION_ID,
       },
     });

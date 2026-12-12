@@ -3,8 +3,29 @@
  * server-owned configuration. Client headers and model aliases never authorize it.
  */
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-const UUID_GLOBAL = /[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/gi;
+const CANONICAL_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const CANONICAL_SHA = /^[0-9a-f]{40}$/;
+const CANONICAL_SHA256 = /^[0-9a-f]{64}$/;
 const MAX_REVIEWER_ALLOWLIST_SCAN_CHARS = 8192;
+export const B00106_REVIEWER_LEGACY_SOURCE_COMMIT =
+  "700ee8ecb121c56dc830cf0d8552277b1a3f4aa5";
+export const B00106_REVIEWER_LEGACY_SOURCE_BUNDLE_SHA256 =
+  "3788683299d5a9d037b69170d225e0a87a283c3e7b0f7a7a8dd27594c674a963";
+
+export type B00106ReviewerTargetManifest = {
+  candidateSha: string;
+  sourceBundleSha256: string;
+};
+
+export function getB00106ReviewerTargetManifest(): B00106ReviewerTargetManifest | null {
+  const candidateSha = process.env["B00106_REVIEWER_CANDIDATE_SHA"];
+  const sourceBundleSha256 = process.env["B00106_REVIEWER_SOURCE_BUNDLE_SHA256"];
+  if (typeof candidateSha !== "string" || !CANONICAL_SHA.test(candidateSha) ||
+      typeof sourceBundleSha256 !== "string" || !CANONICAL_SHA256.test(sourceBundleSha256)) {
+    return null;
+  }
+  return { candidateSha, sourceBundleSha256 };
+}
 const ARCHIVED_REVIEWER_NAME = /^openclaw-pc-worker-413-(?:expired|superseded)-[0-9a-f]{8}$/i;
 
 export const B00106_REVIEWER_NAME = "openclaw-pc-worker-413";
@@ -21,19 +42,11 @@ export function isB00106ReviewerManagedName(value: unknown): boolean {
     (typeof value === "string" && ARCHIVED_REVIEWER_NAME.test(value));
 }
 
-function reviewerAllowlistCandidates(ids: unknown): string[] {
-  if (typeof ids !== "string" || !ids) return [];
-  // Restriction is deliberately more permissive than approval: recognize UUIDs
-  // embedded in malformed/whitespace-separated lists so a broken allowlist
-  // cannot turn a reviewer-designated UUID into a routine provider identity.
-  return [...new Set((ids.match(UUID_GLOBAL) ?? []).map((value) => value.toLowerCase()))];
-}
-
-/** Returns one canonical UUID only. Lists, whitespace and malformed values fail closed. */
+/** Returns one lowercase canonical UUID only. Lists, uppercase, whitespace and malformed values fail closed. */
 export function parseApprovedB00106ReviewerId(ids: unknown): string | null {
-  if (typeof ids !== "string" || !ids || ids.length > 64 || ids.trim() !== ids ||
-      ids.includes(",") || ids.includes(";") || !UUID.test(ids)) return null;
-  return ids.toLowerCase();
+  if (typeof ids !== "string" || !ids || ids.length !== 36 ||
+      !CANONICAL_UUID.test(ids)) return null;
+  return ids;
 }
 
 export interface AuthenticatedService {
@@ -54,11 +67,15 @@ export function isB00106ReviewerIdentity(
   if (!service || typeof service !== "object" || Array.isArray(service)) return false;
   const record = service as AuthenticatedService;
   if (isB00106ReviewerManagedName(record.name)) return true;
-  // An unbounded server setting is unusable; fail closed for model identities
-  // rather than silently treating an unscannable reviewer UUID as routine.
+  // An unbounded server setting is unusable; fail closed for all model
+  // identities rather than silently treating an unscannable UUID as routine.
   if (typeof ids === "string" && ids.length > MAX_REVIEWER_ALLOWLIST_SCAN_CHARS) return true;
-  return typeof record.id === "string" &&
-    reviewerAllowlistCandidates(ids).includes(record.id.toLowerCase());
+  // Do not extract UUIDs with a global regex: a malformed value can contain
+  // multiple candidates, and regex matches can skip a candidate embedded in
+  // a prior match. Restrict the authenticated row by direct substring instead.
+  return typeof ids === "string" && typeof record.id === "string" &&
+    UUID.test(record.id) &&
+    ids.toLowerCase().includes(record.id.toLowerCase());
 }
 
 // Approval is only for the exact, generation-scoped reviewer principal.

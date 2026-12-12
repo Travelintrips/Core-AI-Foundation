@@ -3,17 +3,18 @@ import { db } from "@workspace/db";
 import { PgDialect } from "drizzle-orm/pg-core";
 import {
   B00106_REVIEWER_MAX_MODEL_REQUESTS,
-  B00106_REVIEWER_SOURCE_COMMIT,
-  B00106_REVIEWER_SOURCE_BUNDLE_SHA256,
+  B00106_REVIEWER_COUNTER_KEY,
   consumeB00106ReviewerModelRequest,
 } from "../b00106ReviewerModelBudget.js";
+import { getB00106ReviewerTargetManifest } from "../agentRuntimeOpenAiPolicy.js";
 import {
   B00106_REVIEWER_ISSUER_SOURCE,
-  B00106_REVIEWER_LEGACY_ISSUER_SOURCE,
 } from "../agentRuntimeOpenAiPolicy.js";
 
 const ID = "11111111-1111-4111-8111-111111111111";
 const TOKEN_HASH = "a".repeat(64);
+const TEST_CANDIDATE_SHA = "e".repeat(40);
+const TEST_SOURCE_BUNDLE_SHA256 = "f".repeat(64);
 const dialect = new PgDialect();
 const originalAppEnv = process.env["APP_ENV"];
 
@@ -65,11 +66,17 @@ function stubTransaction(lockedRows: Array<{ id: string }>, updatedRows: Array<{
 }
 
 describe("B001-06 atomic model-request budget (synthetic DB, source only)", () => {
-  beforeEach(() => { process.env["APP_ENV"] = "development"; });
+  beforeEach(() => {
+    process.env["APP_ENV"] = "development";
+    process.env["B00106_REVIEWER_CANDIDATE_SHA"] = TEST_CANDIDATE_SHA;
+    process.env["B00106_REVIEWER_SOURCE_BUNDLE_SHA256"] = TEST_SOURCE_BUNDLE_SHA256;
+  });
   afterEach(() => {
     vi.restoreAllMocks();
     if (originalAppEnv === undefined) delete process.env["APP_ENV"];
     else process.env["APP_ENV"] = originalAppEnv;
+    delete process.env["B00106_REVIEWER_CANDIDATE_SHA"];
+    delete process.env["B00106_REVIEWER_SOURCE_BUNDLE_SHA256"];
   });
 
   it("rejects invalid environment, service ID, or authenticated token hash without a transaction", async () => {
@@ -126,7 +133,7 @@ describe("B001-06 atomic model-request budget (synthetic DB, source only)", () =
     expect(where.sql).toContain("make_interval");
     expect(where.sql).toContain("generationId");
     expect(where.params).toContain(B00106_REVIEWER_ISSUER_SOURCE);
-    expect(where.params).toContain(B00106_REVIEWER_LEGACY_ISSUER_SOURCE);
+    expect(where.params).not.toContain("owner-b00106-one-time-issuance");
     expect(where.sql).toContain("ARRAY['model:chat']::text[]");
     expect(where.sql).toContain("CASE");
     expect(where.sql).toContain("jsonb_typeof");
@@ -136,8 +143,13 @@ describe("B001-06 atomic model-request budget (synthetic DB, source only)", () =
     expect(where.sql).toContain("BETWEEN 0 AND");
     expect(where.sql).toContain("^(0|1|2|3)");
     expect(where.sql).toContain("0+)?$");
-    expect(where.params).toContain(B00106_REVIEWER_SOURCE_COMMIT);
-    expect(where.params).toContain(B00106_REVIEWER_SOURCE_BUNDLE_SHA256);
+    const targetManifest = getB00106ReviewerTargetManifest();
+    expect(targetManifest).toEqual({
+      candidateSha: TEST_CANDIDATE_SHA,
+      sourceBundleSha256: TEST_SOURCE_BUNDLE_SHA256,
+    });
+    expect(where.params).toContain(TEST_CANDIDATE_SHA);
+    expect(where.params).toContain(TEST_SOURCE_BUNDLE_SHA256);
     expect(where.params).toContain(B00106_REVIEWER_MAX_MODEL_REQUESTS - 1);
 
     const values = seen.values!;
@@ -148,12 +160,12 @@ describe("B001-06 atomic model-request budget (synthetic DB, source only)", () =
     expect(active).toContain("<");
   });
 
-  it("requires an explicit counter for a modern generation while allowing the legacy missing-counter form", async () => {
+  it("allows model debit only for modern generations with an explicit counter", async () => {
     const { seen } = stubTransaction([{ id: ID }]);
     await consumeB00106ReviewerModelRequest(ID, TOKEN_HASH);
     const where = dialect.sqlToQuery(seen.updatePredicate as never);
-    expect(where.sql).toContain("NOT (");
-    expect(where.params).toContain(B00106_REVIEWER_LEGACY_ISSUER_SOURCE);
     expect(where.sql).toContain("generationId");
+    expect(where.params).toContain(B00106_REVIEWER_COUNTER_KEY);
+    expect(where.params).toContain(B00106_REVIEWER_ISSUER_SOURCE);
   });
 });

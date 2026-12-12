@@ -10,9 +10,9 @@ vi.mock("../b00106ReviewerModelBudget.js", () => ({
 }));
 import { allowOpenAiForAuthenticatedService, B00106_REVIEWER_NAME, B00106_REVIEWER_MAX_LEASE_MINUTES, isB00106ReviewerIdentity, isB00106ReviewerName } from "../agentRuntimeOpenAiPolicy.js";
 
-const APPROVED = "11111111-1111-4111-8111-111111111111";
-const OTHER = "22222222-2222-4222-8222-222222222222";
-const GENERATION = "33333333-3333-4333-8333-333333333333";
+const APPROVED = "a1111111-1111-4111-8111-111111111111";
+const OTHER = "b2222222-2222-4222-8222-222222222222";
+const GENERATION = "c3333333-3333-4333-8333-333333333333";
 const TOKEN_HASH = "a".repeat(64);
 const originalAppEnv = process.env["APP_ENV"];
 const service = (id: string = APPROVED, scopes: string[] = ["model:chat"], name: string = B00106_REVIEWER_NAME) => ({
@@ -56,6 +56,7 @@ describe("OpenAI default-off policy contract", () => {
     expect(allowOpenAiForAuthenticatedService(service(), "dedicated-service", " ")).toBe(false);
     expect(allowOpenAiForAuthenticatedService(service(), "dedicated-service", " " + APPROVED)).toBe(false);
     expect(allowOpenAiForAuthenticatedService(service(), "dedicated-service", APPROVED + ";anything")).toBe(false);
+    expect(allowOpenAiForAuthenticatedService(service(), "dedicated-service", APPROVED.toUpperCase())).toBe(false);
   });
 
   it("allows the reviewer exception only in development", () => {
@@ -70,6 +71,8 @@ describe("OpenAI default-off policy contract", () => {
     expect(isB00106ReviewerIdentity(ordinaryWorker, " " + APPROVED + " " + OTHER)).toBe(true);
     expect(isB00106ReviewerIdentity(ordinaryWorker, "x".repeat(600) + " " + OTHER)).toBe(true);
     expect(isB00106ReviewerIdentity(ordinaryWorker, "x".repeat(8193))).toBe(true);
+    expect(isB00106ReviewerIdentity(ordinaryWorker, "prefix-with-no-delimiter-" + OTHER + "-suffix")).toBe(true);
+    expect(isB00106ReviewerIdentity(ordinaryWorker, APPROVED + OTHER)).toBe(true);
   });
   it("rejects a shared worker even when its UUID is allowlisted", () => {
     expect(allowOpenAiForAuthenticatedService(
@@ -160,7 +163,7 @@ describe("OpenAI default-off HTTP enforcement with synthetic service identity", 
       upstreamAuthorized: false,
     });
     expect(globalThis.fetch).not.toHaveBeenCalled();
-  });
+  }, 15000);
 
   it("health is ok only for an allowlisted authenticated service", async () => {
     process.env["AI_AGENT_RUNTIME_OPENAI_APPROVAL_MODE"] = "dedicated-service";

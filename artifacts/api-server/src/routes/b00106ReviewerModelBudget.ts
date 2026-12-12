@@ -10,27 +10,18 @@ import { aiAgentServiceTokensTable, db } from "@workspace/db";
 import {
   B00106_REVIEWER_NAME,
   B00106_REVIEWER_ISSUER_SOURCE,
-  B00106_REVIEWER_LEGACY_ISSUER_SOURCE,
   B00106_REVIEWER_MAX_LEASE_MINUTES,
+  getB00106ReviewerTargetManifest,
 } from "./agentRuntimeOpenAiPolicy.js";
-
-export const B00106_REVIEWER_SOURCE_COMMIT =
-  "700ee8ecb121c56dc830cf0d8552277b1a3f4aa5";
-export const B00106_REVIEWER_SOURCE_BUNDLE_SHA256 =
-  "3788683299d5a9d037b69170d225e0a87a283c3e7b0f7a7a8dd27594c674a963";
 export const B00106_REVIEWER_MAX_MODEL_REQUESTS = 4;
 export const B00106_REVIEWER_COUNTER_KEY = "b00106_model_requests_used";
 
 const t = aiAgentServiceTokensTable;
 const reviewerPrincipalName = eq(t.name, B00106_REVIEWER_NAME);
 
-// Missing counters are a compatibility allowance for the already-approved
-// legacy row only. Modern generations must have an explicit integer counter.
+// Only modern generations with an explicit JSONB integer counter may
+// consume model requests. Legacy credentials are status/finalization-only.
 const priorCount = sql<number | null>`CASE
-  WHEN NOT (${t.metadata} ? ${B00106_REVIEWER_COUNTER_KEY})
-    AND ${t.metadata}->>'source' = ${B00106_REVIEWER_LEGACY_ISSUER_SOURCE}
-    AND NOT (${t.metadata} ? 'generationId')
-    THEN 0
   WHEN jsonb_typeof(${t.metadata}->${B00106_REVIEWER_COUNTER_KEY}) = 'number'
     AND (${t.metadata}->>${B00106_REVIEWER_COUNTER_KEY}) ~ '^(0|1|2|3)(\\.0+)?$'
     THEN (${t.metadata}->>${B00106_REVIEWER_COUNTER_KEY})::numeric::integer
@@ -42,7 +33,8 @@ export async function consumeB00106ReviewerModelRequest(
   authenticatedTokenHash: unknown,
   database: Pick<typeof db, "transaction"> = db,
 ): Promise<boolean> {
-  if (process.env["APP_ENV"] !== "development" ||
+  const targetManifest = getB00106ReviewerTargetManifest();
+  if (!targetManifest || process.env["APP_ENV"] !== "development" ||
       typeof serviceId !== "string" ||
       !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(serviceId) ||
       typeof authenticatedTokenHash !== "string" ||
@@ -59,6 +51,7 @@ export async function consumeB00106ReviewerModelRequest(
       reviewerPrincipalName,
       eq(t.isActive, true),
       sql`${t.scopes} = ARRAY['model:chat']::text[]`,
+      sql`COALESCE(${t.metadata}->>'b00106_generation_finalized', 'false') <> 'true'`,
     )).for("update").limit(1);
 
     if (!locked) return false;
@@ -77,23 +70,16 @@ export async function consumeB00106ReviewerModelRequest(
       reviewerPrincipalName,
       eq(t.isActive, true),
       sql`${t.scopes} = ARRAY['model:chat']::text[]`,
+      sql`COALESCE(${t.metadata}->>'b00106_generation_finalized', 'false') <> 'true'`,
       sql`${t.createdAt} <= clock_timestamp()`,
       sql`${t.expiresAt} IS NOT NULL AND ${t.expiresAt} > clock_timestamp()`,
       sql`${t.expiresAt} <= ${t.createdAt} + make_interval(mins => ${B00106_REVIEWER_MAX_LEASE_MINUTES})`,
-      sql`(
-        (
-          ${t.metadata}->>'source' = ${B00106_REVIEWER_ISSUER_SOURCE}
-          AND ${t.metadata}->>'generationId' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
-          AND ${t.metadata} ? ${B00106_REVIEWER_COUNTER_KEY}
-        )
-        OR (
-          ${t.metadata}->>'source' = ${B00106_REVIEWER_LEGACY_ISSUER_SOURCE}
-          AND NOT (${t.metadata} ? 'generationId')
-        )
-      )`,
+      sql`${t.metadata}->>'source' = ${B00106_REVIEWER_ISSUER_SOURCE}`,
+      sql`${t.metadata}->>'generationId' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'`,
+      sql`${t.metadata} ? ${B00106_REVIEWER_COUNTER_KEY}`,
       sql`${t.metadata}->>'purpose' = 'source-only-review'`,
-      sql`${t.metadata}->>'candidateSha' = ${B00106_REVIEWER_SOURCE_COMMIT}`,
-      sql`${t.metadata}->>'sourceBundleSha256' = ${B00106_REVIEWER_SOURCE_BUNDLE_SHA256}`,
+      sql`${t.metadata}->>'candidateSha' = ${targetManifest.candidateSha}`,
+      sql`${t.metadata}->>'sourceBundleSha256' = ${targetManifest.sourceBundleSha256}`,
       sql`${priorCount} BETWEEN 0 AND ${B00106_REVIEWER_MAX_MODEL_REQUESTS - 1}`,
     )).returning({ id: t.id });
 

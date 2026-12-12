@@ -8,8 +8,8 @@ import { z } from "zod";
 import { getProviderApiKey } from "../services/aiSecretService.js";
 import { requireAgentServiceScope } from "../middleware/agentServiceAuth.js";
 import { logger } from "../lib/logger.js";
-import { allowOpenAiForAuthenticatedService, isB00106ReviewerIdentity, B00106_REVIEWER_NAME, B00106_REVIEWER_ISSUER_SOURCE, B00106_REVIEWER_LEGACY_ISSUER_SOURCE, isB00106ReviewerManagedName, parseApprovedB00106ReviewerId } from "./agentRuntimeOpenAiPolicy.js";
-import { B00106_REVIEWER_SOURCE_COMMIT, B00106_REVIEWER_SOURCE_BUNDLE_SHA256, consumeB00106ReviewerModelRequest } from "./b00106ReviewerModelBudget.js";
+import { allowOpenAiForAuthenticatedService, getB00106ReviewerTargetManifest, B00106_REVIEWER_LEGACY_SOURCE_COMMIT, B00106_REVIEWER_LEGACY_SOURCE_BUNDLE_SHA256, isB00106ReviewerIdentity, B00106_REVIEWER_NAME, B00106_REVIEWER_ISSUER_SOURCE, B00106_REVIEWER_LEGACY_ISSUER_SOURCE, isB00106ReviewerManagedName, parseApprovedB00106ReviewerId } from "./agentRuntimeOpenAiPolicy.js";
+import { B00106_REVIEWER_MAX_MODEL_REQUESTS, B00106_REVIEWER_COUNTER_KEY, consumeB00106ReviewerModelRequest } from "./b00106ReviewerModelBudget.js";
 import { ExternalAgentRegistryError, getExternalAgentRegistrySnapshot, heartbeatExternalAgent } from "../services/externalAgentRegistryService.js";
 import { claimCodingBridgeCommand, completeCodingBridgeCommand, renewCodingBridgeCommandClaim, recordClaimedCodingBridgeProgress, getCodingBridgeCommandExecutionState } from "../services/localCodingControlBridgeService.js";
 import { OPENCLAW_PC_CLIENT_IDS } from "../services/openClawFailoverSelectionService.js";
@@ -156,32 +156,65 @@ function approvedB00106ReviewerId(): string | null {
   return parseApprovedB00106ReviewerId(process.env["AI_AGENT_RUNTIME_OPENAI_APPROVED_SERVICE_IDS"]);
 }
 
-function isValidB00106ReviewerMetadata(value: unknown): value is Record<string, unknown> {
-  if (!isRecord(value)) return false;
-  const common = value["purpose"] === "source-only-review" &&
-    value["candidateSha"] === B00106_REVIEWER_SOURCE_COMMIT &&
-    value["sourceBundleSha256"] === B00106_REVIEWER_SOURCE_BUNDLE_SHA256;
-  if (!common) return false;
-  if (value["source"] === B00106_REVIEWER_LEGACY_ISSUER_SOURCE) {
-    return value["generationId"] === undefined;
+function isValidB00106ReviewerMetadata(
+  value: unknown,
+  expectedTarget: ReturnType<typeof getB00106ReviewerTargetManifest> | null = getB00106ReviewerTargetManifest(),
+): value is Record<string, unknown> {
+  if (!isRecord(value) || value["purpose"] !== "source-only-review" ||
+      typeof value["candidateSha"] !== "string" || !/^[0-9a-f]{40}$/.test(value["candidateSha"]) ||
+      typeof value["sourceBundleSha256"] !== "string" || !/^[0-9a-f]{64}$/.test(value["sourceBundleSha256"])) {
+    return false;
   }
-  return value["source"] === B00106_REVIEWER_ISSUER_SOURCE &&
-    reviewerGenerationId(value["generationId"]) !== null;
+
+  if (value["source"] === B00106_REVIEWER_LEGACY_ISSUER_SOURCE) {
+    return value["generationId"] === undefined &&
+      value["candidateSha"] === B00106_REVIEWER_LEGACY_SOURCE_COMMIT &&
+      value["sourceBundleSha256"] === B00106_REVIEWER_LEGACY_SOURCE_BUNDLE_SHA256;
+  }
+
+  if (value["source"] !== B00106_REVIEWER_ISSUER_SOURCE ||
+      reviewerGenerationId(value["generationId"]) === null) return false;
+
+  // null means structural validation only (used for safe finalization/revocation);
+  // a manifest object means exact target binding; undefined uses current server config.
+  return expectedTarget === null ||
+    (!!expectedTarget &&
+      value["candidateSha"] === expectedTarget.candidateSha &&
+      value["sourceBundleSha256"] === expectedTarget.sourceBundleSha256);
+}
+
+type ReviewerCounterSnapshot = {
+  requestCountPresent?: unknown;
+  requestCountType?: unknown;
+  requestCountText?: unknown;
+};
+
+function reviewerCounterSelection() {
+  return {
+    requestCountPresent: sql<boolean>`${aiAgentServiceTokensTable.metadata} ? 'b00106_model_requests_used'`,
+    requestCountType: sql<string | null>`jsonb_typeof(${aiAgentServiceTokensTable.metadata}->'b00106_model_requests_used')`,
+    requestCountText: sql<string | null>`${aiAgentServiceTokensTable.metadata}->>'b00106_model_requests_used'`,
+  };
+}
+
+function reviewerRequestCount(
+  metadata: Record<string, unknown>,
+  snapshot: ReviewerCounterSnapshot,
+): number | null {
+  if (snapshot.requestCountPresent === false &&
+      metadata["source"] === B00106_REVIEWER_LEGACY_ISSUER_SOURCE &&
+      metadata["generationId"] === undefined) return 0;
+  if (snapshot.requestCountPresent !== true ||
+      snapshot.requestCountType !== "number" ||
+      typeof snapshot.requestCountText !== "string") return null;
+
+  const match = /^(0|1|2|3|4)(?:\.0+)?$/.exec(snapshot.requestCountText);
+  return match ? Number(match[1]) : null;
 }
 
 function reviewerGenerationId(value: unknown): string | null {
   return typeof value === "string" &&
     /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value)
-    ? value
-    : null;
-}
-
-function reviewerRequestCount(metadata: Record<string, unknown>): number | null {
-  const value = metadata["b00106_model_requests_used"];
-  if (value === undefined) {
-    return metadata["source"] === B00106_REVIEWER_LEGACY_ISSUER_SOURCE ? 0 : null;
-  }
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= 4
     ? value
     : null;
 }
@@ -200,8 +233,10 @@ function isValidB00106ReviewerLease(createdAt: unknown, expiresAt: unknown, now:
 function isB00106ReviewerGenerationFinalized(
   metadata: Record<string, unknown>,
   generationId: string | null,
+  isActive: unknown,
 ): boolean {
-  return metadata["b00106_generation_finalized"] === true &&
+  return isActive === false &&
+    metadata["b00106_generation_finalized"] === true &&
     metadata["b00106_finalized_generation_id"] === (generationId ?? "legacy");
 }
 
@@ -241,6 +276,7 @@ router.get(
         createdAt: aiAgentServiceTokensTable.createdAt,
         expiresAt: aiAgentServiceTokensTable.expiresAt,
         metadata: aiAgentServiceTokensTable.metadata,
+        ...reviewerCounterSelection(),
       }).from(aiAgentServiceTokensTable)
         .where(eq(aiAgentServiceTokensTable.id, approvedId))
         .limit(1);
@@ -265,18 +301,22 @@ router.get(
       const metadata = isRecord(row.metadata) ? row.metadata : {};
       const expiresAt = row.expiresAt instanceof Date ? row.expiresAt : null;
       const generationId = reviewerGenerationId(metadata["generationId"]);
-      const requestCount = reviewerRequestCount(metadata);
+      const requestCount = reviewerRequestCount(metadata, row);
       const scopesValid = Array.isArray(row.scopes) &&
         row.scopes.length === 1 && row.scopes[0] === "model:chat";
       const active = row.isActive === true;
       const archivedApprovedRow = row.name !== B00106_REVIEWER_NAME;
       const now = new Date();
-      const valid = isValidB00106ReviewerMetadata(metadata) &&
-        scopesValid && requestCount !== null &&
+      const structuralValid = isValidB00106ReviewerMetadata(metadata, null) &&
+        scopesValid &&
         isValidB00106ReviewerLease(row.createdAt, expiresAt, now) &&
-        !(archivedApprovedRow && active) &&
-        !(active && requestCount === 4);
-      const finalized = isB00106ReviewerGenerationFinalized(metadata, generationId);
+        !(archivedApprovedRow && active);
+      const legacyGeneration = metadata["source"] === B00106_REVIEWER_LEGACY_ISSUER_SOURCE;
+      const targetValid = legacyGeneration ||
+        isValidB00106ReviewerMetadata(metadata, getB00106ReviewerTargetManifest());
+      const valid = structuralValid && targetValid &&
+        requestCount !== null && !(active && requestCount === 4);
+      const finalized = isB00106ReviewerGenerationFinalized(metadata, generationId, row.isActive);
       const state = !valid
         ? "invalid"
         : active && expiresAt!.getTime() > now.getTime()
@@ -294,12 +334,13 @@ router.get(
         generationId,
         expiresAt: expiresAt?.toISOString() ?? null,
         requestCount,
-        maxRequests: 4,
+        maxRequests: B00106_REVIEWER_MAX_MODEL_REQUESTS,
         leaseMinutes: 10,
-        canReissue: state !== "active" && state !== "invalid",
-        canRevoke: valid && !finalized,
-        sourceSha: B00106_REVIEWER_SOURCE_COMMIT,
-        sourceBundleSha256: B00106_REVIEWER_SOURCE_BUNDLE_SHA256,
+        canReissue: !!getB00106ReviewerTargetManifest() && finalized &&
+          state !== "active" && state !== "invalid",
+        canRevoke: structuralValid && !finalized,
+        sourceSha: typeof metadata["candidateSha"] === "string" ? metadata["candidateSha"] : "",
+        sourceBundleSha256: typeof metadata["sourceBundleSha256"] === "string" ? metadata["sourceBundleSha256"] : "",
       });
     } catch {
       res.status(503).json({ error: "B001-06 reviewer status could not be confirmed." });
@@ -339,6 +380,12 @@ router.post(
       return;
     }
 
+    const targetManifest = getB00106ReviewerTargetManifest();
+    if (!targetManifest) {
+      res.status(409).json({ error: "A server-owned, exact candidate SHA and source bundle digest must be configured before issuance." });
+      return;
+    }
+
     const actorId = String(req.internalUser.id);
     const token = randomBytes(48).toString("base64url");
     const generationId = randomUUID();
@@ -356,6 +403,7 @@ router.post(
           createdAt: aiAgentServiceTokensTable.createdAt,
           expiresAt: aiAgentServiceTokensTable.expiresAt,
           metadata: aiAgentServiceTokensTable.metadata,
+          ...reviewerCounterSelection(),
         }).from(aiAgentServiceTokensTable)
           .where(eq(aiAgentServiceTokensTable.id, approvedId))
           .for("update")
@@ -373,8 +421,8 @@ router.post(
         const approvedScopesValid = Array.isArray(approved.scopes) &&
           approved.scopes.length === 1 && approved.scopes[0] === "model:chat";
         const approvalCheckNow = new Date();
-        const approvedRequestCount = reviewerRequestCount(approvedMetadata);
-        if (!isValidB00106ReviewerMetadata(approvedMetadata) ||
+        const approvedRequestCount = reviewerRequestCount(approvedMetadata, approved);
+        if (!isValidB00106ReviewerMetadata(approvedMetadata, null) ||
             !approvedScopesValid || approvedRequestCount === null ||
             !isValidB00106ReviewerLease(approved.createdAt, approved.expiresAt, approvalCheckNow) ||
             (approved.isActive && approved.name !== B00106_REVIEWER_NAME) ||
@@ -389,6 +437,13 @@ router.post(
             return { kind: "active" as const, id: approved.id, expiresAt: oldExpiry };
           }
         }
+        if (!isB00106ReviewerGenerationFinalized(
+          approvedMetadata,
+          reviewerGenerationId(approvedMetadata["generationId"]),
+          approved.isActive,
+        )) {
+          return { kind: "previous_generation_not_finalized" as const };
+        }
 
         const duplicates = await tx.select({
           id: aiAgentServiceTokensTable.id,
@@ -398,6 +453,7 @@ router.post(
           createdAt: aiAgentServiceTokensTable.createdAt,
           expiresAt: aiAgentServiceTokensTable.expiresAt,
           metadata: aiAgentServiceTokensTable.metadata,
+          ...reviewerCounterSelection(),
         }).from(aiAgentServiceTokensTable)
           .where(B00106_REVIEWER_NAME_FILTER)
           .for("update");
@@ -415,8 +471,8 @@ router.post(
           const duplicateMetadata = isRecord(duplicate.metadata) ? duplicate.metadata : {};
           const duplicateScopesValid = Array.isArray(duplicate.scopes) &&
             duplicate.scopes.length === 1 && duplicate.scopes[0] === "model:chat";
-          const duplicateRequestCount = reviewerRequestCount(duplicateMetadata);
-          if (!isValidB00106ReviewerMetadata(duplicateMetadata) ||
+          const duplicateRequestCount = reviewerRequestCount(duplicateMetadata, duplicate);
+          if (!isValidB00106ReviewerMetadata(duplicateMetadata, null) ||
               !duplicateScopesValid || duplicateRequestCount === null ||
               !isValidB00106ReviewerLease(duplicate.createdAt, duplicate.expiresAt, issueNow) ||
               (duplicate.isActive && duplicateRequestCount === 4)) {
@@ -433,6 +489,7 @@ router.post(
         }
 
         for (const duplicate of duplicatePlans) {
+          const duplicateMetadata = isRecord(duplicate.metadata) ? duplicate.metadata : {};
           const archivedName = `${B00106_REVIEWER_NAME}-superseded-${duplicate.id.slice(0, 8)}`;
           const retired = await tx.update(aiAgentServiceTokensTable)
             .set({ name: archivedName, isActive: false, updatedAt: issueNow })
@@ -454,8 +511,8 @@ router.post(
             details: {
               purpose: "source-only-review",
               approvedServiceId: approvedId,
-              sourceCommit: B00106_REVIEWER_SOURCE_COMMIT,
-              sourceBundleSha256: B00106_REVIEWER_SOURCE_BUNDLE_SHA256,
+              sourceCommit: duplicateMetadata["candidateSha"],
+              sourceBundleSha256: duplicateMetadata["sourceBundleSha256"],
               reason: "not-in-owner-approved-service-allowlist",
             },
           }).execute();
@@ -477,8 +534,8 @@ router.post(
           metadata: {
             source: B00106_REVIEWER_ISSUER_SOURCE,
             purpose: "source-only-review",
-            candidateSha: B00106_REVIEWER_SOURCE_COMMIT,
-            sourceBundleSha256: B00106_REVIEWER_SOURCE_BUNDLE_SHA256,
+            candidateSha: targetManifest.candidateSha,
+            sourceBundleSha256: targetManifest.sourceBundleSha256,
             generationId,
             issuedAt: issueNow.toISOString(),
             b00106_model_requests_used: 0,
@@ -502,8 +559,8 @@ router.post(
           status: "success",
           details: {
             purpose: "source-only-review",
-            sourceCommit: B00106_REVIEWER_SOURCE_COMMIT,
-            sourceBundleSha256: B00106_REVIEWER_SOURCE_BUNDLE_SHA256,
+            sourceCommit: targetManifest.candidateSha,
+            sourceBundleSha256: targetManifest.sourceBundleSha256,
             generationId,
             previousServiceId: approved.id,
             previousGenerationId,
@@ -532,6 +589,10 @@ router.post(
       }
       if (result.kind === "not_provisioned") {
         res.status(409).json({ error: "The exact Owner-approved B001-06 reviewer UUID is not provisioned; no new allowlist identity will be created automatically." });
+        return;
+      }
+      if (result.kind === "previous_generation_not_finalized") {
+        res.status(409).json({ error: "The exact previous reviewer generation must be finalized and audited before a new generation can be issued." });
         return;
       }
       if (result.kind === "invalid" || result.kind === "invalid_duplicate") {
@@ -591,6 +652,7 @@ router.post(
           createdAt: aiAgentServiceTokensTable.createdAt,
           expiresAt: aiAgentServiceTokensTable.expiresAt,
           metadata: aiAgentServiceTokensTable.metadata,
+          ...reviewerCounterSelection(),
         }).from(aiAgentServiceTokensTable)
           .where(eq(aiAgentServiceTokensTable.id, id.data))
           .for("update")
@@ -598,18 +660,18 @@ router.post(
 
         const metadata = isRecord(candidate?.metadata) ? candidate.metadata : {};
         const generationId = reviewerGenerationId(metadata["generationId"]);
-        const requestCount = reviewerRequestCount(metadata);
+        const requestCount = reviewerRequestCount(metadata, candidate);
         const now = new Date();
         const scopesValid = Array.isArray(candidate?.scopes) &&
           candidate.scopes.length === 1 && candidate.scopes[0] === "model:chat";
         if (!candidate ||
             (candidate.isActive && candidate.name !== B00106_REVIEWER_NAME) ||
-            !isValidB00106ReviewerMetadata(metadata) || !scopesValid ||
+            !isValidB00106ReviewerMetadata(metadata, null) || !scopesValid ||
             !isValidB00106ReviewerLease(candidate.createdAt, candidate.expiresAt, now) ||
-            requestCount === null || (candidate.isActive && requestCount === 4) ||
+            (candidate.isActive && requestCount === 4) ||
             generationId !== body.data.generationId) return false;
 
-        if (isB00106ReviewerGenerationFinalized(metadata, generationId)) return true;
+        if (isB00106ReviewerGenerationFinalized(metadata, generationId, candidate.isActive)) return true;
 
         // Keep the locked pre-update state for audit classification; test doubles
         // and some ORM adapters may expose a mutable row object.
@@ -653,8 +715,8 @@ router.post(
           status: "success",
           details: {
             purpose: "source-only-review",
-            sourceCommit: B00106_REVIEWER_SOURCE_COMMIT,
-            sourceBundleSha256: B00106_REVIEWER_SOURCE_BUNDLE_SHA256,
+            sourceCommit: metadata["candidateSha"],
+            sourceBundleSha256: metadata["sourceBundleSha256"],
             generationId: body.data.generationId,
             wasActive,
             requestCount,
