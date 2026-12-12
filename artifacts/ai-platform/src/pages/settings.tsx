@@ -12,7 +12,10 @@ import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
 import { preflightPchpEncryption, encryptPchpWorkerToken, downloadEncryptedPchpCredential } from "@/lib/pchp-token-transport";
-import { confirmsFinalizedB00106ReviewerGeneration } from "@/lib/b00106ReviewerStatus";
+import {
+  confirmsFinalizedB00106ReviewerGeneration,
+  parseB00106ReviewerStatusReadback,
+} from "@/lib/b00106ReviewerStatus";
 
 const ADMIN_KEY = import.meta.env["VITE_ADMIN_API_KEY"] as string | undefined;
 
@@ -383,23 +386,14 @@ function AgentCredentialsPanel() {
       const body: unknown = await response.json().catch(() => null);
       const payload = body && typeof body === "object" ? body as Record<string, unknown> : {};
       if (!response.ok) throw new Error(String(payload.error ?? "Reviewer status failed (" + response.status + ")"));
-      if (typeof payload.state !== "string") throw new Error("Invalid B001-06 reviewer status response");
+      const reviewerReadback = parseB00106ReviewerStatusReadback(payload);
+      if (!reviewerReadback) throw new Error("Invalid B001-06 reviewer status response");
       const nextStatus: B00106ReviewerStatus = {
-        state: payload.state,
-        id: typeof payload.id === "string" ? payload.id : null,
-        name: typeof payload.name === "string" ? payload.name : "",
+        ...reviewerReadback,
         expiresAt: typeof payload.expiresAt === "string" ? payload.expiresAt : null,
-        // Only explicit JSON null denotes the supported legacy generation.
-        // Missing or malformed values remain non-null invalid sentinels so the
-        // finalization helper cannot confuse them with that legacy state.
-        generationId: payload.generationId === null
-          ? null
-          : typeof payload.generationId === "string" ? payload.generationId : "",
         requestCount: typeof payload.requestCount === "number" ? payload.requestCount : 0,
         maxRequests: typeof payload.maxRequests === "number" ? payload.maxRequests : 4,
         leaseMinutes: typeof payload.leaseMinutes === "number" ? payload.leaseMinutes : 10,
-        canReissue: payload.canReissue === true,
-        canRevoke: payload.canRevoke === true,
         sourceSha: typeof payload.sourceSha === "string" ? payload.sourceSha : "",
       };
       setReviewerStatus(nextStatus);

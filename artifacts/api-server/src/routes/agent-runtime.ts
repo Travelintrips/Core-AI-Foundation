@@ -1139,14 +1139,21 @@ function buildOpenAiSseFromChatCompletion(payload: unknown): string[] | null {
     const toolCallsPresent = Object.prototype.hasOwnProperty.call(message, "tool_calls");
     if (toolCallsPresent && (!Array.isArray(message["tool_calls"]) ||
         !message["tool_calls"].every(isValidOpenAiToolCall))) return null;
-    const functionCallPresent = Object.prototype.hasOwnProperty.call(message, "function_call");
-    if (functionCallPresent && !isValidOpenAiFunctionCall(message["function_call"])) return null;
-    if (Object.prototype.hasOwnProperty.call(message, "refusal") && typeof message["refusal"] !== "string") {
+    const functionCallPresent = isRecord(message["function_call"]);
+    if (Object.prototype.hasOwnProperty.call(message, "function_call") &&
+        message["function_call"] !== null && !isValidOpenAiFunctionCall(message["function_call"])) return null;
+    if (Object.prototype.hasOwnProperty.call(message, "refusal") &&
+        message["refusal"] !== null && typeof message["refusal"] !== "string") {
       return null;
     }
+    if (Object.prototype.hasOwnProperty.call(message, "audio") &&
+        message["audio"] !== null && !isRecord(message["audio"])) {
+      return null;
+    }
+    const hasAudioOutput = isRecord(message["audio"]);
     if (message["content"] === null &&
         !(Array.isArray(message["tool_calls"]) && message["tool_calls"].length > 0) &&
-        !functionCallPresent && typeof message["refusal"] !== "string") {
+        !functionCallPresent && typeof message["refusal"] !== "string" && !hasAudioOutput) {
       return null;
     }
     if (Object.prototype.hasOwnProperty.call(choice, "logprobs") &&
@@ -1171,7 +1178,9 @@ function buildOpenAiSseFromChatCompletion(payload: unknown): string[] | null {
     })}\n\n`);
     events.push(`data: ${JSON.stringify({
       ...common,
-      choices: [{ index: choice["index"], delta: {}, finish_reason: choice["finish_reason"], ...choiceMetadata }],
+      // Token logprobs belong to the message-bearing chunk, not the terminal
+      // finish-only chunk, otherwise streaming clients count them twice.
+      choices: [{ index: choice["index"], delta: {}, finish_reason: choice["finish_reason"] }],
     })}\n\n`);
   }
 

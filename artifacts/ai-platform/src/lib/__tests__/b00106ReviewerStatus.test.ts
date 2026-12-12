@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { confirmsFinalizedB00106ReviewerGeneration } from "../b00106ReviewerStatus";
+import {
+  confirmsFinalizedB00106ReviewerGeneration,
+  parseB00106ReviewerStatusReadback,
+} from "../b00106ReviewerStatus";
 
 const ID = "b5b7b4d2-bb56-467f-bd39-a20969563243";
 const GENERATION = "d1c46f6e-7d83-4e92-8b9c-4b94b8d04a22";
@@ -49,5 +52,37 @@ describe("confirmsFinalizedB00106ReviewerGeneration", () => {
       expectedId as string,
       expectedGenerationId as string | null,
     )).toBe(false);
+  });
+});
+
+describe("parseB00106ReviewerStatusReadback", () => {
+  const raw = () => ({
+    state: "expired",
+    id: ID,
+    name: NAME,
+    generationId: GENERATION,
+    canReissue: true,
+    canRevoke: false,
+  });
+
+  it("passes exact raw boolean eligibility evidence to finalization confirmation", () => {
+    const parsed = parseB00106ReviewerStatusReadback(raw());
+    expect(parsed).not.toBeNull();
+    expect(confirmsFinalizedB00106ReviewerGeneration(parsed, ID, GENERATION)).toBe(true);
+  });
+
+  it.each([
+    ["missing canRevoke", (() => { const value = raw(); delete (value as Partial<typeof value>).canRevoke; return value; })()],
+    ["null canRevoke", { ...raw(), canRevoke: null }],
+    ["string canRevoke", { ...raw(), canRevoke: "false" }],
+    ["numeric canRevoke", { ...raw(), canRevoke: 0 }],
+    ["missing canReissue", (() => { const value = raw(); delete (value as Partial<typeof value>).canReissue; return value; })()],
+    ["null canReissue", { ...raw(), canReissue: null }],
+    ["string canReissue", { ...raw(), canReissue: "true" }],
+    ["missing state", (() => { const value = raw(); delete (value as Partial<typeof value>).state; return value; })()],
+  ])("rejects %s before finalization confirmation", (_label, value) => {
+    const parsed = parseB00106ReviewerStatusReadback(value);
+    expect(parsed).toBeNull();
+    expect(confirmsFinalizedB00106ReviewerGeneration(parsed, ID, GENERATION)).toBe(false);
   });
 });
