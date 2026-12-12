@@ -17,6 +17,8 @@ from deploy_b00106_backport_dev import (
     PR_BRANCH,
     PR_NUMBER,
     REVIEWER_LOGIN,
+    OPENCLAW_ADVISORY_WORKFLOW_ID,
+    OPENCLAW_ADVISORY_WORKFLOW_NAME,
     GateError,
     header_sha,
     read_worker_flags,
@@ -31,6 +33,7 @@ from deploy_b00106_backport_dev import (
     validate_compare,
     validate_pr_snapshot,
     validate_run_snapshot,
+    validate_openclaw_advisory_snapshot,
     parse_nginx_model_route_port,
     validate_routed_policy_container,
 )
@@ -70,6 +73,42 @@ def approval_fixture(state="APPROVED", sha=CANDIDATE_SHA):
         "commit_id": sha,
         "submitted_at": "2026-12-10T22:00:00Z",
     }]
+
+
+def openclaw_advisory_run(
+    *,
+    run_id=7001,
+    run_number=255,
+    run_attempt=1,
+    sha=CANDIDATE_SHA,
+    pr_number=PR_NUMBER,
+    status="completed",
+    conclusion="success",
+    workflow_id=OPENCLAW_ADVISORY_WORKFLOW_ID,
+):
+    return {
+        "id": run_id,
+        "name": OPENCLAW_ADVISORY_WORKFLOW_NAME,
+        "workflow_id": workflow_id,
+        "head_sha": sha,
+        "head_branch": PR_BRANCH,
+        "event": "pull_request",
+        "status": status,
+        "conclusion": conclusion,
+        "run_number": run_number,
+        "run_attempt": run_attempt,
+        "updated_at": "2026-12-12T06:00:00Z",
+        "head_repository": {"full_name": "Travelintrips/Core-AI-Foundation"},
+        "pull_requests": [{
+            "number": pr_number,
+            "head": {"sha": sha},
+            "base": {"sha": PR_BASE_SHA},
+        }],
+    }
+
+
+def openclaw_advisory_fixture(*runs):
+    return {"total_count": len(runs), "workflow_runs": list(runs)}
 
 
 class ExactCandidateCompareTests(unittest.TestCase):
@@ -225,6 +264,60 @@ class IndependentApprovalTests(unittest.TestCase):
         pr["merged"] = True
         with self.assertRaises(GateError):
             validate_pr_snapshot(pr, approval_fixture())
+
+
+class ExactOpenClawAdvisoryTests(unittest.TestCase):
+    def test_exact_head_openclaw_advisory_passes(self):
+        result = validate_openclaw_advisory_snapshot(
+            openclaw_advisory_fixture(openclaw_advisory_run())
+        )
+        self.assertEqual(result["runId"], 7001)
+        self.assertEqual(result["headSha"], CANDIDATE_SHA)
+        self.assertEqual(result["pr"], PR_NUMBER)
+        self.assertEqual(result["conclusion"], "success")
+
+    def test_missing_openclaw_advisory_run_blocks(self):
+        with self.assertRaisesRegex(GateError, "no exact-head run"):
+            validate_openclaw_advisory_snapshot(openclaw_advisory_fixture())
+
+    def test_wrong_sha_or_pr_binding_blocks(self):
+        with self.assertRaisesRegex(GateError, "no exact-head run"):
+            validate_openclaw_advisory_snapshot(
+                openclaw_advisory_fixture(openclaw_advisory_run(sha="f" * 40))
+            )
+        with self.assertRaisesRegex(GateError, "no exact-head run"):
+            validate_openclaw_advisory_snapshot(
+                openclaw_advisory_fixture(openclaw_advisory_run(pr_number=1983))
+            )
+
+    def test_wrong_workflow_identity_blocks(self):
+        with self.assertRaisesRegex(GateError, "no exact-head run"):
+            validate_openclaw_advisory_snapshot(
+                openclaw_advisory_fixture(openclaw_advisory_run(workflow_id=1))
+            )
+
+    def test_failed_or_in_progress_latest_advisory_blocks_even_after_older_pass(self):
+        passed = openclaw_advisory_run(run_id=7001, run_number=254)
+        failed = openclaw_advisory_run(
+            run_id=7002, run_number=255, status="completed", conclusion="failure"
+        )
+        with self.assertRaisesRegex(GateError, "Latest OpenClaw Advisory Review"):
+            validate_openclaw_advisory_snapshot(
+                openclaw_advisory_fixture(passed, failed)
+            )
+        running = openclaw_advisory_run(
+            run_id=7003, run_number=256, status="in_progress", conclusion=None
+        )
+        with self.assertRaisesRegex(GateError, "Latest OpenClaw Advisory Review"):
+            validate_openclaw_advisory_snapshot(
+                openclaw_advisory_fixture(passed, running)
+            )
+
+    def test_rejects_malformed_or_oversized_run_listing(self):
+        with self.assertRaisesRegex(GateError, "unavailable or oversized"):
+            validate_openclaw_advisory_snapshot({"workflow_runs": "not-a-list"})
+        with self.assertRaisesRegex(GateError, "unavailable or oversized"):
+            validate_openclaw_advisory_snapshot({"workflow_runs": [{}] * 101})
 
 
 class ExactCiAndArtifactTests(unittest.TestCase):
