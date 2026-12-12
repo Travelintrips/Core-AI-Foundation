@@ -3,44 +3,51 @@ import { confirmsFinalizedB00106ReviewerGeneration } from "../b00106ReviewerStat
 
 const ID = "b5b7b4d2-bb56-467f-bd39-a20969563243";
 const GENERATION = "d1c46f6e-7d83-4e92-8b9c-4b94b8d04a22";
+const NAME = "openclaw-pc-worker-413";
+const status = (state: string, generationId: string | null = GENERATION) => ({
+  state,
+  id: ID,
+  name: NAME,
+  generationId,
+  canReissue: true,
+  canRevoke: false,
+});
 
 describe("confirmsFinalizedB00106ReviewerGeneration", () => {
   it.each(["revoked", "exhausted", "stale", "expired"])(
     "accepts exact UUID/generation when backend eligibility proves finalized (%s)",
     (state) => {
-      expect(confirmsFinalizedB00106ReviewerGeneration({
-        state,
-        id: ID,
-        generationId: GENERATION,
-        canReissue: true,
-        canRevoke: false,
-      }, ID, GENERATION)).toBe(true);
+      expect(confirmsFinalizedB00106ReviewerGeneration(status(state), ID, GENERATION)).toBe(true);
     },
   );
 
-  it("accepts a finalized legacy generation with null generation ID only on exact UUID readback", () => {
-    expect(confirmsFinalizedB00106ReviewerGeneration({
-      state: "expired",
-      id: ID,
-      generationId: null,
-      canReissue: true,
-      canRevoke: false,
-    }, ID, null)).toBe(true);
+  it("accepts a finalized legacy generation with explicit null generation ID only on exact UUID readback", () => {
+    expect(confirmsFinalizedB00106ReviewerGeneration(status("expired", null), ID, null)).toBe(true);
   });
 
   it.each([
-    { state: "stale", id: "0738dd31-c8fd-4e01-b73e-80a5f76fed8b", generationId: GENERATION, canReissue: true, canRevoke: false },
-    { state: "stale", id: ID, generationId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", canReissue: true, canRevoke: false },
-    { state: "expired", id: ID, generationId: GENERATION, canReissue: false, canRevoke: true },
-    { state: "active", id: ID, generationId: GENERATION, canReissue: false, canRevoke: true },
-    { state: "invalid", id: ID, generationId: GENERATION, canReissue: false, canRevoke: false },
-    { state: "target_unavailable", id: ID, generationId: GENERATION, canReissue: false, canRevoke: false },
-    null,
-  ])("rejects mismatched or non-finalized readback %#", (status) => {
+    ["unknown state", { ...status("unknown"), canReissue: true, canRevoke: false }, ID, GENERATION],
+    ["malformed state", { ...status("active?"), canReissue: true, canRevoke: false }, ID, GENERATION],
+    ["malformed approved UUID", { ...status("expired"), id: "not-a-uuid" }, ID, GENERATION],
+    ["mismatched approved UUID", { ...status("expired"), id: "0738dd31-c8fd-4e01-b73e-80a5f76fed8b" }, ID, GENERATION],
+    ["malformed generation", { ...status("expired"), generationId: "not-a-uuid" }, ID, GENERATION],
+    ["mismatched generation", { ...status("expired"), generationId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" }, ID, GENERATION],
+    ["wrong reviewer principal", { ...status("expired"), name: "other-worker" }, ID, GENERATION],
+    ["stale legacy generation", status("stale", null), ID, null],
+    ["legacy generation must be explicit null", { ...status("expired"), generationId: "" }, ID, null],
+    ["invalid expected UUID", status("expired"), "bad-id", GENERATION],
+    ["invalid expected generation", status("expired"), ID, "bad-generation"],
+    ["reissue not allowed", { ...status("expired"), canReissue: false }, ID, GENERATION],
+    ["revocation still allowed", { ...status("expired"), canRevoke: true }, ID, GENERATION],
+    ["active state", { ...status("active"), canReissue: false, canRevoke: true }, ID, GENERATION],
+    ["invalid state", { ...status("invalid"), canReissue: false, canRevoke: false }, ID, GENERATION],
+    ["target unavailable", { ...status("target_unavailable"), canReissue: false, canRevoke: false }, ID, GENERATION],
+    ["missing readback", null, ID, GENERATION],
+  ])("rejects %s", (_label, value, expectedId, expectedGenerationId) => {
     expect(confirmsFinalizedB00106ReviewerGeneration(
-      status,
-      ID,
-      GENERATION,
+      value as ReturnType<typeof status> | null,
+      expectedId as string,
+      expectedGenerationId as string | null,
     )).toBe(false);
   });
 });

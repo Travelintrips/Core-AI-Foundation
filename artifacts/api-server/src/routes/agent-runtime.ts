@@ -1029,6 +1029,7 @@ function shouldFallback(status: number): boolean {
 async function proxyUpstream(
   upstream: AgentUpstream,
   requestBody: Record<string, unknown>,
+  signal: AbortSignal,
 ): Promise<Response> {
   return fetch(upstream.url, {
     method: "POST",
@@ -1040,75 +1041,193 @@ async function proxyUpstream(
       ...requestBody,
       model: upstream.model,
     }),
-    signal: AbortSignal.timeout(180_000),
+    signal,
   });
 }
 
 /**
  * Some OpenAI-compatible upstreams ignore stream=true and return a normal
- * chat.completion JSON object. OpenClaw's OpenAI transport still expects SSE
- * when it requested streaming, so adapt that valid completion into canonical
- * chat.completion.chunk events instead of forwarding JSON as a broken stream.
+ * chat.completion JSON object. Only a complete, well-formed OpenAI response
+ * may be adapted; missing identity or completion fields are never invented.
  */
-function buildOpenAiSseFromChatCompletion(
-  payload: unknown,
-  fallbackModel: string,
-): string[] | null {
-  if (!isRecord(payload) || !Array.isArray(payload["choices"]) || payload["choices"].length === 0) {
+const OPENAI_CHAT_COMPLETION_FINISH_REASONS = new Set([
+  "stop",
+  "length",
+  "tool_calls",
+  "content_filter",
+  "function_call",
+]);
+
+function isJsonMediaType(contentType: string): boolean {
+  const mediaType = contentType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+  return mediaType === "application/json" || /^application\/[a-z0-9.+-]+\+json$/.test(mediaType);
+}
+
+function isEventStreamMediaType(contentType: string): boolean {
+  return (contentType.split(";", 1)[0]?.trim().toLowerCase() ?? "") === "text/event-stream";
+}
+
+function isNonNegativeSafeInteger(value: unknown): value is number {
+  return Number.isSafeInteger(value) && typeof value === "number" && value >= 0;
+}
+
+function isValidOpenAiUsage(value: unknown): value is Record<string, unknown> {
+  return isRecord(value) &&
+    isNonNegativeSafeInteger(value["prompt_tokens"]) &&
+    isNonNegativeSafeInteger(value["completion_tokens"]) &&
+    isNonNegativeSafeInteger(value["total_tokens"]);
+}
+
+function isValidOpenAiFunctionCall(value: unknown): value is Record<string, unknown> {
+  return isRecord(value) &&
+    typeof value["name"] === "string" && value["name"].trim().length > 0 &&
+    typeof value["arguments"] === "string";
+}
+
+function isValidOpenAiToolCall(value: unknown): value is Record<string, unknown> {
+  return isRecord(value) &&
+    typeof value["id"] === "string" && value["id"].trim().length > 0 &&
+    value["type"] === "function" &&
+    isValidOpenAiFunctionCall(value["function"]);
+}
+
+function buildOpenAiSseFromChatCompletion(payload: unknown): string[] | null {
+  if (!isRecord(payload) ||
+      payload["object"] !== "chat.completion" ||
+      "error" in payload ||
+      typeof payload["id"] !== "string" || !payload["id"].trim() ||
+      !isNonNegativeSafeInteger(payload["created"]) ||
+      typeof payload["model"] !== "string" || !payload["model"].trim() ||
+      !Array.isArray(payload["choices"]) || payload["choices"].length === 0) {
     return null;
   }
 
-  const id = typeof payload["id"] === "string" && payload["id"].trim()
-    ? payload["id"]
-    : `chatcmpl-${randomUUID()}`;
-  const created = Number.isSafeInteger(payload["created"])
-    ? payload["created"] as number
-    : Math.floor(Date.now() / 1000);
-  const model = typeof payload["model"] === "string" && payload["model"].trim()
-    ? payload["model"]
-    : fallbackModel;
-  const systemFingerprint = typeof payload["system_fingerprint"] === "string"
-    ? payload["system_fingerprint"]
-    : undefined;
-  const events: string[] = [];
+  const id = payload["id"];
+  const created = payload["created"];
+  const model = payload["model"];
+  const systemFingerprint = payload["system_fingerprint"];
+  if (systemFingerprint !== undefined && systemFingerprint !== null && typeof systemFingerprint !== "string") {
+    return null;
+  }
+  const usagePresent = Object.prototype.hasOwnProperty.call(payload, "usage");
+  if (usagePresent && !isValidOpenAiUsage(payload["usage"])) return null;
 
-  for (let position = 0; position < payload["choices"].length; position += 1) {
-    const choice = payload["choices"][position];
-    if (!isRecord(choice) || !isRecord(choice["message"])) return null;
-    const index = Number.isSafeInteger(choice["index"]) ? choice["index"] as number : position;
-    const common = {
-      id,
-      object: "chat.completion.chunk",
-      created,
-      model,
-      ...(systemFingerprint ? { system_fingerprint: systemFingerprint } : {}),
-    };
+  const events: string[] = [];
+  const seenChoiceIndexes = new Set<number>();
+  const common = {
+    id,
+    object: "chat.completion.chunk",
+    created,
+    model,
+    ...(typeof systemFingerprint === "string" ? { system_fingerprint: systemFingerprint } : {}),
+  };
+
+  for (const choice of payload["choices"]) {
+    if (!isRecord(choice) ||
+        !isNonNegativeSafeInteger(choice["index"]) ||
+        seenChoiceIndexes.has(choice["index"]) ||
+        !isRecord(choice["message"]) ||
+        choice["message"]["role"] !== "assistant" ||
+        !Object.prototype.hasOwnProperty.call(choice["message"], "content") ||
+        (choice["message"]["content"] !== null && typeof choice["message"]["content"] !== "string") ||
+        typeof choice["finish_reason"] !== "string" ||
+        !OPENAI_CHAT_COMPLETION_FINISH_REASONS.has(choice["finish_reason"])) {
+      return null;
+    }
+
+    const message = choice["message"];
+    const toolCallsPresent = Object.prototype.hasOwnProperty.call(message, "tool_calls");
+    if (toolCallsPresent && (!Array.isArray(message["tool_calls"]) ||
+        !message["tool_calls"].every(isValidOpenAiToolCall))) return null;
+    const functionCallPresent = Object.prototype.hasOwnProperty.call(message, "function_call");
+    if (functionCallPresent && !isValidOpenAiFunctionCall(message["function_call"])) return null;
+    if (Object.prototype.hasOwnProperty.call(message, "refusal") && typeof message["refusal"] !== "string") {
+      return null;
+    }
+    if (message["content"] === null &&
+        !(Array.isArray(message["tool_calls"]) && message["tool_calls"].length > 0) &&
+        !functionCallPresent && typeof message["refusal"] !== "string") {
+      return null;
+    }
+    if (Object.prototype.hasOwnProperty.call(choice, "logprobs") &&
+        choice["logprobs"] !== null && !isRecord(choice["logprobs"])) return null;
+
+    seenChoiceIndexes.add(choice["index"]);
+    const delta: Record<string, unknown> = { ...message };
+    if (Array.isArray(message["tool_calls"])) {
+      // Streaming tool-call deltas require an index for each call, unlike
+      // the non-streaming chat.completion tool_calls representation.
+      delta["tool_calls"] = message["tool_calls"].map((toolCall, toolIndex) => ({
+        ...toolCall,
+        index: toolIndex,
+      }));
+    }
+    const choiceMetadata = Object.prototype.hasOwnProperty.call(choice, "logprobs")
+      ? { logprobs: choice["logprobs"] }
+      : {};
     events.push(`data: ${JSON.stringify({
       ...common,
-      choices: [{ index, delta: choice["message"], finish_reason: null }],
+      choices: [{ index: choice["index"], delta, finish_reason: null, ...choiceMetadata }],
     })}\n\n`);
-    const finishReason = typeof choice["finish_reason"] === "string"
-      ? choice["finish_reason"]
-      : "stop";
     events.push(`data: ${JSON.stringify({
       ...common,
-      choices: [{ index, delta: {}, finish_reason: finishReason }],
+      choices: [{ index: choice["index"], delta: {}, finish_reason: choice["finish_reason"], ...choiceMetadata }],
     })}\n\n`);
   }
 
-  if (isRecord(payload["usage"])) {
+  if (usagePresent) {
     events.push(`data: ${JSON.stringify({
-      id,
-      object: "chat.completion.chunk",
-      created,
-      model,
+      ...common,
       choices: [],
       usage: payload["usage"],
-      ...(systemFingerprint ? { system_fingerprint: systemFingerprint } : {}),
     })}\n\n`);
   }
   events.push("data: [DONE]\n\n");
   return events;
+}
+
+function waitForResponseDrain(
+  response: import("express").Response,
+  signal: AbortSignal,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const cleanup = () => {
+      response.off("drain", onDrain);
+      response.off("close", onClose);
+      response.off("error", onError);
+      signal.removeEventListener("abort", onAbort);
+    };
+    const onDrain = () => { cleanup(); resolve(); };
+    const onClose = () => { cleanup(); reject(new Error("Downstream response closed while waiting for drain.")); };
+    const onError = (error: Error) => { cleanup(); reject(error); };
+    const onAbort = () => {
+      cleanup();
+      reject(signal.reason instanceof Error ? signal.reason : new Error("Upstream request aborted."));
+    };
+
+    response.once("drain", onDrain);
+    response.once("close", onClose);
+    response.once("error", onError);
+    signal.addEventListener("abort", onAbort, { once: true });
+    // Recheck after listeners are installed to close the abort/close race.
+    if (signal.aborted) onAbort();
+    else if (response.destroyed || response.writableEnded) onClose();
+    else if (!response.writableNeedDrain) onDrain();
+  });
+}
+
+export async function writeResponseChunk(
+  response: import("express").Response,
+  chunk: string | Buffer,
+  signal: AbortSignal,
+): Promise<void> {
+  if (signal.aborted) {
+    throw signal.reason instanceof Error ? signal.reason : new Error("Upstream request aborted.");
+  }
+  if (response.destroyed || response.writableEnded) {
+    throw new Error("Downstream response is already closed.");
+  }
+  if (!response.write(chunk)) await waitForResponseDrain(response, signal);
 }
 
 // Events are reported by the trusted VPS infrastructure monitor, never by visitors.
@@ -1721,19 +1840,29 @@ router.post(
     const normalizedRequest = normalizeAgentRuntimeRequest(
       req.body as Record<string, unknown>,
     );
+    const clientAbortController = new AbortController();
+    const abortOnClientDisconnect = () => {
+      if (!res.writableEnded) clientAbortController.abort(new Error("Downstream client disconnected."));
+    };
+    res.once("close", abortOnClientDisconnect);
 
     try {
       for (let index = 0; index < upstreams.length; index += 1) {
         const upstreamConfig = upstreams[index]!;
+        const upstreamSignal = AbortSignal.any([
+          clientAbortController.signal,
+          AbortSignal.timeout(180_000),
+        ]);
         const upstream = await proxyUpstream(
           upstreamConfig,
           normalizedRequest.body,
+          upstreamSignal,
         );
 
         lastStatus = upstream.status;
 
         if (!upstream.ok) {
-          const errorText = await upstream.text().catch(() => "");
+          const errorText = await upstream.text();
           let upstreamError: Record<string, unknown> = {};
           try {
             const parsedError = errorText ? JSON.parse(errorText) : {};
@@ -1784,18 +1913,26 @@ router.post(
 
         if (parsed.data.stream === true) {
           const upstreamContentType = upstream.headers.get("content-type") ?? "";
-          if (!upstreamContentType.toLowerCase().includes("text/event-stream")) {
-            const upstreamText = await upstream.text().catch(() => "");
+          if (!isEventStreamMediaType(upstreamContentType)) {
+            if (!isJsonMediaType(upstreamContentType)) {
+              await upstream.body?.cancel().catch(() => undefined);
+              res.status(502).json({
+                error: {
+                  message: "AI Core upstream did not return a supported JSON or event-stream response.",
+                  type: "upstream_stream_incompatible",
+                },
+              });
+              return;
+            }
+
+            const upstreamText = await upstream.text();
             let upstreamPayload: unknown = null;
             try {
               upstreamPayload = upstreamText ? JSON.parse(upstreamText) : null;
             } catch {
               upstreamPayload = null;
             }
-            const compatibleEvents = buildOpenAiSseFromChatCompletion(
-              upstreamPayload,
-              upstreamConfig.model,
-            );
+            const compatibleEvents = buildOpenAiSseFromChatCompletion(upstreamPayload);
             if (!compatibleEvents) {
               logger.warn(
                 {
@@ -1806,7 +1943,7 @@ router.post(
                     ? "json_error"
                     : "unexpected_non_stream_response",
                 },
-                "[agent-runtime] upstream ignored streaming request and returned no chat completion",
+                "[agent-runtime] upstream ignored streaming request and returned no valid chat completion",
               );
               res.status(502).json({
                 error: {
@@ -1821,31 +1958,63 @@ router.post(
             res.setHeader("content-type", "text/event-stream; charset=utf-8");
             res.setHeader("cache-control", "no-cache, no-transform");
             res.setHeader("x-accel-buffering", "no");
-            for (const event of compatibleEvents) res.write(event);
-            res.end();
+            for (const event of compatibleEvents) {
+              await writeResponseChunk(res, event, upstreamSignal);
+            }
+            if (!res.destroyed && !res.writableEnded) res.end();
             return;
           }
 
-          res.status(200);
-          res.setHeader("content-type", "text/event-stream; charset=utf-8");
-          res.setHeader("cache-control", "no-cache, no-transform");
-          res.setHeader("x-accel-buffering", "no");
           if (!upstream.body) {
-            res.end();
+            res.status(502).json({
+              error: {
+                message: "AI Core upstream returned an empty event-stream body.",
+                type: "upstream_stream_incompatible",
+              },
+            });
             return;
           }
 
           const reader = upstream.body.getReader();
+          let completed = false;
           try {
-            while (!res.writableEnded) {
+            // Read one non-empty chunk before committing HTTP 200 so an empty
+            // event-stream body is reported as an upstream failure, not success.
+            let firstChunk = await reader.read();
+            while (!firstChunk.done && firstChunk.value.byteLength === 0) {
+              firstChunk = await reader.read();
+            }
+            if (firstChunk.done) {
+              res.status(502).json({
+                error: {
+                  message: "AI Core upstream returned an empty event-stream body.",
+                  type: "upstream_stream_incompatible",
+                },
+              });
+              return;
+            }
+
+            res.status(200);
+            res.setHeader("content-type", "text/event-stream; charset=utf-8");
+            res.setHeader("cache-control", "no-cache, no-transform");
+            res.setHeader("x-accel-buffering", "no");
+            await writeResponseChunk(res, Buffer.from(firstChunk.value), upstreamSignal);
+
+            while (true) {
               const chunk = await reader.read();
-              if (chunk.done) break;
-              res.write(Buffer.from(chunk.value));
+              if (chunk.done) {
+                completed = true;
+                break;
+              }
+              if (chunk.value.byteLength > 0) {
+                await writeResponseChunk(res, Buffer.from(chunk.value), upstreamSignal);
+              }
             }
           } finally {
+            if (!completed) await reader.cancel().catch(() => undefined);
             reader.releaseLock();
           }
-          res.end();
+          if (!res.destroyed && !res.writableEnded) res.end();
           return;
         }
 
@@ -1856,16 +2025,30 @@ router.post(
 
       res.status(lastStatus).json(safeUpstreamFailure(lastStatus));
     } catch (error) {
+      if (clientAbortController.signal.aborted || res.destroyed) return;
       logger.error(
         { err: error, service: res.locals["aiAgentService"]?.name },
         "[agent-runtime] provider proxy failed",
       );
+      if (res.headersSent) {
+        // Once SSE headers or bytes have been sent, a JSON error response is
+        // no longer legal. Tear down the incomplete stream instead.
+        res.destroy(error instanceof Error ? error : undefined);
+        return;
+      }
+      // A timeout can occur after SSE headers were staged but before the first
+      // write commits them. Clear those staged headers before returning JSON.
+      res.removeHeader("content-type");
+      res.removeHeader("cache-control");
+      res.removeHeader("x-accel-buffering");
       res.status(503).json({
         error: {
           message: "AI Core agent runtime is temporarily unavailable.",
           type: "provider_unavailable",
         },
       });
+    } finally {
+      res.off("close", abortOnClientDisconnect);
     }
   },
 );

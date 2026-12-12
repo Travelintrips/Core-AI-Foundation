@@ -387,9 +387,14 @@ function AgentCredentialsPanel() {
       const nextStatus: B00106ReviewerStatus = {
         state: payload.state,
         id: typeof payload.id === "string" ? payload.id : null,
-        name: typeof payload.name === "string" ? payload.name : "openclaw-pc-worker-413",
+        name: typeof payload.name === "string" ? payload.name : "",
         expiresAt: typeof payload.expiresAt === "string" ? payload.expiresAt : null,
-        generationId: typeof payload.generationId === "string" ? payload.generationId : null,
+        // Only explicit JSON null denotes the supported legacy generation.
+        // Missing or malformed values remain non-null invalid sentinels so the
+        // finalization helper cannot confuse them with that legacy state.
+        generationId: payload.generationId === null
+          ? null
+          : typeof payload.generationId === "string" ? payload.generationId : "",
         requestCount: typeof payload.requestCount === "number" ? payload.requestCount : 0,
         maxRequests: typeof payload.maxRequests === "number" ? payload.maxRequests : 4,
         leaseMinutes: typeof payload.leaseMinutes === "number" ? payload.leaseMinutes : 10,
