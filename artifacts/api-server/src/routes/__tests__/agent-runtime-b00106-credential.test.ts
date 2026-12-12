@@ -56,7 +56,8 @@ type ReviewerRow = {
   tokenHash?: string;
 };
 let reviewerRows: ReviewerRow[] = [];
-let updateRows = 1;
+let duplicateRetirementRows = 1;
+let approvedUpdateRows = 1;
 let auditRows = 1;
 let updatedCredential: Record<string, unknown> | null = null;
 let auditRecorded: Record<string, unknown> | null = null;
@@ -130,7 +131,8 @@ describe("B001-06 Owner reviewer credential lifecycle (synthetic DB + auth)", ()
     process.env["B00106_REVIEWER_ISSUANCE_ENABLED"] = "true";
     process.env["AI_AGENT_RUNTIME_OPENAI_APPROVED_SERVICE_IDS"] = REVIEWER_ID;
     reviewerRows = [legacyRow()];
-    updateRows = 1;
+    duplicateRetirementRows = 1;
+    approvedUpdateRows = 1;
     auditRows = 1;
     updatedCredential = null;
     auditRecorded = null;
@@ -139,6 +141,7 @@ describe("B001-06 Owner reviewer credential lifecycle (synthetic DB + auth)", ()
     vi.spyOn(db, "select").mockImplementation((() => ({
       from: () => ({
         where: () => queryFor(reviewerRows),
+        orderBy: () => queryFor(reviewerRows),
       }),
     })) as never);
 
@@ -155,19 +158,21 @@ describe("B001-06 Owner reviewer credential lifecycle (synthetic DB + auth)", ()
         update: () => ({
           set: (values: Record<string, unknown>) => ({
             where: () => {
-              const target = typeof values["name"] === "string" && values["name"].includes("-superseded-")
+              const isDuplicateRetirement = typeof values["name"] === "string" && values["name"].includes("-superseded-");
+              const target = isDuplicateRetirement
                 ? reviewerRows.find((row) => row.name === B00106_REVIEWER_NAME)
                 : reviewerRows.find((row) => row.id === REVIEWER_ID);
+              const affectedRows = isDuplicateRetirement ? duplicateRetirementRows : approvedUpdateRows;
               return {
                 returning: async () => {
                   updatedCredential = values;
-                  if (updateRows !== 1 || !target) return [];
+                  if (affectedRows !== 1 || !target) return [];
                   Object.assign(target, values);
                   return [{ id: target.id, expiresAt: target.expiresAt }];
                 },
                 execute: async () => {
-                  if (updateRows === 1 && target) Object.assign(target, values);
-                  return { rowCount: updateRows };
+                  if (affectedRows === 1 && target) Object.assign(target, values);
+                  return { rowCount: affectedRows };
                 },
               };
             },
@@ -203,6 +208,50 @@ describe("B001-06 Owner reviewer credential lifecycle (synthetic DB + auth)", ()
       .send({ name: B00106_REVIEWER_NAME, scopes: ["model:chat"] });
     expect(res.status).toBe(403);
     expect(updatedCredential).toBeNull();
+  });
+
+  it("keeps canonical, expired, and superseded reviewer rows out of the generic worker list", async () => {
+    const expiredId = "66666666-6666-4666-8666-666666666666";
+    const supersededId = "77777777-7777-4777-8777-777777777777";
+    reviewerRows = [
+      legacyRow(),
+      legacyRow({ id: expiredId, name: `${B00106_REVIEWER_NAME}-expired-${expiredId.slice(0, 8)}` }),
+      legacyRow({ id: supersededId, name: `${B00106_REVIEWER_NAME}-superseded-${supersededId.slice(0, 8)}` }),
+    ];
+    const res = await asOwner(request(await app()).get("/ai/agent-runtime/credentials"));
+    expect(res.status).toBe(200);
+    expect(res.body.credentials).toEqual([]);
+  });
+
+  it("refuses generic worker revocation for canonical and archived reviewer identities", async () => {
+    const expiredId = "66666666-6666-4666-8666-666666666666";
+    const supersededId = "77777777-7777-4777-8777-777777777777";
+    const update = vi.spyOn(db, "update").mockImplementation((() => {
+      throw new Error("UNEXPECTED_GENERIC_REVIEWER_REVOKE");
+    }) as never);
+    const targets = [
+      legacyRow(),
+      legacyRow({ id: expiredId, name: `${B00106_REVIEWER_NAME}-expired-${expiredId.slice(0, 8)}` }),
+      legacyRow({ id: supersededId, name: `${B00106_REVIEWER_NAME}-superseded-${supersededId.slice(0, 8)}` }),
+    ];
+    for (const target of targets) {
+      reviewerRows = [target];
+      const res = await asOwner(request(await app()).post(`/ai/agent-runtime/credentials/${target.id}/revoke`)).send({});
+      expect(res.status).toBe(404);
+    }
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it("refuses generic worker revocation for a UUID in an ambiguous reviewer allowlist", async () => {
+    const otherId = "88888888-8888-4888-8888-888888888888";
+    reviewerRows = [legacyRow({ id: otherId, name: "openclaw-pc-worker-88" })];
+    process.env["AI_AGENT_RUNTIME_OPENAI_APPROVED_SERVICE_IDS"] = REVIEWER_ID + "," + otherId;
+    const update = vi.spyOn(db, "update").mockImplementation((() => {
+      throw new Error("UNEXPECTED_GENERIC_REVIEWER_REVOKE");
+    }) as never);
+    const res = await asOwner(request(await app()).post(`/ai/agent-runtime/credentials/${otherId}/revoke`)).send({});
+    expect(res.status).toBe(404);
+    expect(update).not.toHaveBeenCalled();
   });
 
   it("requires the Owner role, not an admin role", async () => {
@@ -319,6 +368,21 @@ describe("B001-06 Owner reviewer credential lifecycle (synthetic DB + auth)", ()
     expect(reviewerRows[1].isActive).toBe(false);
   });
 
+  it("rolls back duplicate retirement when the approved-row rotation loses its race", async () => {
+    const duplicateId = "66666666-6666-4666-8666-666666666666";
+    reviewerRows = [
+      legacyRow({ name: `${B00106_REVIEWER_NAME}-expired-${REVIEWER_ID.slice(0, 8)}` }),
+      currentRow({ id: duplicateId, expiresAt: new Date(Date.now() - 60_000) }),
+    ];
+    const before = reviewerRows.map((row) => structuredClone(row));
+    approvedUpdateRows = 0;
+    const res = await asOwner(request(await app()).post(ENDPOINT)).send({});
+    expect(res.status).toBe(409);
+    expect(reviewerRows).toEqual(before);
+    expect(reviewerRows[1].name).toBe(B00106_REVIEWER_NAME);
+    expect(reviewerRows[1].isActive).toBe(true);
+  });
+
   it("rotates a revoked generation without changing the already-approved service UUID", async () => {
     reviewerRows = [currentRow({ isActive: false, expiresAt: new Date(Date.now() - 60_000) })];
     const previousHash = reviewerRows[0].tokenHash;
@@ -390,6 +454,22 @@ describe("B001-06 Owner reviewer credential lifecycle (synthetic DB + auth)", ()
     expect(res.body.tokenHash).toBeUndefined();
   });
 
+  it("rejects status requests with a noncanonical DEV host or foreign origin", async () => {
+    const wrongHost = await request(await app()).get(STATUS_ENDPOINT)
+      .set("Host", host + ":443").set("Origin", origin).set("x-test-role", "owner");
+    expect(wrongHost.status).toBe(403);
+    const foreignOrigin = await request(await app()).get(STATUS_ENDPOINT)
+      .set("Host", host).set("Origin", "https://cstlogistic.co.id").set("x-test-role", "owner");
+    expect(foreignOrigin.status).toBe(403);
+  });
+
+  it("allows a same-origin browser status GET without an Origin header", async () => {
+    const res = await request(await app()).get(STATUS_ENDPOINT)
+      .set("Host", host).set("sec-fetch-site", "same-origin").set("x-test-role", "owner");
+    expect(res.status).toBe(200);
+    expect(res.body.id).toBe(REVIEWER_ID);
+  });
+
   it("reads the archived row only when its UUID matches the Owner-approved allowlist", async () => {
     reviewerRows = [legacyRow({
       name: `${B00106_REVIEWER_NAME}-expired-${REVIEWER_ID.slice(0, 8)}`,
@@ -405,6 +485,22 @@ describe("B001-06 Owner reviewer credential lifecycle (synthetic DB + auth)", ()
       canRevoke: false,
     });
     expect(res.body.tokenHash).toBeUndefined();
+  });
+
+  it("marks an active archived approved row invalid instead of advertising it as usable", async () => {
+    reviewerRows = [legacyRow({
+      name: `${B00106_REVIEWER_NAME}-expired-${REVIEWER_ID.slice(0, 8)}`,
+      isActive: true,
+      expiresAt: new Date(Date.now() + 9 * 60_000),
+    })];
+    const res = await asOwner(request(await app()).get(STATUS_ENDPOINT));
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({
+      state: "invalid",
+      id: REVIEWER_ID,
+      canReissue: false,
+      canRevoke: false,
+    });
   });
 
   it("reports a missing reserved principal without inventing a new allowlist identity", async () => {

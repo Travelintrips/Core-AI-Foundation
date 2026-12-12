@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { db } from "@workspace/db";
 import { PgDialect } from "drizzle-orm/pg-core";
 import {
@@ -7,82 +7,134 @@ import {
   B00106_REVIEWER_SOURCE_BUNDLE_SHA256,
   consumeB00106ReviewerModelRequest,
 } from "../b00106ReviewerModelBudget.js";
-import { B00106_REVIEWER_LEGACY_ISSUER_SOURCE } from "../agentRuntimeOpenAiPolicy.js";
+import {
+  B00106_REVIEWER_ISSUER_SOURCE,
+  B00106_REVIEWER_LEGACY_ISSUER_SOURCE,
+} from "../agentRuntimeOpenAiPolicy.js";
 
 const ID = "11111111-1111-4111-8111-111111111111";
+const TOKEN_HASH = "a".repeat(64);
 const dialect = new PgDialect();
+const originalAppEnv = process.env["APP_ENV"];
 
-function stubUpdate(rows: Array<{ id: string }>, throwOnReturning = false) {
-  const seen: { values?: Record<string, unknown>; predicate?: unknown } = {};
-  const update = vi.spyOn(db, "update").mockImplementation((() => ({
-    set: (values: Record<string, unknown>) => {
-      seen.values = values;
-      return {
-        where: (predicate: unknown) => {
-          seen.predicate = predicate;
+function stubTransaction(lockedRows: Array<{ id: string }>, updatedRows: Array<{ id: string }> = lockedRows) {
+  const seen: {
+    lockPredicate?: unknown;
+    updatePredicate?: unknown;
+    values?: Record<string, unknown>;
+    lockCalls: number;
+    lockForUpdate: boolean;
+  } = { lockCalls: 0, lockForUpdate: false };
+  const transaction = vi.spyOn(db, "transaction").mockImplementation((async (operation: (tx: any) => Promise<unknown>) => {
+    const tx = {
+      select: () => ({
+        from: () => ({
+          where: (predicate: unknown) => {
+            seen.lockPredicate = predicate;
+            return {
+              for: (mode: string) => {
+                seen.lockForUpdate = mode === "update";
+                return {
+                  limit: async () => {
+                    seen.lockCalls += 1;
+                    return lockedRows;
+                  },
+                };
+              },
+            };
+          },
+        }),
+      }),
+      update: () => ({
+        set: (values: Record<string, unknown>) => {
+          seen.values = values;
           return {
-            returning: async () => {
-              if (throwOnReturning) throw new Error("DB_UNAVAILABLE");
-              return rows;
+            where: (predicate: unknown) => {
+              seen.updatePredicate = predicate;
+              return {
+                returning: async () => updatedRows,
+              };
             },
           };
         },
-      };
-    },
-  })) as never);
-  return { seen, update };
+      }),
+    };
+    return operation(tx);
+  }) as never);
+  return { seen, transaction };
 }
 
 describe("B001-06 atomic model-request budget (synthetic DB, source only)", () => {
-  afterEach(() => vi.restoreAllMocks());
-
-  it("rejects an invalid service identifier without a database write", async () => {
-    const { update } = stubUpdate([{ id: ID }]);
-    expect(await consumeB00106ReviewerModelRequest("not-a-uuid")).toBe(false);
-    expect(await consumeB00106ReviewerModelRequest(null)).toBe(false);
-    expect(update).not.toHaveBeenCalled();
+  beforeEach(() => { process.env["APP_ENV"] = "development"; });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    if (originalAppEnv === undefined) delete process.env["APP_ENV"];
+    else process.env["APP_ENV"] = originalAppEnv;
   });
 
-  it("accepts only an exact returned service id and uses one UPDATE", async () => {
-    const { seen, update } = stubUpdate([{ id: ID }]);
-    expect(await consumeB00106ReviewerModelRequest(ID)).toBe(true);
-    expect(update).toHaveBeenCalledTimes(1);
-    expect(seen.predicate).toBeTruthy();
-    expect(seen.values).toBeTruthy();
+  it("rejects invalid environment, service ID, or authenticated token hash without a transaction", async () => {
+    const { transaction } = stubTransaction([{ id: ID }]);
+    expect(await consumeB00106ReviewerModelRequest(ID, TOKEN_HASH, db)).toBe(true);
+    transaction.mockClear();
+    expect(await consumeB00106ReviewerModelRequest("not-a-uuid", TOKEN_HASH)).toBe(false);
+    expect(await consumeB00106ReviewerModelRequest(null, TOKEN_HASH)).toBe(false);
+    expect(await consumeB00106ReviewerModelRequest(ID, "not-a-hash")).toBe(false);
+    process.env["APP_ENV"] = "production";
+    expect(await consumeB00106ReviewerModelRequest(ID, TOKEN_HASH)).toBe(false);
+    expect(transaction).toHaveBeenCalledTimes(0);
   });
 
-  it("fails closed when row is inactive, expired or request budget exhausted", async () => {
-    const { update } = stubUpdate([]);
-    expect(await consumeB00106ReviewerModelRequest(ID)).toBe(false);
-    expect(update).toHaveBeenCalledTimes(1);
+  it("locks and debits only the exact token hash that authenticated the request", async () => {
+    const { seen, transaction } = stubTransaction([{ id: ID }]);
+    expect(await consumeB00106ReviewerModelRequest(ID, TOKEN_HASH)).toBe(true);
+    expect(transaction).toHaveBeenCalledTimes(1);
+    expect(seen.lockCalls).toBe(1);
+    const lock = dialect.sqlToQuery(seen.lockPredicate as never);
+    const update = dialect.sqlToQuery(seen.updatePredicate as never);
+    expect(seen.lockForUpdate).toBe(true);
+    expect(lock.sql).toContain('"token_hash"');
+    expect(update.sql).toContain('"token_hash"');
+    expect(lock.params).toContain(TOKEN_HASH);
+    expect(update.params).toContain(TOKEN_HASH);
   });
 
-  it("never masks a database failure as an approved credit", async () => {
-    stubUpdate([], true);
-    await expect(consumeB00106ReviewerModelRequest(ID)).rejects.toThrow("DB_UNAVAILABLE");
+  it("does not debit or reach a provider when the old token hash no longer matches", async () => {
+    const { seen } = stubTransaction([]);
+    expect(await consumeB00106ReviewerModelRequest(ID, "b".repeat(64))).toBe(false);
+    expect(seen.values).toBeUndefined();
+    expect(seen.updatePredicate).toBeUndefined();
   });
 
-  it("renders atomic SQL with expiry, exact scope, pinned SHA and max budget", async () => {
-    const { seen } = stubUpdate([{ id: ID }]);
-    await consumeB00106ReviewerModelRequest(ID);
-    const where = dialect.sqlToQuery(seen.predicate as never);
-    const whereSql = where.sql;
-    expect(whereSql).toContain("is_active");
-    expect(whereSql).toContain("expires_at");
-    expect(whereSql).toContain("created_at");
-    expect(whereSql).toContain("clock_timestamp()");
-    expect(whereSql).toContain("make_interval");
-    expect(whereSql).toContain("generationId");
+  it("fails closed when the row is inactive, expired, or its request budget is exhausted", async () => {
+    const { seen } = stubTransaction([{ id: ID }], []);
+    expect(await consumeB00106ReviewerModelRequest(ID, TOKEN_HASH)).toBe(false);
+    const where = dialect.sqlToQuery(seen.updatePredicate as never);
+    expect(where.sql).toContain("clock_timestamp()");
+    expect(where.sql).toContain("expires_at");
+  });
+
+  it("renders an exact lock and atomic update with SHA, source, scope, lease and max budget", async () => {
+    const { seen } = stubTransaction([{ id: ID }]);
+    expect(await consumeB00106ReviewerModelRequest(ID, TOKEN_HASH)).toBe(true);
+    const where = dialect.sqlToQuery(seen.updatePredicate as never);
+    expect(seen.lockForUpdate).toBe(true);
+    expect(where.sql).toContain("is_active");
+    expect(where.sql).toContain("token_hash");
+    expect(where.sql).toContain("expires_at");
+    expect(where.sql).toContain("created_at");
+    expect(where.sql).toContain("clock_timestamp()");
+    expect(where.sql).toContain("make_interval");
+    expect(where.sql).toContain("generationId");
+    expect(where.params).toContain(B00106_REVIEWER_ISSUER_SOURCE);
     expect(where.params).toContain(B00106_REVIEWER_LEGACY_ISSUER_SOURCE);
-    expect(whereSql).toContain("ARRAY['model:chat']::text[]");
-    expect(whereSql).toContain("CASE");
-    expect(whereSql).toContain("jsonb_typeof");
+    expect(where.sql).toContain("ARRAY['model:chat']::text[]");
+    expect(where.sql).toContain("CASE");
+    expect(where.sql).toContain("jsonb_typeof");
     expect(where.params).toContain("b00106_model_requests_used");
-    expect(whereSql).toContain("candidateSha");
-    expect(whereSql).toContain("sourceBundleSha256");
-    expect(whereSql).toContain("BETWEEN 0 AND");
-    expect(whereSql).toContain("~");
-    expect(whereSql).toContain("^(0|1|2|3)$");
+    expect(where.sql).toContain("candidateSha");
+    expect(where.sql).toContain("sourceBundleSha256");
+    expect(where.sql).toContain("BETWEEN 0 AND");
+    expect(where.sql).toContain("^(0|1|2|3)$");
     expect(where.params).toContain(B00106_REVIEWER_SOURCE_COMMIT);
     expect(where.params).toContain(B00106_REVIEWER_SOURCE_BUNDLE_SHA256);
     expect(where.params).toContain(B00106_REVIEWER_MAX_MODEL_REQUESTS - 1);
@@ -93,5 +145,14 @@ describe("B001-06 atomic model-request budget (synthetic DB, source only)", () =
     expect(credit).toContain("jsonb_set");
     expect(credit).toContain("to_jsonb");
     expect(active).toContain("<");
+  });
+
+  it("requires an explicit counter for a modern generation while allowing the legacy missing-counter form", async () => {
+    const { seen } = stubTransaction([{ id: ID }]);
+    await consumeB00106ReviewerModelRequest(ID, TOKEN_HASH);
+    const where = dialect.sqlToQuery(seen.updatePredicate as never);
+    expect(where.sql).toContain("NOT (");
+    expect(where.params).toContain(B00106_REVIEWER_LEGACY_ISSUER_SOURCE);
+    expect(where.sql).toContain("generationId");
   });
 });

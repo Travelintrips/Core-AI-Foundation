@@ -8,7 +8,7 @@ import { z } from "zod";
 import { getProviderApiKey } from "../services/aiSecretService.js";
 import { requireAgentServiceScope } from "../middleware/agentServiceAuth.js";
 import { logger } from "../lib/logger.js";
-import { allowOpenAiForAuthenticatedService, B00106_REVIEWER_NAME, B00106_REVIEWER_ISSUER_SOURCE, B00106_REVIEWER_LEGACY_ISSUER_SOURCE, isB00106ReviewerName } from "./agentRuntimeOpenAiPolicy.js";
+import { allowOpenAiForAuthenticatedService, isB00106ReviewerIdentity, B00106_REVIEWER_NAME, B00106_REVIEWER_ISSUER_SOURCE, B00106_REVIEWER_LEGACY_ISSUER_SOURCE, isB00106ReviewerManagedName, parseApprovedB00106ReviewerId } from "./agentRuntimeOpenAiPolicy.js";
 import { B00106_REVIEWER_SOURCE_COMMIT, B00106_REVIEWER_SOURCE_BUNDLE_SHA256, consumeB00106ReviewerModelRequest } from "./b00106ReviewerModelBudget.js";
 import { ExternalAgentRegistryError, getExternalAgentRegistrySnapshot, heartbeatExternalAgent } from "../services/externalAgentRegistryService.js";
 import { claimCodingBridgeCommand, completeCodingBridgeCommand, renewCodingBridgeCommandClaim, recordClaimedCodingBridgeProgress, getCodingBridgeCommandExecutionState } from "../services/localCodingControlBridgeService.js";
@@ -39,23 +39,44 @@ function requireSameOrigin(req: import("express").Request, res: import("express"
 }
 
 function requireB00106DevOrigin(req: import("express").Request, res: import("express").Response, next: import("express").NextFunction): void {
-  const host = (req.headers.host ?? "").split(":")[0].toLowerCase();
-  const origin = req.headers.origin;
-  if (host !== "dev.cstlogistic.co.id" || !origin) {
-    res.status(403).json({ error: "B001-06 issuance is restricted to the DEV Owner page." });
-    return;
-  }
-  try {
-    if (new URL(origin).origin !== "https://dev.cstlogistic.co.id") {
-      res.status(403).json({ error: "B001-06 cross-origin request denied." });
-      return;
-    }
-  } catch {
-    res.status(403).json({ error: "Invalid B001-06 request origin." });
+  if (req.headers.host !== "dev.cstlogistic.co.id" ||
+      req.headers.origin !== "https://dev.cstlogistic.co.id") {
+    res.status(403).json({ error: "B001-06 mutations require the exact DEV Host and Origin." });
     return;
   }
   next();
 }
+
+function requireB00106DevReadOrigin(req: import("express").Request, res: import("express").Response, next: import("express").NextFunction): void {
+  const expectedOrigin = "https://dev.cstlogistic.co.id";
+  if (req.headers.host !== "dev.cstlogistic.co.id") {
+    res.status(403).json({ error: "B001-06 status is restricted to the DEV host." });
+    return;
+  }
+  const origin = req.headers.origin;
+  if (origin !== undefined && origin !== expectedOrigin) {
+    res.status(403).json({ error: "B001-06 cross-origin status request denied." });
+    return;
+  }
+  const referer = req.headers.referer;
+  if (referer) {
+    try {
+      if (new URL(referer).origin !== expectedOrigin) {
+        res.status(403).json({ error: "B001-06 status referer is not the DEV origin." });
+        return;
+      }
+    } catch {
+      res.status(403).json({ error: "Invalid B001-06 status referer." });
+      return;
+    }
+  } else if (origin !== expectedOrigin && req.headers["sec-fetch-site"] !== "same-origin") {
+    res.status(403).json({ error: "B001-06 status requires a same-origin browser request." });
+    return;
+  }
+  next();
+}
+
+class B00106ReviewerRotationConflict extends Error {}
 
 const B00106ReviewerIssueRequest = z.object({}).strict();
 const B00106ReviewerRevokeRequest = z.object({ generationId: z.string().uuid().nullable() }).strict();
@@ -75,14 +96,14 @@ router.get("/ai/agent-runtime/credentials", ...credentialAdmin, async (_req, res
     lastUsedAt: aiAgentServiceTokensTable.lastUsedAt,
   }).from(aiAgentServiceTokensTable).orderBy(desc(aiAgentServiceTokensTable.createdAt));
   res.setHeader("Cache-Control", "no-store");
-  res.json({ credentials: rows.filter(row => !isB00106ReviewerManagedName(row.name) && (row.name.startsWith("openclaw-pc-worker-") || row.name === "openclaw-vps-dev-consumer" || row.name === "openclaw-dell-chatgpt-wake-dev" || row.name === "openclaw-vmsc-chatgpt-wake-dev" || row.name === "openclaw-pchp-dev")) });
+  res.json({ credentials: rows.filter(row => !isB00106ReviewerIdentity(row) && (row.name.startsWith("openclaw-pc-worker-") || row.name === "openclaw-vps-dev-consumer" || row.name === "openclaw-dell-chatgpt-wake-dev" || row.name === "openclaw-vmsc-chatgpt-wake-dev" || row.name === "openclaw-pchp-dev")) });
 });
 
 router.post("/ai/agent-runtime/credentials", ...credentialAdmin, requireSameOrigin, async (req, res): Promise<void> => {
   const parsed = CredentialCreate.safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: "Invalid worker name or scopes" }); return; }
   // The B001-06 reviewer must never use the generic, non-expiring worker issuer.
-  if (isB00106ReviewerName(parsed.data.name)) {
+  if (isB00106ReviewerManagedName(parsed.data.name)) {
     res.status(403).json({ error: "Use the Owner-only expiring B001-06 reviewer issuer." });
     return;
   }
@@ -119,15 +140,7 @@ router.post("/ai/agent-runtime/credentials", ...credentialAdmin, requireSameOrig
 const B00106_REVIEWER_NAME_FILTER = eq(aiAgentServiceTokensTable.name, B00106_REVIEWER_NAME);
 
 function approvedB00106ReviewerId(): string | null {
-  const raw = process.env["AI_AGENT_RUNTIME_OPENAI_APPROVED_SERVICE_IDS"];
-  if (typeof raw !== "string" || raw.trim() !== raw || raw.includes(",")) return null;
-  return z.string().uuid().safeParse(raw).success ? raw : null;
-}
-
-function isB00106ReviewerManagedName(value: unknown): boolean {
-  return isB00106ReviewerName(value) ||
-    (typeof value === "string" &&
-      new RegExp(`^${B00106_REVIEWER_NAME}-(?:expired|superseded)-[0-9a-f]{8}$`, "i").test(value));
+  return parseApprovedB00106ReviewerId(process.env["AI_AGENT_RUNTIME_OPENAI_APPROVED_SERVICE_IDS"]);
 }
 
 function isValidB00106ReviewerMetadata(value: unknown): value is Record<string, unknown> {
@@ -144,12 +157,17 @@ function isValidB00106ReviewerMetadata(value: unknown): value is Record<string, 
 }
 
 function reviewerGenerationId(value: unknown): string | null {
-  return typeof value === "string" && z.string().uuid().safeParse(value).success ? value : null;
+  return typeof value === "string" &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value)
+    ? value
+    : null;
 }
 
 function reviewerRequestCount(metadata: Record<string, unknown>): number | null {
   const value = metadata["b00106_model_requests_used"];
-  if (value === undefined) return 0;
+  if (value === undefined) {
+    return metadata["source"] === B00106_REVIEWER_LEGACY_ISSUER_SOURCE ? 0 : null;
+  }
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= 4
     ? value
     : null;
@@ -161,6 +179,7 @@ router.get(
   requireAuth,
   requireInternalRole("owner"),
   requirePasswordChanged,
+  requireB00106DevReadOrigin,
   async (_req, res): Promise<void> => {
     res.setHeader("Cache-Control", "no-store, private");
     if (process.env["APP_ENV"] !== "development") {
@@ -193,8 +212,11 @@ router.get(
         .where(eq(aiAgentServiceTokensTable.id, approvedId))
         .limit(1);
 
-      const archivedName = `${B00106_REVIEWER_NAME}-expired-${approvedId.slice(0, 8)}`;
-      if (!row || (row.name !== B00106_REVIEWER_NAME && row.name !== archivedName)) {
+      const archivedNames = [
+        `${B00106_REVIEWER_NAME}-expired-${approvedId.slice(0, 8)}`,
+        `${B00106_REVIEWER_NAME}-superseded-${approvedId.slice(0, 8)}`,
+      ];
+      if (!row || (row.name !== B00106_REVIEWER_NAME && !archivedNames.includes(row.name))) {
         res.json({
           state: "approved_principal_not_provisioned",
           name: B00106_REVIEWER_NAME,
@@ -213,9 +235,10 @@ router.get(
       const requestCount = reviewerRequestCount(metadata);
       const scopesValid = Array.isArray(row.scopes) &&
         row.scopes.length === 1 && row.scopes[0] === "model:chat";
-      const valid = isValidB00106ReviewerMetadata(metadata) &&
-        scopesValid && requestCount !== null;
       const active = row.isActive === true;
+      const archivedApprovedRow = row.name !== B00106_REVIEWER_NAME;
+      const valid = isValidB00106ReviewerMetadata(metadata) &&
+        scopesValid && requestCount !== null && !(archivedApprovedRow && active);
       const now = Date.now();
       const state = !valid || (active && !expiresAt)
         ? "invalid"
@@ -302,15 +325,19 @@ router.post(
           .for("update")
           .limit(1);
 
-        const approvedArchivedName = `${B00106_REVIEWER_NAME}-expired-${approvedId.slice(0, 8)}`;
-        if (!approved || (approved.name !== B00106_REVIEWER_NAME && approved.name !== approvedArchivedName)) {
+        const approvedArchivedNames = [
+          `${B00106_REVIEWER_NAME}-expired-${approvedId.slice(0, 8)}`,
+          `${B00106_REVIEWER_NAME}-superseded-${approvedId.slice(0, 8)}`,
+        ];
+        if (!approved || (approved.name !== B00106_REVIEWER_NAME && !approvedArchivedNames.includes(approved.name))) {
           return { kind: "not_provisioned" as const };
         }
 
         const approvedMetadata = isRecord(approved.metadata) ? approved.metadata : {};
         const approvedScopesValid = Array.isArray(approved.scopes) &&
           approved.scopes.length === 1 && approved.scopes[0] === "model:chat";
-        if (!isValidB00106ReviewerMetadata(approvedMetadata) || !approvedScopesValid) {
+        if (!isValidB00106ReviewerMetadata(approvedMetadata) ||
+            !approvedScopesValid || reviewerRequestCount(approvedMetadata) === null) {
           return { kind: "invalid" as const };
         }
 
@@ -333,12 +360,16 @@ router.post(
           .where(B00106_REVIEWER_NAME_FILTER)
           .for("update");
 
+        // Validate every duplicate before writing anything. A later conflict must
+        // never commit earlier retirements as a partial rotation.
+        const duplicatePlans: typeof duplicates = [];
         for (const duplicate of duplicates) {
           if (duplicate.id === approvedId) continue;
           const duplicateMetadata = isRecord(duplicate.metadata) ? duplicate.metadata : {};
           const duplicateScopesValid = Array.isArray(duplicate.scopes) &&
             duplicate.scopes.length === 1 && duplicate.scopes[0] === "model:chat";
-          if (!isValidB00106ReviewerMetadata(duplicateMetadata) || !duplicateScopesValid) {
+          if (!isValidB00106ReviewerMetadata(duplicateMetadata) ||
+              !duplicateScopesValid || reviewerRequestCount(duplicateMetadata) === null) {
             return { kind: "invalid_duplicate" as const };
           }
           if (duplicate.isActive) {
@@ -348,7 +379,10 @@ router.post(
               return { kind: "active_duplicate" as const, id: duplicate.id, expiresAt: duplicateExpiry };
             }
           }
+          duplicatePlans.push(duplicate);
+        }
 
+        for (const duplicate of duplicatePlans) {
           const archivedName = `${B00106_REVIEWER_NAME}-superseded-${duplicate.id.slice(0, 8)}`;
           const retired = await tx.update(aiAgentServiceTokensTable)
             .set({ name: archivedName, isActive: false, updatedAt: now })
@@ -357,7 +391,7 @@ router.post(
               eq(aiAgentServiceTokensTable.name, B00106_REVIEWER_NAME),
             ))
             .execute();
-          if (retired.rowCount !== 1) return { kind: "race" as const };
+          if (retired.rowCount !== 1) throw new B00106ReviewerRotationConflict("Duplicate reviewer row changed during retirement.");
 
           const retirementAudit = await tx.insert(aiAuditLogsTable).values({
             module: "b00106_reviewer",
@@ -406,7 +440,7 @@ router.post(
           id: aiAgentServiceTokensTable.id,
           expiresAt: aiAgentServiceTokensTable.expiresAt,
         });
-        if (!issued) return { kind: "race" as const };
+        if (!issued) throw new B00106ReviewerRotationConflict("Approved reviewer row changed during rotation.");
 
         const audit = await tx.insert(aiAuditLogsTable).values({
           module: "b00106_reviewer",
@@ -454,11 +488,6 @@ router.post(
         res.status(409).json({ error: "Existing B001-06 reviewer state is inconsistent; issuance is blocked." });
         return;
       }
-      if (result.kind === "race") {
-        res.status(409).json({ error: "Reviewer state changed during rotation; refresh status before retrying." });
-        return;
-      }
-
       res.status(201).json({
         id: result.id,
         name: B00106_REVIEWER_NAME,
@@ -466,7 +495,11 @@ router.post(
         generationId,
         token,
       });
-    } catch {
+    } catch (error) {
+      if (error instanceof B00106ReviewerRotationConflict) {
+        res.status(409).json({ error: "Reviewer state changed during rotation; the transaction was rolled back. Refresh status before retrying." });
+        return;
+      }
       res.status(503).json({ error: "B001-06 reviewer issuance could not be confirmed." });
     }
   },
@@ -558,11 +591,14 @@ router.post(
 router.post("/ai/agent-runtime/credentials/:id/revoke", ...credentialAdmin, requireSameOrigin, async (req, res): Promise<void> => {
   const id = z.string().uuid().safeParse(req.params["id"]);
   if (!id.success) { res.status(400).json({ error: "Invalid credential ID" }); return; }
-  const [candidate] = await db.select({ name: aiAgentServiceTokensTable.name }).from(aiAgentServiceTokensTable).where(eq(aiAgentServiceTokensTable.id, id.data)).limit(1);
-  if (!candidate || isB00106ReviewerManagedName(candidate.name) || !(candidate.name.startsWith("openclaw-pc-worker-") || candidate.name === "openclaw-vps-dev-consumer" || candidate.name === "openclaw-dell-chatgpt-wake-dev" || candidate.name === "openclaw-vmsc-chatgpt-wake-dev" || candidate.name === "openclaw-pchp-dev")) { res.status(404).json({ error: "Worker credential not found" }); return; }
+  const [candidate] = await db.select({
+    id: aiAgentServiceTokensTable.id,
+    name: aiAgentServiceTokensTable.name,
+  }).from(aiAgentServiceTokensTable).where(eq(aiAgentServiceTokensTable.id, id.data)).limit(1);
+  if (!candidate || isB00106ReviewerIdentity(candidate) || !(candidate.name.startsWith("openclaw-pc-worker-") || candidate.name === "openclaw-vps-dev-consumer" || candidate.name === "openclaw-dell-chatgpt-wake-dev" || candidate.name === "openclaw-vmsc-chatgpt-wake-dev" || candidate.name === "openclaw-pchp-dev")) { res.status(404).json({ error: "Worker credential not found" }); return; }
   const [row] = await db.update(aiAgentServiceTokensTable)
     .set({ isActive: false, updatedAt: new Date() })
-    .where(and(eq(aiAgentServiceTokensTable.id, id.data), eq(aiAgentServiceTokensTable.isActive, true)))
+    .where(and(eq(aiAgentServiceTokensTable.id, id.data), eq(aiAgentServiceTokensTable.name, candidate.name), eq(aiAgentServiceTokensTable.isActive, true)))
     .returning({ id: aiAgentServiceTokensTable.id, name: aiAgentServiceTokensTable.name });
   if (!row) {
     res.status(404).json({ error: "Worker credential not found" }); return;
@@ -1312,8 +1348,7 @@ router.get(
   requireAgentServiceScope("model:chat"),
   (_req, res) => {
     const service = res.locals["aiAgentService"];
-    const serviceName = (service as { name?: unknown } | undefined)?.name;
-    const reviewerOnly = serviceName === B00106_REVIEWER_NAME;
+    const reviewerOnly = isB00106ReviewerIdentity(service);
     const openAiAuthorized = allowOpenAiForAuthenticatedService(service);
     const upstreams = configuredUpstreams();
     // Routine services retain non-OpenAI providers; only the dedicated,
@@ -1386,8 +1421,7 @@ router.post(
     }
 
     const service = res.locals["aiAgentService"];
-    const serviceName = (service as { name?: unknown } | undefined)?.name;
-    const reviewerOnly = serviceName === B00106_REVIEWER_NAME;
+    const reviewerOnly = isB00106ReviewerIdentity(service);
     const openAiAuthorized = allowOpenAiForAuthenticatedService(service);
     const configured = configuredUpstreams();
     // Routine identities may use non-OpenAI providers but never OpenAI.
@@ -1415,8 +1449,13 @@ router.post(
     if (reviewerOnly && openAiAuthorized) {
       let claimed = false;
       try {
+        const authenticatedService = service as {
+          id?: unknown;
+          authenticatedTokenHash?: unknown;
+        } | undefined;
         claimed = await consumeB00106ReviewerModelRequest(
-          (service as { id?: unknown } | undefined)?.id,
+          authenticatedService?.id,
+          authenticatedService?.authenticatedTokenHash,
         );
       } catch {
         res.status(503).json({

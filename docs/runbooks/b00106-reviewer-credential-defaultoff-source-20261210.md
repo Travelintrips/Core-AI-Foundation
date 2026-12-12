@@ -1,96 +1,136 @@
 # B001-06 — temporary OpenClaw reviewer credential (DEV source-only)
 
-**NO_GO.** This is a local DELL source candidate only. No issued live token,
-provider activation, OpenClaw review, deployment, OTP, event13 replay, or worker.
+**NO_GO until the current candidate passes independent review and all release gates.**
+This runbook describes the intended guarded workflow; it does not authorize
+issuance, provider activation, deployment, OTP, Event13 replay, or worker work.
 
 ## Authorization contract
 
-- Existing OpenAI Default OFF remains OFF until separately approved DEV review.
-- Only DB-authenticated name `openclaw-pc-worker-413`, with exact scope
-  `["model:chat"]`, a valid creation timestamp and 15-minute maximum lifetime
-  can be allowlisted. Shared workers remain denied.
-- A separate Owner-only, password-change-complete, same-origin, DEV-only
-  `POST /ai/agent-runtime/credentials/b00106-reviewer` requires the server-owned
-  flag `B00106_REVIEWER_ISSUANCE_ENABLED=true` (default OFF) and creates one
-  credential with 10-minute expiry. It returns plaintext token once
-  (`Cache-Control: no-store`); only the SHA-256 hash is stored in DB.
-- Generic credential issuance rejects the reserved reviewer name. The
-  dedicated Owner-only, password-changed, same-origin, DEV-only
-  `POST /ai/agent-runtime/credentials/b00106-reviewer/:id/revoke` endpoint
-  revokes only the exact reviewer principal. Revocation and its immutable
-  `ai_audit_logs` event commit in one database transaction; an unconfirmed
-  audit insert rolls back the revocation. The generic worker revoke endpoint
-  cannot revoke the reserved reviewer principal.
-- One issued token is reused across the review's bounded four model POST calls;
-  it is not reissued per assistant turn. The one-shot issuer rejects a duplicate
-  issuance for the same reserved principal.
-- Auth middleware independently rejects inactive and expired service tokens.
-- Provider admission additionally requires exact server-owned UUID allowlist
-  and `AI_AGENT_RUNTIME_OPENAI_APPROVAL_MODE=dedicated-service`.
-- Model aliases, claimed job labels, and client headers cannot grant admission.
-- A *database-atomic* request budget is enforced before any paid upstream
-  dispatch. It grants a maximum of **four** POST model calls for this exact
-  unexpired service ID, scope, purpose, pinned Git commit SHA-1 and frozen
-  review-diff SHA-256 recorded in the server-owned issuance metadata.
-  PostgreSQL performs compare-and-increment inside one UPDATE; concurrent
-  callers cannot all pass. The fourth permitted request makes `is_active=false`
-  and blocks subsequent access. DB failure or budget exhaustion fails closed
-  without upstream retry/fallback. Errors consume credit rather than refund it.
-- This is a bounded **request budget**, NOT a one-use review session or
-  proof of what source was actually submitted. OpenClaw tool use typically
-  needs multiple model turns. The `candidateSha` and
-  `sourceBundleSha256` DB metadata are issuance constraints, **not** proof
-  that the model actually read those bytes or that the request originated
-  in one trusted OpenClaw host session.
-- **Critical remaining gate:** Bind one trusted OpenClaw host invocation to a
-  pinned SHA, nonce and review receipt, hold the credential exclusively in
-  that process, and verify authenticated one-review provenance before any
-  live exception. Do not treat request-budget PASS as formal approval.
-- This policy **does not** validate review receipts, Owner consent, or OTP.
+- OpenAI Default OFF remains OFF unless the exact B001-06 reviewer identity is
+  separately authorized in DEV. Client headers, model aliases, job labels and
+  session names are never authorization.
+- The approved principal is one pre-existing database service UUID. The
+  server-owned `AI_AGENT_RUNTIME_OPENAI_APPROVED_SERVICE_IDS` setting must
+  contain exactly one canonical UUID before Owner issuance can run. A missing,
+  malformed, whitespace-padded, duplicate, or multi-UUID value fails closed.
+  The issuer never creates a new UUID or silently chooses between identities.
+- The approved row must use the reserved name
+  `openclaw-pc-worker-413`, exactly the `model:chat` scope, and valid
+  source-only-review metadata. Archived reviewer names and the approved UUID
+  remain restricted identities; they must never fall through to routine
+  Gemini, Mistral or Anthropic providers.
+- The reviewer exception is DEV-only: both issuance and provider admission
+  require `APP_ENV=development`. Provider admission additionally requires
+  `AI_AGENT_RUNTIME_OPENAI_APPROVAL_MODE=dedicated-service`, the exact
+  single-UUID allowlist, authenticated database identity, exact reserved name,
+  one scope, and a valid lease of at most **10 minutes**. Routine services
+  retain only their permitted non-OpenAI providers. The dedicated reviewer
+  cannot fall back from OpenAI.
+- A separate Owner-only, password-change-complete, exact-DEV-origin
+  `POST /ai/agent-runtime/credentials/b00106-reviewer` requires the
+  server-owned `B00106_REVIEWER_ISSUANCE_ENABLED=true` flag (default OFF).
+  It rotates the token hash and generation metadata on the already-approved
+  service UUID; it does not create a new identity. An active unexpired
+  generation cannot be issued again. The new token expires after 10 minutes
+  and the database budget allows at most **four model POST requests**.
+- The issuance response returns the plaintext token once with
+  `Cache-Control: no-store`; only its SHA-256 hash is stored in the database.
+  The UI displays the secret only after a separate status read confirms the
+  exact UUID, generation ID and expiry. Reveal/copy re-check status, and the
+  UI clears the secret on expiry, status mismatch, revocation, or failed
+  status confirmation. Never paste the token into chat, tickets or logs.
+- Revocation uses
+  `POST /ai/agent-runtime/credentials/b00106-reviewer/:id/revoke` with the
+  exact current `generationId` (or `null` for the explicitly supported legacy
+  generation). The response must confirm the exact UUID and generation.
+  Revocation and its immutable `ai_audit_logs` event commit in one transaction;
+  an unconfirmed audit insert rolls back the revocation. A stale page cannot
+  revoke a replacement generation.
+- The generic credential list and generic worker-revoke endpoint exclude the
+  canonical reviewer UUID and canonical/expired/superseded reviewer names.
+  Generic issuance cannot create the reserved or archived reviewer names.
+- Auth middleware resolves the SHA-256 token hash from the database. The
+  atomic model-request debit carries that exact authenticated hash into its
+  own transaction, locks the matching row first, then evaluates the wall-clock
+  lease and increments the budget. An old request delayed behind rotation
+  cannot debit the replacement generation's budget. A missing request counter
+  is accepted only for the explicit legacy issuer row; modern generations
+  require an explicit valid counter and UUIDv4 generation ID.
+- PostgreSQL compare-and-increment prevents concurrent callers from exceeding
+  the four-request limit. The fourth permitted request makes
+  `is_active=false`; later requests fail closed. Database failure, token-hash
+  mismatch, lease expiry, malformed metadata or exhausted budget must not
+  reach a paid provider. Errors consume credit rather than refund it.
+- The B001-06 reviewer is a bounded request-budget exception, not proof of what
+  source was actually submitted and not a cryptographic review receipt. The
+  `candidateSha` and `sourceBundleSha256` metadata pin the intended source
+  bundle; they do not independently prove model ingestion or trusted host
+  invocation. Owner release authorization, receipt verification and OTP remain
+  separate gates.
 
-## Evidence
+## Required activation order
 
-Local DELL worktree: **47/47 PASS** across six suites, including five
-integration tests against a temporary isolated PostgreSQL **17.12** instance
-on `127.0.0.1:55491`. Twelve simultaneous simulated requests produced
-**exactly four approvals**, followed by inactive-token replay denial.
-Bad SHA metadata, extra scopes, expired credentials and invalid counters
-were also rejected. HTTP/provider tests used synthetic requests and mocked
-cloud responses; **no paid AI API calls and no CST-DEV database mutation**.
-The separate B001-06 OTP source candidate remains
-`700ee8ecb121c56dc830cf0d8552277b1a3f4aa5`. Its exact 3-file
-Git diff is frozen locally as **9,183 bytes** with SHA-256
-`3788683299d5a9d037b69170d225e0a87a283c3e7b0f7a7a8dd27594c674a963`.
-Local independent preflight and tamper tests passed, and the existing
-AI Task Hub Gateway source-only verification module passed **39/39** tests.
-The actual frozen diff also passed synthetic HMAC/nonce/replay verification
-with **zero real model calls and no database writes**.
-A genuine OpenClaw review with trusted nonce custody is **still required**.
-The AI Core reviewer-guard implementation itself requires separate
-independent technical review before it can be used as the exception path.
+1. Independently review the exact candidate SHA and obtain exact-head CI.
+   A previous approval or receipt for another SHA is not reusable.
+2. Deploy only to isolated DEV with rollback evidence. Keep PROD, OTP,
+   Event13, worker dispatch, dispatcher and scheduler OFF. Configure the
+   pre-existing Owner-approved UUID as the single allowlist entry, but keep
+   `AI_AGENT_RUNTIME_OPENAI_APPROVAL_MODE` OFF until the separate activation
+   decision.
+3. Verify the Owner status page on the exact
+   `https://dev.cstlogistic.co.id` host and origin. The status read must
+   identify the same pre-existing UUID and a valid inactive/expired generation.
+4. After explicit Owner authorization, enable the issuance flag for the
+   limited DEV window and rotate the same UUID once. Copy the one-time token
+   directly into the dedicated OpenClaw reviewer service configuration.
+   Do not send the token through chat.
+5. After explicit Owner authorization for one bounded, source-only DEV
+   review, temporarily set the dedicated-service approval mode for DEV and
+   invoke OpenClaw against the exact pinned SHA. Verify the exact generation,
+   expiry and four-request budget before the call. No other service identity
+   may be admitted. A review PASS is advisory evidence only; it is not release
+   authorization.
+6. Immediately revoke the exact generation regardless of verdict, restore
+   OpenAI Default OFF and the issuance flag OFF, and independently verify the
+   status and audit event. Any missing evidence, mismatch, timeout, replay or
+   unconfirmed revocation is NO_GO. PROD remains OFF.
 
-## Release and rollback — not yet authorized or performed
+## Test safety and evidence
 
-1. Independently review both exact candidate SHAs and obtain formal GitHub
-   approval and exact-head CI before any DEV activation.
-2. Deploy DEV only with rollback evidence and Default OFF.
-3. Authorized Owner issues the temporary token; independently verify exact
-   service, one scope, expiry, and secure token custody without logging it.
-4. Allowlist this one UUID temporarily and perform one pinned OpenClaw review.
-5. Immediately revoke, restore Default OFF, and independently verify logs and
-   DB. Any failure or missing receipt is NO_GO.
-6. Owner OTP step-up is separate; historical event13 cannot extend the expired
-   300-second issue-after-event13 window.
-
-Do not deploy to PROD, launch workers, create event13/event14, or send Owner OTP
-from this source-only change.
+- The opt-in PostgreSQL 17 suite is restricted to the local loopback test
+  endpoint `127.0.0.1:55491` under the dedicated test role. It refuses to
+  proceed if `ai_platform.ai_agent_service_tokens` already exists. It creates
+  and drops only the table/schema that the current test run itself created;
+  it must never truncate or drop a pre-existing application table.
+- Integration coverage must include: an old token hash rejected after
+  rotation without changing the new counter; concurrent debits capped at four;
+  expiry rechecked after waiting for a row lock; malformed counters and
+  metadata denied; and no provider call after any denied debit.
+- Source tests must cover ambiguous multi-UUID allowlists, non-DEV provider
+  admission, active archived reviewer identities, exact DEV Host/Origin,
+  generic list/revoke isolation, duplicate-retirement rollback, and
+  generation-bound UI reveal/copy/revoke behavior.
+- Historical evidence from the pre-fix candidate
+  `7a2f49e15772f6cee8ff5f585b3a73cc9f43536c` (49 API tests passed and
+  AI Platform typecheck passed) is not reusable as review approval; the
+  independent review found P1/P2 issues on that SHA.
+- Local validation for this repaired source revision: **72/72** targeted API
+  regression tests passed; **9/9** PostgreSQL 17 integration tests passed,
+  including the old-token-after-rotation and lease-expiry-after-row-lock cases.
+  API TypeScript check and build passed; AI Platform typecheck passed; Git
+  diff check passed. These are local checks only, not an independent source
+  review, deployment, or live DEV/PROD verification.
+- Obtain a new independent OpenClaw review for the exact final commit SHA.
+  The repaired candidate remains NO_GO until that review is complete and
+  Owner release authorization is separately granted.
 
 ## DEV external worker claim gate
 
 - In `APP_ENV=development`, `POST /ai/agent-runtime/work/claim` returns no
-  claim unless both `AI_DEV_SAFE_WORKERS_ENABLED` and `AI_DISPATCHER_ENABLED`
-  are explicitly the string `true`. Missing values and any other value fail
-  closed. Existing in-flight claims may still report progress/results.
-- The release may leave separate external consumer containers running, but
-  they cannot claim new DEV work while either API flag is OFF. This is an API
-  claim gate, not a stop/reconfiguration of unrelated worker containers.
+  claim unless both `AI_DEV_SAFE_WORKERS_ENABLED` and
+  `AI_DISPATCHER_ENABLED` are explicitly the string `true`. Missing values
+  and any other value fail closed. Existing in-flight claims may still report
+  progress/results.
+- Separate external consumer containers may remain running, but they cannot
+  claim new DEV work while either API flag is OFF. This is an API claim gate,
+  not a stop/reconfiguration of unrelated worker containers.

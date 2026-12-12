@@ -6,7 +6,28 @@ import { logger } from "../lib/logger.js";
 
 const MAX_TOKEN_LENGTH = 512;
 const TOKEN_USAGE_UPDATE_INTERVAL_MS = 60_000;
+const TOKEN_USAGE_CACHE_TTL_MS = 10 * 60_000;
+const TOKEN_USAGE_CACHE_MAX_ENTRIES = 2048;
 const lastTokenUsageUpdateAt = new Map<string, number>();
+
+function rememberTokenUsageUpdate(key: string, updatedAt: number): void {
+  lastTokenUsageUpdateAt.set(key, updatedAt);
+  if (lastTokenUsageUpdateAt.size % 64 !== 0 &&
+      lastTokenUsageUpdateAt.size <= TOKEN_USAGE_CACHE_MAX_ENTRIES) return;
+
+  for (const [candidate, timestamp] of lastTokenUsageUpdateAt) {
+    if (updatedAt - timestamp > TOKEN_USAGE_CACHE_TTL_MS) {
+      lastTokenUsageUpdateAt.delete(candidate);
+    }
+    if (lastTokenUsageUpdateAt.size <= TOKEN_USAGE_CACHE_MAX_ENTRIES) return;
+  }
+
+  while (lastTokenUsageUpdateAt.size > TOKEN_USAGE_CACHE_MAX_ENTRIES) {
+    const oldest = lastTokenUsageUpdateAt.keys().next().value;
+    if (oldest === undefined) break;
+    lastTokenUsageUpdateAt.delete(oldest);
+  }
+}
 
 export function hashAgentServiceToken(token: string): string {
   return createHash("sha256").update(token, "utf8").digest("hex");
@@ -73,6 +94,9 @@ export function requireAgentServiceScope(requiredScope: string, credentialBindin
         scopes,
         createdAt: record.createdAt,
         expiresAt: record.expiresAt,
+        // Server-internal proof of which token hash authenticated this request.
+        // Never serialize this object or expose the hash in API responses.
+        authenticatedTokenHash: tokenHash,
         ...(credentialBinding && { credentialBinding: credentialBinding(tokenHash) }),
       };
 
@@ -86,7 +110,7 @@ export function requireAgentServiceScope(requiredScope: string, credentialBindin
       const usageUpdateKey = `${record.id}:${tokenHash}`;
       const previousUsageUpdateAt = lastTokenUsageUpdateAt.get(usageUpdateKey) ?? 0;
       if (usageUpdateAt - previousUsageUpdateAt >= TOKEN_USAGE_UPDATE_INTERVAL_MS) {
-        lastTokenUsageUpdateAt.set(usageUpdateKey, usageUpdateAt);
+        rememberTokenUsageUpdate(usageUpdateKey, usageUpdateAt);
         void withTransientDatabaseRetry(() => db
           .update(aiAgentServiceTokensTable)
           .set({ lastUsedAt: new Date(usageUpdateAt), updatedAt: new Date(usageUpdateAt) })
