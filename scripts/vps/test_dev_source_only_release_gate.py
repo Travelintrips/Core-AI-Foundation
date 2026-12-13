@@ -528,5 +528,54 @@ class GitHubCompareAuthenticationTests(unittest.TestCase):
         self.assertNotIn(secret, output.getvalue())
 
 
+
+class DevPushScopeTest(unittest.TestCase):
+    def route(self, files, event="push", ref="refs/heads/develop", before="a"*40,
+              checkout="b"*40, parent="a"*40):
+        from dev_push_scope import classify
+
+        def git(*args):
+            if args[0] == "rev-parse":
+                return checkout if args[1] == "HEAD" else parent
+            return "".join(f"{header}\0{path}\0" for path, header in files)
+        return classify(event, ref, before, "b"*40, git)
+
+    def test_exact_component(self):
+        from dev_push_scope import ISOLATED, CONTROL
+        add = ":000000 100644 000 ab1 A"
+        modify = ":100644 100644 ab1 ab2 M"
+        files = [(p, add) for p in ISOLATED] + [("AGENTS.md", modify)]
+        self.assertEqual(self.route(files), "tenant-executor")
+        self.assertEqual(self.route([(p, modify) for p in CONTROL]), "routing-only")
+        self.assertEqual(self.route([("AGENTS.md", modify)]), "shared")
+        for path in ("artifacts/api-server/src/app.ts", "deploy/ai-workers/other.py",
+                     "artifacts/api-server/src/services/engineeringOwnerOtp.ts",
+                     "artifacts/api-server/src/services/engineeringStage2Review.ts",
+                     "deploy/ai-workers/tenant_pos_dev_executor.py\nother",
+                     "scripts/vps/dev_push_scope.py"):
+            with self.subTest(path=path):
+                self.assertEqual(self.route(files + [(path, modify)]), "shared")
+
+    def test_no_inferred_scope(self):
+        path = "deploy/ai-workers/tenant_pos_dev_executor.py"
+        files = [(path, ":100644 100644 ab1 ab2 M")]
+        for options in (dict(event="workflow_dispatch"), dict(ref="refs/heads/main"),
+                        dict(before="0"*40), dict(before=""), dict(parent="c"*40)):
+            self.assertEqual(self.route(files, **options), "shared")
+        with self.assertRaises(ValueError):
+            self.route(files, checkout="c"*40)
+        for header in (":100644 000000 ab1 000 D", ":100644 120000 ab1 ab2 T",
+                       ":100644 100755 ab1 ab2 M", "invalid"):
+            self.assertEqual(self.route([(path, header)]), "shared")
+        self.assertEqual(self.route([]), "shared")
+
+    def test_release_requires_positive_decision(self):
+        workflow = (Path(__file__).resolve().parents[2] /
+                    ".github/workflows/hostinger-dev-deploy.yml").read_text()
+        self.assertIn("needs.source-only-scope.outputs.skip_restart == 'false'", workflow)
+        self.assertIn("if: steps.scope.outputs.route == 'shared'", workflow)
+        self.assertIn("PUSH_BEFORE: ${{ github.event.before }}", workflow)
+        self.assertIn("SHARED_DEV_RELEASE=NOT_REQUESTED", workflow)
+
 if __name__ == "__main__":
     unittest.main()

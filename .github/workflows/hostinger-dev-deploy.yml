@@ -22,7 +22,31 @@ jobs:
       skip_restart: ${{ steps.classify.outputs.skip_restart }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Identify isolated Tenant POS executor and routing changes
+        id: scope
+        env:
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          python3 -I -B scripts/vps/dev_push_scope.py >> "$GITHUB_OUTPUT"
+      - name: Verify isolated sources without releasing the shared application
+        if: steps.scope.outputs.route == 'tenant-executor' || steps.scope.outputs.route == 'routing-only'
+        env:
+          ROUTE: ${{ steps.scope.outputs.route }}
+        run: |
+          set -euo pipefail
+          if [[ "$ROUTE" == "tenant-executor" ]]; then
+            (cd deploy/ai-workers && python3 -B -m unittest -q test_tenant_pos_dev_executor)
+            node --check deploy/ai-workers/tenant_pos_dev_storage_smoke.mjs
+          else
+            PYTHONPATH=scripts/vps python3 -B -m unittest -q test_dev_source_only_release_gate.DevPushScopeTest
+          fi
+          echo "SHARED_DEV_RELEASE=NOT_REQUESTED scope=$ROUTE" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Inspect exact current DEV SHA and authorized Git changes
+        if: steps.scope.outputs.route == 'shared'
         id: classify
         shell: bash
         env:
@@ -81,7 +105,7 @@ jobs:
   deploy:
     name: Deploy AI Core DEV (isolated VPS)
     needs: source-only-scope
-    if: github.ref == 'refs/heads/develop' && needs.source-only-scope.outputs.skip_restart != 'true'
+    if: github.ref == 'refs/heads/develop' && needs.source-only-scope.outputs.skip_restart == 'false'
     runs-on: ubuntu-latest
     environment: development
     timeout-minutes: 28
