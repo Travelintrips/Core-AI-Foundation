@@ -247,8 +247,8 @@ class AdvisoryGateTests(unittest.TestCase):
     def test_current_workflow_pins_trusted_checker_and_fetches_pr_ancestry(self):
         source = Path(__file__).resolve().parents[2]
         workflow = (source / ".github/workflows/cst-openclaw-advisory-review.yml").read_text()
-        self.assertIn("ref: 4e499bf831300fd64f6311fb2f26343305146348", workflow)
-        self.assertIn('run: test "$(git rev-parse HEAD)" = "4e499bf831300fd64f6311fb2f26343305146348"', workflow)
+        self.assertIn("ref: b3e19bb55e881f663ff085578d6c344f3e26cb7a", workflow)
+        self.assertIn('run: test "$(git rev-parse HEAD)" = "b3e19bb55e881f663ff085578d6c344f3e26cb7a"', workflow)
         self.assertIn("github.rest.pulls.listCommits", workflow)
         self.assertIn("baseSha: current.base.sha", workflow)
         self.assertIn("commits: commits.map(commit => commit.sha)", workflow)
