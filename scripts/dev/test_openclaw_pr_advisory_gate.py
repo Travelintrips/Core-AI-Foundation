@@ -152,6 +152,55 @@ def fail(data, fragment):
 
 
 class AdvisoryGateTests(unittest.TestCase):
+    def self_review(self, paths=None, **overrides):
+        d = sample(paths=paths)
+        packet = {"reviewer": "ChatGPT", "sourceSha": SHA,
+                  "verdict": "PASS_SELF_REVIEW", "reviewedPaths": d["files"]}
+        packet.update(overrides)
+        d["body"] = "<!-- CST_CHATGPT_SELF_REVIEW_V1\n" + json.dumps(packet) + "\n-->"
+        return d
+
+    def test_self_review_routine_no_openclaw(self):
+        d = self.self_review()
+        self.assertEqual(gate.check(d)["decision"], "PASS_SELF_REVIEW_DECLARATION_ONLY")
+
+    def test_self_review_sensitive_needs_human_current_sha(self):
+        for path in (SENSITIVE_FILE, "artifacts/api-server/src/routes/agent-runtime.ts",
+                     "artifacts/ai-platform/src/lib/b00106ReviewerStatus.ts"):
+            d = self.self_review([path])
+            fail(d, "SENSITIVE_DISTINCT_GITHUB_REVIEW_REQUIRED")
+            d["reviews"] = [make_review(sha="b" * 40)]
+            fail(d, "SENSITIVE_DISTINCT_GITHUB_REVIEW_REQUIRED")
+            d["reviews"] = [make_review(login=d["authorLogin"])]
+            fail(d, "SENSITIVE_DISTINCT_GITHUB_REVIEW_REQUIRED")
+            d["reviews"] = [make_review()]
+            self.assertTrue(gate.check(d)["sensitive"])
+
+    def test_self_review_rejects_invalid_or_stale_evidence(self):
+        for kwargs, reason in (
+            ({"sourceSha": "b" * 40}, "STALE_REVIEW_SHA"),
+            ({"verdict": "REVISE"}, "SELF_REVIEW_NOT_PASS"),
+            ({"reviewedPaths": []}, "REVIEW_PATHS_DO_NOT_MATCH_DIFF"),
+            ({"releaseAuthorized": True}, "SELF_REVIEW_SCHEMA_INVALID"),
+        ):
+            fail(self.self_review(**kwargs), reason)
+
+    def test_self_review_does_not_bypass_draft_or_prod(self):
+        d = self.self_review()
+        d["draft"] = True
+        fail(d, "DRAFT_IS_NOT_REVIEWED_FOR_MERGE")
+        d["draft"] = False
+        d["baseRef"] = "main"
+        fail(d, "SELF_REVIEW_DEV_ONLY")
+
+    def test_self_review_cannot_mix_or_duplicate_receipts(self):
+        d = self.self_review()
+        d["body"] += comment(packet())
+        fail(d, "SELF_REVIEW_AMBIGUOUS")
+        d = self.self_review()
+        d["body"] *= 2
+        fail(d, "SELF_REVIEW_AMBIGUOUS")
+
     def test_valid_advisory_is_not_cryptographic(self):
         result = gate.check(sample())
         self.assertEqual(result["decision"], "PASS_ADVISORY_PACKET_FORMAT_ONLY")
@@ -198,8 +247,8 @@ class AdvisoryGateTests(unittest.TestCase):
     def test_current_workflow_pins_trusted_checker_and_fetches_pr_ancestry(self):
         source = Path(__file__).resolve().parents[2]
         workflow = (source / ".github/workflows/cst-openclaw-advisory-review.yml").read_text()
-        self.assertIn("ref: 4e499bf831300fd64f6311fb2f26343305146348", workflow)
-        self.assertIn('run: test "$(git rev-parse HEAD)" = "4e499bf831300fd64f6311fb2f26343305146348"', workflow)
+        self.assertIn("ref: b3e19bb55e881f663ff085578d6c344f3e26cb7a", workflow)
+        self.assertIn('run: test "$(git rev-parse HEAD)" = "b3e19bb55e881f663ff085578d6c344f3e26cb7a"', workflow)
         self.assertIn("github.rest.pulls.listCommits", workflow)
         self.assertIn("baseSha: current.base.sha", workflow)
         self.assertIn("commits: commits.map(commit => commit.sha)", workflow)
