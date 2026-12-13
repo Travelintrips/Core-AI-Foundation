@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Non-authorizing OpenClaw PR advisory evidence check (Issue #1947).
+"""Non-authorizing CST risk-based PR review evidence check (Issue #1947).
 
 IMPORTANT: A PR author can edit its body; this proves packet shape/commit
 binding, NOT that OpenClaw ran, nor reviewer independence. Sensitive changes
@@ -20,6 +20,9 @@ SHA40 = re.compile(r"^[a-f0-9]{40}$")
 UUID = re.compile(r"^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$")
 LOGIN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,79}$")
 BOT_LOGIN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,79}\[bot\]$")
+SELF_MARKER = "CST_CHATGPT_SELF_REVIEW_V1"
+SELF_COMMENT = re.compile(r"<!--\s*CST_CHATGPT_SELF_REVIEW_V1\s*\n(.*?)\n\s*-->", re.S)
+SELF_KEYS = frozenset({"reviewer", "sourceSha", "verdict", "reviewedPaths"})
 MARKER = "CST_OPENCLAW_REVIEW_V1"
 COMMENT = re.compile(r"<!--\s*CST_OPENCLAW_REVIEW_V1\s*\n(.*?)\n\s*-->", re.S)
 EXPECTED_RECEIPT_KEYS = frozenset({
@@ -95,6 +98,11 @@ SENSITIVE_PREFIXES = (
     "artifacts/api-server/src/routes/engineering-stage2-design",
     "artifacts/api-server/src/services/engineeringStage2",
     "artifacts/api-server/src/services/engineeringOwner",
+    "artifacts/api-server/src/routes/agent-runtime",
+    "artifacts/api-server/src/routes/agentRuntimeOpenAiPolicy",
+    "artifacts/api-server/src/routes/b00106ReviewerModelBudget",
+    "artifacts/api-server/src/middleware/agentServiceAuth",
+    "artifacts/ai-platform/src/lib/b00106ReviewerStatus",
     "artifacts/api-server/src/services/__tests__/engineeringStage2",
     "artifacts/api-server/src/__tests__/engineeringStage2",
 )
@@ -346,6 +354,36 @@ def check(data: object) -> dict[str, object]:
         if data["draft"]:
             raise Refuse("DRAFT_IS_NOT_REVIEWED_FOR_MERGE")
         return {"decision": "PASS_DOCS_ONLY", "sensitive": False}
+    # Self-review is a declared source check, NOT independent provenance.
+    # DEV-only alternative; keep human review for sensitive paths.
+    if SELF_MARKER in body:
+        if base != "develop":
+            raise Refuse("SELF_REVIEW_DEV_ONLY")
+        if data["draft"]:
+            raise Refuse("DRAFT_IS_NOT_REVIEWED_FOR_MERGE")
+        if body.count(SELF_MARKER) != 1 or MARKER in body:
+            raise Refuse("SELF_REVIEW_AMBIGUOUS")
+        matches = list(SELF_COMMENT.finditer(body))
+        if len(matches) != 1:
+            raise Refuse("SELF_REVIEW_SYNTAX_INVALID")
+        try:
+            self_packet = json.loads(matches[0].group(1), object_pairs_hook=_no_duplicate_fields)
+        except (ValueError, TypeError) as exc:
+            raise Refuse("SELF_REVIEW_JSON_INVALID") from exc
+        if not isinstance(self_packet, dict) or set(self_packet) != SELF_KEYS:
+            raise Refuse("SELF_REVIEW_SCHEMA_INVALID")
+        if self_packet["reviewer"] != "ChatGPT" or self_packet["verdict"] != "PASS_SELF_REVIEW":
+            raise Refuse("SELF_REVIEW_NOT_PASS")
+        if self_packet["sourceSha"] != sha:
+            raise Refuse("STALE_REVIEW_SHA")
+        reviewed = self_packet["reviewedPaths"]
+        if (not isinstance(reviewed, list) or any(not _path_ok(p) for p in reviewed)
+                or set(reviewed) != set(paths) or len(reviewed) != len(paths)):
+            raise Refuse("REVIEW_PATHS_DO_NOT_MATCH_DIFF")
+        if sensitive and not _distinct_current_human_approval(reviews, author, sha):
+            raise Refuse("SENSITIVE_DISTINCT_GITHUB_REVIEW_REQUIRED")
+        return {"decision": "PASS_SELF_REVIEW_DECLARATION_ONLY", "sensitive": sensitive,
+                "selfReviewDeclared": True}
     packet = _receipt(body)
     if packet.get("evidenceType") == MANUAL_EVIDENCE_TYPE:
         return _manual_openclaw_source_evidence(

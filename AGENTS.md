@@ -5,6 +5,12 @@
 **Canonical communication SOP:** [AI Core ↔ ChatGPT ↔ OpenClaw SOP](docs/SOP_AI_CORE_CHATGPT_OPENCLAW_COMMUNICATION.md). Read before dispatching jobs, reporting callback receipt, or claiming E2E verification. Specialized authority/protocol documents remain references; this Markdown is not executable enforcement.
 
 
+## Owner policy: risk-based coding review (2026-12-13)
+
+- ChatGPT is the primary coder and self-reviewer for ChatGPT-channel work. OpenClaw is an execution assistant; additional AI review is optional and risk-based.
+- Follow CST Global Development SOP v1.1 or later. Do not spend reviewer API tokens on routine checks, every commit, or unchanged source. Record actual source review and test evidence; never impersonate an independent reviewer or fabricate an OpenClaw receipt.
+- Keep existing human approvals for sensitive changes, CI, DEV functional validation and Owner OTP/PROD gates. A self-review does not grant authorization. Until technical policy activation is verified, existing enforced gates remain in force.
+
 ## Owner policy: dual coding execution by explicit channel (2026-10-11)
 - **ChatGPT channel:** Coding requests made to ChatGPT are planned and executed by ChatGPT using authorized GitHub tools. ChatGPT is the default executor for tasks received here.
 - **AI Core Chat channel:** Coding requests explicitly sent by Boss to authenticated AI Core Chat may be planned and executed by AI Core through its approved coding control plane, **even while ChatGPT is online**. An offline check is NOT required for an independent AI Core Chat coding request.
