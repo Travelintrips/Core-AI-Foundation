@@ -1,5 +1,11 @@
 # AI Core repository operating guidance
 
+## CST operational authority (Owner directive 2026-12-14)
+
+AI Core is the only operational executor. OpenClaw may coordinate work and review evidence. It must not execute operational changes or take over a failed operation. This supersedes earlier references to OpenClaw execution below. Keep coding assignments separate from operations. Use local scripts for routine checks without OpenAI API calls. Require DEV PASS and Owner email OTP before any PROD change.
+
+The installed local adapter covers Tenant POS DEV only. See [runtime scope and evidence](deploy/ai-workers/tenant-pos-dev.md). Other deployments need their own enforcement before claiming global coverage.
+
 **CST DEV development standard:** [CST Global Development SOP & Auto-Recovery](CST-GLOBAL-DEVELOPMENT-SOP.md). Use the versioned standard for job classification, DEV verification, recovery, and checkpoints. The communication SOP below governs authority and transport.
 
 **Canonical communication SOP:** [AI Core ↔ ChatGPT ↔ OpenClaw SOP](docs/SOP_AI_CORE_CHATGPT_OPENCLAW_COMMUNICATION.md). Read before dispatching jobs, reporting callback receipt, or claiming E2E verification. Specialized authority/protocol documents remain references; this Markdown is not executable enforcement.
@@ -7,7 +13,7 @@
 
 ## Owner policy: risk-based coding review (2026-12-13)
 
-- ChatGPT is the primary coder and self-reviewer for ChatGPT-channel work. OpenClaw is an execution assistant; additional AI review is optional and risk-based.
+- ChatGPT is the primary coder and self-reviewer for ChatGPT-channel work. OpenClaw coordinates and reviews; additional AI review is optional and risk-based.
 - Follow CST Global Development SOP v1.1 or later. Do not spend reviewer API tokens on routine checks, every commit, or unchanged source. Record actual source review and test evidence; never impersonate an independent reviewer or fabricate an OpenClaw receipt.
 - Keep existing human approvals for sensitive changes, CI, DEV functional validation and Owner OTP/PROD gates. A self-review does not grant authorization. Until technical policy activation is verified, existing enforced gates remain in force.
 
@@ -44,7 +50,7 @@
 - This policy is a repository instruction for agents that read it, not a globally installed ChatGPT memory or background subscription.
 
 ## OpenClaw failover safety
-- OpenAI/AI Core remains the conversation and policy control plane; OpenClaw is an execution worker.
+- OpenAI/AI Core remains the conversation and policy control plane; OpenClaw coordinates and reviews.
 - Use separate worker IDs for PC and VPS. Do not start two executors with the same client ID.
 - Healthy worker routing applies to *new* jobs; reassigning in-flight work requires durable fencing, lease handling, and idempotency. Never replay payment, financial, deployment, or WhatsApp side effects merely because a lease expired.
 - Keep critical action approval gates intact, and do not share Tenant POS WA Gateway credentials with AI Core or Fleet.
