@@ -5,6 +5,8 @@ on:
     paths:
       - "scripts/vps/dev_source_only_release_gate.py"
       - "scripts/vps/issue1947_dev_release_authorization.py"
+      - "scripts/vps/issue1947_postmerge_evidence.py"
+      - "scripts/vps/test_issue1947_postmerge_evidence.py"
       - "scripts/vps/test_issue1947_dev_release_authorization.py"
       - "scripts/vps/test_issue1947_release_gate_integration.py"
       - ".github/workflows/verify-issue1947-signed-source-evidence.yml"
@@ -31,6 +33,7 @@ jobs:
           set -euo pipefail
           PYTHONPATH=scripts/vps python -B -m unittest -q \
             test_issue1947_dev_release_authorization \
+            test_issue1947_postmerge_evidence \
             test_issue1947_release_gate_integration \
             test_dev_source_only_release_gate
           echo "ISSUE1947_SIGNED_SOURCE_EVIDENCE_QA=PASS"
