@@ -1,6 +1,6 @@
 # CST Global Development SOP & Auto-Recovery
 
-Versi 1.2.0 (usulan) · 15 Desember 2026 · Pemilik: CST
+Versi 1.2.0 · 15 Desember 2026 · Pemilik: CST
 
 ## Sumber resmi dan cakupan
 
