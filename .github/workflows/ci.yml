@@ -340,3 +340,13 @@ jobs:
               ref: "main",
             });
             core.info(`Dispatched deploy for CI-verified main ${expectedSha}.`);
+  
+  dev-technical-review-advisory:
+    name: DEV technical review advisory
+    needs: finalize
+    if: ${{ always() && github.event_name == 'pull_request' && (github.base_ref == 'develop' || startsWith(github.base_ref, 'feat/aicore-dev-') || startsWith(github.base_ref, 'feat/b00106-dev-')) }}
+    permissions:
+      pull-requests: read
+    uses: ./.github/workflows/dev-change-triage.yml
+    with:
+      ci_result: ${{ needs.finalize.result }}

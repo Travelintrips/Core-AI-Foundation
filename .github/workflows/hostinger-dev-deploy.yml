@@ -22,13 +22,39 @@ jobs:
       skip_restart: ${{ steps.classify.outputs.skip_restart }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - name: Identify isolated Tenant POS executor and routing changes
+        id: scope
+        env:
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          python3 -I -B scripts/vps/dev_push_scope.py >> "$GITHUB_OUTPUT"
+      - name: Verify isolated sources without releasing the shared application
+        if: steps.scope.outputs.route == 'tenant-executor' || steps.scope.outputs.route == 'routing-only'
+        env:
+          ROUTE: ${{ steps.scope.outputs.route }}
+        run: |
+          set -euo pipefail
+          if [[ "$ROUTE" == "tenant-executor" ]]; then
+            (cd deploy/ai-workers && python3 -B -m unittest -q test_tenant_pos_dev_executor)
+            node --check deploy/ai-workers/tenant_pos_dev_storage_smoke.mjs
+          else
+            PYTHONPATH=scripts/vps python3 -B -m unittest -q test_dev_source_only_release_gate.DevPushScopeTest
+          fi
+          echo "SHARED_DEV_RELEASE=NOT_REQUESTED scope=$ROUTE" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Inspect exact current DEV SHA and authorized Git changes
+        if: steps.scope.outputs.route == 'shared'
         id: classify
         shell: bash
         env:
           EXPECTED_SHA: ${{ github.sha }}
           EVENT_NAME: ${{ github.event_name }}
           # Ephemeral GitHub Actions read-scoped token; never echo or persist.
+          CST_VERIFY_DEV_CHECKOUT: "true"
           GITHUB_COMPARE_TOKEN: ${{ github.token }}
           DEV_DOMAIN: dev.cstlogistic.co.id
           DEV_VPS_IP: 72.61.210.205
@@ -56,9 +82,13 @@ jobs:
           if ! python3 scripts/vps/dev_source_only_release_gate.py \
             --baseline-sha "$baseline" --target-sha "$EXPECTED_SHA" > /tmp/gpt02-dev-scope.json; then
             # The old set -e path hid the useful BLOCK_UNVERIFIED reason.
-            # This JSON contains only static scope/reason/count, never tokens.
+            # Report both holds only for a complete comparison. Omit paths and grant data.
             if [[ -s /tmp/gpt02-dev-scope.json ]]; then
-              jq -c '{scope,decision,reason,changed_file_count}' /tmp/gpt02-dev-scope.json || true
+              jq -c '{scope,decision,reason,changed_file_count} +
+                (if .held_files then
+                  {baseline_sha,target_sha,held_files:{
+                    owner_otp:.held_files.owner_otp,stage2_review:.held_files.stage2_review}}
+                 else {} end)' /tmp/gpt02-dev-scope.json || true
             fi
             echo "::error::DEV GitHub Compare failed closed; no release permitted"
             exit 2
@@ -81,7 +111,7 @@ jobs:
   deploy:
     name: Deploy AI Core DEV (isolated VPS)
     needs: source-only-scope
-    if: github.ref == 'refs/heads/develop' && needs.source-only-scope.outputs.skip_restart != 'true'
+    if: github.ref == 'refs/heads/develop' && needs.source-only-scope.outputs.skip_restart == 'false'
     runs-on: ubuntu-latest
     environment: development
     timeout-minutes: 28

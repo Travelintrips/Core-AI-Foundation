@@ -1,6 +1,6 @@
-# Source-only PR advisory evidence check. NEVER authorizes Stage2 OTP, merge,
+# Risk-based source-only PR evidence check (legacy check name retained). NEVER authorizes Stage2 OTP, merge,
 # worker dispatch or deployment. Must be made required using GitHub rulesets.
-# The PR author can edit its own review packet; it is NOT cryptographically
+# The PR author can edit its own self-review or advisory packet; it is NOT cryptographically
 # authenticated OpenClaw evidence. Sensitive diffs additionally require an
 # authenticated, distinct current-head GitHub human approval.
 name: OpenClaw Advisory Review
@@ -31,12 +31,12 @@ jobs:
       - name: Checkout pinned immutable checker (not untrusted PR code)
         uses: actions/checkout@v7
         with:
-          ref: 75250c944d4f0cefd14e4092f2c6248a3ac6c724
+          ref: b3e19bb55e881f663ff085578d6c344f3e26cb7a
           persist-credentials: false
 
       - name: Verify immutable checker checkout SHA
         shell: bash
-        run: test "$(git rev-parse HEAD)" = "75250c944d4f0cefd14e4092f2c6248a3ac6c724"
+        run: test "$(git rev-parse HEAD)" = "b3e19bb55e881f663ff085578d6c344f3e26cb7a"
 
       - name: Test advisory checker offline
         shell: bash
@@ -73,6 +73,17 @@ jobs:
               core.setFailed('PR_CHANGED_FILE_LIST_INCOMPLETE');
               return;
             }
+            // Preserve commit ancestry so a narrowly pinned manual review of
+            // an earlier source snapshot can only be reused by its descendants.
+            const commits = await github.paginate(github.rest.pulls.listCommits, {
+              owner, repo, pull_number: pr.number, per_page: 100
+            });
+            if (commits.length === 0 || commits.length > 250 ||
+                current.commits !== commits.length ||
+                !commits.some(commit => commit.sha === current.head.sha)) {
+              core.setFailed('PR_COMMIT_LIST_INCOMPLETE');
+              return;
+            }
             const reviews = await github.paginate(github.rest.pulls.listReviews, {
               owner, repo, pull_number: pr.number, per_page: 100
             });
@@ -82,6 +93,8 @@ jobs:
             }
             const snapshot = {
               headSha: current.head.sha,
+              baseSha: current.base.sha,
+              commits: commits.map(commit => commit.sha),
               baseRef: current.base.ref,
               authorLogin: current.user.login,
               draft: current.draft,
@@ -101,7 +114,7 @@ jobs:
             fs.appendFileSync(process.env.GITHUB_ENV, 'CST_OPENCLAW_PR_INPUT=' + dest + '\n');
             core.info('PR_SCOPE_RETRIEVED_REVIEW_AUTHORITY_NOT_INFERRED');
 
-      - name: Check exact-SHA advisory receipt, plus human review for sensitive paths
+      - name: Check exact-SHA self-review or advisory receipt, plus human review for sensitive paths
         shell: bash
         run: |
           set -euo pipefail
@@ -112,6 +125,6 @@ jobs:
         if: always()
         shell: bash
         run: |
-          echo "This job validates advisory packet shape and current GitHub review state."
+          echo "This job validates declared self-review or advisory packet shape and current GitHub review state."
           echo "It does NOT authenticate OpenClaw agent provenance or grant Owner Stage2 approval."
           echo "It does NOT protect develop from merges until a required GitHub ruleset is configured."

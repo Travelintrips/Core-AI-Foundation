@@ -6,10 +6,65 @@ import { logger } from "../lib/logger.js";
 
 const MAX_TOKEN_LENGTH = 512;
 const TOKEN_USAGE_UPDATE_INTERVAL_MS = 60_000;
+const TOKEN_USAGE_CACHE_TTL_MS = 10 * 60_000;
+const TOKEN_USAGE_CACHE_PRUNE_INTERVAL_MS = 60_000;
+const TOKEN_USAGE_CACHE_MAX_ENTRIES = 2048;
 const lastTokenUsageUpdateAt = new Map<string, number>();
+
+export function pruneAgentTokenUsageCache(nowMs = Date.now()): number {
+  let removed = 0;
+  for (const [candidate, timestamp] of lastTokenUsageUpdateAt) {
+    if (nowMs - timestamp > TOKEN_USAGE_CACHE_TTL_MS) {
+      lastTokenUsageUpdateAt.delete(candidate);
+      removed += 1;
+    }
+  }
+  return removed;
+}
+
+export function rememberAgentTokenUsageUpdate(key: string, updatedAt: number): void {
+  lastTokenUsageUpdateAt.set(key, updatedAt);
+  if (lastTokenUsageUpdateAt.size > TOKEN_USAGE_CACHE_MAX_ENTRIES) {
+    pruneAgentTokenUsageCache(updatedAt);
+  }
+  while (lastTokenUsageUpdateAt.size > TOKEN_USAGE_CACHE_MAX_ENTRIES) {
+    const oldest = lastTokenUsageUpdateAt.keys().next().value;
+    if (oldest === undefined) break;
+    lastTokenUsageUpdateAt.delete(oldest);
+  }
+}
+
+export function hasAgentTokenUsageUpdate(key: string): boolean {
+  return lastTokenUsageUpdateAt.has(key);
+}
+
+// Expire entries on a fixed cadence even when request volume is low. unref()
+// ensures this maintenance timer never keeps an otherwise-idle process alive.
+const tokenUsageCachePruneTimer = setInterval(
+  () => pruneAgentTokenUsageCache(),
+  TOKEN_USAGE_CACHE_PRUNE_INTERVAL_MS,
+);
+tokenUsageCachePruneTimer.unref?.();
+
+function safeDatabaseErrorCode(error: unknown): string {
+  const code = error && typeof error === "object" && "code" in error
+    ? (error as { code?: unknown }).code
+    : null;
+  return typeof code === "string" && /^[A-Z0-9_]{1,32}$/.test(code)
+    ? code
+    : "UNKNOWN";
+}
 
 export function hashAgentServiceToken(token: string): string {
   return createHash("sha256").update(token, "utf8").digest("hex");
+}
+
+export function buildTokenUsageTelemetryWhere(serviceId: string, tokenHash: string) {
+  return and(
+    eq(aiAgentServiceTokensTable.id, serviceId),
+    eq(aiAgentServiceTokensTable.tokenHash, tokenHash),
+    eq(aiAgentServiceTokensTable.isActive, true),
+  );
 }
 
 function readAgentToken(req: Request): string | null {
@@ -62,30 +117,39 @@ export function requireAgentServiceScope(requiredScope: string, credentialBindin
       res.locals["aiAgentService"] = {
         id: record.id,
         name: record.name,
-        ...(credentialBinding && { credentialBinding: credentialBinding(tokenHash) }),
         scopes,
+        createdAt: record.createdAt,
+        expiresAt: record.expiresAt,
+        // Server-internal proof of which token hash authenticated this request.
+        // Never serialize this object or expose the hash in API responses.
+        authenticatedTokenHash: tokenHash,
+        ...(credentialBinding && { credentialBinding: credentialBinding(tokenHash) }),
       };
 
       // Usage telemetry is best-effort and intentionally throttled. Agent
       // heartbeats can be frequent, and writing last_used_at on every request
       // doubles database pressure exactly when the connection pool is busy.
       const usageUpdateAt = Date.now();
-      const previousUsageUpdateAt = lastTokenUsageUpdateAt.get(record.id) ?? 0;
+      // A credential rotation keeps the approved service UUID stable but replaces
+      // its token hash. Throttle per token generation, and bind the best-effort
+      // telemetry write to the exact hash that authenticated this request.
+      const usageUpdateKey = `${record.id}:${tokenHash}`;
+      const previousUsageUpdateAt = lastTokenUsageUpdateAt.get(usageUpdateKey) ?? 0;
       if (usageUpdateAt - previousUsageUpdateAt >= TOKEN_USAGE_UPDATE_INTERVAL_MS) {
-        lastTokenUsageUpdateAt.set(record.id, usageUpdateAt);
+        rememberAgentTokenUsageUpdate(usageUpdateKey, usageUpdateAt);
         void withTransientDatabaseRetry(() => db
           .update(aiAgentServiceTokensTable)
           .set({ lastUsedAt: new Date(usageUpdateAt), updatedAt: new Date(usageUpdateAt) })
-          .where(eq(aiAgentServiceTokensTable.id, record.id)), {
+          .where(buildTokenUsageTelemetryWhere(record.id, tokenHash)), {
             attempts: 2,
             baseDelayMs: 250,
           })
           .catch((error) => {
-            if (lastTokenUsageUpdateAt.get(record.id) === usageUpdateAt) {
-              lastTokenUsageUpdateAt.delete(record.id);
+            if (lastTokenUsageUpdateAt.get(usageUpdateKey) === usageUpdateAt) {
+              lastTokenUsageUpdateAt.delete(usageUpdateKey);
             }
             logger.warn(
-              { err: error, service: record.name },
+              { errorCode: safeDatabaseErrorCode(error), service: record.name },
               "[agent-runtime] failed to update scoped token usage telemetry",
             );
           });
@@ -93,7 +157,10 @@ export function requireAgentServiceScope(requiredScope: string, credentialBindin
 
       next();
     } catch (error) {
-      logger.error({ err: error }, "[agent-runtime] scoped token authentication failed");
+      logger.error(
+        { errorCode: safeDatabaseErrorCode(error) },
+        "[agent-runtime] scoped token authentication failed",
+      );
       res.status(503).json({ error: "AI agent service authentication temporarily unavailable" });
     }
   };

@@ -33,6 +33,114 @@ def make_compare(names, status="ahead"):
     }
 
 
+class VerifiedInventoryTests(unittest.TestCase):
+    def test_hold_summary_is_scoped_to_validated_comparison(self):
+        otp = "artifacts/api-server/src/services/engineeringOwnerOtp.ts"
+        stage = "artifacts/api-server/src/services/engineeringStage2Review.ts"
+        session = "artifacts/api-server/src/services/engineeringOwnerSession.ts"
+        for names, counts in [([otp], (1, 0)), ([stage], (0, 1)),
+                              ([stage, otp, "app.ts", session], (2, 1))]:
+            with self.subTest(counts=counts):
+                result = classify_compare(make_compare(names), BASE, HEAD)
+                self.assertEqual(result["decision"], DECISION_BLOCK)
+                self.assertEqual(result["held_files"], dict(owner_otp=counts[0], stage2_review=counts[1]))
+                self.assertEqual((result["baseline_sha"], result["target_sha"]), (BASE, HEAD))
+                for name in names:
+                    self.assertNotIn(name, json.dumps(result))
+        for name in ("app.ts", "scripts/windows/ai-core/test.py"):
+            self.assertNotIn("held_files", classify_compare(make_compare([name]), BASE, HEAD))
+
+    def test_counts_both_holds_after_the_compare_limit(self):
+        import subprocess
+        import tempfile
+        from dev_source_only_release_gate import _complete_files
+
+        def git(*args):
+            return subprocess.check_output(["git", *args], text=True).strip()
+
+        with tempfile.TemporaryDirectory() as root, contextlib.chdir(root):
+            git("init", "-q")
+            git("-c", "user.name=QA", "-c", "user.email=qa@example.invalid",
+                "commit", "--allow-empty", "-qm", "baseline")
+            base = git("rev-parse", "HEAD")
+            for name in [f"000/file-{i}" for i in range(303)] + [
+                "artifacts/api-server/src/services/engineeringOwnerOtp.ts",
+                "artifacts/api-server/src/services/engineeringStage2Review.ts",
+            ]:
+                path = Path(name)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+            git("add", ".")
+            git("-c", "user.name=QA", "-c", "user.email=qa@example.invalid",
+                "commit", "-qm", "candidate")
+            head = git("rev-parse", "HEAD")
+            data = make_compare([])
+            data["base_commit"]["sha"] = data["merge_base_commit"]["sha"] = base
+            data["commits"][0]["sha"] = head
+            data["files"] = [{"filename": f"000/file-{i}", "status": "added"}
+                             for i in range(300)]
+            def classify(payload):
+                return classify_compare(payload, base, head, verify_checkout=True)
+
+            result = classify(data)
+            self.assertEqual(result["changed_file_count"], 305)
+            self.assertEqual(result["held_files"], {"owner_otp": 1, "stage2_review": 1})
+            self.assertEqual((result["baseline_sha"], result["target_sha"]), (base, head))
+            self.assertEqual(result["decision"], DECISION_BLOCK)
+            self.assertEqual(result["reason"], "ISSUE1947_OWNER_OTP_RELEASE_AUTH_UNVERIFIED")
+            for change in ({"filename": "absent"}, {"filename": "000/file-1"},
+                           {"previous_filename": "old"}, {"status": "modified"}):
+                bad = copy.deepcopy(data)
+                bad["files"][0].update(change)
+                with self.assertRaises(ComparisonError):
+                    classify(bad)
+            bad = copy.deepcopy(data)
+            bad["commits"].insert(0, {"sha": BASE})
+            bad["ahead_by"] = bad["total_commits"] = 2
+            with self.assertRaises(ComparisonError):
+                classify(bad)
+            with self.assertRaises(ComparisonError):
+                _complete_files(head, base, [], [])
+            otp_path = Path("artifacts/api-server/src/services/engineeringOwnerOtp.ts")
+            otp_path.unlink()
+            git("add", "-u")
+            git("-c", "user.name=QA", "-c", "user.email=qa@example.invalid",
+                "commit", "--amend", "-qm", "stage2 only")
+            head = git("rev-parse", "HEAD")
+            data["commits"][0]["sha"] = head
+            self.assertEqual(classify(data)["reason"], "ISSUE1947_STAGE2_REVIEW_RELEASE_AUTH_UNVERIFIED")
+
+    def test_exact_boundary_with_verified_tree(self):
+        names = [f"scripts/windows/ai-core/test-{i}.py" for i in range(300)]
+        data = make_compare(names)
+        raw = b"".join(b"M\0" + path.encode() + b"\0" for path in names)
+        responses = [HEAD.encode(), b"false", b"", HEAD.encode(), raw]
+        with patch("subprocess.check_output", side_effect=responses):
+            result = classify_compare(data, BASE, HEAD, verify_checkout=True)
+        self.assertEqual(result["decision"], DECISION_SKIP)
+        self.assertEqual(result["changed_file_count"], 300)
+
+    def test_unreliable_git_output_cannot_release(self):
+        import subprocess
+        names = [f"app/{i}.py" for i in range(300)]
+        data = make_compare(names)
+        raw = b"".join(b"M\0" + path.encode() + b"\0" for path in names)
+        for output in (raw[:-1], raw[:-len(b"M\0app/299.py\0")],
+                       raw + b"M\0APP/1.py\0", raw + b"R\0old\0new\0",
+                       raw + b"D\0old\0A\0new\0", raw + b"M\0../bad\0",
+                       subprocess.TimeoutExpired("git", 20)):
+            responses = [HEAD.encode(), b"false", b"", HEAD.encode(), output]
+            with patch("subprocess.check_output", side_effect=responses):
+                with self.assertRaises(ComparisonError):
+                    classify_compare(data, BASE, HEAD, verify_checkout=True)
+
+    def test_incomplete_history_is_rejected(self):
+        from dev_source_only_release_gate import _complete_files
+        with patch("subprocess.check_output", side_effect=[HEAD.encode(), b"true"]):
+            with self.assertRaises(ComparisonError):
+                _complete_files(BASE, HEAD, [], [])
+
+
 class GateTests(unittest.TestCase):
     def test_windows_native_source_only_skips_restart(self):
         d = make_compare([
@@ -527,6 +635,55 @@ class GitHubCompareAuthenticationTests(unittest.TestCase):
         self.assertFalse(verdict["worker_dispatch_permitted"])
         self.assertNotIn(secret, output.getvalue())
 
+
+
+class DevPushScopeTest(unittest.TestCase):
+    def route(self, files, event="push", ref="refs/heads/develop", before="a"*40,
+              checkout="b"*40, parent="a"*40):
+        from dev_push_scope import classify
+
+        def git(*args):
+            if args[0] == "rev-parse":
+                return checkout if args[1] == "HEAD" else parent
+            return "".join(f"{header}\0{path}\0" for path, header in files)
+        return classify(event, ref, before, "b"*40, git)
+
+    def test_exact_component(self):
+        from dev_push_scope import ISOLATED, CONTROL
+        add = ":000000 100644 000 ab1 A"
+        modify = ":100644 100644 ab1 ab2 M"
+        files = [(p, add) for p in ISOLATED] + [("AGENTS.md", modify)]
+        self.assertEqual(self.route(files), "tenant-executor")
+        self.assertEqual(self.route([(p, modify) for p in CONTROL]), "routing-only")
+        self.assertEqual(self.route([("AGENTS.md", modify)]), "shared")
+        for path in ("artifacts/api-server/src/app.ts", "deploy/ai-workers/other.py",
+                     "artifacts/api-server/src/services/engineeringOwnerOtp.ts",
+                     "artifacts/api-server/src/services/engineeringStage2Review.ts",
+                     "deploy/ai-workers/tenant_pos_dev_executor.py\nother",
+                     "scripts/vps/dev_push_scope.py"):
+            with self.subTest(path=path):
+                self.assertEqual(self.route(files + [(path, modify)]), "shared")
+
+    def test_no_inferred_scope(self):
+        path = "deploy/ai-workers/tenant_pos_dev_executor.py"
+        files = [(path, ":100644 100644 ab1 ab2 M")]
+        for options in (dict(event="workflow_dispatch"), dict(ref="refs/heads/main"),
+                        dict(before="0"*40), dict(before=""), dict(parent="c"*40)):
+            self.assertEqual(self.route(files, **options), "shared")
+        with self.assertRaises(ValueError):
+            self.route(files, checkout="c"*40)
+        for header in (":100644 000000 ab1 000 D", ":100644 120000 ab1 ab2 T",
+                       ":100644 100755 ab1 ab2 M", "invalid"):
+            self.assertEqual(self.route([(path, header)]), "shared")
+        self.assertEqual(self.route([]), "shared")
+
+    def test_release_requires_positive_decision(self):
+        workflow = (Path(__file__).resolve().parents[2] /
+                    ".github/workflows/hostinger-dev-deploy.yml").read_text()
+        self.assertIn("needs.source-only-scope.outputs.skip_restart == 'false'", workflow)
+        self.assertIn("if: steps.scope.outputs.route == 'shared'", workflow)
+        self.assertIn("PUSH_BEFORE: ${{ github.event.before }}", workflow)
+        self.assertIn("SHARED_DEV_RELEASE=NOT_REQUESTED", workflow)
 
 if __name__ == "__main__":
     unittest.main()

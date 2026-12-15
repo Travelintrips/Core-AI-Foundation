@@ -1,6 +1,6 @@
 # CST Global Development SOP & Auto-Recovery
 
-Versi 1.0.0 · 21 November 2026 · Pemilik: CST
+Versi 1.1.0 · 13 Desember 2026 · Pemilik: CST
 
 ## Sumber resmi dan cakupan
 
@@ -19,6 +19,17 @@ Catat job ID, aplikasi, repo, lingkungan tujuan, identitas pemohon, izin tindaka
 | Fitur baru | Gunakan komponen yang ada, uji alur utama dan penolakan, jalankan CI dan E2E DEV. |
 | Konfigurasi | Catat target dan perbedaan konfigurasi tanpa nilai rahasia. Uji startup, readiness dan alur terkait. Siapkan pemulihan konfigurasi. |
 | Kritis | Autentikasi, database, pengamanan, dan tindakan berisiko mengikuti gerbang izin yang berlaku. Perubahan PROD selalu memerlukan persetujuan eksplisit pemilik untuk versi, target dan tindakan terkait. |
+
+## Kebijakan review berbasis risiko — keputusan Owner 13 Desember 2026
+
+ChatGPT adalah coder sekaligus reviewer utama untuk pekerjaan yang diterima melalui ChatGPT. Self-review harus jujur, terikat SHA dan cakupan perubahan, serta tidak boleh diklaim sebagai review independen. OpenClaw adalah asisten eksekusi; review independen AI bersifat opsional. Tidak ada panggilan API reviewer otomatis untuk pekerjaan rutin, setiap commit, atau pengulangan tanpa perubahan material.
+
+- Untuk perubahan rutin, cukup self-review, pengujian lokal relevan, CI dan verifikasi fungsional DEV. Catat self-review pada PR bila checker mewajibkannya.
+- Untuk perubahan sensitif (auth, OTP, hak akses, keamanan, keuangan, migrasi, deployment atau gerbang review), pertahankan review manusia GitHub yang berbeda dari author dan terikat HEAD sesuai aturan yang berlaku. Review AI tambahan dapat diminta sesuai risiko, bukan pengganti approval manusia.
+- Bukti lama hanya digunakan dalam batas SHA dan cakupan yang valid. Jika review AI opsional gagal karena saldo, jangan mengulang seluruh source; lanjutkan uji yang diizinkan. Jangan memalsukan receipt OpenClaw.
+- CI, pembatasan akses, OTP Owner dan persetujuan PROD tidak berubah. Aktivasi kebijakan runtime dan ruleset memerlukan implementasi serta verifikasi; SOP ini sendiri bukan bypass.
+
+Format self-review PR (DEV): satu komentar JSON `CST_CHATGPT_SELF_REVIEW_V1` dengan `reviewer: ChatGPT`, `sourceSha`, `verdict: PASS_SELF_REVIEW`, dan `reviewedPaths` yang sama dengan daftar file PR. Ini deklarasi author, bukan bukti independen atau otorisasi rilis.
 
 ## Fastlane DEV
 
