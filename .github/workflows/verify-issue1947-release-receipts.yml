@@ -5,6 +5,8 @@ on:
     branches: [develop]
     paths:
       - ".github/workflows/verify-issue1947-release-receipts.yml"
+      - "scripts/vps/issue1947_release_readback.py"
+      - "scripts/vps/test_issue1947_release_readback.py"
       - "scripts/vps/issue1947_release_receipts.py"
       - "scripts/vps/issue1947_release_snapshot.py"
       - "scripts/vps/test_issue1947_release_receipts.py"
@@ -44,10 +46,11 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           python -B -m unittest -q \
+            test_issue1947_release_readback \
             test_issue1947_release_snapshot test_issue1947_release_receipts \
             test_issue1947_dev_release_authorization test_issue1947_postmerge_evidence \
             test_issue1947_release_gate_integration test_dev_source_only_release_gate
-      - name: Reproduce the baseline to PR 2010 merge diff from local Git objects only
+      - name: Reproduce PR 2010 and 2012 inventories from local Git objects only
         run: |
           set -euo pipefail
           python -B - <<'PY'
@@ -61,8 +64,22 @@ jobs:
               source_sha="83f6cf880657da5d0a74fbe1b97f16524acf33a8",
               merge_base_parent="8a3fb27a54eeebfa512d3f000c1562be92b425c7",
               pr_head_sha="4bd61e8d07523751158b7661e357bbfc9a495c43")
-          if result.changed_file_count != 315:
+          if (result.changed_file_count != 315 or
+                  result.inventory_sha256 != "6bf39ec4fd681e477e890f3126021a0b58e2ef5776b180807d4408852ba450ff"):
               raise SystemExit("Historical inventory mismatch")
           print(result)
+
+          # Compare full Git history with the separately reconstructed inventory
+          # for the merge that introduced the receipt verifier (run 49625627628).
+          merged = read_source_inventory(
+              cwd=".",
+              baseline_sha="7031f86eb3d729b496d301a2e4838ec6cf5a80b2",
+              source_sha="14b0a3a150e66c7c8a7a4fafbc6a05b8ba815d89",
+              merge_base_parent="83f6cf880657da5d0a74fbe1b97f16524acf33a8",
+              pr_head_sha="bf3970bba16b96a178db8f6954177a8880e206c2")
+          if (merged.changed_file_count != 320 or
+                  merged.inventory_sha256 != "ab58714acabdc1dd8767afa1dcc353a4b861e454b9a58edad7fa171e9955494b"):
+              raise SystemExit("PR 2012 inventory mismatch")
+          print(merged)
           print("LIVE_RECEIPTS_CHECKED=FALSE RELEASE_AUTHORIZED=FALSE")
           PY
