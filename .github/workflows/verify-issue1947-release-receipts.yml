@@ -1,0 +1,68 @@
+name: Issue1947 DEV release receipt comparison
+
+on:
+  pull_request:
+    branches: [develop]
+    paths:
+      - ".github/workflows/verify-issue1947-release-receipts.yml"
+      - "scripts/vps/issue1947_release_receipts.py"
+      - "scripts/vps/issue1947_release_snapshot.py"
+      - "scripts/vps/test_issue1947_release_receipts.py"
+      - "scripts/vps/test_issue1947_release_snapshot.py"
+      - "scripts/vps/issue1947_dev_release_authorization.py"
+      - "scripts/vps/issue1947_postmerge_evidence.py"
+      - "scripts/vps/test_issue1947_postmerge_evidence.py"
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    name: Test synthetic receipts and reproduce the historical DEV inventory
+    if: >-
+      github.repository == 'Travelintrips/Core-AI-Foundation' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PYTHONPATH: scripts/vps
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install the signature verification dependency
+        run: python -m pip install cryptography==50.0.2
+      - name: Test the exact PR head and the unchanged release holds
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          python -B -m unittest -q \
+            test_issue1947_release_snapshot test_issue1947_release_receipts \
+            test_issue1947_dev_release_authorization test_issue1947_postmerge_evidence \
+            test_issue1947_release_gate_integration test_dev_source_only_release_gate
+      - name: Reproduce the baseline to PR 2010 merge diff from local Git objects only
+        run: |
+          set -euo pipefail
+          python -B - <<'PY'
+          from issue1947_release_snapshot import read_source_inventory
+
+          # Immutable regression fixture from DEV classification run 49620931248.
+          # This does not query DEV or identify a current deployment target.
+          result = read_source_inventory(
+              cwd=".",
+              baseline_sha="7031f86eb3d729b496d301a2e4838ec6cf5a80b2",
+              source_sha="83f6cf880657da5d0a74fbe1b97f16524acf33a8",
+              merge_base_parent="8a3fb27a54eeebfa512d3f000c1562be92b425c7",
+              pr_head_sha="4bd61e8d07523751158b7661e357bbfc9a495c43")
+          if result.changed_file_count != 315:
+              raise SystemExit("Historical inventory mismatch")
+          print(result)
+          print("LIVE_RECEIPTS_CHECKED=FALSE RELEASE_AUTHORIZED=FALSE")
+          PY
