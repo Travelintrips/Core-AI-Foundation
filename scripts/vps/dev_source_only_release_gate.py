@@ -8,6 +8,7 @@ import argparse
 import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 from urllib.request import Request, urlopen
@@ -144,7 +145,53 @@ def verdict(decision, reason, count=0):
     }
 
 
-def classify_compare(data, base_sha, target_sha):
+def _complete_files(base, target, commits, sample):
+    """Verify a full Git checkout against the capped Compare response."""
+    def git(*args):
+        try:
+            return subprocess.check_output(
+                ["git", "--no-replace-objects", *args], stderr=subprocess.DEVNULL,
+                timeout=20,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise ComparisonError("Git evidence unavailable") from exc
+
+    if (git("rev-parse", "HEAD").strip() != target.encode() or
+            git("rev-parse", "--is-shallow-repository").strip() != b"false"):
+        raise ComparisonError("full checkout of exact target required")
+    git("merge-base", "--is-ancestor", base, target)
+    expected = sorted(canonical_sha(c.get("sha")) for c in commits)
+    actual = git("rev-list", "--max-count=251", base + ".." + target).decode().splitlines()
+    if sorted(actual) != expected:
+        raise ComparisonError("Git and Compare commit histories differ")
+
+    raw = git("diff-tree", "--no-commit-id", "--name-status", "--no-renames",
+              "--no-ext-diff", "--ignore-submodules=none", "-r", "-z", base, target, "--")
+    fields = raw.decode("utf-8").split("\0")
+    if fields.pop() or len(fields) % 2 or len(fields) < 600:
+        raise ComparisonError("incomplete Git file list")
+    kinds = {"A": "added", "M": "modified", "D": "removed"}
+    files = {}
+    for code, name in zip(fields[::2], fields[1::2]):
+        if code not in kinds or name in files:
+            raise ComparisonError("unsupported or duplicate Git change")
+        files[name] = kinds[code]
+    # Do not infer rename status from a partial list.
+    if "added" in files.values() and "removed" in files.values():
+        raise ComparisonError("possible rename in large comparison")
+    matched = set()
+    for entry in sample:
+        if not isinstance(entry, dict):
+            raise ComparisonError("invalid Compare entry")
+        name = entry.get("filename")
+        if (not valid_git_path(name) or name in matched or name not in files
+                or files[name] != entry.get("status") or entry.get("previous_filename")):
+            raise ComparisonError("Git and Compare file evidence differ")
+        matched.add(name)
+    return [{"filename": name, "status": kind} for name, kind in files.items()]
+
+
+def classify_compare(data, base_sha, target_sha, *, verify_checkout=False):
     """Classify a complete GitHub Compare payload; never infer missing files."""
     base_sha, target_sha = canonical_sha(base_sha), canonical_sha(target_sha)
     if base_sha == target_sha:
@@ -169,12 +216,18 @@ def classify_compare(data, base_sha, target_sha):
             type(behind) is not int or behind != 0):
         raise ComparisonError("target not a strict descendant of deployed SHA")
     files = data.get("files")
-    if not isinstance(files, list) or not 1 <= len(files) < 300:
+    if not isinstance(files, list) or not 1 <= len(files) <= 300 or (len(files) == 300 and not verify_checkout):
         raise ComparisonError("missing or potentially truncated file list")
     if type(data.get("total_commits")) is not int or not 1 <= data["total_commits"] <= 250:
         raise ComparisonError("missing or truncated commit history")
     if data["total_commits"] != ahead or len(commits) != ahead:
         raise ComparisonError("incomplete compare commit list")
+    if len(files) == 300:
+        files = _complete_files(base_sha, target_sha, commits, files)
+    return _classify_files(files)
+
+
+def _classify_files(files):
     seen = set()
     app_changes = []
     held_owner_otp_changes = []
@@ -247,7 +300,10 @@ def compare_remote(base_sha, target_sha, timeout=12):
         raw = response.read(4 * 1024 * 1024 + 1)
         if len(raw) > 4 * 1024 * 1024:
             raise ComparisonError("compare response exceeded bounded size")
-    return classify_compare(json.loads(raw), base_sha, target_sha)
+    return classify_compare(
+        json.loads(raw), base_sha, target_sha,
+        verify_checkout=os.environ.get("CST_VERIFY_DEV_CHECKOUT") == "true",
+    )
 
 
 def main():

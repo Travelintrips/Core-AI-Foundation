@@ -33,6 +33,96 @@ def make_compare(names, status="ahead"):
     }
 
 
+class VerifiedInventoryTests(unittest.TestCase):
+    def test_counts_both_holds_after_the_compare_limit(self):
+        import subprocess
+        import tempfile
+        from dev_source_only_release_gate import _complete_files
+
+        def git(*args):
+            return subprocess.check_output(["git", *args], text=True).strip()
+
+        with tempfile.TemporaryDirectory() as root, contextlib.chdir(root):
+            git("init", "-q")
+            git("-c", "user.name=QA", "-c", "user.email=qa@example.invalid",
+                "commit", "--allow-empty", "-qm", "baseline")
+            base = git("rev-parse", "HEAD")
+            for name in [f"000/file-{i}" for i in range(303)] + [
+                "artifacts/api-server/src/services/engineeringOwnerOtp.ts",
+                "artifacts/api-server/src/services/engineeringStage2Review.ts",
+            ]:
+                path = Path(name)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+            git("add", ".")
+            git("-c", "user.name=QA", "-c", "user.email=qa@example.invalid",
+                "commit", "-qm", "candidate")
+            head = git("rev-parse", "HEAD")
+            data = make_compare([])
+            data["base_commit"]["sha"] = data["merge_base_commit"]["sha"] = base
+            data["commits"][0]["sha"] = head
+            data["files"] = [{"filename": f"000/file-{i}", "status": "added"}
+                             for i in range(300)]
+            def classify(payload):
+                return classify_compare(payload, base, head, verify_checkout=True)
+
+            result = classify(data)
+            self.assertEqual(result["changed_file_count"], 305)
+            self.assertEqual(result["decision"], DECISION_BLOCK)
+            self.assertEqual(result["reason"], "ISSUE1947_OWNER_OTP_RELEASE_AUTH_UNVERIFIED")
+            for change in ({"filename": "absent"}, {"filename": "000/file-1"},
+                           {"previous_filename": "old"}, {"status": "modified"}):
+                bad = copy.deepcopy(data)
+                bad["files"][0].update(change)
+                with self.assertRaises(ComparisonError):
+                    classify(bad)
+            bad = copy.deepcopy(data)
+            bad["commits"].insert(0, {"sha": BASE})
+            bad["ahead_by"] = bad["total_commits"] = 2
+            with self.assertRaises(ComparisonError):
+                classify(bad)
+            with self.assertRaises(ComparisonError):
+                _complete_files(head, base, [], [])
+            otp_path = Path("artifacts/api-server/src/services/engineeringOwnerOtp.ts")
+            otp_path.unlink()
+            git("add", "-u")
+            git("-c", "user.name=QA", "-c", "user.email=qa@example.invalid",
+                "commit", "--amend", "-qm", "stage2 only")
+            head = git("rev-parse", "HEAD")
+            data["commits"][0]["sha"] = head
+            self.assertEqual(classify(data)["reason"], "ISSUE1947_STAGE2_REVIEW_RELEASE_AUTH_UNVERIFIED")
+
+    def test_exact_boundary_with_verified_tree(self):
+        names = [f"scripts/windows/ai-core/test-{i}.py" for i in range(300)]
+        data = make_compare(names)
+        raw = b"".join(b"M\0" + path.encode() + b"\0" for path in names)
+        responses = [HEAD.encode(), b"false", b"", HEAD.encode(), raw]
+        with patch("subprocess.check_output", side_effect=responses):
+            result = classify_compare(data, BASE, HEAD, verify_checkout=True)
+        self.assertEqual(result["decision"], DECISION_SKIP)
+        self.assertEqual(result["changed_file_count"], 300)
+
+    def test_unreliable_git_output_cannot_release(self):
+        import subprocess
+        names = [f"app/{i}.py" for i in range(300)]
+        data = make_compare(names)
+        raw = b"".join(b"M\0" + path.encode() + b"\0" for path in names)
+        for output in (raw[:-1], raw[:-len(b"M\0app/299.py\0")],
+                       raw + b"M\0APP/1.py\0", raw + b"R\0old\0new\0",
+                       raw + b"D\0old\0A\0new\0", raw + b"M\0../bad\0",
+                       subprocess.TimeoutExpired("git", 20)):
+            responses = [HEAD.encode(), b"false", b"", HEAD.encode(), output]
+            with patch("subprocess.check_output", side_effect=responses):
+                with self.assertRaises(ComparisonError):
+                    classify_compare(data, BASE, HEAD, verify_checkout=True)
+
+    def test_incomplete_history_is_rejected(self):
+        from dev_source_only_release_gate import _complete_files
+        with patch("subprocess.check_output", side_effect=[HEAD.encode(), b"true"]):
+            with self.assertRaises(ComparisonError):
+                _complete_files(BASE, HEAD, [], [])
+
+
 class GateTests(unittest.TestCase):
     def test_windows_native_source_only_skips_restart(self):
         d = make_compare([

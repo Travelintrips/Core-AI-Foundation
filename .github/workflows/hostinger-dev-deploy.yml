@@ -23,7 +23,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 2
+          fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
       - name: Identify isolated Tenant POS executor and routing changes
         id: scope
@@ -53,6 +54,7 @@ jobs:
           EXPECTED_SHA: ${{ github.sha }}
           EVENT_NAME: ${{ github.event_name }}
           # Ephemeral GitHub Actions read-scoped token; never echo or persist.
+          CST_VERIFY_DEV_CHECKOUT: "true"
           GITHUB_COMPARE_TOKEN: ${{ github.token }}
           DEV_DOMAIN: dev.cstlogistic.co.id
           DEV_VPS_IP: 72.61.210.205
