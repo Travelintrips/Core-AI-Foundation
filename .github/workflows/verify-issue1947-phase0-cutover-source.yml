@@ -4,11 +4,18 @@ on:
   pull_request:
     paths:
       - ".github/workflows/verify-issue1947-phase0-cutover-source.yml"
-      - "artifacts/api-server/src/engineering-owner-otp-phase0-candidate-runtime.ts"
-      - "artifacts/api-server/src/routes/engineeringPhase0CutoverHttpCandidate.ts"
-      - "artifacts/api-server/src/services/engineeringPhase0Cutover*.ts"
-      - "scripts/dev/issue1947_phase0_cutover*.mjs"
-      - "scripts/dev/test_issue1947_phase0_cutover*.mjs"
+      # Bundle transitively imports API and workspace libraries, including
+      # the standalone entry, Policy B modules and build configuration.
+      - "artifacts/api-server/**"
+      - "lib/**"
+      - "scripts/dev/issue1947_*.mjs"
+      - "scripts/dev/test_issue1947_*.mjs"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - "package.json"
+      - ".npmrc"
+      - "tsconfig*.json"
+      - "patches/**"
 
 permissions:
   contents: read
