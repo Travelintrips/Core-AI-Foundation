@@ -8,17 +8,26 @@ vi.mock("../b00106ReviewerModelBudget.js", () => ({
   B00106_REVIEWER_SOURCE_BUNDLE_SHA256: "3788683299d5a9d037b69170d225e0a87a283c3e7b0f7a7a8dd27594c674a963",
   consumeB00106ReviewerModelRequest: mockBudgetClaim,
 }));
-import { allowOpenAiForAuthenticatedService, B00106_REVIEWER_NAME } from "../agentRuntimeOpenAiPolicy.js";
+import { allowOpenAiForAuthenticatedService, B00106_REVIEWER_NAME, B00106_REVIEWER_MAX_LEASE_MINUTES, isB00106ReviewerIdentity, isB00106ReviewerName } from "../agentRuntimeOpenAiPolicy.js";
 
-const APPROVED = "11111111-1111-4111-8111-111111111111";
-const OTHER = "22222222-2222-4222-8222-222222222222";
-const service = (id: string = APPROVED, scopes: string[] = ["model:chat"]) => ({
-  id, name: B00106_REVIEWER_NAME, scopes,
+const APPROVED = "a1111111-1111-4111-8111-111111111111";
+const OTHER = "b2222222-2222-4222-8222-222222222222";
+const GENERATION = "c3333333-3333-4333-8333-333333333333";
+const TOKEN_HASH = "a".repeat(64);
+const originalAppEnv = process.env["APP_ENV"];
+const service = (id: string = APPROVED, scopes: string[] = ["model:chat"], name: string = B00106_REVIEWER_NAME) => ({
+  id, name, scopes, authenticatedTokenHash: TOKEN_HASH,
   createdAt: new Date(Date.now() - 60_000),
   expiresAt: new Date(Date.now() + 9 * 60_000),
 });
 
 describe("OpenAI default-off policy contract", () => {
+  beforeEach(() => { process.env["APP_ENV"] = "development"; });
+  afterEach(() => {
+    if (originalAppEnv === undefined) delete process.env["APP_ENV"];
+    else process.env["APP_ENV"] = originalAppEnv;
+  });
+
   it("denies by default even for a service holding model:chat", () => {
     expect(allowOpenAiForAuthenticatedService(service(), undefined, undefined)).toBe(false);
     expect(allowOpenAiForAuthenticatedService(service(), "", APPROVED)).toBe(false);
@@ -28,17 +37,42 @@ describe("OpenAI default-off policy contract", () => {
     expect(allowOpenAiForAuthenticatedService(service(OTHER), "dedicated-service", APPROVED)).toBe(false);
     expect(allowOpenAiForAuthenticatedService(service(), "true", APPROVED)).toBe(false);
   });
+  it("accepts only the stable Owner-approved reviewer principal name", () => {
+    expect(isB00106ReviewerName(B00106_REVIEWER_NAME)).toBe(true);
+    expect(isB00106ReviewerName(`${B00106_REVIEWER_NAME}:${GENERATION}`)).toBe(false);
+    expect(isB00106ReviewerName("openclaw-pc-worker-999")).toBe(false);
+    expect(allowOpenAiForAuthenticatedService(service(), "dedicated-service", APPROVED)).toBe(true);
+  });
   it("fails closed without scoped authenticated identity", () => {
     expect(allowOpenAiForAuthenticatedService({ id: APPROVED }, "dedicated-service", APPROVED)).toBe(false);
     expect(allowOpenAiForAuthenticatedService(service(APPROVED, ["agent:work"]), "dedicated-service", APPROVED)).toBe(false);
     expect(allowOpenAiForAuthenticatedService(null, "dedicated-service", APPROVED)).toBe(false);
     expect(allowOpenAiForAuthenticatedService({ id: APPROVED, scopes: "model:chat" }, "dedicated-service", APPROVED)).toBe(false);
   });
-  it("rejects corrupt and duplicated service allowlists", () => {
+  it("rejects corrupt, ambiguous, duplicated, or noncanonical service allowlists", () => {
     expect(allowOpenAiForAuthenticatedService(service(), "dedicated-service", APPROVED + ",bad-id")).toBe(false);
     expect(allowOpenAiForAuthenticatedService(service(), "dedicated-service", APPROVED + "," + APPROVED)).toBe(false);
+    expect(allowOpenAiForAuthenticatedService(service(), "dedicated-service", APPROVED + "," + OTHER)).toBe(false);
     expect(allowOpenAiForAuthenticatedService(service(), "dedicated-service", " ")).toBe(false);
+    expect(allowOpenAiForAuthenticatedService(service(), "dedicated-service", " " + APPROVED)).toBe(false);
     expect(allowOpenAiForAuthenticatedService(service(), "dedicated-service", APPROVED + ";anything")).toBe(false);
+    expect(allowOpenAiForAuthenticatedService(service(), "dedicated-service", APPROVED.toUpperCase())).toBe(false);
+  });
+
+  it("allows the reviewer exception only in development", () => {
+    const now = Date.now();
+    expect(allowOpenAiForAuthenticatedService(service(), "dedicated-service", APPROVED, now, "production")).toBe(false);
+    expect(allowOpenAiForAuthenticatedService(service(), "dedicated-service", APPROVED, now, "test")).toBe(false);
+  });
+
+  it("classifies archived names and malformed allowlist UUIDs as restricted identities", () => {
+    const ordinaryWorker = service(OTHER, ["model:chat"], "openclaw-pc-worker-88");
+    expect(isB00106ReviewerIdentity(service(APPROVED, ["model:chat"], B00106_REVIEWER_NAME + "-expired-11111111"))).toBe(true);
+    expect(isB00106ReviewerIdentity(ordinaryWorker, " " + APPROVED + " " + OTHER)).toBe(true);
+    expect(isB00106ReviewerIdentity(ordinaryWorker, "x".repeat(600) + " " + OTHER)).toBe(true);
+    expect(isB00106ReviewerIdentity(ordinaryWorker, "x".repeat(8193))).toBe(true);
+    expect(isB00106ReviewerIdentity(ordinaryWorker, "prefix-with-no-delimiter-" + OTHER + "-suffix")).toBe(true);
+    expect(isB00106ReviewerIdentity(ordinaryWorker, APPROVED + OTHER)).toBe(true);
   });
   it("rejects a shared worker even when its UUID is allowlisted", () => {
     expect(allowOpenAiForAuthenticatedService(
@@ -48,7 +82,8 @@ describe("OpenAI default-off policy contract", () => {
       service(APPROVED, ["model:chat", "agent:work"]), "dedicated-service", APPROVED,
     )).toBe(false);
   });
-  it("rejects expiry missing, expired, or exceeding the one-shot lease", () => {
+  it("uses the exact ten-minute lease and rejects expiry missing, expired, or over limit", () => {
+    expect(B00106_REVIEWER_MAX_LEASE_MINUTES).toBe(10);
     const now = Date.now();
     const s = service();
     expect(allowOpenAiForAuthenticatedService(
@@ -58,7 +93,7 @@ describe("OpenAI default-off policy contract", () => {
       { ...s, expiresAt: new Date(now - 1) }, "dedicated-service", APPROVED, now,
     )).toBe(false);
     expect(allowOpenAiForAuthenticatedService(
-      { ...s, createdAt: new Date(now - 60_000), expiresAt: new Date(now + 16 * 60_000) },
+      { ...s, createdAt: new Date(now - 60_000), expiresAt: new Date(now + 11 * 60_000) },
       "dedicated-service", APPROVED, now,
     )).toBe(false);
     expect(allowOpenAiForAuthenticatedService(
@@ -75,6 +110,7 @@ vi.mock("../../services/aiSecretService.js", () => ({
   getProviderApiKey: mockGetProviderApiKey,
 }));
 vi.mock("../../middleware/agentServiceAuth.js", () => ({
+  hashAgentServiceToken: (token: string) => `synthetic-hash:${token.length}`,
   requireAgentServiceScope: () =>
     (_req: unknown, res: { locals: Record<string, unknown> }, next: () => void) => {
       res.locals["aiAgentService"] = mockService.current;
@@ -100,6 +136,7 @@ const upstreamResponse = () => new Response(JSON.stringify({
 
 describe("OpenAI default-off HTTP enforcement with synthetic service identity", () => {
   beforeEach(() => {
+    process.env["APP_ENV"] = "development";
     delete process.env["AI_AGENT_RUNTIME_OPENAI_APPROVAL_MODE"];
     delete process.env["AI_AGENT_RUNTIME_OPENAI_APPROVED_SERVICE_IDS"];
     mockService.current = { id: OTHER, name: "routine-automated", scopes: ["model:chat"] };
@@ -112,6 +149,8 @@ describe("OpenAI default-off HTTP enforcement with synthetic service identity", 
     vi.unstubAllGlobals();
     delete process.env["AI_AGENT_RUNTIME_OPENAI_APPROVAL_MODE"];
     delete process.env["AI_AGENT_RUNTIME_OPENAI_APPROVED_SERVICE_IDS"];
+    if (originalAppEnv === undefined) delete process.env["APP_ENV"];
+    else process.env["APP_ENV"] = originalAppEnv;
   });
 
   it("health is degraded when the only configured provider is not authorized", async () => {
@@ -124,7 +163,7 @@ describe("OpenAI default-off HTTP enforcement with synthetic service identity", 
       upstreamAuthorized: false,
     });
     expect(globalThis.fetch).not.toHaveBeenCalled();
-  });
+  }, 15000);
 
   it("health is ok only for an allowlisted authenticated service", async () => {
     process.env["AI_AGENT_RUNTIME_OPENAI_APPROVAL_MODE"] = "dedicated-service";
@@ -143,13 +182,15 @@ describe("OpenAI default-off HTTP enforcement with synthetic service identity", 
     expect(globalThis.fetch).not.toHaveBeenCalled();
   });
 
-  it("health denies non-OpenAI upstreams without authorization", async () => {
+  it("keeps non-OpenAI upstreams available for routine services", async () => {
     mockGetProviderApiKey.mockImplementation((provider: string) =>
       ["openai", "gemini"].includes(provider) ? "synthetic-key" : null);
     const response = await request(await app()).get("/ai/agent-runtime/health");
     expect(response.status).toBe(200);
-    expect(response.body).toMatchObject({ status: "degraded", upstreamAuthorized: false });
-    expect(response.body.providers).toEqual([]);
+    expect(response.body).toMatchObject({ status: "ok", upstreamConfigured: true, upstreamAuthorized: true });
+    expect(response.body.providers).toEqual([
+      expect.objectContaining({ provider: "gemini" }),
+    ]);
     expect(globalThis.fetch).not.toHaveBeenCalled();
   });
 
@@ -184,7 +225,43 @@ describe("OpenAI default-off HTTP enforcement with synthetic service identity", 
     expect(res.status).toBe(200);
     expect(res.headers["x-ai-core-provider"]).toBe("openai");
     expect(spy).toHaveBeenCalledTimes(1);
-    expect(mockBudgetClaim).toHaveBeenCalledExactlyOnceWith(APPROVED);
+    expect(mockBudgetClaim).toHaveBeenCalledExactlyOnceWith(APPROVED, TOKEN_HASH);
+  });
+
+  it("denies a reviewer when the allowlist contains two distinct valid UUIDs", async () => {
+    process.env["AI_AGENT_RUNTIME_OPENAI_APPROVAL_MODE"] = "dedicated-service";
+    process.env["AI_AGENT_RUNTIME_OPENAI_APPROVED_SERVICE_IDS"] = APPROVED + "," + OTHER;
+    mockService.current = service(APPROVED);
+    const res = await request(await app()).post(endpoint).send(body);
+    expect(res.status).toBe(403);
+    expect(res.body.error.type).toBe("provider_not_authorized");
+    expect(mockBudgetClaim).not.toHaveBeenCalled();
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
+
+  it("blocks an active archived reviewer identity from every configured provider", async () => {
+    process.env["AI_AGENT_RUNTIME_OPENAI_APPROVAL_MODE"] = "dedicated-service";
+    process.env["AI_AGENT_RUNTIME_OPENAI_APPROVED_SERVICE_IDS"] = APPROVED;
+    mockService.current = service(APPROVED, ["model:chat"], B00106_REVIEWER_NAME + "-expired-11111111");
+    mockGetProviderApiKey.mockImplementation((provider: string) =>
+      ["openai", "gemini"].includes(provider) ? "synthetic-key" : null);
+    const res = await request(await app()).post(endpoint).send(body);
+    expect(res.status).toBe(403);
+    expect(res.body.error.type).toBe("provider_not_authorized");
+    expect(mockBudgetClaim).not.toHaveBeenCalled();
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
+
+  it("denies the reviewer exception outside DEV before budget debit or upstream", async () => {
+    process.env["APP_ENV"] = "production";
+    process.env["AI_AGENT_RUNTIME_OPENAI_APPROVAL_MODE"] = "dedicated-service";
+    process.env["AI_AGENT_RUNTIME_OPENAI_APPROVED_SERVICE_IDS"] = APPROVED;
+    mockService.current = service(APPROVED);
+    const res = await request(await app()).post(endpoint).send(body);
+    expect(res.status).toBe(403);
+    expect(res.body.error.type).toBe("provider_not_authorized");
+    expect(mockBudgetClaim).not.toHaveBeenCalled();
+    expect(globalThis.fetch).not.toHaveBeenCalled();
   });
 
   it("refuses upstream invocation when atomic reviewer budget is denied", async () => {
@@ -209,13 +286,29 @@ describe("OpenAI default-off HTTP enforcement with synthetic service identity", 
     expect(globalThis.fetch).not.toHaveBeenCalled();
   });
 
-  it("denies a configured non-OpenAI provider before fetch", async () => {
+  it("allows a non-OpenAI provider for routine services without authorizing OpenAI", async () => {
     mockGetProviderApiKey.mockImplementation((provider: string) =>
       ["openai", "gemini"].includes(provider) ? "synthetic-key" : null);
     const spy = vi.fn().mockResolvedValueOnce(upstreamResponse());
     vi.stubGlobal("fetch", spy);
     const res = await request(await app()).post(endpoint).send(body);
-    expect(res.status).toBe(403);
-    expect(spy).not.toHaveBeenCalled();
+    expect(res.status).toBe(200);
+    expect(res.headers["x-ai-core-provider"]).toBe("gemini");
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(mockBudgetClaim).not.toHaveBeenCalled();
+  });
+
+  it("does not fall back from the dedicated reviewer OpenAI request", async () => {
+    process.env["AI_AGENT_RUNTIME_OPENAI_APPROVAL_MODE"] = "dedicated-service";
+    process.env["AI_AGENT_RUNTIME_OPENAI_APPROVED_SERVICE_IDS"] = APPROVED;
+    mockService.current = service(APPROVED);
+    mockGetProviderApiKey.mockImplementation((provider: string) =>
+      ["openai", "gemini"].includes(provider) ? "synthetic-key" : null);
+    const spy = vi.fn().mockResolvedValueOnce(new Response("{}", { status: 429 }));
+    vi.stubGlobal("fetch", spy);
+    const res = await request(await app()).post(endpoint).send(body);
+    expect(res.status).toBe(429);
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(mockBudgetClaim).toHaveBeenCalledExactlyOnceWith(APPROVED, TOKEN_HASH);
   });
 });

@@ -56,14 +56,18 @@ function auditRows(calls: unknown[][]) {
 
 describe("isolated HTTP usage telemetry canary", () => {
   beforeEach(() => {
-    process.env["AI_AGENT_RUNTIME_OPENAI_APPROVAL_MODE"] = "dedicated-service";
-    process.env["AI_AGENT_RUNTIME_OPENAI_APPROVED_SERVICE_IDS"] = "11111111-1111-4111-8111-111111111111";
+    vi.stubEnv("APP_ENV", "development");
+    vi.stubEnv("AI_AGENT_RUNTIME_OPENAI_APPROVAL_MODE", "dedicated-service");
+    vi.stubEnv("AI_AGENT_RUNTIME_OPENAI_APPROVED_SERVICE_IDS", "11111111-1111-4111-8111-111111111111");
     vi.restoreAllMocks();
     vi.clearAllMocks();
     mockGetProviderApiKey.mockImplementation((provider: string) => provider === "openai" ? "synthetic-test-key-not-real" : null);
     vi.stubGlobal("fetch", vi.fn(() => { throw new Error("UNMOCKED_NETWORK_BLOCKED"); }));
   });
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  });
 
   it("records actual upstream usage, opaque request IDs and never logs user or provider response text", async () => {
     const fetchMock = vi.fn().mockResolvedValueOnce(success());
