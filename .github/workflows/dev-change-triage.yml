@@ -3,6 +3,11 @@ on:
   pull_request:
     branches: [develop, 'feat/aicore-dev-*', 'feat/b00106-dev-*']
     types: [opened, synchronize, reopened, ready_for_review]
+  workflow_call:
+    inputs:
+      ci_result:
+        type: string
+        required: true
 permissions:
   pull-requests: read
 jobs:
@@ -13,6 +18,7 @@ jobs:
       - name: Summarize scope without checking out PR code
         env:
           GH_TOKEN: ${{ github.token }}
+          CI_RESULT: ${{ inputs.ci_result || 'pending' }}
         shell: python
         run: |
           import json, os, re, urllib.request
@@ -35,6 +41,16 @@ jobs:
                       return "SENSITIVE"
               return "ROUTINE_CANDIDATE" if routine else "HOLD"
 
+          def review_outcome(scope, ci_result):
+              # The summary is advisory; neither classification nor CI grants approval.
+              if scope != "ROUTINE_CANDIDATE":
+                  return "ESCALATION_REQUIRED"
+              if ci_result == "pending":
+                  return "WAIT_CI"
+              if ci_result == "success":
+                  return "ROUTINE_CI_PASS_ADVISORY"
+              return "ESCALATION_REQUIRED"
+
           def main():
               event = json.load(open(os.environ["GITHUB_EVENT_PATH"]))
               pr = event["pull_request"]
@@ -51,9 +67,18 @@ jobs:
               valid = all(p["head"]["sha"] == sha and p["base"]["sha"] == pr["base"]["sha"] and p["state"] == "open" and p["changed_files"] == len(files) for p in (before,after))
               result = classify(files,valid)
               note = {"HOLD":"Manual scope review required.", "SENSITIVE":"Keep independent review and applicable Owner OTP.", "ROUTINE_CANDIDATE":"Record source review, local tests, CI and functional DEV evidence."}[result]
+              ci_result = os.environ.get("CI_RESULT", "pending")
+              outcome = review_outcome(result, ci_result)
+              guidance = {
+                  "WAIT_CI": "Wait for the existing CI verification; do not start a duplicate review.",
+                  "ROUTINE_CI_PASS_ADVISORY": "CI passed for this routine candidate. Reuse valid evidence; no additional OpenClaw advisory request by default.",
+                  "ESCALATION_REQUIRED": "Review the affected evidence and escalate uncertainty, failure or sensitive scope through the authorized review process. Required independent review and Owner OTP continue to apply.",
+              }[outcome]
               with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as out:
                   print(f"### DEV triage · {result}\n\nCommit `{sha}` · {len(files)} paths inspected. {note}\n\nAdvisory only. No approval, merge or deployment granted.",file=out)
-              print(result)
+              with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as out:
+                  print(f"\n### Technical review advisory: {outcome}\n\n{guidance}\n\nNo GitHub approval, grant or automatic provider call.", file=out)
+              print(result, outcome)
 
           if __name__ == "__main__":
               main()
