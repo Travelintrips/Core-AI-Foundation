@@ -18,6 +18,15 @@ import {
 
 export const DEFAULT_AI_CORE_CHAT_MODE = "auto" as const;
 
+/** Exact, read-only DEV diagnostics only. Never dispatches instructions. */
+export function parseDevInternalStatusProbe(message: string): "AI_CORE" | "OPENCLAW" | null {
+  const normalized = message.trim().toLowerCase().replace(/[.!?]+$/, "").trim().replace(/\s+/g, " ");
+  if (/^(?:(?:cek|periksa|check|verifikasi|uji|test) (?:status|koneksi|connection) (?:ai core|aicore)|status (?:ai core|aicore))$/.test(normalized)) return "AI_CORE";
+  if (/^(?:(?:cek|periksa|check|verifikasi) status openclaw|status openclaw|check openclaw status)$/.test(normalized)) return "OPENCLAW";
+  return null;
+}
+
+
 export type AiCoreChatMode = "auto" | "ask" | "agent";
 export type AiCoreChatDispatchKind =
   | "ANSWER"

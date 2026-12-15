@@ -53,6 +53,7 @@ import {
   DEFAULT_AI_CORE_CHAT_MODE,
   parseDirectOpenClawPcCommand,
   parseOpenClawPcCodingRequest,
+  parseDevInternalStatusProbe,
   hasExplicitSourceChange,
   isExplicitCodingOrchestratorRequest,
   detectRemoteWorkerPreset,
@@ -1314,6 +1315,42 @@ async function openAiFirstReadOnlyIntent(
     };
   }
   if (!trimmed || /^\/(?:status|model|routing|help)\b/i.test(trimmed)) return null;
+  // In internal-only DEV, exact read-only status probes do not require a cloud
+  // intent classifier. All other natural-language requests still fail closed.
+  if (isDevInternalOnly()) {
+    const probe = parseDevInternalStatusProbe(trimmed);
+    const statusMeta = { workload: "DETERMINISTIC", costClass: "ZERO", executionLane: "NO_WORKER",
+      workerDispatched: false };
+    if (probe === "AI_CORE") {
+      const runtime = getAutonomousRuntimeStatus();
+      return {
+        ...unavailableAskReply(
+          `AI Core DEV internal-only; runtime autonomous ${runtime.running ? "RUNNING" : "STOPPED"}. Pemeriksaan status lokal, 0 token LLM. Tidak ada pekerjaan dikirim ke OpenClaw.`,
+          "DEV_INTERNAL_ONLY_CLOUD_PROVIDER_DISABLED", statusMeta),
+        route: "DEV_INTERNAL_STATUS",
+        status: { autonomousRunning: runtime.running },
+      };
+    }
+    if (probe === "OPENCLAW") {
+      // Use only the existing fixed read-only registry operation. Never forward
+      // the original input to a generic infrastructure or worker executor.
+      const result = await runInfrastructureOperation("cek status OpenClaw").catch(() => null);
+      if (result?.["operation"] === "EXTERNAL_AGENT_STATUS" && result["mutating"] === false) {
+        return {
+          ...unavailableAskReply(
+            "Status registry OpenClaw berhasil dibaca, tanpa model atau dispatch worker. Ini bukan bukti OpenClaw menerima atau menjalankan pekerjaan.",
+            "DEV_INTERNAL_ONLY_CLOUD_PROVIDER_DISABLED", statusMeta),
+          route: "DEV_INTERNAL_STATUS",
+          data: result["data"],
+        };
+      }
+      return unavailableAskReply("Status registry OpenClaw belum dapat diverifikasi. Tidak ada pekerjaan yang dikirim.",
+        "DEV_INTERNAL_STATUS_UNAVAILABLE", statusMeta);
+    }
+    return unavailableAskReply(
+      "AI Core DEV berada dalam mode internal-only. Pesan ini tidak diteruskan ke OpenClaw dan tidak menjalankan pekerjaan. OpenAI tetap dinonaktifkan; pengiriman pekerjaan memerlukan jalur internal yang sudah berwenang.",
+      "DEV_INTERNAL_ONLY_CLOUD_PROVIDER_DISABLED", { ...statusMeta, workload: workload.workload, costClass: workload.costClass });
+  }
   // Classifier-derived workload must not choose or bypass the semantic brain.
   const cloud = await resolveCloudSelection("REASONING");
   const meta = { workload: workload.workload, costClass: workload.costClass };
