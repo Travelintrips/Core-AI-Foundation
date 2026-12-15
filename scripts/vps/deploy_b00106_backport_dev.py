@@ -25,6 +25,8 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from typing import Mapping, NamedTuple
+from types import MappingProxyType
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -34,42 +36,101 @@ REPO = "Travelintrips/Core-AI-Foundation"
 REPO_URL = "https://github.com/" + REPO + ".git"
 API = "https://api.github.com"
 BASELINE_SOURCE = Path("/opt/cst-vps-dev-release/source")
-CANDIDATE_SHA = "fa66f31238bb0024f077fea19af6e1286a116b6e"
-BASELINE_SHA = "387c802f8b2d6e92d6653b88ccb72496fec16510"
-PR_NUMBER = 1982
-PR_BASE_SHA = "49b44c3cb6b17b7141678e8c6df2db068f4e1353"
-PR_BRANCH = "feat/b00106-dev-backport-387c802f"
-REVIEWER_LOGIN = "bizportal"
-OPENCLAW_ADVISORY_WORKFLOW_NAME = "OpenClaw Advisory Review"
-OPENCLAW_ADVISORY_WORKFLOW_ID = 442776735
-CI_RUNS = {
-    48887988051: "CI Verify",
-    48887988162: "B001-06 DEV Backport PostgreSQL 17 QA",
-    48887988598: "Task 189 DEV delegation",
-}
-ARTIFACT_RUN_ID = 48887988051
-ARTIFACT_ID = 16575282192
-ARTIFACT_NAME = "core-ai-foundation-build"
-ARTIFACT_DIGEST = "sha256:95b04de80f2e3dc6b598436fe8e331da1056d5b05a63169485600c29bc5fdc7c"
-EXPECTED_FILES = {
-    ".github/workflows/b00106-dev-backport-pg17-qa.yml": "added",
-    "artifacts/ai-platform/src/pages/settings.tsx": "modified",
-    "artifacts/api-server/src/middleware/agentServiceAuth.ts": "modified",
-    "artifacts/api-server/src/routes/__tests__/agent-runtime-b00106-credential.test.ts": "added",
-    "artifacts/api-server/src/routes/__tests__/agent-runtime-openai-policy.test.ts": "added",
-    "artifacts/api-server/src/routes/__tests__/agent-runtime-work-claim-gate.test.ts": "added",
-    "artifacts/api-server/src/routes/__tests__/agent-runtime.test.ts": "modified",
-    "artifacts/api-server/src/routes/__tests__/b00106ReviewerModelBudget.pg17.test.ts": "added",
-    "artifacts/api-server/src/routes/__tests__/b00106ReviewerModelBudget.test.ts": "added",
-    "artifacts/api-server/src/routes/agent-runtime.ts": "modified",
-    "artifacts/api-server/src/routes/agentRuntimeOpenAiPolicy.ts": "added",
-    "artifacts/api-server/src/routes/b00106ReviewerModelBudget.ts": "added",
-    "docs/runbooks/b00106-reviewer-credential-defaultoff-source-20261210.md": "added",
-}
-EXPECTED_PR_FILES = {
-    path: status for path, status in EXPECTED_FILES.items()
-    if path != ".github/workflows/b00106-dev-backport-pg17-qa.yml"
-}
+# Single reviewed, immutable release profile. It is intentionally not loaded
+# from CLI arguments, environment variables, worker responses, or live data.
+# Updating a candidate is a separate reviewed source change. No other profile
+# is eligible for execution, and a profile is not Owner release authorization.
+class ReleaseProfile(NamedTuple):
+    candidate_sha: str
+    live_baseline_sha: str
+    pr_number: int
+    pr_base_sha: str
+    pr_branch: str
+    pr_commit_count: int
+    live_commit_count: int
+    reviewer_login: str
+    advisory_workflow_name: str
+    advisory_workflow_id: int
+    required_ci: Mapping[int, str]
+    artifact_run_id: int
+    artifact_id: int
+    artifact_name: str
+    artifact_digest: str
+    live_files: Mapping[str, str]
+    pr_files: Mapping[str, str]
+
+
+RELEASE_PROFILE = ReleaseProfile(
+    candidate_sha="fa66f31238bb0024f077fea19af6e1286a116b6e",
+    live_baseline_sha="387c802f8b2d6e92d6653b88ccb72496fec16510",
+    pr_number=1982,
+    pr_base_sha="49b44c3cb6b17b7141678e8c6df2db068f4e1353",
+    pr_branch="feat/b00106-dev-backport-387c802f",
+    pr_commit_count=11,
+    live_commit_count=14,
+    reviewer_login="bizportal",
+    advisory_workflow_name="OpenClaw Advisory Review",
+    advisory_workflow_id=442776735,
+    required_ci=MappingProxyType({
+        48887988051: "CI Verify",
+        48887988162: "B001-06 DEV Backport PostgreSQL 17 QA",
+        48887988598: "Task 189 DEV delegation",
+    }),
+    artifact_run_id=48887988051,
+    artifact_id=16575282192,
+    artifact_name="core-ai-foundation-build",
+    artifact_digest="sha256:95b04de80f2e3dc6b598436fe8e331da1056d5b05a63169485600c29bc5fdc7c",
+    # These are distinct comparisons. Never infer one allowlist from the other.
+    live_files=MappingProxyType({
+        ".github/workflows/b00106-dev-backport-pg17-qa.yml": "added",
+        "artifacts/ai-platform/src/pages/settings.tsx": "modified",
+        "artifacts/api-server/src/middleware/agentServiceAuth.ts": "modified",
+        "artifacts/api-server/src/routes/__tests__/agent-runtime-b00106-credential.test.ts": "added",
+        "artifacts/api-server/src/routes/__tests__/agent-runtime-openai-policy.test.ts": "added",
+        "artifacts/api-server/src/routes/__tests__/agent-runtime-work-claim-gate.test.ts": "added",
+        "artifacts/api-server/src/routes/__tests__/agent-runtime.test.ts": "modified",
+        "artifacts/api-server/src/routes/__tests__/b00106ReviewerModelBudget.pg17.test.ts": "added",
+        "artifacts/api-server/src/routes/__tests__/b00106ReviewerModelBudget.test.ts": "added",
+        "artifacts/api-server/src/routes/agent-runtime.ts": "modified",
+        "artifacts/api-server/src/routes/agentRuntimeOpenAiPolicy.ts": "added",
+        "artifacts/api-server/src/routes/b00106ReviewerModelBudget.ts": "added",
+        "docs/runbooks/b00106-reviewer-credential-defaultoff-source-20261210.md": "added",
+    }),
+    pr_files=MappingProxyType({
+        "artifacts/ai-platform/src/pages/settings.tsx": "modified",
+        "artifacts/api-server/src/middleware/agentServiceAuth.ts": "modified",
+        "artifacts/api-server/src/routes/__tests__/agent-runtime-b00106-credential.test.ts": "added",
+        "artifacts/api-server/src/routes/__tests__/agent-runtime-openai-policy.test.ts": "added",
+        "artifacts/api-server/src/routes/__tests__/agent-runtime-work-claim-gate.test.ts": "added",
+        "artifacts/api-server/src/routes/__tests__/agent-runtime.test.ts": "modified",
+        "artifacts/api-server/src/routes/__tests__/b00106ReviewerModelBudget.pg17.test.ts": "added",
+        "artifacts/api-server/src/routes/__tests__/b00106ReviewerModelBudget.test.ts": "added",
+        "artifacts/api-server/src/routes/agent-runtime.ts": "modified",
+        "artifacts/api-server/src/routes/agentRuntimeOpenAiPolicy.ts": "added",
+        "artifacts/api-server/src/routes/b00106ReviewerModelBudget.ts": "added",
+        "docs/runbooks/b00106-reviewer-credential-defaultoff-source-20261210.md": "added",
+    }),
+)
+
+# Compatibility aliases used by the existing validators and tests. All values
+# are derived from the reviewed profile; execution scope has not changed.
+CANDIDATE_SHA = RELEASE_PROFILE.candidate_sha
+BASELINE_SHA = RELEASE_PROFILE.live_baseline_sha
+PR_NUMBER = RELEASE_PROFILE.pr_number
+PR_BASE_SHA = RELEASE_PROFILE.pr_base_sha
+PR_BRANCH = RELEASE_PROFILE.pr_branch
+PR_COMMIT_COUNT = RELEASE_PROFILE.pr_commit_count
+LIVE_COMMIT_COUNT = RELEASE_PROFILE.live_commit_count
+REVIEWER_LOGIN = RELEASE_PROFILE.reviewer_login
+OPENCLAW_ADVISORY_WORKFLOW_NAME = RELEASE_PROFILE.advisory_workflow_name
+OPENCLAW_ADVISORY_WORKFLOW_ID = RELEASE_PROFILE.advisory_workflow_id
+CI_RUNS = RELEASE_PROFILE.required_ci
+ARTIFACT_RUN_ID = RELEASE_PROFILE.artifact_run_id
+ARTIFACT_ID = RELEASE_PROFILE.artifact_id
+ARTIFACT_NAME = RELEASE_PROFILE.artifact_name
+ARTIFACT_DIGEST = RELEASE_PROFILE.artifact_digest
+EXPECTED_FILES = RELEASE_PROFILE.live_files
+EXPECTED_PR_FILES = RELEASE_PROFILE.pr_files
 DEV_DOMAIN = "dev.cstlogistic.co.id"
 PROD_DOMAIN = "aicore.cstlogistic.co.id"
 TASK_PROD_DOMAIN = "ai-task.cstlogistic.co.id"
@@ -142,7 +203,7 @@ def validate_pr_snapshot(pr: dict, reviews: list) -> dict:
         or head.get("ref") != PR_BRANCH
         or base.get("sha") != PR_BASE_SHA
     ):
-        raise GateError("PR #1982 is not the exact open candidate")
+        raise GateError(f"PR #{PR_NUMBER} is not the exact open candidate")
     matching = [
         review for review in reviews
         if (review.get("user") or {}).get("login") == REVIEWER_LOGIN
@@ -171,13 +232,13 @@ def validate_compare(data: dict) -> dict:
     files = data.get("files")
     if (
         data.get("status") != "ahead"
-        or data.get("ahead_by") != 11
+        or data.get("ahead_by") != PR_COMMIT_COUNT
         or data.get("behind_by") != 0
-        or data.get("total_commits") != 11
+        or data.get("total_commits") != PR_COMMIT_COUNT
         or base.get("sha") != PR_BASE_SHA
         or merge_base.get("sha") != PR_BASE_SHA
         or not isinstance(commits, list)
-        or len(commits) != 11
+        or len(commits) != PR_COMMIT_COUNT
         or (commits[-1] or {}).get("sha") != CANDIDATE_SHA
         or not isinstance(files, list)
         or len(files) != len(EXPECTED_PR_FILES)
@@ -196,7 +257,7 @@ def validate_compare(data: dict) -> dict:
     return {
         "prBaseSha": PR_BASE_SHA,
         "candidateSha": CANDIDATE_SHA,
-        "aheadBy": 11,
+        "aheadBy": PR_COMMIT_COUNT,
         "changedFileCount": len(actual),
         "changedFiles": sorted(actual),
     }
@@ -252,7 +313,7 @@ def validate_openclaw_advisory_snapshot(data: dict) -> dict:
             matches.append(run)
 
     if not matches:
-        raise GateError("OpenClaw Advisory Review has no exact-head run for PR #1982")
+        raise GateError(f"OpenClaw Advisory Review has no exact-head run for PR #{PR_NUMBER}")
 
     latest = max(
         matches,
@@ -263,7 +324,7 @@ def validate_openclaw_advisory_snapshot(data: dict) -> dict:
         ),
     )
     if latest.get("status") != "completed" or latest.get("conclusion") != "success":
-        raise GateError("Latest OpenClaw Advisory Review for exact PR #1982 head is not PASS")
+        raise GateError(f"Latest OpenClaw Advisory Review for exact PR #{PR_NUMBER} head is not PASS")
 
     return {
         "runId": latest["id"],
@@ -639,10 +700,10 @@ def validate_live_baseline_source() -> dict:
 
 
 def validate_baseline_candidate_diff(commit_count: int, actual: dict) -> dict:
-    if commit_count != 14:
-        raise GateError("Live baseline to candidate ancestry must contain exactly fourteen commits")
+    if commit_count != LIVE_COMMIT_COUNT:
+        raise GateError(f"Live baseline to candidate ancestry must contain exactly {LIVE_COMMIT_COUNT} commits")
     if actual != EXPECTED_FILES:
-        raise GateError("Local candidate tree does not match the exact thirteen-file baseline allowlist")
+        raise GateError(f"Local candidate tree does not match the exact {len(EXPECTED_FILES)}-file baseline allowlist")
     return {
         "baselineSha": BASELINE_SHA,
         "candidateSha": CANDIDATE_SHA,
@@ -691,7 +752,7 @@ def prepare_candidate_source() -> Path:
         raise GateError("Imported live baseline ref does not match the deployed DEV SHA")
     git_run("-C", str(source), "cat-file", "-e", BASELINE_SHA + "^{commit}")
 
-    git_run("-C", str(source), "fetch", "--depth=20", "origin", "refs/pull/1982/head")
+    git_run("-C", str(source), "fetch", "--depth=20", "origin", f"refs/pull/{PR_NUMBER}/head")
     if new_source:
         git_run("-C", str(source), "checkout", "--detach", CANDIDATE_SHA)
     elif git_run("-C", str(source), "rev-parse", "HEAD") != CANDIDATE_SHA:

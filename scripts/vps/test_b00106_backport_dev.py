@@ -111,6 +111,50 @@ def openclaw_advisory_fixture(*runs):
     return {"total_count": len(runs), "workflow_runs": list(runs)}
 
 
+class ReviewedReleaseProfileTests(unittest.TestCase):
+    def test_existing_release_candidate_and_rollback_identity_unchanged(self):
+        profile = release_module.RELEASE_PROFILE
+        self.assertEqual(profile.pr_number, 1982)
+        self.assertEqual(profile.candidate_sha, "fa66f31238bb0024f077fea19af6e1286a116b6e")
+        self.assertEqual(profile.live_baseline_sha, "387c802f8b2d6e92d6653b88ccb72496fec16510")
+        self.assertEqual(profile.pr_base_sha, "49b44c3cb6b17b7141678e8c6df2db068f4e1353")
+        self.assertNotEqual(profile.pr_base_sha, profile.live_baseline_sha)
+        self.assertEqual(profile.pr_commit_count, 11)
+        self.assertEqual(profile.live_commit_count, 14)
+
+    def test_existing_evidence_requirements_unchanged(self):
+        profile = release_module.RELEASE_PROFILE
+        self.assertEqual(dict(profile.required_ci), {
+            48887988051: "CI Verify",
+            48887988162: "B001-06 DEV Backport PostgreSQL 17 QA",
+            48887988598: "Task 189 DEV delegation",
+        })
+        self.assertEqual(profile.reviewer_login, "bizportal")
+        self.assertEqual(profile.advisory_workflow_id, 442776735)
+        self.assertEqual(profile.artifact_id, 16575282192)
+        self.assertEqual(profile.artifact_digest, "sha256:95b04de80f2e3dc6b598436fe8e331da1056d5b05a63169485600c29bc5fdc7c")
+
+    def test_profile_and_path_scopes_are_immutable(self):
+        profile = release_module.RELEASE_PROFILE
+        with self.assertRaises(AttributeError):
+            profile.candidate_sha = "0" * 40
+        with self.assertRaises(TypeError):
+            profile.pr_files["unexpected.py"] = "added"
+        with self.assertRaises(TypeError):
+            profile.live_files["unexpected.py"] = "added"
+        with self.assertRaises(TypeError):
+            profile.required_ci[1] = "unexpected"
+
+    def test_pr_scope_cannot_replace_live_scope(self):
+        profile = release_module.RELEASE_PROFILE
+        self.assertEqual(len(profile.pr_files), 12)
+        self.assertEqual(len(profile.live_files), 13)
+        with self.assertRaises(GateError):
+            validate_baseline_candidate_diff(profile.pr_commit_count, dict(profile.pr_files))
+        with self.assertRaises(GateError):
+            validate_baseline_candidate_diff(profile.live_commit_count, dict(profile.pr_files))
+
+
 class ExactCandidateCompareTests(unittest.TestCase):
     def test_exact_pr_base_candidate_and_allowlist_pass(self):
         result = validate_compare(compare_fixture())
@@ -183,13 +227,13 @@ class LiveBaselineIdentityTests(unittest.TestCase):
         self.assertEqual(result["baselineSha"], BASELINE_SHA)
 
     def test_rejects_wrong_baseline_to_candidate_commit_count(self):
-        with self.assertRaisesRegex(GateError, "exactly fourteen commits"):
+        with self.assertRaisesRegex(GateError, "exactly 14 commits"):
             validate_baseline_candidate_diff(13, dict(EXPECTED_FILES))
 
     def test_rejects_incomplete_baseline_to_candidate_file_list(self):
         actual = dict(EXPECTED_FILES)
         actual.pop(next(iter(actual)))
-        with self.assertRaisesRegex(GateError, "exact thirteen-file baseline allowlist"):
+        with self.assertRaisesRegex(GateError, "exact 13-file baseline allowlist"):
             validate_baseline_candidate_diff(14, actual)
 
 
