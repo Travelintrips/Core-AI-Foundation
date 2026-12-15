@@ -1,0 +1,59 @@
+name: DEV change triage (advisory)
+on:
+  pull_request:
+    branches: [develop, 'feat/aicore-dev-*', 'feat/b00106-dev-*']
+    types: [opened, synchronize, reopened, ready_for_review]
+permissions:
+  pull-requests: read
+jobs:
+  classify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Summarize scope without checking out PR code
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: python
+        run: |
+          import json, os, re, urllib.request
+
+          def classify(files, complete):
+              if not complete or not files or len(files)>100:
+                  return "HOLD"
+              risk = r"auth|otp|access|security|policy|ledger|payment|finance|migration|deploy|release|approval|permission|secret|credential|billing|settlement|tax|invoice|refund|payroll|budget|database|supabase|workflow|review|guard|session|token|rls|\.github/|\.sql$"
+              routine = True
+              for item in files:
+                  path = item["filename"]
+                  if any(re.search(risk, name, re.I) for name in (path, item.get("previous_filename",""))):
+                      return "SENSITIVE"
+                  if not isinstance(item.get("patch"),str): return "HOLD"
+                  if item["status"] not in ("modified","added") or not item.get("patch"):
+                      routine = False
+                  if not re.fullmatch(r"(?:docs/[\w/-]+\.md|artifacts/[\w-]+/src/(?:[\w-]+/)*__tests__/[\w-]+\.test\.tsx?)", path):
+                      routine = False
+                  if any(re.search(risk, line, re.I) for line in item.get("patch","").splitlines() if line.startswith(("+","-"))):
+                      return "SENSITIVE"
+              return "ROUTINE_CANDIDATE" if routine else "HOLD"
+
+          def main():
+              event = json.load(open(os.environ["GITHUB_EVENT_PATH"]))
+              pr = event["pull_request"]
+              repo = os.environ["GITHUB_REPOSITORY"]
+              sha = pr["head"]["sha"]
+              url = f"https://api.github.com/repos/{repo}/pulls/{int(event['number'])}"
+              def get(suffix):
+                  req = urllib.request.Request(url+suffix, headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
+                  with urllib.request.urlopen(req, timeout=15) as response:
+                      return json.load(response)
+              before = get("")
+              files = get("/files?per_page=100")
+              after = get("")
+              valid = all(p["head"]["sha"] == sha and p["base"]["sha"] == pr["base"]["sha"] and p["state"] == "open" and p["changed_files"] == len(files) for p in (before,after))
+              result = classify(files,valid)
+              note = {"HOLD":"Manual scope review required.", "SENSITIVE":"Keep independent review and applicable Owner OTP.", "ROUTINE_CANDIDATE":"Record source review, local tests, CI and functional DEV evidence."}[result]
+              with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as out:
+                  print(f"### DEV triage · {result}\n\nCommit `{sha}` · {len(files)} paths inspected. {note}\n\nAdvisory only. No approval, merge or deployment granted.",file=out)
+              print(result)
+
+          if __name__ == "__main__":
+              main()
