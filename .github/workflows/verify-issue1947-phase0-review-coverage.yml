@@ -1,0 +1,47 @@
+name: Issue1947 Phase 0 file comparison
+
+on:
+  pull_request:
+    branches: [develop]
+    paths:
+      - ".github/workflows/verify-issue1947-phase0-review-coverage.yml"
+      - "scripts/dev/issue1947_phase0_review_coverage.mjs"
+      - "scripts/dev/test_issue1947_phase0_review_coverage.mjs"
+      - "scripts/dev/issue1947_phase0_cutover_merge_tree.mjs"
+      - "scripts/dev/test_issue1947_phase0_cutover_merge_tree.mjs"
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    name: Compare Phase 0 source files on develop
+    if: >-
+      github.repository == 'Travelintrips/Core-AI-Foundation' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Test the comparator and its merge-tree dependency
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          node --test scripts/dev/test_issue1947_phase0_cutover_merge_tree.mjs \
+            scripts/dev/test_issue1947_phase0_review_coverage.mjs
+      - name: Compare the pinned develop base only, without authorizing the PR or a release
+        env:
+          DEVELOP_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          node scripts/dev/issue1947_phase0_review_coverage.mjs "$DEVELOP_SHA"
