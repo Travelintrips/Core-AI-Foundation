@@ -12,6 +12,12 @@ import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
 import { preflightPchpEncryption, encryptPchpWorkerToken, downloadEncryptedPchpCredential } from "@/lib/pchp-token-transport";
+import {
+  canReissueB00106ReviewerCredential,
+  canRevokeB00106ReviewerCredential,
+  confirmsFinalizedB00106ReviewerGeneration,
+  parseB00106ReviewerStatusReadback,
+} from "@/lib/b00106ReviewerStatus";
 
 const ADMIN_KEY = import.meta.env["VITE_ADMIN_API_KEY"] as string | undefined;
 
@@ -382,18 +388,14 @@ function AgentCredentialsPanel() {
       const body: unknown = await response.json().catch(() => null);
       const payload = body && typeof body === "object" ? body as Record<string, unknown> : {};
       if (!response.ok) throw new Error(String(payload.error ?? "Reviewer status failed (" + response.status + ")"));
-      if (typeof payload.state !== "string") throw new Error("Invalid B001-06 reviewer status response");
+      const reviewerReadback = parseB00106ReviewerStatusReadback(payload);
+      if (!reviewerReadback) throw new Error("Invalid B001-06 reviewer status response");
       const nextStatus: B00106ReviewerStatus = {
-        state: payload.state,
-        id: typeof payload.id === "string" ? payload.id : null,
-        name: typeof payload.name === "string" ? payload.name : "openclaw-pc-worker-413",
+        ...reviewerReadback,
         expiresAt: typeof payload.expiresAt === "string" ? payload.expiresAt : null,
-        generationId: typeof payload.generationId === "string" ? payload.generationId : null,
         requestCount: typeof payload.requestCount === "number" ? payload.requestCount : 0,
         maxRequests: typeof payload.maxRequests === "number" ? payload.maxRequests : 4,
         leaseMinutes: typeof payload.leaseMinutes === "number" ? payload.leaseMinutes : 10,
-        canReissue: payload.canReissue === true,
-        canRevoke: payload.canRevoke === true,
         sourceSha: typeof payload.sourceSha === "string" ? payload.sourceSha : "",
       };
       setReviewerStatus(nextStatus);
@@ -420,7 +422,7 @@ function AgentCredentialsPanel() {
     }
   }
   async function reissueReviewerCredential() {
-    if (!reviewerStatus?.canReissue || reviewerBusy) return;
+    if (!reviewerStatus || !canReissueB00106ReviewerCredential(reviewerStatus) || reviewerBusy) return;
     if (!window.confirm("Rotate the existing B001-06 reviewer credential in DEV? The approved service UUID stays the same, but the previous token becomes invalid. The new token expires after 10 minutes or 4 model requests.")) return;
     const previousGenerationId = reviewerStatus.generationId;
     setReviewerBusy(true);
@@ -505,8 +507,7 @@ function AgentCredentialsPanel() {
         throw new Error("Reviewer revocation response did not confirm the exact UUID and generation; status must be rechecked.");
       }
       const latest = await refreshReviewerStatus();
-      if (!latest || latest.id !== expectedId || latest.generationId !== expectedGenerationId ||
-          !["revoked", "exhausted"].includes(latest.state)) {
+      if (!confirmsFinalizedB00106ReviewerGeneration(latest, expectedId, expectedGenerationId)) {
         throw new Error("The revoke response matched, but status readback did not confirm that exact generation as inactive.");
       }
       setReviewerNotice("Reviewer generation finalized and the exact UUID/generation was confirmed inactive.");
@@ -686,12 +687,12 @@ function AgentCredentialsPanel() {
               <Button type="button" variant="outline" onClick={() => void refreshReviewerStatus()} disabled={reviewerRefreshing || reviewerBusy}>
                 {reviewerRefreshing ? "Checking…" : "Refresh reviewer status"}
               </Button>
-              {reviewerStatus?.canReissue && (
+              {canReissueB00106ReviewerCredential(reviewerStatus) && (
                 <Button type="button" onClick={() => void reissueReviewerCredential()} disabled={reviewerBusy || reviewerRefreshing}>
                   {reviewerBusy ? "Working…" : "Reissue same reviewer ID"}
                 </Button>
               )}
-              {reviewerStatus?.canRevoke && (
+              {canRevokeB00106ReviewerCredential(reviewerStatus) && (
                 <Button type="button" variant="outline" onClick={() => void revokeReviewerCredential()} disabled={reviewerBusy || reviewerRefreshing}>
                   Revoke current token
                 </Button>

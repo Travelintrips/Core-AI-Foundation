@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import express from "express";
+import { EventEmitter } from "node:events";
 import request from "supertest";
 
 const { mockGetProviderApiKey, mockBudgetClaim, mockService } = vi.hoisted(() => ({
@@ -61,6 +62,363 @@ function authorizeReviewerOpenAi() {
 }
 
 describe("agent runtime provider fallback", () => {
+  it("adapts a JSON chat completion into canonical SSE when upstream ignores stream=true", async () => {
+    authorizeReviewerOpenAi();
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(JSON.stringify({
+        id: "chatcmpl-json-fallback",
+        object: "chat.completion",
+        created: 1_797_099_000,
+        model: "gpt-4o-2024-08-06",
+        choices: [{
+          index: 0,
+          message: { role: "assistant", content: "JSON_STREAM_ADAPTED" },
+          finish_reason: "stop",
+        }],
+        usage: { prompt_tokens: 10, completion_tokens: 3, total_tokens: 13 },
+      }), {
+        status: 200,
+        headers: { "content-type": "application/json; charset=utf-8" },
+      }),
+    );
+
+    const app = await buildApp();
+    const res = await request(app)
+      .post("/ai/agent-runtime/v1/chat/completions")
+      .send({
+        model: "ai-core-agent",
+        messages: [{ role: "user", content: "Return JSON_STREAM_ADAPTED." }],
+        tools: [{ type: "function", function: { name: "read", description: "Read source", parameters: { type: "object", properties: {} } } }],
+        stream: true,
+      });
+
+    expect(res.status).toBe(200);
+    expect(res.headers["content-type"]).toContain("text/event-stream");
+    expect(res.text).toContain('"content":"JSON_STREAM_ADAPTED"');
+    expect(res.text).toContain('"finish_reason":"stop"');
+    expect(res.text).toContain('"usage":{"prompt_tokens":10,"completion_tokens":3,"total_tokens":13}');
+    expect(res.text.trimEnd().endsWith("data: [DONE]")).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(mockBudgetClaim).toHaveBeenCalledExactlyOnceWith(REVIEWER_SERVICE_ID, REVIEWER_TOKEN_HASH);
+  });
+
+  it("indexes multiple JSON completion tool calls in streaming deltas", async () => {
+    authorizeReviewerOpenAi();
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(JSON.stringify({
+        id: "chatcmpl-tool-fallback",
+        object: "chat.completion",
+        created: 1_797_099_001,
+        model: "gpt-4o-2024-08-06",
+        choices: [{
+          index: 0,
+          message: {
+            role: "assistant",
+            content: null,
+            tool_calls: [
+              { id: "call_one", type: "function", function: { name: "read", arguments: "{}" } },
+              { id: "call_two", type: "function", function: { name: "list", arguments: "{\"path\":\".\"}" } },
+            ],
+          },
+          finish_reason: "tool_calls",
+        }],
+      }), { status: 200, headers: { "content-type": "application/json; charset=utf-8" } }),
+    );
+
+    const res = await request(await buildApp())
+      .post("/ai/agent-runtime/v1/chat/completions")
+      .send({ model: "ai-core-agent", messages: [{ role: "user", content: "Read and list." }], stream: true });
+
+    expect(res.status).toBe(200);
+    const frames = res.text.split(/\r?\n\r?\n/).filter((frame: string) => frame.startsWith("data: "));
+    expect(frames.filter((frame: string) => frame === "data: [DONE]")).toHaveLength(1);
+    const first = JSON.parse(frames[0]!.slice(6));
+    expect(first.choices[0].delta.tool_calls.map((call: { index: number }) => call.index)).toEqual([0, 1]);
+    expect(first.choices[0].finish_reason).toBeNull();
+    const finish = JSON.parse(frames[1]!.slice(6));
+    expect(finish.choices[0].finish_reason).toBe("tool_calls");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves nullable refusal, audio output, and emits logprobs only once", async () => {
+    authorizeReviewerOpenAi();
+    const logprobs = { content: [{ token: "OK", logprob: -0.01, bytes: [79, 75], top_logprobs: [] }] };
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response(JSON.stringify({
+      id: "chatcmpl-optional-fields",
+      object: "chat.completion",
+      created: 1_797_099_005,
+      model: "gpt-4o-2024-08-06",
+      system_fingerprint: null,
+      service_tier: "priority",
+      usage: null,
+      choices: [
+        {
+          index: 0,
+          message: { role: "assistant", content: "OK", refusal: null },
+          finish_reason: "stop",
+          logprobs,
+        },
+        {
+          index: 1,
+          message: {
+            role: "assistant",
+            content: null,
+            audio: { id: "audio_1", data: "AQID", expires_at: 1_797_099_999, transcript: "spoken" },
+          },
+          finish_reason: "stop",
+        },
+        {
+          index: 2,
+          message: { role: "assistant", content: "I cannot help with that request.", refusal: "safety" },
+          finish_reason: "content_filter",
+        },
+        {
+          index: 3,
+          message: { role: "assistant", content: "OK", function_call: null, tool_calls: null },
+          finish_reason: "stop",
+        },
+        {
+          index: 4,
+          message: { role: "assistant", content: "OK" },
+          finish_reason: null,
+        },
+      ],
+    }), { status: 200, headers: { "content-type": "application/json; charset=utf-8" } }));
+
+    const res = await request(await buildApp())
+      .post("/ai/agent-runtime/v1/chat/completions")
+      .send({ model: "ai-core-agent", messages: [{ role: "user", content: "Return the optional fields." }], stream: true });
+
+    expect(res.status).toBe(200);
+    const frames = res.text.split(/\r?\n\r?\n/).filter((frame: string) => frame.startsWith("data: "));
+    const chunks = frames.filter((frame: string) => frame !== "data: [DONE]").map((frame: string) => JSON.parse(frame.slice(6)));
+    expect(chunks).toHaveLength(11);
+    expect(chunks[0].system_fingerprint).toBeNull();
+    expect(chunks[0].service_tier).toBe("priority");
+    expect(chunks[0].choices[0].delta.refusal).toBeNull();
+    expect(chunks[0].choices[0].logprobs).toEqual(logprobs);
+    expect(chunks[1].choices[0]).not.toHaveProperty("logprobs");
+    expect(chunks[2].choices[0].delta.audio).toEqual({
+      id: "audio_1", data: "AQID", expires_at: 1_797_099_999, transcript: "spoken",
+    });
+    expect(chunks[3].choices[0]).not.toHaveProperty("logprobs");
+    expect(chunks[4].choices[0].delta.refusal).toBe("safety");
+    expect(chunks[4].choices[0].finish_reason).toBeNull();
+    expect(chunks[5].choices[0].finish_reason).toBe("content_filter");
+    expect(chunks[6].choices[0].delta.function_call).toBeNull();
+    expect(chunks[6].choices[0].delta.tool_calls).toBeNull();
+    expect(chunks[7].choices[0].finish_reason).toBe("stop");
+    expect(chunks[8].choices[0].finish_reason).toBeNull();
+    expect(chunks[9].choices[0].finish_reason).toBeNull();
+    expect(chunks[10].choices).toEqual([]);
+    expect(chunks[10].usage).toBeNull();
+    expect(frames.filter((frame: string) => frame === "data: [DONE]")).toHaveLength(1);
+  });
+
+  it("rejects malformed or incomplete chat completions instead of inventing successful metadata", async () => {
+    authorizeReviewerOpenAi();
+    const valid = {
+      id: "chatcmpl-valid",
+      object: "chat.completion",
+      created: 1_797_099_002,
+      model: "gpt-4o-2024-08-06",
+      choices: [{ index: 0, message: { role: "assistant", content: "OK" }, finish_reason: "stop" }],
+    };
+    const { id: _id, ...missingId } = valid;
+    const invalid = [
+      missingId,
+      { ...valid, object: "not-a-completion" },
+      { ...valid, choices: [{ index: 0, message: {}, finish_reason: "stop" }] },
+      { ...valid, choices: [{ index: 0, message: { role: "assistant", content: "OK" } }] },
+      { ...valid, error: { message: "error must not be hidden" } },
+      { ...valid, choices: [{ index: 0, message: { role: "assistant", content: null, audio: {} }, finish_reason: "stop" }] },
+      { ...valid, choices: [{ index: 0, message: { role: "assistant", content: null, audio: { id: "audio_1", expires_at: 1, data: "", transcript: "", format: "mp3", voice: "alloy" } }, finish_reason: "stop" }] },
+      { ...valid, choices: [{ index: 0, message: { role: "assistant", content: null, audio: { id: "audio_1", expires_at: "later", data: "AQID", transcript: "spoken" } }, finish_reason: "stop" }] },
+      { ...valid, choices: [{ index: 0, message: { role: "assistant", content: null, audio: { expires_at: 1_797_099_999, data: "AQID", transcript: "spoken" } }, finish_reason: "stop" }] },
+      { ...valid, choices: [{ index: 0, message: { role: "assistant", content: null, audio: { id: "audio_1", expires_at: 1_797_099_999, data: "AQID" } }, finish_reason: "stop" }] },
+    ];
+    const fetchMock = vi.spyOn(globalThis, "fetch");
+    for (const payload of invalid) {
+      fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(payload), {
+        status: 200,
+        headers: { "content-type": "application/json; charset=utf-8" },
+      }));
+    }
+    const app = await buildApp();
+    for (let index = 0; index < invalid.length; index += 1) {
+      const res = await request(app)
+        .post("/ai/agent-runtime/v1/chat/completions")
+        .send({ model: "ai-core-agent", messages: [{ role: "user", content: "Return OK." }], stream: true });
+      expect(res.status).toBe(502);
+      expect(res.body.error.type).toBe("upstream_stream_incompatible");
+      expect(res.text).not.toContain("[DONE]");
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(invalid.length);
+  });
+
+  it.each(["text/html; charset=utf-8", "text/plain", ""]) (
+    "rejects JSON bodies with unsupported content type %s",
+    async (contentType) => {
+      authorizeReviewerOpenAi();
+      const payload = JSON.stringify({
+        id: "chatcmpl-json-wrong-type",
+        object: "chat.completion",
+        created: 1_797_099_003,
+        model: "gpt-4o-2024-08-06",
+        choices: [{ index: 0, message: { role: "assistant", content: "NO" }, finish_reason: "stop" }],
+      });
+      const body = contentType
+        ? new Response(payload, { status: 200, headers: { "content-type": contentType } })
+        : new Response(new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode(payload));
+              controller.close();
+            },
+          }), { status: 200 });
+      vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(body);
+      const res = await request(await buildApp())
+        .post("/ai/agent-runtime/v1/chat/completions")
+        .send({ model: "ai-core-agent", messages: [{ role: "user", content: "Return NO." }], stream: true });
+      expect(res.status).toBe(502);
+      expect(res.body.error.type).toBe("upstream_stream_incompatible");
+    },
+  );
+
+  it("rejects an empty upstream event-stream body before sending HTTP 200", async () => {
+    authorizeReviewerOpenAi();
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response(null, {
+      status: 200,
+      headers: { "content-type": "text/event-stream; charset=utf-8" },
+    }));
+    const res = await request(await buildApp())
+      .post("/ai/agent-runtime/v1/chat/completions")
+      .send({ model: "ai-core-agent", messages: [{ role: "user", content: "Return PASS." }], stream: true });
+    expect(res.status).toBe(502);
+    expect(res.body.error.type).toBe("upstream_stream_incompatible");
+  });
+
+  it("rejects an event-stream body that contains only zero-length chunks", async () => {
+    authorizeReviewerOpenAi();
+    const emptyChunks = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(0));
+        controller.enqueue(new Uint8Array(0));
+        controller.close();
+      },
+    });
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response(emptyChunks, {
+      status: 200,
+      headers: { "content-type": "text/event-stream; charset=utf-8" },
+    }));
+    const res = await request(await buildApp())
+      .post("/ai/agent-runtime/v1/chat/completions")
+      .send({ model: "ai-core-agent", messages: [{ role: "user", content: "Return PASS." }], stream: true });
+    expect(res.status).toBe(502);
+    expect(res.body.error.type).toBe("upstream_stream_incompatible");
+  });
+
+  it("waits for response backpressure to drain before writing the next SSE chunk", async () => {
+    const { writeResponseChunk } = await import("../agent-runtime.js");
+    const response = new EventEmitter() as unknown as import("express").Response;
+    const write = vi.fn(() => false);
+    Object.assign(response, { destroyed: false, writableEnded: false, writableNeedDrain: true, write });
+    const controller = new AbortController();
+    let settled = false;
+    const pending = writeResponseChunk(response, "data: chunk\n\n", controller.signal).then(() => { settled = true; });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    Object.assign(response, { writableNeedDrain: false });
+    response.emit("drain");
+    await expect(pending).resolves.toBeUndefined();
+    expect(settled).toBe(true);
+    expect(write).toHaveBeenCalledExactlyOnceWith("data: chunk\n\n");
+  });
+
+  it("cancels a backpressured response write when the upstream signal aborts", async () => {
+    const { writeResponseChunk } = await import("../agent-runtime.js");
+    const response = new EventEmitter() as unknown as import("express").Response;
+    const write = vi.fn(() => false);
+    Object.assign(response, { destroyed: false, writableEnded: false, writableNeedDrain: true, write });
+    const controller = new AbortController();
+    const pending = writeResponseChunk(response, "data: chunk\n\n", controller.signal);
+    controller.abort(new Error("test upstream abort"));
+    await expect(pending).rejects.toThrow("test upstream abort");
+  });
+
+  it("stops a backpressured response write when the downstream closes", async () => {
+    const { writeResponseChunk } = await import("../agent-runtime.js");
+    const response = new EventEmitter() as unknown as import("express").Response;
+    const write = vi.fn(() => false);
+    Object.assign(response, { destroyed: false, writableEnded: false, writableNeedDrain: true, write });
+    const controller = new AbortController();
+    const pending = writeResponseChunk(response, "data: chunk\n\n", controller.signal);
+    response.emit("close");
+    await expect(pending).rejects.toThrow("Downstream response closed");
+  });
+
+  it("rejects a JSON error body instead of mislabeling it as a successful SSE stream", async () => {
+    authorizeReviewerOpenAi();
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: { type: "upstream_error", message: "private diagnostic" } }), {
+        status: 200,
+        headers: { "content-type": "application/json; charset=utf-8" },
+      }),
+    );
+
+    const app = await buildApp();
+    const res = await request(app)
+      .post("/ai/agent-runtime/v1/chat/completions")
+      .send({ model: "ai-core-agent", messages: [{ role: "user", content: "Return PASS." }], stream: true });
+
+    expect(res.status).toBe(502);
+    expect(res.body.error.type).toBe("upstream_stream_incompatible");
+    expect(res.text).not.toContain("private diagnostic");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves OpenAI SSE event framing byte-for-byte for dedicated reviewer requests", async () => {
+    authorizeReviewerOpenAi();
+    const sse = [
+      'data: {"id":"chatcmpl-sse","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}\r\n\r\n',
+      'data: {"id":"chatcmpl-sse","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"PASS"},"finish_reason":null}]}\r\n\r\n',
+      'data: {"id":"chatcmpl-sse","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\r\n\r\n',
+      'data: [DONE]\r\n\r\n',
+    ].join('');
+    const encoder = new TextEncoder();
+    const bytes = encoder.encode(sse);
+    const chunks = [bytes.slice(0, 23), bytes.slice(23, 97), bytes.slice(97, 151), bytes.slice(151)];
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const chunk of chunks) controller.enqueue(chunk);
+        controller.close();
+      },
+    });
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(stream, {
+        status: 200,
+        headers: { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache" },
+      }),
+    );
+    const app = await buildApp();
+    const res = await request(app)
+      .post("/ai/agent-runtime/v1/chat/completions")
+      .send({
+        model: "ai-core-agent",
+        messages: [{ role: "system", content: "Review source safely." }, { role: "user", content: "Return PASS." }],
+        tools: [{ type: "function", function: { name: "read", description: "Read source", parameters: { type: "object", properties: {} } } }],
+        stream: true,
+      });
+
+    expect(res.status).toBe(200);
+    expect(res.headers["content-type"]).toContain("text/event-stream");
+    expect(res.text).toBe(sse);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [, init] = fetchMock.mock.calls[0]!;
+    const forwarded = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    expect(forwarded.stream).toBe(true);
+    expect(mockBudgetClaim).toHaveBeenCalledExactlyOnceWith(REVIEWER_SERVICE_ID, REVIEWER_TOKEN_HASH);
+  });
+
   beforeEach(() => {
     vi.restoreAllMocks();
     mockGetProviderApiKey.mockReset();
@@ -126,6 +484,8 @@ describe("agent runtime provider fallback", () => {
         JSON.stringify({
           id: "chatcmpl-marked-chat",
           object: "chat.completion",
+          created: 1_797_099_004,
+          model: "gpt-4o",
           choices: [
             {
               index: 0,
