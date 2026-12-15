@@ -34,6 +34,22 @@ def make_compare(names, status="ahead"):
 
 
 class VerifiedInventoryTests(unittest.TestCase):
+    def test_hold_summary_is_scoped_to_validated_comparison(self):
+        otp = "artifacts/api-server/src/services/engineeringOwnerOtp.ts"
+        stage = "artifacts/api-server/src/services/engineeringStage2Review.ts"
+        session = "artifacts/api-server/src/services/engineeringOwnerSession.ts"
+        for names, counts in [([otp], (1, 0)), ([stage], (0, 1)),
+                              ([stage, otp, "app.ts", session], (2, 1))]:
+            with self.subTest(counts=counts):
+                result = classify_compare(make_compare(names), BASE, HEAD)
+                self.assertEqual(result["decision"], DECISION_BLOCK)
+                self.assertEqual(result["held_files"], dict(owner_otp=counts[0], stage2_review=counts[1]))
+                self.assertEqual((result["baseline_sha"], result["target_sha"]), (BASE, HEAD))
+                for name in names:
+                    self.assertNotIn(name, json.dumps(result))
+        for name in ("app.ts", "scripts/windows/ai-core/test.py"):
+            self.assertNotIn("held_files", classify_compare(make_compare([name]), BASE, HEAD))
+
     def test_counts_both_holds_after_the_compare_limit(self):
         import subprocess
         import tempfile
@@ -68,6 +84,8 @@ class VerifiedInventoryTests(unittest.TestCase):
 
             result = classify(data)
             self.assertEqual(result["changed_file_count"], 305)
+            self.assertEqual(result["held_files"], {"owner_otp": 1, "stage2_review": 1})
+            self.assertEqual((result["baseline_sha"], result["target_sha"]), (base, head))
             self.assertEqual(result["decision"], DECISION_BLOCK)
             self.assertEqual(result["reason"], "ISSUE1947_OWNER_OTP_RELEASE_AUTH_UNVERIFIED")
             for change in ({"filename": "absent"}, {"filename": "000/file-1"},

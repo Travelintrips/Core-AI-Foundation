@@ -224,7 +224,10 @@ def classify_compare(data, base_sha, target_sha, *, verify_checkout=False):
         raise ComparisonError("incomplete compare commit list")
     if len(files) == 300:
         files = _complete_files(base_sha, target_sha, commits, files)
-    return _classify_files(files)
+    result = _classify_files(files)
+    if "held_files" in result:
+        result.update(baseline_sha=base_sha, target_sha=target_sha)
+    return result
 
 
 def _classify_files(files):
@@ -252,12 +255,17 @@ def _classify_files(files):
     # Security gate is before the ordinary NORMAL_DEV_RELEASE classifier.
     # One held file in a mixed change set must block promotion of the entire
     # image, not merely the OTP route.
-    if held_owner_otp_changes:
-        return verdict(DECISION_BLOCK,
-                       "ISSUE1947_OWNER_OTP_RELEASE_AUTH_UNVERIFIED", len(files))
-    if held_stage2_review_changes:
-        return verdict(DECISION_BLOCK,
-                       "ISSUE1947_STAGE2_REVIEW_RELEASE_AUTH_UNVERIFIED", len(files))
+    if held_owner_otp_changes or held_stage2_review_changes:
+        # Preserve the primary reason for existing consumers. Both holds
+        # matter to reviewers even when OTP takes precedence.
+        reason = ("ISSUE1947_OWNER_OTP_RELEASE_AUTH_UNVERIFIED" if held_owner_otp_changes
+                  else "ISSUE1947_STAGE2_REVIEW_RELEASE_AUTH_UNVERIFIED")
+        result = verdict(DECISION_BLOCK, reason, len(files))
+        result["held_files"] = {
+            "owner_otp": len(held_owner_otp_changes),
+            "stage2_review": len(held_stage2_review_changes),
+        }
+        return result
     if app_changes:
         return verdict(DECISION_RELEASE, "APPLICATION_OR_UNLISTED_CHANGE_PRESENT", len(files))
     return verdict(DECISION_SKIP, "ONLY_ALLOWLISTED_WINDOWS_DEV_SOURCE_CHANGED", len(files))
