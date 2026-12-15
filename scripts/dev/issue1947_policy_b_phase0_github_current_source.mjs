@@ -361,9 +361,18 @@ function mergedChecksAsOfMerge(checks,sha,mergedAt){
   const available=[];
   for(const run of checks.check_runs){
     const start=stamp(run?.started_at),done=stamp(run?.completed_at);
-    if(!Number.isFinite(start)||!Number.isFinite(done)||
-      start>done||run.head_sha!==sha||
+    if(!Number.isFinite(start)||run?.head_sha!==sha||
       run.app?.id!==CHECK_APP_ID)return false;
+    // A positively identified, unfinished retry that started strictly
+    // after merge is not an admission check. Reject unknown/ambiguous
+    // timing, inconsistent state, bad identity and all pre-merge pending
+    // runs; completed checks still use the original history rules below.
+    if(start>cutoff&&run.status==="in_progress"&&
+      run.completed_at===null&&run.conclusion===null&&
+      Number.isSafeInteger(run.id)&&run.id>0&&
+      new Date(start).toISOString()===run.started_at.replace("Z",".000Z"))
+      continue;
+    if(!Number.isFinite(done)||start>done)return false;
     if(done<=cutoff)available.push(run);
     else if(start<=cutoff)return false;
     // An additional run created AFTER merge cannot retroactively erase

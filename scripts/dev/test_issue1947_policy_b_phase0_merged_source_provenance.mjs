@@ -231,3 +231,39 @@ test("check running through merge boundary => NO_GO",async()=>{
  });
  assert.equal(await f.create().verifyMergedSource(),false);
 });
+
+test("authentic unfinished retry begun strictly after merge does not change historical source proof",async()=>{
+ const f=fixture(s=>{
+  s.steps[1].checks.check_runs.unshift({
+    name:"OpenClaw Advisory Evidence",id:147999999994,
+    status:"in_progress",conclusion:null,head_sha:SECOND,
+    app:{id:15368},started_at:"2026-12-08T19:54:13Z",completed_at:null
+  });
+ });
+ const r=await f.create().verifyMergedSource();
+ assert.equal(r?.sourceProvenanceVerified,true);
+ for(const key of ["releaseAuthorized","ownerConsentAuthorized","databaseAuthorized",
+   "workerAuthorized","prodAuthorized"])assert.equal(r[key],false,key);
+});
+for(const [title,override] of [
+ ["unfinished retry before merge",{started_at:"2026-12-08T19:52:20Z"}],
+ ["unfinished retry exactly at merge",{started_at:"2026-12-08T19:52:28Z"}],
+ ["unfinished retry unknown start",{started_at:null}],
+ ["unfinished retry wrong integration",{app:{id:999}}],
+ ["unfinished retry wrong commit",{head_sha:BASE}],
+ ["unfinished retry inconsistent conclusion",{conclusion:"success"}],
+ ["unfinished retry inconsistent status",{status:"completed"}],
+ ["unfinished retry invalid timestamp",{started_at:"2027-02-30T19:54:13Z"}]
+]){
+ test(title+" stays source-only NO_GO",async()=>{
+  const f=fixture(s=>{
+   s.steps[1].checks.check_runs.unshift({
+     name:"OpenClaw Advisory Evidence",id:147999999995,
+     status:"in_progress",conclusion:null,head_sha:SECOND,
+     app:{id:15368},started_at:"2026-12-08T19:54:13Z",completed_at:null,
+     ...override
+   });
+  });
+  assert.equal(await f.create().verifyMergedSource(),false);
+ });
+}
