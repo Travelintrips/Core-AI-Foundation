@@ -80,6 +80,7 @@ import {
   isHealthyCodingWorker,
 } from "../services/codingWorkspaceOperationalStateService.js";
 import { getCodingConflictMatrix } from "../services/codingConflictRegistryService.js";
+import { isIssue238ReservedTaskTransition, ISSUE238_RESERVED_TASK_DENIAL } from "../services/issue238TaskLifecycleFence.js";
 
 const router = Router();
 
@@ -965,6 +966,10 @@ router.post("/ai/coding/tasks/:id/run", async (req, res): Promise<void> => {
         throw new CodingTaskNotFoundError("Coding task not found");
       }
 
+      if (isIssue238ReservedTaskTransition(task.status, "ANALYZING")) {
+        throw new CodingRunAlreadyActiveError(ISSUE238_RESERVED_TASK_DENIAL);
+      }
+
       const [activeRun] = await tx
         .select({ id: aiCodingRunsTable.id })
         .from(aiCodingRunsTable)
@@ -1437,6 +1442,9 @@ router.patch("/ai/coding/tasks/:id", async (req, res): Promise<void> => {
       .for("update");
 
     if (!current) return null;
+    if (isIssue238ReservedTaskTransition(current.status, parsed.data.status)) {
+      return { kind: "reserved" as const };
+    }
 
     const [task] = await tx
       .update(aiCodingTasksTable)
@@ -1444,11 +1452,16 @@ router.patch("/ai/coding/tasks/:id", async (req, res): Promise<void> => {
       .where(eq(aiCodingTasksTable.id, params.data.id))
       .returning();
 
-    return task ? { task, previousStatus: current.status } : null;
+    return task ? { kind: "updated" as const, task, previousStatus: current.status } : null;
   });
 
   if (!transition) {
     res.status(404).json({ error: "Coding task not found" });
+    return;
+  }
+
+  if (transition.kind === "reserved") {
+    res.status(409).json({ error: ISSUE238_RESERVED_TASK_DENIAL });
     return;
   }
 

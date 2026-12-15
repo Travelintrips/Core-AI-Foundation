@@ -118,3 +118,22 @@ then prove actual canonical FK/unique, concurrent sessions, RLS, rollback and
 authorized identity in the approved DEV environment. The tested transaction
 adapter is not a grant, permit, real task reservation, AR activation or
 Invoice #108 acceptance.
+
+
+## Canonical lifecycle audit — narrow denial fence
+
+Source review confirmed that the existing dedicated command claim quarantine is
+separate from the ordinary coding-workspace task lifecycle. The reserved
+waiting state is not an ordinary task status. The ordinary run and status
+update routes now deny that exact state under their existing transactional row
+lock, before creating a run, changing status, or dispatching work. No new
+status is admitted to the normal enum. Existing command quarantine is unchanged.
+The shared predicate is a denial-only check, not authority to start other tasks.
+
+Added pure state-policy unit tests and two mocked HTTP route regression tests.
+The latter must pass normal full repository CI. This narrow fence is not
+proof of isolation from every other worker, recovery, orchestrator, or
+approval path. Keep the canonical repository and authenticated route absent
+until that wider lifecycle boundary, least-privilege persistence, and
+custodian acceptance are established. No dedicated task or command is created
+by this change; no live schema, task, worker, AR or finance mutation is allowed.

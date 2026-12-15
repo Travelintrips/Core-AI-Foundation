@@ -6,10 +6,11 @@
 import { ISSUE238_QA_TESTS, type TrustedReservedPair } from "./issue238QaOwnerOriginContract.js";
 import { CST_DEV_PROJECT } from "./engineeringOwnerOtpCore.js";
 import { resolveEngineeringOwnerSession, type EngineeringSessionPorts } from "./engineeringOwnerSession.js";
+import { ISSUE238_RESERVED_TASK_STATE } from "./issue238TaskLifecycleFence.js";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const SOURCE = "issue238-dedicated-owner-stage" as const;
-const WAITING = "AWAITING_OWNER_APPROVAL" as const;
+const WAITING = ISSUE238_RESERVED_TASK_STATE;
 const PURPOSE = "issue238-pg17-disposable-qa";
 const MARKER = "issue238QaPurpose";
 
