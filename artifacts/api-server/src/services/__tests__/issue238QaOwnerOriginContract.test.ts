@@ -8,6 +8,7 @@ const pair = Object.freeze({
   commandId:randomUUID(),jobId:randomUUID(),
   source:"issue238-dedicated-owner-stage" as const,
   state:"AWAITING_OWNER_APPROVAL" as const,
+  selectedTest:ISSUE238_QA_TESTS[0]!,
 });
 const keys=generateKeyPairSync("ed25519");
 const pem=keys.publicKey.export({format:"pem",type:"spki"}).toString();
@@ -28,7 +29,7 @@ function signed(c:Record<string,unknown>=claims()){
   return {claims:c,owner_signature:sign(null,encoded,keys.privateKey).toString("base64")};
 }
 const opts={nowSeconds:now,expectedPublicPemSha256:fingerprint};
-const good=(c=claims(),reservation:any=pair,publicPem=pem,options=opts)=>
+const good=(c:Record<string,unknown>=claims(),reservation:any=pair,publicPem=pem,options=opts)=>
   verifyIssue238OwnerOrigin(signed(c),reservation,publicPem,options);
 
 describe("Issue238 Owner-signed exact AI Core reservation origin — source only",()=>{
@@ -63,7 +64,18 @@ describe("Issue238 Owner-signed exact AI Core reservation origin — source only
       .toThrow("AUTHENTICATED_JOB_PAIR_MISMATCH");
     const wrong=signed();wrong.claims.test=ISSUE238_QA_TESTS[1];
     expect(()=>verifyIssue238OwnerOrigin(wrong,pair,pem,opts))
+      .toThrow("AUTHENTICATED_RESERVED_TEST_MISMATCH");
+    const bad=signed();bad.owner_signature=Buffer.alloc(64).toString("base64");
+    expect(()=>verifyIssue238OwnerOrigin(bad,pair,pem,opts))
       .toThrow("OWNER_SIGNATURE_NOT_VERIFIED");
+  });
+  it("rejects a separately signed allowlisted test outside the durable reservation",()=>{
+    expect(()=>good({...claims(),test:ISSUE238_QA_TESTS[1]}))
+      .toThrow("AUTHENTICATED_RESERVED_TEST_MISMATCH");
+  });
+  it("rejects a reservation with missing test binding",()=>{
+    expect(()=>good(claims(),{...pair,selectedTest:undefined}))
+      .toThrow("AUTHENTICATED_RESERVED_TEST_MISMATCH");
   });
   it("rejects untrusted signer even with mathematically valid signature",()=>{
     const other=generateKeyPairSync("ed25519");

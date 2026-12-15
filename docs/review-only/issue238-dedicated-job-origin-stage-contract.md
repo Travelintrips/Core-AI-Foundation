@@ -37,3 +37,39 @@ or Owner OTP/password is stored in the repository.
 
 No task/command was inserted, no live Owner receipt was issued or consumed,
 no runner installed, and no finance or PROD changes were made by this patch.
+
+
+## Dedicated staging service candidate (Issue #1994)
+
+`issue238DedicatedStageContract.ts` now supplies the **source-only service
+boundary** for a future authorized adapter. Its request consists solely of an
+idempotency request ID and one allowlisted test; the owner context must be
+resolved by separately authenticated server code. A request cannot provide a
+task ID, command ID, role, approval or worker authority.
+
+The storage port must implement an actual transaction: lock/uniquely reserve
+the owner/request identity; reject changed intent; atomically reserve the real
+task/command pair and obtain a joined authoritative readback. The task and
+command must both remain AWAITING_OWNER_APPROVAL and the exact dedicated
+quarantine marker must exist. The service refuses absent/mismatched FK,
+wrong owner/intent, runnable states or pre-existing execution metadata within
+the transaction, causing rollback. Only after a successful commit does it
+return the existing verifier's immutable pair identity including its selected
+test. The source-only verifier additionally refuses even a correctly signed
+allowlisted test if it differs from that stored test. Staging metadata accepts
+only the reviewed quarantine marker. An identical retry
+must read the existing reservation, never create a second pair.
+
+The adapter must prove database uniqueness, idempotency, locking, ownership,
+isolation from **all** generic task/command claim paths, and rollback/concurrency
+on the authorized test path. The proposed waiting state must be reviewed
+against existing lifecycle and worker filters before any integration. Do not
+map it to PENDING, RECEIVED or PROCESSING; do not deploy this service alone.
+
+**Boundary:** no live adapter, migration, authentication route, issuer/permit,
+worker claim, hosted mutation, or QA invocation is included. The unit tests
+use mock transaction ports; they prove service validation and error propagation,
+not database durability or real authentication. The existing generic quarantine
+and previous operational restrictions remain intact. No runtime acceptance or
+Invoice #108 release approval is implied. The authorized release/DBA custodian
+must review and implement the actual adapter before any execution.
