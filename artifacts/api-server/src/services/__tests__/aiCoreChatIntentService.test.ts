@@ -1,3 +1,9 @@
+import { vi } from "vitest";
+
+// Keep parsing tests offline. Collect audit calls without writing real records.
+vi.mock("../aiAuditService.js", () => ({ logAudit: vi.fn(async () => {}) }));
+vi.mock("@workspace/db", () => ({}));
+
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
