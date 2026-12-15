@@ -80,3 +80,41 @@ not database durability or real authentication. The existing generic quarantine
 and previous operational restrictions remain intact. No runtime acceptance or
 Invoice #108 release approval is implied. The authorized release/DBA custodian
 must review and implement the actual adapter before any execution.
+
+
+## Transaction adapter and isolated PostgreSQL storage acceptance
+
+`issue238DedicatedStageTransactionalStore.ts` connects the existing staging
+contract to a driver-managed transaction and a separately reviewed persistence
+repository. It permits exactly one awaited reservation/readback inside the
+transaction, rejects swallowed repository errors, validation failures and
+incomplete callbacks, invalidates the transaction handle, and never retries an
+uncertain commit. No global pool or live repository is introduced.
+
+`issue1994-stage-storage-fixture.test.mjs` is **local fixture only**. It creates
+its own embedded PGlite instance, its own fixture schema, and synthetic records;
+it never connects to the canonical queue or finance database. The results
+explicitly carry `LOCAL_FIXTURE_ONLY` / `isolated-test`, not authoritative
+reservation provenance. The PostgreSQL fixture uses real FK and UNIQUE
+constraints and transactions, rather than a mocked commit count. It checks
+atomic insert, rollback at each insertion step, callback validation rollback,
+conflicting retry, concurrent calls on one embedded driver, owner-scoped
+deduplication and durability across close/reopen. This is NOT the restricted
+Issue238 exact-source PG17/relock QA or a multi-session hosted concurrency test.
+
+Local harness: copy the transaction adapter and fixture to a disposable
+checkout of this source; in a separate private dependency directory install
+exact dev-only `@electric-sql/pglite@0.6.3` and `vitest@4.1.10` (no production
+dependency or network database). Run Vitest on the fixture in that directory
+with its relative source path preserved. Normal repository CI runs the
+transaction adapter unit tests, not this optional embedded storage fixture.
+
+**Production integration gap found:** the existing `CODING_TASK_STATUSES` does
+not include `AWAITING_OWNER_APPROVAL`. Do not insert rows into the canonical
+task or command tables or introduce a fallback to PENDING/RECEIVED/PROCESSING.
+A release-custodian-reviewed lifecycle and dedicated least-privilege
+repository must prove exclusion from every generic claim/transition path,
+then prove actual canonical FK/unique, concurrent sessions, RLS, rollback and
+authorized identity in the approved DEV environment. The tested transaction
+adapter is not a grant, permit, real task reservation, AR activation or
+Invoice #108 acceptance.
