@@ -23,7 +23,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 2
+          fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
       - name: Identify isolated Tenant POS executor and routing changes
         id: scope
@@ -53,6 +54,7 @@ jobs:
           EXPECTED_SHA: ${{ github.sha }}
           EVENT_NAME: ${{ github.event_name }}
           # Ephemeral GitHub Actions read-scoped token; never echo or persist.
+          CST_VERIFY_DEV_CHECKOUT: "true"
           GITHUB_COMPARE_TOKEN: ${{ github.token }}
           DEV_DOMAIN: dev.cstlogistic.co.id
           DEV_VPS_IP: 72.61.210.205
@@ -83,9 +85,6 @@ jobs:
             # This JSON contains only static scope/reason/count, never tokens.
             if [[ -s /tmp/gpt02-dev-scope.json ]]; then
               jq -c '{scope,decision,reason,changed_file_count}' /tmp/gpt02-dev-scope.json || true
-              if jq -e '.decision == "BLOCK_UNVERIFIED" and .reason == "missing or potentially truncated file list"' /tmp/gpt02-dev-scope.json >/dev/null; then
-                echo "inventory_base=$baseline" >> "$GITHUB_OUTPUT"
-              fi
             fi
             echo "::error::DEV GitHub Compare failed closed; no release permitted"
             exit 2
@@ -105,26 +104,6 @@ jobs:
               exit 1
               ;;
           esac
-      - name: Fetch complete history only for a blocked comparison
-        if: failure() && steps.classify.outputs.inventory_base != ''
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ github.sha }}
-          fetch-depth: 0
-          filter: blob:none
-          persist-credentials: false
-      - name: Report held paths without granting a release
-        if: failure() && steps.classify.outputs.inventory_base != ''
-        env:
-          INVENTORY_BASE: ${{ steps.classify.outputs.inventory_base }}
-        run: |
-          python3 -B - <<'PY'
-          import json, os, sys
-          sys.path.insert(0, "scripts/vps")
-          from dev_source_only_release_gate import blocked_scope_inventory
-          counts = blocked_scope_inventory(os.environ["INVENTORY_BASE"], os.environ["GITHUB_SHA"])
-          print(json.dumps({"diagnostic_only": True, "decision": "BLOCK_UNVERIFIED", **counts}))
-          PY
   deploy:
     name: Deploy AI Core DEV (isolated VPS)
     needs: source-only-scope
