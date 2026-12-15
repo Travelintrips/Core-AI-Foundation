@@ -21,7 +21,7 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-class ReceiptTests(SnapshotFixture, unittest.TestCase):
+class ReceiptFixture(SnapshotFixture):
     def setUp(self):
         super().setUp()
         self.bundle.write_bytes(b"synthetic package")
@@ -75,6 +75,8 @@ class ReceiptTests(SnapshotFixture, unittest.TestCase):
         message = encode(["CST_DEV_ISSUE1947_RELEASE_READBACK_V1", kind, sha, nonce, state])
         return SignedReadback(self.data[kind], self.keys[key].sign(message))
 
+
+class ReceiptTests(ReceiptFixture, unittest.TestCase):
     def denied(self, packet):
         with self.assertRaises(ReleaseGrantDenied):
             verify_release_receipts(**packet)
