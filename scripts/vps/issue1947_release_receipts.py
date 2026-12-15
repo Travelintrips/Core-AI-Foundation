@@ -42,6 +42,14 @@ class SignedReadback:
     signature: bytes
 
 
+@dataclass(frozen=True)
+class ReceiptExpectation:
+    pin: Reviewer
+    kind: str
+    digest: str
+    fields: dict
+
+
 def _require(ok):
     if not ok:
         raise ReleaseGrantDenied("ISSUE1947_RELEASE_RECEIPTS_DENIED")
@@ -65,24 +73,13 @@ def _check_trust(trust):
     _require(type(report) is str and SHA64.fullmatch(report) and report.strip("0"))
 
 
-def _read(read_current, pin, kind, digest, grant, expected):
-    # The fresh signature covers the full receipt via its SHA-256. UNSPENT
-    # refers to the release receipt, never to a reusable OTP.
-    nonce = secrets.token_hex(32)
+def verify_receipt_payload(raw, spec, grant):
+    """Check the exact receipt against the independently reviewed scope."""
+    _require(type(raw) is bytes and 0 < len(raw) <= 4096)
+    _require(hashlib.sha256(raw).hexdigest() == spec.digest)
     try:
-        response = read_current(kind, digest, nonce)
-    except Exception:
-        raise ReleaseGrantDenied("ISSUE1947_READBACK_UNAVAILABLE") from None
-    _require(type(response) is SignedReadback and type(response.payload) is bytes
-             and 0 < len(response.payload) <= 4096 and type(response.signature) is bytes
-             and len(response.signature) == 64)
-    raw = response.payload
-    _require(hashlib.sha256(raw).hexdigest() == digest)
-    message = _encode([READBACK, kind, digest, nonce, "CURRENT_UNSPENT"])
-    try:
-        Ed25519PublicKey.from_public_bytes(pin.public_key).verify(response.signature, message)
         obj = json.loads(raw)
-    except (InvalidSignature, ValueError, RecursionError):
+    except (ValueError, RecursionError):
         raise ReleaseGrantDenied("ISSUE1947_RELEASE_RECEIPTS_DENIED") from None
     _require(type(obj) is dict)
     issued, expires, rid = obj.get("issued_at"), obj.get("expires_at"), obj.get("receipt_id")
@@ -91,9 +88,57 @@ def _read(read_current, pin, kind, digest, grant, expected):
     _require(type(rid) is str and re.fullmatch("[a-f0-9]{32}", rid) and rid.strip("0"))
     # Reconstruct exactly the permitted fields. Unknown, duplicate and
     # noncanonical fields, including numeric aliases, cannot compare equal.
-    _require(raw == _encode(dict(expected, kind=kind, issuer=pin.principal,
+    _require(raw == _encode(dict(spec.fields, kind=spec.kind, issuer=spec.pin.principal,
                                  issued_at=issued, expires_at=expires, receipt_id=rid)))
     return issued, rid
+
+
+def verify_readback_signature(signature, spec, nonce):
+    # UNSPENT refers to the release receipt, never to a reusable OTP.
+    _require(type(signature) is bytes and len(signature) == 64)
+    message = _encode([READBACK, spec.kind, spec.digest, nonce, "CURRENT_UNSPENT"])
+    try:
+        Ed25519PublicKey.from_public_bytes(spec.pin.public_key).verify(signature, message)
+    except (InvalidSignature, ValueError):
+        raise ReleaseGrantDenied("ISSUE1947_RELEASE_RECEIPTS_DENIED") from None
+
+
+def _read(read_current, spec, grant):
+    nonce = secrets.token_hex(32)
+    try:
+        response = read_current(spec.kind, spec.digest, nonce)
+    except Exception:
+        raise ReleaseGrantDenied("ISSUE1947_READBACK_UNAVAILABLE") from None
+    _require(type(response) is SignedReadback)
+    verify_readback_signature(response.signature, spec, nonce)
+    return verify_receipt_payload(response.payload, spec, grant)
+
+
+def verified_expectations(*, context, trust, grant_bytes, grant_signature, review_signature):
+    """Shared by client and provider. Only the host supplies these inputs."""
+    _check_trust(trust)
+    _require(type(grant_bytes) is bytes)
+    comparison = compare_postmerge_evidence(
+        expected=context, grant_bytes=grant_bytes, grant_signature=grant_signature,
+        issuer_key=trust.issuer.public_key, issuer_principal=trust.issuer.principal,
+        reviewer=trust.reviewer, review_signature=review_signature)
+    _require(comparison["signatures_match"] is True and comparison["release_authorized"] is False)
+    release = asdict(context)
+    owner_digest = release.pop("owner_intent_receipt_sha256")
+    stage_digest = release.pop("stage2_receipt_sha256")
+    _require(trust.stage2_report_sha256 not in (
+        context.bundle_sha256, context.inventory_sha256, owner_digest, stage_digest))
+    common = dict(repository=REPOSITORY, project="xssrfshdrtdfupgqwfdw", environment="development",
+                  release=release)
+    stage = ReceiptExpectation(
+        trust.stage2_channel, STAGE2, stage_digest,
+        dict(common, decision="APPROVED_DEV_RELEASE_REVIEW_ONLY",
+             reviewer_report_sha256=trust.stage2_report_sha256))
+    owner = ReceiptExpectation(
+        trust.owner_channel, OWNER, owner_digest,
+        dict(common, decision="APPROVE_DEV_SOURCE_RELEASE_ONLY", owner_id=trust.owner_id,
+             method="CST_HUB_GOOGLE_SUPERADMIN_EMAIL_OTP", stage2_receipt_sha256=stage_digest))
+    return json.loads(grant_bytes), {STAGE2: stage, OWNER: owner}
 
 
 def verify_release_receipts(*, cwd, baseline_sha, source_sha, merge_base_parent, pr_head_sha,
@@ -115,24 +160,11 @@ def verify_release_receipts(*, cwd, baseline_sha, source_sha, merge_base_parent,
     snapshot = current_snapshot()
     context = MergeContext(**asdict(snapshot), owner_intent_receipt_sha256=owner_receipt_sha256,
                            stage2_receipt_sha256=stage2_receipt_sha256)
-    comparison = compare_postmerge_evidence(
-        expected=context, grant_bytes=grant_bytes, grant_signature=grant_signature,
-        issuer_key=trust.issuer.public_key, issuer_principal=trust.issuer.principal,
-        reviewer=trust.reviewer, review_signature=review_signature)
-    _require(comparison["signatures_match"] is True and comparison["release_authorized"] is False)
-    _require(trust.stage2_report_sha256 not in (
-        snapshot.bundle_sha256, snapshot.inventory_sha256, owner_receipt_sha256, stage2_receipt_sha256))
-    grant = json.loads(grant_bytes)
-    common = dict(repository=REPOSITORY, project="xssrfshdrtdfupgqwfdw", environment="development",
-                  release=asdict(snapshot))
-    stage_time, stage_receipt_id = _read(
-        read_current, trust.stage2_channel, STAGE2, stage2_receipt_sha256, grant,
-        dict(common, decision="APPROVED_DEV_RELEASE_REVIEW_ONLY",
-             reviewer_report_sha256=trust.stage2_report_sha256))
-    owner_time, owner_receipt_id = _read(
-        read_current, trust.owner_channel, OWNER, owner_receipt_sha256, grant,
-        dict(common, decision="APPROVE_DEV_SOURCE_RELEASE_ONLY", owner_id=trust.owner_id,
-             method="CST_HUB_GOOGLE_SUPERADMIN_EMAIL_OTP", stage2_receipt_sha256=stage2_receipt_sha256))
+    grant, specs = verified_expectations(
+        context=context, trust=trust, grant_bytes=grant_bytes, grant_signature=grant_signature,
+        review_signature=review_signature)
+    stage_time, stage_receipt_id = _read(read_current, specs[STAGE2], grant)
+    owner_time, owner_receipt_id = _read(read_current, specs[OWNER], grant)
     _require(stage_time <= owner_time and stage_receipt_id != owner_receipt_id)
     # Channel reads can take time. Fail if the package has since changed.
     _require(current_snapshot() == snapshot)

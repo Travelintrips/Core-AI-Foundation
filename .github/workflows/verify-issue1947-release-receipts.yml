@@ -5,6 +5,9 @@ on:
     branches: [develop]
     paths:
       - ".github/workflows/verify-issue1947-release-receipts.yml"
+      - "scripts/vps/issue1947_release_provider.py"
+      - "scripts/vps/test_issue1947_release_provider.py"
+      - "scripts/vps/test_issue1947_release_provider_pg17.py"
       - "scripts/vps/issue1947_release_readback.py"
       - "scripts/vps/test_issue1947_release_readback.py"
       - "scripts/vps/issue1947_release_receipts.py"
@@ -37,8 +40,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Install the signature verification dependency
-        run: python -m pip install cryptography==50.0.2
+      - name: Install signature verification and disposable PG17 client dependencies
+        run: python -m pip install cryptography==50.0.2 'psycopg[binary]==3.2.9'
       - name: Test the exact PR head and the unchanged release holds
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
@@ -46,11 +49,41 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           python -B -m unittest -q \
-            test_issue1947_release_readback \
+            test_issue1947_release_provider test_issue1947_release_readback \
             test_issue1947_release_snapshot test_issue1947_release_receipts \
             test_issue1947_dev_release_authorization test_issue1947_postmerge_evidence \
             test_issue1947_release_gate_integration test_dev_source_only_release_gate
-      - name: Reproduce PR 2010 and 2012 inventories from local Git objects only
+      - name: Test both read-only providers with a disposable PostgreSQL 17 instance
+        shell: bash
+        run: |
+          set -euo pipefail
+          socket_dir="$(mktemp -d "$RUNNER_TEMP/issue1947-pg.XXXXXXXX")"
+          container=""
+          cleanup() {
+            if [[ -n "$container" ]]; then docker rm -f "$container" >/dev/null; fi
+            rmdir "$socket_dir" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+          # No network or published ports. Only a fresh Unix socket is shared.
+          container="$(POSTGRES_PASSWORD="$(openssl rand -hex 24)" docker run --rm -d \
+            --network none --tmpfs /var/lib/postgresql/data \
+            --mount "type=bind,src=$socket_dir,dst=/var/run/postgresql" \
+            -e POSTGRES_PASSWORD -e POSTGRES_DB=cst_issue1947_fixture \
+            postgres:17 -c listen_addresses='')"
+          # Wait for the final server, not the temporary initdb server.
+          for attempt in {1..45}; do
+            if docker exec "$container" sh -c 'test "$(cat /proc/1/comm)" = postgres &&
+                pg_isready -q -U postgres -d cst_issue1947_fixture'; then
+              break
+            fi
+            sleep 1
+          done
+          docker exec "$container" sh -c 'test "$(cat /proc/1/comm)" = postgres &&
+            pg_isready -q -U postgres -d cst_issue1947_fixture'
+          env -i PATH="$PATH" LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}" \
+            GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_TEMP="$RUNNER_TEMP" \
+            python -B scripts/vps/test_issue1947_release_provider_pg17.py "$socket_dir"
+      - name: Reproduce PR 2010, 2012 and 2013 inventories from local Git objects only
         run: |
           set -euo pipefail
           python -B - <<'PY'
@@ -81,5 +114,17 @@ jobs:
                   merged.inventory_sha256 != "ab58714acabdc1dd8767afa1dcc353a4b861e454b9a58edad7fa171e9955494b"):
               raise SystemExit("PR 2012 inventory mismatch")
           print(merged)
+
+          # Verify the reconstructed inventory from the readback client merge.
+          client = read_source_inventory(
+              cwd=".",
+              baseline_sha="7031f86eb3d729b496d301a2e4838ec6cf5a80b2",
+              source_sha="d39eeab451ea47a933594e4c2dad99cb6a5cd37b",
+              merge_base_parent="14b0a3a150e66c7c8a7a4fafbc6a05b8ba815d89",
+              pr_head_sha="3de0cbda7001908ab11a11b9ef50721d4e7b90b8")
+          if (client.changed_file_count != 322 or
+                  client.inventory_sha256 != "a6b8fb33bf2f1524c02bcde8327689be6c644ee79742a131c202ecd62bf1ffa0"):
+              raise SystemExit("PR 2013 inventory mismatch")
+          print(client)
           print("LIVE_RECEIPTS_CHECKED=FALSE RELEASE_AUTHORIZED=FALSE")
           PY
