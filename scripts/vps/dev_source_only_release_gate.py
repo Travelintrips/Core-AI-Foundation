@@ -8,6 +8,7 @@ import argparse
 import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 from urllib.request import Request, urlopen
@@ -248,6 +249,35 @@ def compare_remote(base_sha, target_sha, timeout=12):
         if len(raw) > 4 * 1024 * 1024:
             raise ComparisonError("compare response exceeded bounded size")
     return classify_compare(json.loads(raw), base_sha, target_sha)
+
+
+def blocked_scope_inventory(base_sha, target_sha):
+    """Count both sides of renames for diagnostics only. Never authorize release."""
+    base, target = canonical_sha(base_sha), canonical_sha(target_sha)
+
+    def git(*args):
+        return subprocess.check_output(
+            ["git", "--no-replace-objects", *args], stderr=subprocess.DEVNULL,
+            timeout=20,
+        )
+
+    if (git("rev-parse", "HEAD").strip() != target.encode() or
+            git("rev-parse", "--is-shallow-repository").strip() != b"false"):
+        raise ComparisonError("full checkout of exact target required")
+    git("merge-base", "--is-ancestor", base, target)
+    raw = git("diff-tree", "--no-commit-id", "--name-only", "--no-renames",
+              "--no-ext-diff", "-r", "-z", base, target, "--")
+    if not raw.endswith(b"\0"):
+        raise ComparisonError("missing local file list")
+    names = raw[:-1].decode("utf-8").split("\0")
+    if (len(names) < 300 or any(not valid_git_path(name) for name in names)
+            or len(set(names)) != len(names)):
+        raise ComparisonError("inconsistent local file list")
+    return {
+        "path_count": len(names),
+        "owner_otp_paths": sum(map(is_held_owner_otp_path, names)),
+        "stage2_review_paths": sum(map(is_held_stage2_review_path, names)),
+    }
 
 
 def main():

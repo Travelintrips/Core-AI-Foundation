@@ -33,6 +33,46 @@ def make_compare(names, status="ahead"):
     }
 
 
+class BlockedInventoryTests(unittest.TestCase):
+    def test_counts_both_holds_after_the_compare_limit(self):
+        import subprocess
+        import tempfile
+        from dev_source_only_release_gate import blocked_scope_inventory
+
+        def git(*args):
+            return subprocess.check_output(["git", *args], text=True).strip()
+
+        with tempfile.TemporaryDirectory() as root, contextlib.chdir(root):
+            git("init", "-q")
+            git("-c", "user.name=QA", "-c", "user.email=qa@example.invalid",
+                "commit", "--allow-empty", "-qm", "baseline")
+            base = git("rev-parse", "HEAD")
+            for name in [f"000/file-{i}" for i in range(303)] + [
+                "artifacts/api-server/src/services/engineeringOwnerOtp.ts",
+                "artifacts/api-server/src/services/engineeringStage2Review.ts",
+            ]:
+                path = Path(name)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+            git("add", ".")
+            git("-c", "user.name=QA", "-c", "user.email=qa@example.invalid",
+                "commit", "-qm", "candidate")
+            head = git("rev-parse", "HEAD")
+            self.assertEqual(blocked_scope_inventory(base, head), {
+                "path_count": 305, "owner_otp_paths": 1, "stage2_review_paths": 1,
+            })
+            with self.assertRaises(ComparisonError):
+                blocked_scope_inventory(head, base)
+            with self.assertRaises(ComparisonError):
+                blocked_scope_inventory(head, head)
+
+    def test_incomplete_history_is_rejected(self):
+        from dev_source_only_release_gate import blocked_scope_inventory
+        with patch("subprocess.check_output", side_effect=[HEAD.encode(), b"true"]):
+            with self.assertRaises(ComparisonError):
+                blocked_scope_inventory(BASE, HEAD)
+
+
 class GateTests(unittest.TestCase):
     def test_windows_native_source_only_skips_restart(self):
         d = make_compare([
