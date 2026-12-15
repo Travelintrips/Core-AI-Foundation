@@ -1,6 +1,6 @@
 # CST Global Development SOP & Auto-Recovery
 
-Versi 1.1.0 · 13 Desember 2026 · Pemilik: CST
+Versi 1.2.0 (usulan) · 15 Desember 2026 · Pemilik: CST
 
 ## Sumber resmi dan cakupan
 
@@ -31,14 +31,31 @@ ChatGPT adalah coder sekaligus reviewer utama untuk pekerjaan yang diterima mela
 
 Format self-review PR (DEV): satu komentar JSON `CST_CHATGPT_SELF_REVIEW_V1` dengan `reviewer: ChatGPT`, `sourceSha`, `verdict: PASS_SELF_REVIEW`, dan `reviewedPaths` yang sama dengan daftar file PR. Ini deklarasi author, bukan bukti independen atau otorisasi rilis.
 
-## Fastlane DEV
+## Prosedur rilis baku — TERIMA BERES
 
-1. Cocokkan perubahan dengan workflow resmi aplikasi dan periksa trigger, branch, dan environment. Gunakan workflow yang sudah ada dan pertahankan pemeriksaan yang masih berlaku. Untuk Core AI, `dev-fast-verify.yml` menjalankan typecheck pada `develop` atau melalui dispatch yang sah.
-2. Catat patch dan commit. Jalankan pemeriksaan sumber dan CI yang relevan pada SHA kandidat. Gunakan PR ketika perubahan perlu ditinjau atau diintegrasikan. Ikuti branch protection dan gerbang persetujuan.
-3. Deploy kandidat ke DEV yang ditetapkan. Catat SHA/image yang benar-benar aktif, readiness, identitas lingkungan dan rujukan rollback. Verifikasi E2E melalui entry point biasa dengan data QA.
-4. Simpan bukti sebelum merge atau menyatakan siap rilis. Bila merge menghasilkan artefak berbeda, verifikasi kandidat rilis yang dihasilkan sesuai kebijakan. Untuk kegagalan, perbaiki penyebab, jalankan ulang pemeriksaan yang terdampak dan perbarui bukti.
+Gunakan satu jalur rilis resmi yang sudah ada untuk setiap aplikasi. Satu kandidat memiliki satu catatan bukti rilis yang mengikat repo, lingkungan, commit kandidat, baseline DEV aktif, artefak, review, CI, persetujuan yang diwajibkan, dan hasil pengujian. Jangan membuat prosedur deployment baru untuk setiap bugfix.
 
-Sport Center DEV memakai pembayaran, WhatsApp, dan X904 yang terisolasi dari operasi nyata. BizPortal memakai data QA dan jurnal DEV. GPT02 DEV memakai layanan dan role yang diizinkan untuk job dan tidak mengaktifkan signer, dispatch, atau writer PROD.
+| Tahap | Syarat dan keluaran |
+| --- | --- |
+| 1. Kandidat siap | Coding, pengujian relevan, CI dan review sesuai risiko PASS pada kandidat yang tepat. Build sekali untuk kandidat rilis; verifikasi asal dan integritas artefak. |
+| 2. DEV FINAL PASS | Jalankan prosedur deployment DEV resmi dengan seluruh izin yang berlaku. Canary, readiness, identitas environment, rollback, dan pengujian fungsional alur terdampak harus terbukti. Pertahankan pembatasan worker, provider, data, dan akses. |
+| 3. PROD | Hanya setelah DEV FINAL PASS dan persetujuan Owner yang diwajibkan, termasuk OTP Owner sesuai kebijakan rilis. Gunakan artefak terverifikasi yang sesuai target, deployment resmi, rollback dan verifikasi PROD. Sebelum syarat terpenuhi, PROD HOLD. |
+
+### Hilangkan pekerjaan berulang
+
+- Gunakan kembali bukti PASS dan artefak untuk SHA, target, cakupan, serta konfigurasi yang sama dan masih valid. Jangan build ulang karena transfer gagal; perbaiki transfer, lalu periksa checksum.
+- Jika kandidat, baseline, konfigurasi atau bukti berubah, ulangi hanya pemeriksaan yang terdampak. Jangan gunakan review atau CI lama sebagai bukti untuk SHA yang berbeda.
+- Bedakan PR base (riwayat perubahan source) dari baseline DEV aktif (target rollback). Keduanya harus diverifikasi secara terpisah ketika berbeda. Jangan mengganti pin lama, mengabaikan mismatch, atau menyalin receipt lama untuk menyatakan kandidat baru siap.
+- Gunakan satu laporan konsolidasi per kandidat, bukan rangkaian laporan pemeriksaan yang sama. Catat hasil aktual, hambatan, dan satu tindakan berikutnya. Owner hanya dilibatkan bila diperlukan oleh kewenangan, OTP atau keputusan risiko yang berlaku.
+- Pekerjaan source-only menggunakan klasifikasi resmi yang sudah tersedia. Jangan restart layanan semata untuk perubahan dokumentasi, dan jangan mengabaikan klasifikasi fail-closed bila bukti tidak cukup.
+
+### Standar pemeliharaan jalur rilis
+
+Tujuan desain adalah prosedur resmi yang dapat digunakan kembali pada kandidat berbeda dengan bukti yang terikat pada kandidat, bukan skrip baru yang ditulis ulang untuk setiap SHA. Perubahan terhadap pengendali rilis, trust boundary, aturan review, atau otorisasi adalah perubahan sensitif: wajib mengikuti review independen, CI, dan persetujuan yang berlaku sebelum dipasang. SOP ini tidak memberi izin baru, tidak mengubah aturan release grant, tidak menonaktifkan OTP, dan tidak mengaktifkan otomatisasi atau worker.
+
+Jika jalur resmi belum mendukung kandidat, status tetap RELEASE HOLD. Selesaikan masalah jalur rilis melalui pemeliharaan yang berwenang tanpa mengulang pekerjaan aplikasi. Jangan gunakan deploy manual alternatif untuk melewati kontrol, dan jangan menyamakan keberhasilan validasi atau build dengan keberhasilan deployment.
+
+Untuk Core AI, gunakan workflow resmi sesuai trigger, branch dan environment. Sport Center DEV memakai pembayaran, WhatsApp, dan X904 yang terisolasi dari operasi nyata. BizPortal memakai data QA dan jurnal DEV. GPT02 DEV memakai layanan dan role yang diizinkan untuk job dan tidak mengaktifkan signer, dispatch, atau writer PROD.
 
 ## Recovery dan OpenClaw
 
