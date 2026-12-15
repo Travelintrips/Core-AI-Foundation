@@ -1,0 +1,35 @@
+# Candidate only. Do not install or enable before independent review and a separate activation approval.
+[Unit]
+Description=CST-DEV Issue #1968 OpenClaw reviewer receipt attestor (default OFF)
+ConditionPathExists=/etc/cst-issue1968-reviewer-dev/authorized/enable-reviewer-signing
+ConditionPathExists=/etc/cst-issue1968-reviewer-dev/authorized/signing.env
+ConditionPathExists=/etc/cst-issue1968-reviewer-dev/authorized/reviewer-key-pinned.json
+ConditionPathExists=/etc/credstore.encrypted/cst-issue1968-reviewer-dev-private-key.pkcs8
+After=local-fs.target
+
+[Service]
+Type=oneshot
+User=cst-issue1968-reviewer-attestor
+Group=cst-issue1968-reviewer-attestor
+SupplementaryGroups=cst-openclaw-audit-readers
+EnvironmentFile=/etc/cst-issue1968-reviewer-dev/authorized/signing.env
+LoadCredentialEncrypted=reviewer-private-key:/etc/credstore.encrypted/cst-issue1968-reviewer-dev-private-key.pkcs8
+ExecStart=/usr/bin/python3 /opt/cst-issue1968-reviewer-dev/attestor.py --mode sign --audit-db /var/lib/docker/volumes/ai-core-workers_openclaw-state/_data/state/openclaw.sqlite --openclaw-config /var/lib/docker/volumes/ai-core-workers_openclaw-state/_data/openclaw.json --snapshot-dir /var/lib/docker/volumes/ai-core-workers_openclaw-state/_data/workspace/cst-engineering-reviewer/issue1968-pr360-20261211 --report ${CST_REVIEW_REPORT} --session-key ${CST_REVIEW_SESSION_KEY} --session-id ${CST_REVIEW_SESSION_ID} --run-id ${CST_REVIEW_RUN_ID} --output-dir /var/lib/cst-issue1968-reviewer-dev/receipts
+UMask=0077
+NoNewPrivileges=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallFilter=@system-service
+ReadOnlyPaths=/var/lib/docker/volumes/ai-core-workers_openclaw-state/_data/state/openclaw.sqlite
+ReadOnlyPaths=/var/lib/docker/volumes/ai-core-workers_openclaw-state/_data/openclaw.json
+ReadOnlyPaths=/var/lib/docker/volumes/ai-core-workers_openclaw-state/_data/workspace/cst-engineering-reviewer/issue1968-pr360-20261211
+ReadWritePaths=/var/lib/cst-issue1968-reviewer-dev/receipts

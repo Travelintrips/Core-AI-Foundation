@@ -61,10 +61,12 @@ export function requireAgentServiceScope(requiredScope: string, credentialBindin
 
       res.locals["aiAgentService"] = {
         id: record.id,
+        tokenHash,
         name: record.name,
         scopes,
         createdAt: record.createdAt,
         expiresAt: record.expiresAt,
+        metadata: record.metadata,
         ...(credentialBinding && { credentialBinding: credentialBinding(tokenHash) }),
       };
 
