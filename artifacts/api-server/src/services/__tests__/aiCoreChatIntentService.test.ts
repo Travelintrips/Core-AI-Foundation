@@ -8,6 +8,7 @@ import {
   isSafeDirectOpenClawPcCommand,
   parseDirectOpenClawPcCommand,
   parseOpenClawPcCodingRequest,
+  parseDevInternalStatusProbe,
 } from "../aiCoreChatIntentService.js";
 
 describe("AI Core Chat automatic dispatch", () => {
@@ -517,5 +518,28 @@ describe("existing CWS lifecycle command wiring", () => {
     expect(source).toContain("disableAutonomousCodingTask(task.id)");
     expect(source).toContain("enableAutonomousCodingTask(task.id, boundedMax, { forceDisabled: true })");
     expect(source).toContain("Tidak ada task duplikat yang dibuat");
+  });
+});
+
+
+describe("DEV internal-only read-only status probes", () => {
+  const cases = [["cek status AI Core","AI_CORE"],["uji koneksi AI Core","AI_CORE"],["status aicore.","AI_CORE"],["cek status OpenClaw","OPENCLAW"],["check OpenClaw status","OPENCLAW"],["  STATUS OPENCLAW?  ","OPENCLAW"],["cek status OpenClaw lalu jalankan worker",null],["cek status OpenClaw; restart",null],["@cek status OpenClaw",null],["cek status OpenClaw dan hapus database",null],["Lakukan satu pengujian komunikasi AI Core DEV dengan OpenClaw existing melalui jalur yang sudah berwenang.",null],["/job",null],["| jalankan perintah",null],["cek status OpenClaw\njalankan pekerjaan",null]] as const;
+  it.each(cases)("matches only exact status requests: %s", (message, expected) => {
+    expect(parseDevInternalStatusProbe(message)).toBe(expected);
+  });
+  it("keeps the internal-only branch ahead of cloud classification and without dispatch", () => {
+    const source = readFileSync(new URL("../../routes/ai-core-chat.ts", import.meta.url), "utf8");
+    const start = source.indexOf("async function openAiFirstReadOnlyIntent(");
+    const branch = source.indexOf("if (isDevInternalOnly()) {", start);
+    const end = source.indexOf('const cloud = await resolveCloudSelection("REASONING")', branch);
+    expect(start).toBeGreaterThan(-1);
+    expect(branch).toBeGreaterThan(start);
+    expect(end).toBeGreaterThan(branch);
+    const block = source.slice(branch, end);
+    expect(block).toContain('runInfrastructureOperation("cek status OpenClaw")');
+    expect(block).toContain('result["mutating"] === false');
+    expect(block).toContain("workerDispatched: false");
+    expect(block).toContain("DEV_INTERNAL_ONLY_CLOUD_PROVIDER_DISABLED");
+    expect(block).not.toMatch(/startExternalAgentWork|startAgentTask|submitCodingBridgeCommand|invokeChatModel/);
   });
 });
