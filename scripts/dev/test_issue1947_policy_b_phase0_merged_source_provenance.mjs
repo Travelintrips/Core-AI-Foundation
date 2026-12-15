@@ -267,3 +267,18 @@ for(const [title,override] of [
   assert.equal(await f.create().verifyMergedSource(),false);
  });
 }
+
+for(const [title,add] of [
+ ["unfinished retry reuses completed admission check ID", (runs,row)=>runs.unshift(row)],
+ ["duplicate admission ID regardless of response order", (runs,row)=>runs.push(row)],
+ ["unfinished retry reuses another required context ID", (runs,row)=>runs.unshift({...row,id:runs[0].id})]
+]){
+ test(title+" stays source-only NO_GO",async()=>{
+  const f=fixture(s=>{
+   const runs=s.steps[1].checks.check_runs;
+   add(runs,{...runs[1],status:"in_progress",conclusion:null,
+     started_at:"2026-12-08T19:54:13Z",completed_at:null});
+  });
+  assert.equal(await f.create().verifyMergedSource(),false);
+ });
+}

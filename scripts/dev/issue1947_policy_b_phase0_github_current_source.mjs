@@ -359,10 +359,13 @@ function mergedChecksAsOfMerge(checks,sha,mergedAt){
   if(!Number.isFinite(cutoff)||!record(checks)||
     !Array.isArray(checks.check_runs))return false;
   const available=[];
+  const seenIds=new Set();
   for(const run of checks.check_runs){
     const start=stamp(run?.started_at),done=stamp(run?.completed_at);
-    if(!Number.isFinite(start)||run?.head_sha!==sha||
+    if(!Number.isSafeInteger(run?.id)||run.id<=0||seenIds.has(run.id)||
+      !Number.isFinite(start)||run?.head_sha!==sha||
       run.app?.id!==CHECK_APP_ID)return false;
+    seenIds.add(run.id);
     // A positively identified, unfinished retry that started strictly
     // after merge is not an admission check. Reject unknown/ambiguous
     // timing, inconsistent state, bad identity and all pre-merge pending
