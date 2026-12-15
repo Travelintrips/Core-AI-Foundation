@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import tempfile
 import unittest
 
 
@@ -37,9 +38,11 @@ if __name__ == "__main__":
 
     def connect(role):
         options = "-c default_transaction_read_only=on -c statement_timeout=1500"
-        return psycopg.connect(host=directory, port=5432, dbname=DATABASE, user=role,
-                               passfile=os.devnull, connect_timeout=3, autocommit=True,
-                               options=options if role in READERS.values() else "")
+        # libpq expects a private regular file. Never consult a user password file.
+        with tempfile.NamedTemporaryFile(dir=os.environ["RUNNER_TEMP"]) as empty:
+            return psycopg.connect(host=directory, port=5432, dbname=DATABASE, user=role,
+                                   passfile=empty.name, connect_timeout=3, autocommit=True,
+                                   options=options if role in READERS.values() else "")
 
     class PgTests(ProviderFixture, unittest.TestCase):
         @classmethod
