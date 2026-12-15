@@ -75,3 +75,18 @@ test("offline QA entrypoint itself has no deployment, network or SMTP APIs",()=>
  assert.match(body,/write:false/);
  assert.match(body,/CST_DEV_PHASE0_CANDIDATE_DISABLED/);
 });
+
+
+test("offline bundle QA triggers for standalone, Policy B and workspace dependency changes",()=>{
+ const workflow=readFileSync(join(root,".github","workflows",
+   "verify-issue1947-phase0-cutover-source.yml"),"utf8");
+ const trigger=workflow.split("permissions:")[0];
+ // The standalone and route/service entries all match the API subtree,
+ // and Policy B scripts match the Issue1947 script patterns.
+ for(const pattern of ["artifacts/api-server/**","lib/**",
+   "scripts/dev/issue1947_*.mjs","scripts/dev/test_issue1947_*.mjs",
+   "pnpm-lock.yaml","pnpm-workspace.yaml","package.json"]){
+   assert.ok(trigger.includes('      - "'+pattern+'"'),pattern);
+ }
+ assert.match(trigger,/pull_request:/);
+});
