@@ -25,6 +25,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from datetime import datetime
 from typing import Mapping, NamedTuple
 from types import MappingProxyType
 from urllib.error import HTTPError
@@ -194,24 +195,58 @@ def validate_pr_snapshot(pr: dict, reviews: list) -> dict:
         raise GateError("PR evidence malformed")
     head = pr.get("head") or {}
     base = pr.get("base") or {}
+    author = pr.get("user") or {}
     if (
-        pr.get("number") != PR_NUMBER
+        not isinstance(head, dict)
+        or not isinstance(base, dict)
+        or not isinstance(author, dict)
+        or not isinstance(author.get("login"), str)
+        or not author["login"].strip()
+        or pr.get("number") != PR_NUMBER
         or pr.get("state") != "open"
         or pr.get("draft") is not False
         or pr.get("merged") is not False
         or head.get("sha") != CANDIDATE_SHA
         or head.get("ref") != PR_BRANCH
         or base.get("sha") != PR_BASE_SHA
+        or (head.get("repo") or {}).get("full_name") != REPO
+        or (base.get("repo") or {}).get("full_name") != REPO
     ):
         raise GateError(f"PR #{PR_NUMBER} is not the exact open candidate")
-    matching = [
-        review for review in reviews
-        if (review.get("user") or {}).get("login") == REVIEWER_LOGIN
-        and review.get("commit_id") == CANDIDATE_SHA
-        and isinstance(review.get("submitted_at"), str)
-    ]
+    if author["login"].casefold() == REVIEWER_LOGIN.casefold():
+        raise GateError("Independent reviewer cannot be the PR author")
+    # Follow the existing trusted advisory checker's independent human
+    # review requirements. A newer decision on another SHA must not be
+    # hidden by filtering the review history to the candidate first.
+    matching = []
+    for review in reviews:
+        if not isinstance(review, dict) or not isinstance(review.get("user"), dict):
+            raise GateError("PR review evidence malformed")
+        reviewer = review["user"]
+        login = reviewer.get("login")
+        if not isinstance(login, str):
+            raise GateError("PR review evidence malformed")
+        if login.casefold() != REVIEWER_LOGIN.casefold():
+            continue
+        stamp = review.get("submitted_at")
+        if not isinstance(stamp, str):
+            raise GateError("Reviewer decision timestamp unavailable")
+        try:
+            parsed = datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ")
+        except ValueError:
+            raise GateError("Reviewer decision timestamp invalid") from None
+        if parsed.strftime("%Y-%m-%dT%H:%M:%SZ") != stamp:
+            raise GateError("Reviewer decision timestamp invalid")
+        matching.append(review)
     matching.sort(key=lambda item: item["submitted_at"])
-    if not matching or matching[-1].get("state") != "APPROVED":
+    if (
+        not matching
+        or (len(matching) > 1 and matching[-2]["submitted_at"] == matching[-1]["submitted_at"])
+        or matching[-1].get("state") != "APPROVED"
+        or matching[-1].get("commit_id") != CANDIDATE_SHA
+        or matching[-1]["user"].get("type") != "User"
+        or matching[-1].get("author_association") not in ("OWNER", "MEMBER", "COLLABORATOR")
+    ):
         raise GateError("bizportal approval for the exact candidate SHA is pending")
     return {
         "pr": PR_NUMBER,

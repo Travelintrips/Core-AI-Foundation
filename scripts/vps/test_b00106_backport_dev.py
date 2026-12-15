@@ -61,14 +61,16 @@ def pr_fixture():
         "state": "open",
         "draft": False,
         "merged": False,
-        "head": {"sha": CANDIDATE_SHA, "ref": PR_BRANCH},
-        "base": {"sha": PR_BASE_SHA},
+        "user": {"login": "Travelintrips"},
+        "head": {"sha": CANDIDATE_SHA, "ref": PR_BRANCH, "repo": {"full_name": release_module.REPO}},
+        "base": {"sha": PR_BASE_SHA, "repo": {"full_name": release_module.REPO}},
     }
 
 
 def approval_fixture(state="APPROVED", sha=CANDIDATE_SHA):
     return [{
-        "user": {"login": REVIEWER_LOGIN},
+        "user": {"login": REVIEWER_LOGIN, "type": "User"},
+        "author_association": "COLLABORATOR",
         "state": state,
         "commit_id": sha,
         "submitted_at": "2026-12-10T22:00:00Z",
@@ -291,12 +293,60 @@ class IndependentApprovalTests(unittest.TestCase):
 
     def test_rejects_changes_requested_after_approval(self):
         reviews = approval_fixture() + [{
-            "user": {"login": REVIEWER_LOGIN},
+            "user": {"login": REVIEWER_LOGIN, "type": "User"},
+            "author_association": "COLLABORATOR",
             "state": "CHANGES_REQUESTED",
             "commit_id": CANDIDATE_SHA,
             "submitted_at": "2026-12-10T22:10:00Z",
         }]
         with self.assertRaisesRegex(GateError, "approval for the exact candidate"):
+            validate_pr_snapshot(pr_fixture(), reviews)
+
+    def test_rejects_self_approval(self):
+        pr = pr_fixture()
+        pr["user"]["login"] = REVIEWER_LOGIN.upper()
+        with self.assertRaisesRegex(GateError, "Independent reviewer"):
+            validate_pr_snapshot(pr, approval_fixture())
+
+    def test_rejects_other_repository(self):
+        for side in ("head", "base"):
+            with self.subTest(side=side):
+                pr = pr_fixture()
+                pr[side]["repo"]["full_name"] = "unrelated/example"
+                with self.assertRaises(GateError):
+                    validate_pr_snapshot(pr, approval_fixture())
+
+    def test_rejects_nonhuman_approval(self):
+        reviews = approval_fixture()
+        reviews[0]["user"]["type"] = "Bot"
+        with self.assertRaisesRegex(GateError, "approval for the exact candidate"):
+            validate_pr_snapshot(pr_fixture(), reviews)
+
+    def test_rejects_unqualified_reviewer_association(self):
+        for association in ("NONE", "CONTRIBUTOR", None):
+            with self.subTest(association=association):
+                reviews = approval_fixture()
+                reviews[0]["author_association"] = association
+                with self.assertRaises(GateError):
+                    validate_pr_snapshot(pr_fixture(), reviews)
+
+    def test_rejects_newer_review_on_other_commit(self):
+        reviews = approval_fixture()
+        newer = approval_fixture(state="CHANGES_REQUESTED", sha="3" * 40)[0]
+        newer["submitted_at"] = "2026-12-10T22:10:00Z"
+        reviews.append(newer)
+        with self.assertRaises(GateError):
+            validate_pr_snapshot(pr_fixture(), reviews)
+
+    def test_rejects_ambiguous_latest_decisions(self):
+        reviews = approval_fixture() + approval_fixture(state="CHANGES_REQUESTED")
+        with self.assertRaises(GateError):
+            validate_pr_snapshot(pr_fixture(), reviews)
+
+    def test_rejects_malformed_review_timestamp(self):
+        reviews = approval_fixture()
+        reviews[0]["submitted_at"] = "2026-99-99T25:00:00Z"
+        with self.assertRaises(GateError):
             validate_pr_snapshot(pr_fixture(), reviews)
 
     def test_rejects_draft_or_merged_pr(self):
