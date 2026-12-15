@@ -9,6 +9,9 @@ import {execFileSync} from "node:child_process";
 import {mkdtempSync,mkdirSync,readFileSync,writeFileSync,rmSync} from "node:fs";
 import {join,dirname,resolve} from "node:path";
 import {pathToFileURL,fileURLToPath} from "node:url";
+import {
+ createPhase0CurrentGithubReview,PHASE0_REVIEW_REQUIRED_FILES
+} from "./issue1947_policy_b_phase0_github_current_source.mjs";
 
 const root=resolve(dirname(fileURLToPath(import.meta.url)),"../..");
 const api=join(root,"artifacts","api-server");
@@ -187,6 +190,69 @@ test("source review denied at startup: NO router can be mounted",async()=>{
  assert.ok(x.calls.includes("review-check"));
  assert.equal(x.calls.includes("shared-pool"),false);
 });
+
+// Exercise real admission at the mount boundary. Keep the review packet and
+// pagination consistent even when the PR omits a mandatory source file.
+for(const {scenario,merged=false,missing=false,allowed=false} of [
+ {scenario:"complete open PR",allowed:true},
+ {scenario:"already merged PR",merged:true},
+ {scenario:"open PR missing the bootstrap source",missing:true}
+]){
+ test("current-source verifier at optional mount: "+scenario,async()=>{
+  const x=fixtures(),sha=x.f.sha;
+  const paths=PHASE0_REVIEW_REQUIRED_FILES.filter(name=>
+   !missing||name!=="scripts/dev/issue1947_policy_b_phase0_bootstrap_intent.mjs");
+  const packet=JSON.stringify({
+   reviewerAgent:"cst-engineering-reviewer",executorAgent:"gpt02-dev",
+   sourceSha:sha,runId:"11111111-1111-4111-8111-111111111111",
+   verdict:"PASS_ADVISORY_SOURCE_ONLY",reviewedPaths:paths
+  });
+  const repo="Travelintrips/Core-AI-Foundation";
+  const pull="/pulls/"+x.env.CST_PHASE0_GITHUB_PR;
+  const checks=["Finalize CI Verify","OpenClaw Advisory Evidence"];
+  const responses=new Map([
+   [pull,{state:merged?"closed":"open",merged,draft:false,changed_files:paths.length,
+    head:{sha,repo:{full_name:repo}},base:{ref:"develop"},
+    user:{login:"github-actions[bot]",type:"Bot"},
+    body:"<!-- CST_OPENCLAW_REVIEW_V1\n"+packet+"\n-->"}],
+   ["/rulesets/28858616",{enforcement:"active",bypass_actors:[],
+    conditions:{ref_name:{include:["refs/heads/develop"],exclude:[]}},
+    rules:[{type:"pull_request"},{type:"required_status_checks",parameters:{
+     required_status_checks:checks.map(context=>({context,integration_id:15368}))
+    }}]}],
+   [pull+"/reviews?per_page=100",[{user:{login:"Travelintrips",type:"User"},
+    state:"APPROVED",commit_id:sha,author_association:"OWNER"}]],
+   ["/commits/"+sha+"/check-runs?per_page=100",{check_runs:checks.map(name=>({
+    name,status:"completed",conclusion:"success",head_sha:sha,app:{id:15368}
+   }))}]
+  ]);
+  const pages=Math.ceil(paths.length/10);
+  for(let page=1;page<=pages;page++){
+   const files=paths.slice((page-1)*10,page*10);
+   responses.set(pull+"/files?per_page=10&page="+page,
+    files.map(filename=>({filename,status:"added"})));
+  }
+  const requests=[];
+  const fetcher=async(url,options)=>{
+   const path=url.replace("https://api.github.com/repos/"+repo,"");
+   requests.push([options.method,path]);
+   if(!responses.has(path))throw Error("UNEXPECTED_OFFLINE_REQUEST");
+   const page=Number(new URL(url).searchParams.get("page"));
+   return Response.json(responses.get(path),{headers:page>0&&page<pages?
+    {Link:'<https://example.test/next>; rel="next"'}:{}});
+  };
+  const moduleLoader=async name=>
+   name==="issue1947_policy_b_phase0_github_current_source.mjs"?
+    {createPhase0CurrentGithubReview:cfg=>createPhase0CurrentGithubReview({...cfg,fetcher})}:
+    x.loader(name);
+  const input={env:x.env,legacyOwnerPool:x.pool,expectedOwnerId:27,moduleLoader};
+  if(allowed)assert.equal(typeof await ready(input),"function");
+  else await assertDenied(input);
+  assert.deepEqual(requests,[...responses.keys(),pull].map(path=>["GET",path]));
+  assert.equal(x.calls.filter(call=>call==="shared-pool").length,allowed?1:0);
+ });
+}
+
 test("review APPROVED at startup composes only the SAME Pool + restricted route",async()=>{
  const x=fixtures();
  const router=await ready({env:x.env,legacyOwnerPool:x.pool,
