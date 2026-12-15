@@ -4,6 +4,8 @@
  * Runtime integration requires a separately reviewed, authorized custodian.
  */
 import { ISSUE238_QA_TESTS, type TrustedReservedPair } from "./issue238QaOwnerOriginContract.js";
+import { CST_DEV_PROJECT } from "./engineeringOwnerOtpCore.js";
+import { resolveEngineeringOwnerSession, type EngineeringSessionPorts } from "./engineeringOwnerSession.js";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const SOURCE = "issue238-dedicated-owner-stage" as const;
@@ -15,16 +17,25 @@ export class Issue238StageDenied extends Error {
   constructor(reason: string) { super(reason); this.name = "Issue238StageDenied"; }
 }
 
-/** Must be resolved by a trusted server-side session/authorization adapter. */
-export type DedicatedOwnerContext = Readonly<{
-  principalId: string;
-  role: "owner";
-  environment: "dev";
-  scope: "issue238:stage";
+/**
+ * Server-only inputs for the existing Owner resolver, never HTTP JSON.
+ * The dedicated scope/enablement and expected identity require independent
+ * release-custodian configuration. No route or live binding is supplied.
+ */
+export type DedicatedStageIdentityBoundary = Readonly<{
+  enabled?: boolean;
+  appEnv: string | undefined;
+  projectRef: string | undefined;
+  scope: string;
+  expectedOwnerId: number;
+  /** Captured by a separately reviewed authenticated transport. */
+  bearer: string | undefined;
+  cookie?: string;
+  existingSession: EngineeringSessionPorts;
 }>;
 
 type StageIntent = Readonly<{ requestId: string; selectedTest: string }>;
-type StageKey = Readonly<StageIntent & { ownerId: string }>;
+type StageKey = Readonly<StageIntent & { ownerId: number }>;
 
 /**
  * A joined snapshot read inside the SAME transaction as any reservation.
@@ -34,7 +45,7 @@ type StageKey = Readonly<StageIntent & { ownerId: string }>;
  */
 export type StageSnapshot = Readonly<{
   requestId: string;
-  ownerId: string;
+  ownerId: number;
   selectedTest: string;
   source: string;
   environment: string;
@@ -63,8 +74,8 @@ export interface DedicatedStageStore {
 }
 
 export type DedicatedStageDependencies = Readonly<{
-  /** Independently authenticated owner context; not derived from request JSON. */
-  getOwnerContext: () => Promise<DedicatedOwnerContext | null>;
+  /** Independently configured server boundary; not derived from request JSON. */
+  identity: DedicatedStageIdentityBoundary;
   store: DedicatedStageStore;
 }>;
 
@@ -78,10 +89,33 @@ function parseIntent(input: unknown): StageIntent {
       !ISSUE238_QA_TESTS.includes(row.selectedTest)) deny("INVALID_STAGE_INTENT");
   return Object.freeze({ requestId: row.requestId, selectedTest: row.selectedTest });
 }
-function ownerContext(value: DedicatedOwnerContext | null): DedicatedOwnerContext {
-  if (!value || !uuid(value.principalId) || value.role !== "owner" ||
-      value.environment !== "dev" || value.scope !== "issue238:stage") deny("DEDICATED_OWNER_CONTEXT_REQUIRED");
-  return Object.freeze({ principalId:value.principalId, role:value.role, environment:value.environment, scope:value.scope });
+/**
+ * Authenticate each call using the existing canonical Owner identity. This
+ * returns only the internal numeric user ID, not an OTP, consent or permit.
+ * A source-only candidate is never authority to enable the live boundary.
+ */
+async function ownerContext(boundary: DedicatedStageIdentityBoundary): Promise<number> {
+  const id = boundary?.expectedOwnerId;
+  const bearer = boundary?.bearer;
+  const ports = boundary?.existingSession;
+  if (!boundary || boundary.enabled !== true || boundary.appEnv !== "development" ||
+      boundary.projectRef !== CST_DEV_PROJECT || boundary.scope !== "issue238:stage" ||
+      !Number.isSafeInteger(id) || id <= 0 || !ports || ports.expectedOwnerId !== id ||
+      boundary.cookie !== undefined || typeof bearer !== "string" ||
+      bearer.length < 48 || bearer.length > 4096 ||
+      !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(bearer)) {
+    deny("DEDICATED_OWNER_CONTEXT_REQUIRED");
+  }
+  // Deliberately reuse the genuine resolver; no caller-supplied resolution
+  // function or fallback to cookie, role flags, or previous approval.
+  const resolved = await resolveEngineeringOwnerSession(undefined, bearer, ports);
+  if (!resolved || resolved.method !== "VERIFIED_HUB_GOOGLE_BEARER" ||
+      resolved.sessionToken !== bearer || resolved.owner.id !== id ||
+      resolved.owner.role !== "owner" || resolved.owner.accountType !== "internal" ||
+      resolved.owner.status !== "active" || resolved.owner.mustChangePassword !== false) {
+    deny("DEDICATED_OWNER_CONTEXT_REQUIRED");
+  }
+  return resolved.owner.id;
 }
 function validateSnapshot(row: StageSnapshot | null, key: StageKey): TrustedReservedPair {
   if (!row || row.requestId !== key.requestId || row.ownerId !== key.ownerId ||
@@ -110,8 +144,8 @@ function validateSnapshot(row: StageSnapshot | null, key: StageKey): TrustedRese
 export async function reserveIssue238Stage(
   input: unknown, deps: DedicatedStageDependencies,
 ): Promise<TrustedReservedPair> {
-  const owner = ownerContext(await deps.getOwnerContext());
+  const ownerId = await ownerContext(deps.identity);
   const intent = parseIntent(input);
-  const key = Object.freeze({ ...intent, ownerId: owner.principalId });
+  const key = Object.freeze({ ...intent, ownerId });
   return deps.store.transaction(async tx => validateSnapshot(await tx.reserveOrRead(key), key));
 }

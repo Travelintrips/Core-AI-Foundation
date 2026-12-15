@@ -43,9 +43,16 @@ no runner installed, and no finance or PROD changes were made by this patch.
 
 `issue238DedicatedStageContract.ts` now supplies the **source-only service
 boundary** for a future authorized adapter. Its request consists solely of an
-idempotency request ID and one allowlisted test; the owner context must be
-resolved by separately authenticated server code. A request cannot provide a
-task ID, command ID, role, approval or worker authority.
+idempotency request ID and one allowlisted test. Identity now uses the
+existing engineering Owner session resolver and its canonical numeric
+internal Owner ID, rather than a made-up UUID mapping. The dedicated
+server-only boundary defaults off, requires the pinned DEV project and
+scope, the expected internal Owner ID, a verified linked Google bearer,
+and a fresh eligible Owner read for every call. It rejects a cookie or
+an ambiguous session and never returns a credential. The identity result
+is not an Owner OTP approval. A request cannot provide a task ID, command
+ID, role, approval or worker authority. No live transport, verifier port
+or authority to enable the boundary is supplied.
 
 The storage port must implement an actual transaction: lock/uniquely reserve
 the owner/request identity; reject changed intent; atomically reserve the real
