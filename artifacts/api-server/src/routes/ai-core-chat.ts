@@ -61,6 +61,10 @@ import {
   type RemoteWorkerPreset,
 } from "../services/aiCoreChatIntentService.js";
 import {
+  readAiCoreChatTextCostPolicy,
+  describeAiCoreChatTextCostPolicy,
+} from "../services/aiCoreChatTextCostPolicy.js";
+import {
   getAiCoreDataToolReadiness,
   tryRunAiCoreDataTool,
 } from "../services/aiCoreDataToolService.js";
@@ -583,11 +587,14 @@ async function invokeChatModel(
   const requestId = randomUUID();
   const provider = String(selection.provider.slug).trim().toLowerCase();
   const model = String(selection.model.modelId).trim();
+  const localProvider = isLocalProvider(provider);
+  const textCostPolicy = readAiCoreChatTextCostPolicy();
+  if (!localProvider && textCostPolicy.cloudTextBlocked) {
+    throw new Error(textCostPolicy.reason);
+  }
   const adapter = createConstrainedModelInvocationAdapter(
     buildChatProvider(selection, requestId),
   );
-
-  const localProvider = isLocalProvider(provider);
   // Interactive local chat must fail closed before the production reverse proxy
   // reaches its ~55s upstream timeout. The remote worker is pre-warmed before
   // it registers capacity, so a healthy Economy request should complete well
@@ -638,7 +645,7 @@ async function invokeChatModel(
 async function resolveCloudFallbackSelections(
   primary: ProductionCodingModelSelection,
 ): Promise<ProductionCodingModelSelection[]> {
-  if (isDevInternalOnly()) return [];
+  if (readAiCoreChatTextCostPolicy().cloudTextBlocked) return [];
   const alternatives = await resolveAlternativeCloudCodingModels({
     excludeTargets: [{
       provider: String(primary.provider.slug),
@@ -768,8 +775,9 @@ async function resolveCloudSelection(workload: AiCoreWorkload): Promise<
   | { ok: true; selection: ProductionCodingModelSelection }
   | { ok: false; message: string }
 > {
-  if (isDevInternalOnly()) {
-    return { ok: false, message: "DEV_INTERNAL_ONLY_CLOUD_PROVIDER_DISABLED" };
+  const textCostPolicy = readAiCoreChatTextCostPolicy();
+  if (textCostPolicy.cloudTextBlocked) {
+    return { ok: false, message: textCostPolicy.reason };
   }
   const base = readProductionCodingModelConfig();
   const primaryProvider = configuredChatPrimaryProvider();
@@ -1350,6 +1358,16 @@ async function openAiFirstReadOnlyIntent(
     return unavailableAskReply(
       "AI Core DEV berada dalam mode internal-only. Pesan ini tidak diteruskan ke OpenClaw dan tidak menjalankan pekerjaan. OpenAI tetap dinonaktifkan; pengiriman pekerjaan memerlukan jalur internal yang sudah berwenang.",
       "DEV_INTERNAL_ONLY_CLOUD_PROVIDER_DISABLED", { ...statusMeta, workload: workload.workload, costClass: workload.costClass });
+  }
+  // A cost restriction is not a transport or execution failure, and does
+  // not grant permission to fall through to unrelated tools or workers.
+  const textCostPolicy = readAiCoreChatTextCostPolicy();
+  if (textCostPolicy.cloudTextBlocked) {
+    return unavailableAskReply(
+      "Model cloud untuk chat teks dibatasi oleh kebijakan biaya DEV. Status ini tidak menyatakan koneksi OpenClaw putus atau memberikan izin menjalankan pekerjaan.",
+      textCostPolicy.reason,
+      { workload: workload.workload, costClass: "ZERO", executionLane: "NO_WORKER", workerDispatched: false },
+    );
   }
   // Classifier-derived workload must not choose or bypass the semantic brain.
   const cloud = await resolveCloudSelection("REASONING");
@@ -3297,8 +3315,10 @@ router.get("/ai/core-chat/config", async (_req, res): Promise<void> => {
   ]);
   const modelConfig = describePreferredCodingModelConfig();
   const runtime = getAutonomousRuntimeStatus();
+  const textCostPolicy = describeAiCoreChatTextCostPolicy();
 
   res.json({
+    textCloudCostPolicy: textCostPolicy,
     defaultMode: DEFAULT_AI_CORE_CHAT_MODE,
     modes: ["auto", "ask", "agent"],
     autoRouting: {
@@ -3316,7 +3336,9 @@ router.get("/ai/core-chat/config", async (_req, res): Promise<void> => {
       provider: configuredChatPrimaryProvider(),
       model: configuredChatPrimaryModel(),
       providerConfigured: Boolean(getProviderApiKey(configuredChatPrimaryProvider())),
-      strategy: "history-first -> OpenAI-primary -> cloud fallback -> local fallback",
+      strategy: textCostPolicy.cloudTextBlocked
+        ? "cloud-text-blocked; existing deterministic/local handling only"
+        : "history-first -> OpenAI-primary -> cloud fallback -> local fallback",
     },
     streaming: {
       enabled: true,
