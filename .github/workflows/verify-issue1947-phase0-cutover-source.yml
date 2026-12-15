@@ -56,6 +56,9 @@ jobs:
             scripts/dev/test_issue1947_phase0_cutover_runtime_optional.mjs \
             scripts/dev/test_issue1947_phase0_cutover_existing_ports.mjs \
             scripts/dev/test_issue1947_phase0_cutover_http_local.mjs
+          node --test scripts/dev/test_issue1947_phase0_cutover_offline_build_qa.mjs
+          ISSUE1947_EXPECTED_SOURCE_SHA="${{ github.event.pull_request.head.sha }}" \
+            node scripts/dev/issue1947_phase0_cutover_offline_build_qa.mjs
           echo "ISSUE1947_PHASE0_CUTOVER_SOURCE_QA=PASS"
           echo "CORE_DEV_CUTOVER_AUTHORIZED=FALSE"
           echo "WORKER_DB_PROD_AUTHORIZED=FALSE"

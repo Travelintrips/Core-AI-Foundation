@@ -40,6 +40,8 @@ jobs:
         run: node --test scripts/verify-dev-first-release.test.mjs scripts/dev-first-release-workflows.test.mjs
       - name: Verify GitHub event correlation contract
         run: node --test scripts/github-event-correlation.test.mjs scripts/github-ci-handoff-decision.test.mjs
+      - name: Verify Issue1947 OPEN and MERGED source provenance without release authority
+        run: node --test scripts/dev/test_issue1947_policy_b_phase0_github_current_source.mjs scripts/dev/test_issue1947_policy_b_phase0_merged_source_provenance.mjs
       - name: Verify serialized GitHub CI quorum transitions
         run: node --test scripts/ci-quorum-row-lock.test.mjs
       - name: Verify scoped CST team DEV readiness is non-authorizing
