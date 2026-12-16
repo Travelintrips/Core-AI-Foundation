@@ -4,8 +4,9 @@
  * must be supplied by the release custodian. No runtime binding, pool,
  * queue SQL, credentials, issuer or dispatch is provided here.
  */
-import type {
-  DedicatedStageStore, DedicatedStageTransaction, StageSnapshot,
+import {
+  inspectIssue238StageSnapshotForReview,
+  type DedicatedStageStore, type DedicatedStageTransaction, type StageSnapshot,
 } from "./issue238DedicatedStageContract.js";
 
 type StageKey = Parameters<DedicatedStageTransaction["reserveOrRead"]>[0];
@@ -18,9 +19,10 @@ export type DedicatedPgReservationRepository<Tx> =
   (tx: Tx, key: StageKey) => Promise<StageSnapshot | null>;
 
 /**
- * Bind validation and readback to the driver's transaction. Exactly one
- * awaited reservation is allowed per callback. Never return a result if a
- * repository error was swallowed by the caller. No retry on uncertain commit.
+ * Require review-only readback validation inside the driver's transaction.
+ * Exactly one awaited reservation is allowed. A swallowed repository or
+ * validation error still rejects the transaction. Shape checks do not prove
+ * authoritative persistence or grant execution authority. No uncertain retry.
  */
 export function createDedicatedStageTransactionalStore<Tx>(
   host: DedicatedPgTransactionHost<Tx>,
@@ -40,10 +42,20 @@ export function createDedicatedStageTransactionalStore<Tx>(
               const rejection = Promise.reject<never>(Error("DEDICATED_TRANSACTION_CALL_DENIED")); void rejection.catch(() => {}); return rejection;
             }
             used = true;
-            pending = Promise.resolve().then(() => repository(client, key)).then(
-              result => { settled = true; return result; },
-              error => { failed = true; settled = true; throw error; },
-            );
+            const requested = Object.freeze({
+              requestId: key.requestId, selectedTest: key.selectedTest, ownerId: key.ownerId,
+            });
+            pending = Promise.resolve().then(() => repository(client, requested))
+              .then(result => {
+                inspectIssue238StageSnapshotForReview(
+                  { requestId: requested.requestId, selectedTest: requested.selectedTest },
+                  requested.ownerId, result,
+                );
+                return result;
+              }).then(
+                result => { settled = true; return result; },
+                error => { failed = true; settled = true; throw error; },
+              );
             // Keep a rejected unawaited call from escaping the transaction.
             void pending.catch(() => {});
             return pending;

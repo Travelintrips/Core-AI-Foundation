@@ -40,10 +40,10 @@ const JOIN = `SELECT r.owner_id AS "ownerId", r.request_id::text AS "requestId",
  JOIN fixture_1994.tasks t ON t.id=r.task_id
  JOIN fixture_1994.commands c ON c.id=r.command_id AND c.task_id=r.task_id
  WHERE r.owner_id=$1 AND r.request_id=$2::uuid`;
-async function fixture(db, fault) {
+async function fixtureRepository(db, fault) {
   await db.exec(SCHEMA);
   // Only local fixture rows. These IDs are not canonical AI Core identities.
-  return createDedicatedStageTransactionalStore(db,async(tx,key)=>{
+  return async(tx,key)=>{
     const args=[key.ownerId,key.requestId];
     let rows=(await tx.query(JOIN,args)).rows;
     if (!rows.length) {
@@ -58,7 +58,13 @@ async function fixture(db, fault) {
     }
     if(rows.length!==1||rows[0].selectedTest!==key.selectedTest)throw Error("FIXTURE_INTENT_CONFLICT");
     return Object.freeze({...rows[0],source:"LOCAL_FIXTURE_ONLY",environment:"isolated-test",state:WAIT,commandMetadata:{}});
-  });
+  };
+}
+// The local storage experiments exercise only the embedded driver's own
+// transaction. They cannot use the dedicated adapter to accept fixture data.
+async function fixture(db, fault) {
+  const repository=await fixtureRepository(db,fault);
+  return {transaction:callback=>db.transaction(tx=>callback({reserveOrRead:key=>repository(tx,key)}))};
 }
 async function counts(db) {
   const {rows}=await db.query(`SELECT
@@ -117,6 +123,13 @@ describe("embedded PostgreSQL storage only; no canonical authority",()=>{
     await expect(store.transaction(async tx=>inspectIssue238StageSnapshotForReview(
       intent,101,await tx.reserveOrRead({...intent,ownerId:101})
     ))).rejects.toThrow("NON_RUNNABLE_STAGE_REQUIRED");
+    expect(await counts(db)).toEqual({tasks:0,commands:0,reservations:0});
+  }));
+  it("mandatory adapter validation rolls back fixture rows even if denial is swallowed",()=>isolated(async db=>{
+    const store=createDedicatedStageTransactionalStore(db,await fixtureRepository(db));
+    const key={requestId:request,selectedTest:ISSUE238_QA_TESTS[0],ownerId:101};
+    await expect(store.transaction(async tx=>{try{await tx.reserveOrRead(key);}catch{}return "not-authority";}))
+      .rejects.toThrow("DEDICATED_TRANSACTION_INCOMPLETE");
     expect(await counts(db)).toEqual({tasks:0,commands:0,reservations:0});
   }));
   it("disabled reservation entry leaves actual fixture database untouched",()=>isolated(async db=>{

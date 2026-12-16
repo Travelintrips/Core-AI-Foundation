@@ -37,7 +37,21 @@ describe("Issue238 dedicated QA origin remains quarantined from the generic brid
     expect(body).toContain("genericClaimNotIssue238QaSql()");
     if(name==="appendCodingBridgeResponse") {
       expect(body).toContain(".where(and(eq(aiCodingBridgeCommandsTable.id, input.commandId), genericClaimNotIssue238QaSql()))");
-      expect(body.indexOf("genericClaimNotIssue238QaSql()")).toBeLessThan(body.indexOf("if (!sourceCommand)"));
+      const transaction = body.indexOf("await db.transaction(async (tx) =>");
+      const guard = body.indexOf("genericClaimNotIssue238QaSql()");
+      const lock = body.indexOf('.for("update")');
+      const denial = body.indexOf("if (!sourceCommand)");
+      const write = body.indexOf(".insert(aiCodingBridgeResponsesTable)");
+      const publish = body.indexOf("return publishPersistedCodingBridgeResponse");
+      expect(transaction).toBeGreaterThan(0);
+      expect(body).toContain("await tx.select({ taskId: aiCodingBridgeCommandsTable.taskId })");
+      expect(guard).toBeGreaterThan(transaction);
+      expect(lock).toBeGreaterThan(guard);
+      expect(denial).toBeGreaterThan(lock);
+      expect(write).toBeGreaterThan(denial);
+      expect(publish).toBeGreaterThan(write);
+      expect(body).not.toMatch(/await db\s*\.insert\(aiCodingBridgeResponsesTable\)/);
+      expect(body).toContain("if (!created) return response;");
     } else {
       const guard=body.indexOf("AND ${genericClaimNotIssue238QaSql()}");
       expect(guard).toBeGreaterThan(0);

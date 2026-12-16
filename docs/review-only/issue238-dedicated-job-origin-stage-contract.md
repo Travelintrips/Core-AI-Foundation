@@ -42,27 +42,22 @@ no runner installed, and no finance or PROD changes were made by this patch.
 ## Dedicated staging service candidate (Issue #1994)
 
 `issue238DedicatedStageContract.ts` now supplies the **source-only service
-boundary** for a future authorized adapter. Its request consists solely of an
-idempotency request ID and one allowlisted test. Identity now uses the
-existing engineering Owner session resolver and its canonical numeric
-internal Owner ID, rather than a made-up UUID mapping. The dedicated
-server-only boundary defaults off, requires the pinned DEV project and
-scope, the expected internal Owner ID, a verified linked Google bearer,
-and a fresh eligible Owner read for every call. It rejects a cookie or
-an ambiguous session and never returns a credential. The identity result
-is not an Owner OTP approval. A request cannot provide a task ID, command
-ID, role, approval or worker authority. No live transport, verifier port
-or authority to enable the boundary is supplied.
+boundary** for review only. The reservation entry is unconditionally denied
+after upstream retirement of the former Owner session prototype. It does not
+read identity inputs, contact storage, or return an authorized pair. The
+review-only snapshot inspector checks an idempotency request ID, allowlisted
+test and numeric Owner identifier for shape and consistency; these checks
+do not authenticate an Owner or approve any action. No live transport,
+trusted identity binding, or authority to enable staging is supplied.
 
 The storage port must implement an actual transaction: lock/uniquely reserve
 the owner/request identity; reject changed intent; atomically reserve the real
 task/command pair and obtain a joined authoritative readback. The task and
 command must both remain AWAITING_OWNER_APPROVAL and the exact dedicated
-quarantine marker must exist. The service refuses absent/mismatched FK,
-wrong owner/intent, runnable states or pre-existing execution metadata within
-the transaction, causing rollback. Only after a successful commit does it
-return the existing verifier's immutable pair identity including its selected
-test. The source-only verifier additionally refuses even a correctly signed
+quarantine marker must exist. The review-only validator refuses absent/mismatched FK,
+wrong owner/intent, runnable states or pre-existing execution metadata. The
+transaction adapter mandates that check before a successful commit. Passing
+shape checks never creates or returns a trusted pair or execution authority. The source-only verifier additionally refuses even a correctly signed
 allowlisted test if it differs from that stored test. Staging metadata accepts
 only the reviewed quarantine marker. An identical retry
 must read the existing reservation, never create a second pair.
@@ -87,17 +82,22 @@ must review and implement the actual adapter before any execution.
 `issue238DedicatedStageTransactionalStore.ts` connects the existing staging
 contract to a driver-managed transaction and a separately reviewed persistence
 repository. It permits exactly one awaited reservation/readback inside the
-transaction, rejects swallowed repository errors, validation failures and
-incomplete callbacks, invalidates the transaction handle, and never retries an
-uncertain commit. No global pool or live repository is introduced.
+transaction and mandatorily inspects the result before marking it successful.
+A null or malformed readback, swallowed repository/validation error or
+incomplete callback rejects the transaction. The handle is invalidated and
+uncertain commit is never retried. Shape checks are not proof of provenance
+or actual authority. No global pool or live repository is introduced.
 
 `issue1994-stage-storage-fixture.test.mjs` is **local fixture only**. It creates
 its own embedded PGlite instance, its own fixture schema, and synthetic records;
 it never connects to the canonical queue or finance database. The results
 explicitly carry `LOCAL_FIXTURE_ONLY` / `isolated-test`, not authoritative
 reservation provenance. The PostgreSQL fixture uses real FK and UNIQUE
-constraints and transactions, rather than a mocked commit count. It checks
-atomic insert, rollback at each insertion step, callback validation rollback,
+constraints and the embedded driver's own transactions, rather than a mocked
+commit count. Positive fixture storage tests are separate from the dedicated
+adapter because fixture provenance is always rejected there. A negative
+adapter test checks actual rollback even if the caller swallows denial. The
+fixture also checks atomic insert, rollback at each insertion step, callback validation rollback,
 conflicting retry, concurrent calls on one embedded driver, owner-scoped
 deduplication and durability across close/reopen. This is NOT the restricted
 Issue238 exact-source PG17/relock QA or a multi-session hosted concurrency test.
@@ -144,9 +144,11 @@ by this change; no live schema, task, worker, AR or finance mutation is allowed.
 Extend the existing Issue238 key-presence denial to ordinary bridge response
 lookup and claimed-command progress, lease renewal, and terminal transition.
 The three claimed mutation predicates are enforced by their existing database
-statements. The response lookup is a narrow additional defense before any
-ordinary response persistence; it is not a replacement for independently
-reviewed immutable reservation metadata, locking and lifecycle isolation.
+statements. Ordinary response persistence now checks the quarantine under a
+command-row lock in the same transaction as response lookup and insertion.
+The existing lifecycle deduplication remains inside that transaction and
+publication remains after commit. This is not proof of immutable reservation
+metadata or complete lifecycle isolation.
 No positive authority, alternate claim path, new state, staging repository,
 runtime binding, or QA execution is introduced. The source assertions test
 placement of the existing denial predicate. Do not infer hosted end-to-end
