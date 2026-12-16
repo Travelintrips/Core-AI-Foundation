@@ -26,6 +26,49 @@ SHA = "a" * 40
 LOADER = ("systemctl", "start", "gpt02-owner-ledger-credential-loader.service")
 
 
+class RoutineDevWorkerTests(unittest.TestCase):
+    def test_legacy_wrapper_rejects_unknown_targets_and_sets_both_flags_once(self):
+        source = SCRIPT.parents[2] / "deploy/vps-dev/cst-vps-dev-release.py"
+        spec = importlib.util.spec_from_file_location("legacy_release", source)
+        legacy = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(legacy)
+        with patch.object(legacy, "command") as command:
+            for target, sha in (("ai-core-prod-api", SHA), (legacy.DEV, "bad"),
+                                ("cst-dev-canary-" + "b" * 12, SHA)):
+                with self.assertRaisesRegex(RuntimeError, "DEV_RELEASE_TARGET_INVALID"):
+                    legacy.start(target, 18082, "image", sha)
+            command.assert_not_called()
+            for name, port in ((legacy.DEV, 18082), ("cst-dev-canary-" + SHA[:12], 18084)):
+                legacy.start(name, port, "image", SHA)
+                argv = command.call_args.args
+                self.assertEqual(argv[:2], ("docker", "run"))
+                self.assertIn("127.0.0.1:" + str(port) + ":3000", argv)
+                for key in ("AI_DEV_SAFE_WORKERS_ENABLED", "AI_DISPATCHER_ENABLED",
+                            "AI_SCHEDULER_ENABLED", "AI_PRODUCTION_WORKERS_ALLOWED"):
+                    entries = [i for i, arg in enumerate(argv) if str(arg).startswith(key + "=")]
+                    self.assertEqual(len(entries), 1)
+                    i = entries[0]
+                    self.assertGreater(i, argv.index("--env-file") + 1)
+                    self.assertEqual(argv[i - 1:i + 1], ("-e", key + "=false"))
+
+    def test_host_overlay_hash_and_launch_contract(self):
+        # Host-only overlay. Its full base never belongs in this repository.
+        import hashlib
+        path = SCRIPT.parents[2] / "deploy/vps-maintenance/cst-vps-dev-workers-off.patch"
+        content = path.read_bytes()
+        self.assertEqual(hashlib.sha256(content).hexdigest(),
+                         "6491bcd5ec959d6942abb6dbdcc2810fc49a1f1a9ce9a3d6d6ec5776185d358d")
+        additions = "\n".join(line[1:] for line in content.decode().splitlines()
+                              if line.startswith("+") and not line.startswith("+++"))
+        self.assertIn('"AI_DISPATCHER_ENABLED": "false"', additions)
+        self.assertIn('"AI_DEV_SAFE_WORKERS_ENABLED": "false"', additions)
+        self.assertLess(additions.index("require_off(candidate, flags)"),
+                        additions.index('command("docker", "start", cid)'))
+        self.assertIn("verify_running_profile(cid, flags)", additions)
+        self.assertIn("verify_running_profile(previous", additions)
+        self.assertEqual(additions.count("issuer_socket=issuer_socket"), 2)
+
+
 class ReaderReleaseIntegrationTests(unittest.TestCase):
     def setUp(self):
         self.stack = contextlib.ExitStack()
@@ -90,7 +133,7 @@ class ReaderReleaseIntegrationTests(unittest.TestCase):
             self.assertNotIn(self.values["SESSION_SECRET"], " ".join(map(str, argv)))
             self.assertFalse(any(value in argv for value in ("psql", "systemd-creds", "--privileged")))
 
-    def test_canary_cannot_claim_jobs_while_live_dispatcher_is_enabled(self):
+    def test_canary_and_live_keep_workers_off_even_with_authorized_reader(self):
         self.start()
         self.start(live=True)
         commands = [call.args for call in self.command.call_args_list]
@@ -102,6 +145,7 @@ class ReaderReleaseIntegrationTests(unittest.TestCase):
                 if value == "-e" and argv[index + 1].startswith(prefix + "=")
             ]
             self.assertEqual(len(values), 1)
+            self.assertGreater(argv.index(values[0]), argv.index("--env-file") + 1)
             return values[0]
 
         self.assertEqual(one_env(canary, "AI_DISPATCHER_ENABLED"),
@@ -109,9 +153,9 @@ class ReaderReleaseIntegrationTests(unittest.TestCase):
         self.assertEqual(one_env(canary, "AI_DEV_SAFE_WORKERS_ENABLED"),
                          "AI_DEV_SAFE_WORKERS_ENABLED=false")
         self.assertEqual(one_env(live, "AI_DISPATCHER_ENABLED"),
-                         "AI_DISPATCHER_ENABLED=true")
+                         "AI_DISPATCHER_ENABLED=false")
         self.assertEqual(one_env(live, "AI_DEV_SAFE_WORKERS_ENABLED"),
-                         "AI_DEV_SAFE_WORKERS_ENABLED=true")
+                         "AI_DEV_SAFE_WORKERS_ENABLED=false")
         for argv in (canary, live):
             self.assertIn("AI_PRODUCTION_WORKERS_ALLOWED=false", argv)
             self.assertIn("AI_SCHEDULER_ENABLED=false", argv)
