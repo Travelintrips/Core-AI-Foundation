@@ -62,10 +62,12 @@ if __name__ == "__main__":
 
         def setUp(self):
             super().setUp()
-            self.readers = {}
+            # ProviderFixture.bind_packet replaces self.readers with in-memory
+            # fakes on each new pair. Keep the database connections separate.
+            self.pg_readers = {}
             for kind, role in ROLES.items():
-                self.readers[kind] = connect(role)
-                self.addCleanup(self.readers[kind].close)
+                self.pg_readers[kind] = connect(role)
+                self.addCleanup(self.pg_readers[kind].close)
             self.now = self.admin.execute(
                 "SELECT floor(extract(epoch FROM statement_timestamp()))::bigint").fetchone()[0]
             self.clock.return_value = self.now
@@ -77,6 +79,10 @@ if __name__ == "__main__":
                             receipt_id=secrets.token_hex(16)) | (overrides or {})
             self.bind_packet(stage=fields(60, stage), owner=fields(40, owner),
                              grant=dict(issued_at=self.now - 20, expires_at=self.now + 200))
+            for kind, reader in self.pg_readers.items():
+                self.assertIsInstance(reader, psycopg.Connection)
+                self.assertEqual(reader.info.user, ROLES[kind])
+                self.assertEqual(reader.info.dbname, DATABASE)
 
         def put(self, raw, claims=None):
             actual, = self.admin.execute(
@@ -94,7 +100,7 @@ if __name__ == "__main__":
                                (digest(self.data[kind]), event))
 
         def visible(self, kind):
-            return self.readers[kind].execute(
+            return self.pg_readers[kind].execute(
                 f"SELECT payload,state FROM {VIEWS[kind]} WHERE receipt_sha256=%s",
                 (digest(self.data[kind]),)).fetchall()
 
@@ -103,7 +109,7 @@ if __name__ == "__main__":
             for kind in ROLES:
                 self.assertEqual(self.visible(kind), [(self.data[kind], "CURRENT_UNSPENT")])
             before = self.admin.execute(f"SELECT xmin::text,ctid::text,* FROM {RECEIPTS} ORDER BY 3").fetchall()
-            result = self.exchange(self.readers)
+            result = self.exchange(self.pg_readers)
             for field in ("stage2_readback_matches", "owner_readback_matches"):
                 self.assertIs(result[field], True)
             for field in ("receipt_consumed", "release_authorized", "deployment_authorized",
@@ -116,7 +122,7 @@ if __name__ == "__main__":
 
         def test_acl_and_rls_boundaries(self):
             self.seed()
-            for kind, reader in self.readers.items():
+            for kind, reader in self.pg_readers.items():
                 other = OWNER if kind == STAGE else STAGE
                 self.assertEqual(reader.execute("SHOW transaction_read_only").fetchone(), ("on",))
                 self.assertEqual(reader.execute("""
@@ -153,7 +159,7 @@ if __name__ == "__main__":
                         with self.assertRaises(psycopg.errors.UniqueViolation):
                             self.end_receipt(kind, event)
                         with self.assertRaises(ReleaseGrantDenied):
-                            self.exchange(self.readers)
+                            self.exchange(self.pg_readers)
 
         def test_revocation_during_owner_read_blocks_second_lookup(self):
             self.seed()
@@ -166,7 +172,7 @@ if __name__ == "__main__":
 
             self.attest[OWNER] = revoke_stage
             with self.assertRaises(ReleaseGrantDenied):
-                self.exchange(self.readers)
+                self.exchange(self.pg_readers)
             self.assertEqual([c[0] for c in self.calls], [STAGE, OWNER])
             self.assertFalse(self.visible(OWNER))
 
