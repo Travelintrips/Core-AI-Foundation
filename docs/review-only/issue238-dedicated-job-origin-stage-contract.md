@@ -137,3 +137,17 @@ approval path. Keep the canonical repository and authenticated route absent
 until that wider lifecycle boundary, least-privilege persistence, and
 custodian acceptance are established. No dedicated task or command is created
 by this change; no live schema, task, worker, AR or finance mutation is allowed.
+
+
+## Ordinary bridge mutation quarantine
+
+Extend the existing Issue238 key-presence denial to ordinary bridge response
+lookup and claimed-command progress, lease renewal, and terminal transition.
+The three claimed mutation predicates are enforced by their existing database
+statements. The response lookup is a narrow additional defense before any
+ordinary response persistence; it is not a replacement for independently
+reviewed immutable reservation metadata, locking and lifecycle isolation.
+No positive authority, alternate claim path, new state, staging repository,
+runtime binding, or QA execution is introduced. The source assertions test
+placement of the existing denial predicate. Do not infer hosted end-to-end
+isolation from these checks.

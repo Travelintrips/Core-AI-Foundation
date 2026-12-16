@@ -22,6 +22,29 @@ describe("Issue238 dedicated QA origin remains quarantined from the generic brid
     expect(parts).toContain("NOT (metadata_json ?");
     expect(parts).toContain("issue238QaPurpose");
   });
+  it.each([
+    "appendCodingBridgeResponse",
+    "recordClaimedCodingBridgeProgress",
+    "renewCodingBridgeCommandClaim",
+    "completeCodingBridgeCommand",
+  ])("enforces the quarantine in ordinary %s before persistence", async (name) => {
+    const {readFileSync}=await import("node:fs");
+    const source=readFileSync(new URL("../localCodingControlBridgeService.ts",import.meta.url),"utf8");
+    const start=source.indexOf("export async function "+name+"(");
+    expect(start).toBeGreaterThanOrEqual(0);
+    const next=source.slice(start+1).search(/\nexport (?:async )?function /);
+    const body=next<0?source.slice(start):source.slice(start,start+1+next);
+    expect(body).toContain("genericClaimNotIssue238QaSql()");
+    if(name==="appendCodingBridgeResponse") {
+      expect(body).toContain(".where(and(eq(aiCodingBridgeCommandsTable.id, input.commandId), genericClaimNotIssue238QaSql()))");
+      expect(body.indexOf("genericClaimNotIssue238QaSql()")).toBeLessThan(body.indexOf("if (!sourceCommand)"));
+    } else {
+      const guard=body.indexOf("AND ${genericClaimNotIssue238QaSql()}");
+      expect(guard).toBeGreaterThan(0);
+      expect(guard).toBeLessThan(body.indexOf("RETURNING"));
+    }
+  });
+
   it("generic submit and claim explicitly enforce the guard", async () => {
     const {readFileSync}=await import("node:fs");
     const source=readFileSync(new URL("../localCodingControlBridgeService.ts",import.meta.url),"utf8");

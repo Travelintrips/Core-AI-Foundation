@@ -427,7 +427,7 @@ export async function appendCodingBridgeResponse(input: {
   // Reject conflicting claims, and keep unbound commands unbound.
   const [sourceCommand] = await db.select({ taskId: aiCodingBridgeCommandsTable.taskId })
     .from(aiCodingBridgeCommandsTable)
-    .where(eq(aiCodingBridgeCommandsTable.id, input.commandId))
+    .where(and(eq(aiCodingBridgeCommandsTable.id, input.commandId), genericClaimNotIssue238QaSql()))
     .limit(1);
   if (!sourceCommand) throw new Error("BRIDGE_COMMAND_NOT_FOUND");
   if (input.taskId && input.taskId !== sourceCommand.taskId)
@@ -1106,6 +1106,7 @@ export async function recordClaimedCodingBridgeProgress(input: {
     WHERE c.id = ${input.commandId}::uuid
       AND c.status = 'PROCESSING'
       AND c.command_type <> 'DEV_CONTINUITY_WATCH'
+      AND ${genericClaimNotIssue238QaSql()}
       AND c.metadata_json ->> 'assignedClientId' = ${input.clientId}::text
       AND c.metadata_json ->> 'claimToken' = ${input.claimToken}::text
       AND (c.metadata_json ->> 'claimLeaseExpiresAt')::timestamptz > NOW()
@@ -1140,6 +1141,7 @@ export async function renewCodingBridgeCommandClaim(input: {
     WHERE id = ${input.commandId}::uuid
       AND status = 'PROCESSING'
       AND command_type <> 'DEV_CONTINUITY_WATCH'
+      AND ${genericClaimNotIssue238QaSql()}
       AND metadata_json ->> 'assignedClientId' = ${input.clientId}::text
       AND metadata_json ->> 'claimToken' = ${input.claimToken}::text
     RETURNING id
@@ -1266,6 +1268,7 @@ export async function completeCodingBridgeCommand(input: {
     WHERE id = ${input.commandId}::uuid
       AND status = 'PROCESSING'
       AND command_type <> 'DEV_CONTINUITY_WATCH'
+      AND ${genericClaimNotIssue238QaSql()}
       AND metadata_json ->> 'assignedClientId' = ${input.clientId}::text
       AND metadata_json ->> 'claimToken' = ${input.claimToken}::text
     RETURNING id, task_id, source, command_type, metadata_json, received_at
