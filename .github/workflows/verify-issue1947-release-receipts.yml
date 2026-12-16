@@ -8,6 +8,9 @@ on:
       - "scripts/vps/issue1947_release_provider.py"
       - "scripts/vps/test_issue1947_release_provider.py"
       - "scripts/vps/test_issue1947_release_provider_pg17.py"
+      - "scripts/vps/issue1947_release_ledger_candidate.sql"
+      - "scripts/vps/test_issue1947_release_ledger.py"
+      - "scripts/vps/test_issue1947_release_ledger_pg17.py"
       - "scripts/vps/issue1947_release_readback.py"
       - "scripts/vps/test_issue1947_release_readback.py"
       - "scripts/vps/issue1947_release_receipts.py"
@@ -49,6 +52,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           python -B -m unittest -q \
+            test_issue1947_release_ledger \
             test_issue1947_release_provider test_issue1947_release_readback \
             test_issue1947_release_snapshot test_issue1947_release_receipts \
             test_issue1947_dev_release_authorization test_issue1947_postmerge_evidence \
@@ -83,7 +87,12 @@ jobs:
           env -i PATH="$PATH" LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}" \
             GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_TEMP="$RUNNER_TEMP" \
             python -B scripts/vps/test_issue1947_release_provider_pg17.py "$socket_dir"
-      - name: Reproduce PR 2010, 2012 and 2013 inventories from local Git objects only
+          # A separate empty database in the same disposable, offline container.
+          docker exec "$container" createdb -U postgres cst_issue1947_ledger_fixture
+          env -i PATH="$PATH" LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}" \
+            GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_TEMP="$RUNNER_TEMP" \
+            python -B scripts/vps/test_issue1947_release_ledger_pg17.py "$socket_dir"
+      - name: Reproduce PR 2010, 2012, 2013 and 2014 inventories from local Git objects only
         run: |
           set -euo pipefail
           python -B - <<'PY'
@@ -126,5 +135,16 @@ jobs:
                   client.inventory_sha256 != "a6b8fb33bf2f1524c02bcde8327689be6c644ee79742a131c202ecd62bf1ffa0"):
               raise SystemExit("PR 2013 inventory mismatch")
           print(client)
+          # Baseline and target from the provider merge (run 49636209216).
+          provider = read_source_inventory(
+              cwd=".",
+              baseline_sha="7031f86eb3d729b496d301a2e4838ec6cf5a80b2",
+              source_sha="261f4a13e6cf71ae461b185d26febdd806a106dd",
+              merge_base_parent="d39eeab451ea47a933594e4c2dad99cb6a5cd37b",
+              pr_head_sha="3c3f784f34af03d6ec106dad11418563d68f69a3")
+          if (provider.changed_file_count != 325 or
+                  provider.inventory_sha256 != "2f2d8ec9999854aeeb82790e1eb3764f45d26a1fe46309db4f09e5ccbd9cbf4e"):
+              raise SystemExit("PR 2014 inventory mismatch")
+          print(provider)
           print("LIVE_RECEIPTS_CHECKED=FALSE RELEASE_AUTHORIZED=FALSE")
           PY
