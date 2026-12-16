@@ -254,18 +254,11 @@ def deduplicate_exact_mounts(options, existing):
 
 
 def dispatcher_flags_for_container(name, sha):
-    """Forbid a second DEV dispatcher during release canary smoke tests.
-
-    The existing deployed DEV container already runs with dispatcher enabled;
-    the isolated canary must not claim jobs or start safe workers in parallel.
-    Reject every unrecognized target before reading any protected host config.
-    """
+    """Routine deployments must never start a worker or dispatcher."""
     if (type(name) is not str or type(sha) is not str or
             re.fullmatch(r"[a-f0-9]{40}", sha) is None):
         raise RuntimeError("DEV_RELEASE_TARGET_INVALID")
-    if name == DEV:
-        return ("AI_DEV_SAFE_WORKERS_ENABLED=true", "AI_DISPATCHER_ENABLED=true")
-    if name == "cst-dev-canary-" + sha[:12]:
+    if name in (DEV, "cst-dev-canary-" + sha[:12]):
         return ("AI_DEV_SAFE_WORKERS_ENABLED=false", "AI_DISPATCHER_ENABLED=false")
     raise RuntimeError("DEV_RELEASE_CONTAINER_NOT_ALLOWLISTED")
 
