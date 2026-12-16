@@ -1,3 +1,9 @@
+import contextlib
+import io
+import os
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import tenant_pos_dev_executor as op
@@ -58,3 +64,75 @@ class TestOperator(unittest.TestCase):
             docker.assert_any_call("rm", "-f", "candidate")
             docker.assert_called_with("start", op.OLD)
             ready.assert_called_with(op.URL, False)
+
+
+class TestCandidateIntakeBoundary(unittest.TestCase):
+    def setUp(self):
+        self.result = {"stage": "ARTIFACT_VALIDATED", "environment": "DEV",
+                       "releaseAuthorized": False, "executorAccepted": False,
+                       "runtimeActivated": False, "prodAuthorized": False}
+
+    def test_intake_never_uses_runtime(self):
+        with patch.object(op.os, "geteuid", return_value=0), \
+             patch.object(op, "intake_candidate", return_value=self.result) as intake, \
+             patch.object(op, "inspect") as inspect, \
+             patch.object(op, "activate") as activate, \
+             patch.object(op, "verify_live") as verify, \
+             patch.object(op, "docker") as docker, \
+             contextlib.redirect_stdout(io.StringIO()) as output:
+            op.run(["intake"])
+            intake.assert_called_once_with()
+            for operation in (inspect, activate, verify, docker):
+                operation.assert_not_called()
+            self.assertIn('"releaseAuthorized": false', output.getvalue())
+
+    def test_no_arbitrary_intake_arguments(self):
+        with patch.object(op.os, "geteuid", return_value=0):
+            for args in (["intake", "prod"], ["intake", "archive.zip"]):
+                with self.subTest(args=args), self.assertRaises(ValueError):
+                    op.run(args)
+
+    def test_nonroot_rejected(self):
+        with patch.object(op.os, "geteuid", return_value=1000):
+            with self.assertRaises(ValueError):
+                op.run(["intake"])
+
+    def test_refuse_authorization_claim(self):
+        with patch.object(op, "_read_pinned_candidate", return_value=b"dummy"), \
+             patch("tenant_pos_dev_candidate_intake.verify_pinned_bytes",
+                   return_value={**self.result, "releaseAuthorized": True}):
+            with self.assertRaises(ValueError):
+                op.intake_candidate()
+
+    def test_fixed_file_and_metadata_synthetic(self):
+        # Simulate only root ownership in an ordinary temporary directory.
+        # Files are real synthetic fixtures and no installed operator is used.
+        actual_fstat = os.fstat
+        def simulated_root(fd):
+            info = actual_fstat(fd)
+            return SimpleNamespace(st_mode=info.st_mode, st_uid=0,
+                                   st_nlink=info.st_nlink, st_size=info.st_size)
+        with tempfile.TemporaryDirectory() as root:
+            stage = Path(root, op.INTAKE_DIR)
+            stage.mkdir(mode=0o700)
+            artifact = stage / op.INTAKE_FILE
+            artifact.write_bytes(b"synthetic")
+            artifact.chmod(0o600)
+            with patch.object(op, "INTAKE_ROOT", Path(root)), \
+                 patch.object(op.os, "fstat", side_effect=simulated_root):
+                self.assertEqual(op._read_pinned_candidate(), b"synthetic")
+                artifact.chmod(0o644)
+                with self.assertRaises(ValueError):
+                    op._read_pinned_candidate()
+                artifact.unlink()
+                outside = Path(root, "unrelated")
+                outside.write_bytes(b"synthetic")
+                artifact.symlink_to(outside)
+                with self.assertRaises(OSError):
+                    op._read_pinned_candidate()
+
+    def test_wrong_owner_is_rejected(self):
+        with patch.object(op.os, "fstat", return_value=SimpleNamespace(
+                st_mode=0o040700, st_uid=1000)):
+            with self.assertRaises(ValueError):
+                op._require_private_directory(1)

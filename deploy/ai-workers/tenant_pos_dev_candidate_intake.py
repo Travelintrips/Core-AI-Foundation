@@ -112,10 +112,15 @@ def _validate(data, pin):
     }
 
 
+def verify_pinned_bytes(data):
+    """Verify bytes against the fixed reviewed-source pin; never authorize."""
+    return _validate(data, PIN)
+
+
 def verify_file(path):
     # The CLI accepts a file path, never a caller-selected trust pin or command.
     with Path(path).open("rb") as source:
-        return _validate(source.read(MAX_ZIP + 1), PIN)
+        return verify_pinned_bytes(source.read(MAX_ZIP + 1))
 
 
 def main(args):
