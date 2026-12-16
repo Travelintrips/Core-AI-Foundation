@@ -254,12 +254,6 @@ if (
   }));
 }
 
-// CST-DEV issue #1947: Owner OTP is exclusively hosted by the standalone,
-// localhost-only entrypoint. NEVER mount it on this shared AI Core app, even if
-// ENGINEERING_OWNER_OTP_ENABLED is set: the legacy adapter imports the global
-// application identity writer, which must not acquire Owner OTP authority.
-// See engineering-owner-otp-standalone.ts and its independent release gate.
-
 // ── Auth + routing ────────────────────────────────────────────────────────────
 // adminAuthWithExceptions enforces the key/session guard for non-public routes,
 // short-circuiting the DB lookup because req.internalUser is already set.
