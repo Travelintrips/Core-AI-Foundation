@@ -28,10 +28,10 @@ class WatcherSourceOnlyTests(unittest.TestCase):
         self.run = do_patch("subprocess.run")
         return self
 
-    def execute(self):
+    def execute(self, expected_sha=None):
         out = io.StringIO()
         with redirect_stdout(out):
-            watcher.main()
+            watcher.main(expected_sha=expected_sha)
         return out.getvalue()
 
     def test_source_only_skips_release(self):
@@ -81,6 +81,70 @@ class WatcherSourceOnlyTests(unittest.TestCase):
         self.assertIn("RELEASING", self.execute())
         self.compare.assert_not_called()
         self.run.assert_called_once()
+
+    def test_manual_pin_mismatch_denies_before_ci(self):
+        self.setup_mocks()
+        with self.assertRaisesRegex(RuntimeError, "differs from current develop"):
+            self.execute(expected_sha=BASE)
+        self.local.assert_not_called()
+        self.ci.assert_not_called()
+        self.run.assert_not_called()
+
+    def test_manual_pin_invalid_denies_before_remote(self):
+        self.setup_mocks()
+        for bad in ("", "2" * 7, "G" * 40):
+            with self.subTest(bad=bad), self.assertRaises(ComparisonError):
+                self.execute(expected_sha=bad)
+        self.latest.assert_not_called()
+        self.run.assert_not_called()
+
+    def test_manual_pin_passes_exact_sha_after_existing_checks(self):
+        self.setup_mocks(classification=DECISION_RELEASE)
+        self.local.side_effect = [BASE, HEAD]
+        self.assertIn("VPS_DEV_POLL=PASS", self.execute(expected_sha=HEAD))
+        self.assertEqual(self.latest.call_count, 2)
+        self.ci.assert_called_once_with(HEAD)
+        self.compare.assert_called_once_with(BASE, HEAD)
+        self.run.assert_called_once()
+        self.assertEqual(self.run.call_args.args[0][-1], HEAD)
+
+    def test_manual_pin_rejects_changed_develop_before_release(self):
+        self.setup_mocks(classification=DECISION_RELEASE)
+        self.latest.side_effect = [HEAD, "3" * 40]
+        with self.assertRaisesRegex(RuntimeError, "develop changed"):
+            self.execute(expected_sha=HEAD)
+        self.run.assert_not_called()
+
+    def test_manual_pin_preserves_source_only_no_restart(self):
+        self.setup_mocks()
+        self.assertIn("SOURCE_ONLY_NO_RESTART", self.execute(expected_sha=HEAD))
+        self.run.assert_not_called()
+
+    def test_manual_pin_preserves_ci_hold(self):
+        self.setup_mocks(ci=False)
+        self.assertIn("WAITING_CI", self.execute(expected_sha=HEAD))
+        self.compare.assert_not_called()
+        self.run.assert_not_called()
+
+    def test_manual_pin_rejects_unknown_baseline(self):
+        self.setup_mocks(local=None, classification=DECISION_RELEASE)
+        with self.assertRaises(ComparisonError):
+            self.execute(expected_sha=HEAD)
+        self.compare.assert_not_called()
+        self.run.assert_not_called()
+
+    def test_manual_pin_preserves_classification_denial(self):
+        self.setup_mocks(classification="UNRECOGNIZED")
+        with self.assertRaisesRegex(RuntimeError, "did not authorize"):
+            self.execute(expected_sha=HEAD)
+        self.run.assert_not_called()
+
+    def test_manual_pin_preserves_unverified_comparison_denial(self):
+        self.setup_mocks()
+        self.compare.side_effect = ComparisonError("unverifiable")
+        with self.assertRaises(ComparisonError):
+            self.execute(expected_sha=HEAD)
+        self.run.assert_not_called()
 
 
 class WatcherCiGreenTests(unittest.TestCase):
