@@ -151,3 +151,25 @@ No positive authority, alternate claim path, new state, staging repository,
 runtime binding, or QA execution is introduced. The source assertions test
 placement of the existing denial predicate. Do not infer hosted end-to-end
 isolation from these checks.
+
+
+## Compatibility correction after upstream retirement — 16 December 2026
+
+Develop intentionally retired the unreleased Issue1947 standalone DEV
+prototypes (commit ee6e9d9e4cb5e34c162a1c82aee5ace0a3d44cac).
+CI on eedc581 failed with TS2307 for engineeringOwnerOtpCore and
+engineeringOwnerSession. Do not restore, duplicate or substitute those retired
+identity components. The reservation entry now unconditionally denies before
+reading input dependencies or touching storage. Review-only shape validation
+preserves existing intent, numeric identity, joined snapshot, waiting state,
+FK and quarantine checks but returns only REVIEW_ONLY / executionAuthorized
+false. It cannot return a TrustedReservedPair. The independent transaction
+adapter and synthetic fixture remain test-only; no canonical persistence or
+authentication is newly authorized.
+
+The former positive synthetic Owner-resolver assertions are historical tests
+on the prior head, not evidence of a current live binding. Their replacements
+verify fail-closed behavior even when enablement or identity is asserted.
+Fixture checks still exercise rollback on invalid snapshots. No production
+authority is widened. A separately accepted current Owner binding and
+canonical persistence design remain mandatory before any real staging.

@@ -10,9 +10,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { createDedicatedStageTransactionalStore } from "../../artifacts/api-server/src/services/issue238DedicatedStageTransactionalStore.ts";
-import { reserveIssue238Stage } from "../../artifacts/api-server/src/services/issue238DedicatedStageContract.ts";
+import { reserveIssue238Stage, inspectIssue238StageSnapshotForReview } from "../../artifacts/api-server/src/services/issue238DedicatedStageContract.ts";
 import { ISSUE238_QA_TESTS } from "../../artifacts/api-server/src/services/issue238QaOwnerOriginContract.ts";
-import { CST_DEV_PROJECT } from "../../artifacts/api-server/src/services/engineeringOwnerOtpCore.ts";
 
 const WAIT = "AWAITING_OWNER_APPROVAL";
 const request = "11111111-1111-4111-8111-111111111111";
@@ -112,21 +111,21 @@ describe("embedded PostgreSQL storage only; no canonical authority",()=>{
     await expect(db.query("INSERT INTO fixture_1994.tasks(id,state) VALUES($1::uuid,'PENDING')",[randomUUID()])).rejects.toThrow();
     expect(await counts(db)).toEqual({tasks:1,commands:1,reservations:1});
   }));
-  it("the real stage service rejects fixture provenance and rolls back all rows",()=>isolated(async db=>{
+  it("review-only snapshot validation rejects fixture provenance and rolls back",()=>isolated(async db=>{
     const store=await fixture(db);
-    const owner={id:101,email:"owner@example.test",role:"owner",accountType:"internal",status:"active",mustChangePassword:false};
-    const identity={
-      enabled:true,appEnv:"development",projectRef:CST_DEV_PROJECT,scope:"issue238:stage",
-      expectedOwnerId:101,bearer:"synthetic".repeat(4)+".fixture.signature",
-      existingSession:{expectedOwnerId:101,verifyInternalCookie:async()=>null,
-        verifyHubGoogleSession:async()=>({id:"synthetic",email:owner.email,role:"super_admin",
-          authSource:"supabase_google_identity",authSupabaseId:"11111111-1111-4111-8111-111111111111",authVerifiedAt:Date.now()}),
-        verifyHubOwnerLink:async()=>true,findInternalUserByEmail:async()=>owner}
-    };
-    await expect(reserveIssue238Stage({requestId:request,selectedTest:ISSUE238_QA_TESTS[0]},
-      {identity,store})).rejects.toThrow("NON_RUNNABLE_STAGE_REQUIRED");
+    const intent={requestId:request,selectedTest:ISSUE238_QA_TESTS[0]};
+    await expect(store.transaction(async tx=>inspectIssue238StageSnapshotForReview(
+      intent,101,await tx.reserveOrRead({...intent,ownerId:101})
+    ))).rejects.toThrow("NON_RUNNABLE_STAGE_REQUIRED");
     expect(await counts(db)).toEqual({tasks:0,commands:0,reservations:0});
   }));
+  it("disabled reservation entry leaves actual fixture database untouched",()=>isolated(async db=>{
+    const store=await fixture(db);
+    await expect(reserveIssue238Stage({requestId:request,selectedTest:ISSUE238_QA_TESTS[0]},
+      {identity:{enabled:true,ownerId:101},store})).rejects.toThrow("DEDICATED_OWNER_BINDING_UNAVAILABLE");
+    expect(await counts(db)).toEqual({tasks:0,commands:0,reservations:0});
+  }));
+
 
   it("durably reopens the local database without minting another pair",async()=>{
     const dir=mkdtempSync(join(tmpdir(),"issue1994-pgfixture-"));
