@@ -423,28 +423,21 @@ export async function appendCodingBridgeResponse(input: {
   const metadataJson = input.metadata ?? {};
   assertNoSelfAttestedCheckpoint(input.kind, metadataJson);
 
-  // Resolve task identity from the persisted command, never from worker metadata.
-  // Reject conflicting claims, and keep unbound commands unbound.
-  const [sourceCommand] = await db.select({ taskId: aiCodingBridgeCommandsTable.taskId })
-    .from(aiCodingBridgeCommandsTable)
-    .where(eq(aiCodingBridgeCommandsTable.id, input.commandId))
-    .limit(1);
-  if (!sourceCommand) throw new Error("BRIDGE_COMMAND_NOT_FOUND");
-  if (input.taskId && input.taskId !== sourceCommand.taskId)
-    throw new Error("BRIDGE_TASK_COMMAND_MISMATCH");
-  const resolvedInput = { ...input, taskId: sourceCommand.taskId ?? null };
-  input = resolvedInput;
+  // Resolve task identity and quarantine under the command-row lock in the
+  // same transaction as every ordinary response write. Publication is post-commit.
+  const { response, created } = await db.transaction(async (tx) => {
+    const [sourceCommand] = await tx.select({ taskId: aiCodingBridgeCommandsTable.taskId })
+      .from(aiCodingBridgeCommandsTable)
+      .where(and(eq(aiCodingBridgeCommandsTable.id, input.commandId), genericClaimNotIssue238QaSql()))
+      .limit(1)
+      .for("update");
+    if (!sourceCommand) throw new Error("BRIDGE_COMMAND_NOT_FOUND");
+    if (input.taskId && input.taskId !== sourceCommand.taskId)
+      throw new Error("BRIDGE_TASK_COMMAND_MISMATCH");
+    input = { ...input, taskId: sourceCommand.taskId ?? null };
 
-  let created = true;
-  let response;
-
-  if (isIdempotentCodingBridgeLifecycleKind(input.kind)) {
-    const persisted = await db.transaction(async (tx) => {
-      // Concurrent autonomous cycles can report the same lifecycle transition
-      // within milliseconds. Serialize identical lifecycle writes by
-      // command/task/kind, then reuse the existing durable response when the
-      // message and checkpoint are identical. Returning the existing row also
-      // prevents duplicate WA, Inbox, GitHub and MCP fan-out below.
+    if (isIdempotentCodingBridgeLifecycleKind(input.kind)) {
+      // Preserve existing lifecycle deduplication and suppress repeated fan-out.
       const lockKey =
         `coding-bridge-lifecycle:${input.commandId}:${input.taskId ?? "none"}:${input.kind}`;
       await tx.execute(
@@ -454,7 +447,6 @@ export async function appendCodingBridgeResponse(input: {
       const taskPredicate = input.taskId
         ? eq(aiCodingBridgeResponsesTable.taskId, input.taskId)
         : isNull(aiCodingBridgeResponsesTable.taskId);
-
       const [existing] = await tx
         .select()
         .from(aiCodingBridgeResponsesTable)
@@ -469,30 +461,10 @@ export async function appendCodingBridgeResponse(input: {
         )
         .orderBy(desc(aiCodingBridgeResponsesTable.createdAt))
         .limit(1);
+      if (existing) return { response: existing, created: false };
+    }
 
-      if (existing) {
-        return { response: existing, created: false };
-      }
-
-      const [inserted] = await tx
-        .insert(aiCodingBridgeResponsesTable)
-        .values({
-          commandId: input.commandId,
-          taskId: input.taskId ?? null,
-          kind: input.kind,
-          message: input.message,
-          checkpointJson,
-          metadataJson,
-        })
-        .returning();
-      if (!inserted) throw new Error("Failed to persist bridge response");
-      return { response: inserted, created: true };
-    });
-
-    response = persisted.response;
-    created = persisted.created;
-  } else {
-    const [inserted] = await db
+    const [inserted] = await tx
       .insert(aiCodingBridgeResponsesTable)
       .values({
         commandId: input.commandId,
@@ -504,8 +476,8 @@ export async function appendCodingBridgeResponse(input: {
       })
       .returning();
     if (!inserted) throw new Error("Failed to persist bridge response");
-    response = inserted;
-  }
+    return { response: inserted, created: true };
+  });
 
   if (!created) return response;
 
@@ -1106,6 +1078,7 @@ export async function recordClaimedCodingBridgeProgress(input: {
     WHERE c.id = ${input.commandId}::uuid
       AND c.status = 'PROCESSING'
       AND c.command_type <> 'DEV_CONTINUITY_WATCH'
+      AND ${genericClaimNotIssue238QaSql()}
       AND c.metadata_json ->> 'assignedClientId' = ${input.clientId}::text
       AND c.metadata_json ->> 'claimToken' = ${input.claimToken}::text
       AND (c.metadata_json ->> 'claimLeaseExpiresAt')::timestamptz > NOW()
@@ -1140,6 +1113,7 @@ export async function renewCodingBridgeCommandClaim(input: {
     WHERE id = ${input.commandId}::uuid
       AND status = 'PROCESSING'
       AND command_type <> 'DEV_CONTINUITY_WATCH'
+      AND ${genericClaimNotIssue238QaSql()}
       AND metadata_json ->> 'assignedClientId' = ${input.clientId}::text
       AND metadata_json ->> 'claimToken' = ${input.claimToken}::text
     RETURNING id
@@ -1266,6 +1240,7 @@ export async function completeCodingBridgeCommand(input: {
     WHERE id = ${input.commandId}::uuid
       AND status = 'PROCESSING'
       AND command_type <> 'DEV_CONTINUITY_WATCH'
+      AND ${genericClaimNotIssue238QaSql()}
       AND metadata_json ->> 'assignedClientId' = ${input.clientId}::text
       AND metadata_json ->> 'claimToken' = ${input.claimToken}::text
     RETURNING id, task_id, source, command_type, metadata_json, received_at

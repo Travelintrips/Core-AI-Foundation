@@ -548,6 +548,28 @@ describe("AI coding workspace run endpoint", () => {
     expect(mockStartCodingOrchestration).not.toHaveBeenCalled();
   });
 
+  it("rejects dedicated Owner staging before creating a run or dispatching", async () => {
+    mockSelectFor.mockResolvedValueOnce([{ ...task, status: "AWAITING_OWNER_APPROVAL" }]);
+    const response = await request(app).post(`/ai/coding/tasks/${taskId}/run`);
+    expect(response.status).toBe(409);
+    expect(response.body).toEqual({ error: "DEDICATED_OWNER_STAGE_NOT_RUNNABLE" });
+    expect(mockSelectLimit).not.toHaveBeenCalled();
+    expect(mockInsertValues).not.toHaveBeenCalled();
+    expect(mockUpdateSet).not.toHaveBeenCalled();
+    expect(mockStartCodingOrchestration).not.toHaveBeenCalled();
+  });
+
+  it("rejects ordinary status changes of a locked dedicated reservation", async () => {
+    mockSelectFor.mockResolvedValueOnce([{ status: "AWAITING_OWNER_APPROVAL" }]);
+    const response = await request(app).patch(`/ai/coding/tasks/${taskId}`).send({ status: "PENDING" });
+    expect(response.status).toBe(409);
+    expect(response.body).toEqual({ error: "DEDICATED_OWNER_STAGE_NOT_RUNNABLE" });
+    expect(mockInsertValues).not.toHaveBeenCalled();
+    expect(mockUpdateSet).not.toHaveBeenCalled();
+    expect(mockStartCodingOrchestration).not.toHaveBeenCalled();
+  });
+
+
   it("returns the durable run immediately without waiting for orchestrator startup", async () => {
     mockStartCodingOrchestration.mockReturnValueOnce(
       new Promise<{ sessionId: string }>(() => undefined),

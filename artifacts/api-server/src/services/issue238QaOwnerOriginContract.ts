@@ -44,6 +44,7 @@ export type TrustedReservedPair = Readonly<{
   jobId: string;
   source: "issue238-dedicated-owner-stage";
   state: "AWAITING_OWNER_APPROVAL";
+  selectedTest: string;
 }>;
 export type OwnerRequest = { claims: unknown; owner_signature: unknown };
 
@@ -94,6 +95,7 @@ export function verifyIssue238OwnerOrigin(
   if (typeof claims.test !== "string" || !ISSUE238_QA_TESTS.includes(claims.test)) {
     fail("UNLISTED_QA_TEST");
   }
+  if (claims.test !== trustedReservation.selectedTest) fail("AUTHENTICATED_RESERVED_TEST_MISMATCH");
   const now = opts?.nowSeconds;
   if (!Number.isSafeInteger(now) ||
       !Number.isSafeInteger(claims.issued_at) ||
