@@ -4,8 +4,11 @@ on:
   pull_request:
     paths:
       - ".github/workflows/verify-issue1947-phase0-cutover-source.yml"
-      # Bundle transitively imports API and workspace libraries, including
-      # the standalone entry, Policy B modules and build configuration.
+      - "scripts/vps/dev_source_only_release_gate.py"
+      - "scripts/vps/test_dev_source_only_release_gate.py"
+      - "scripts/vps/test_issue1947_standalone_retirement.py"
+      - ".github/workflows/cst-dev-issue1947-*.yml"
+      - ".github/workflows/cst-dev-owner-otp*.yml"
       - "artifacts/api-server/**"
       - "lib/**"
       - "scripts/dev/issue1947_*.mjs"
@@ -60,12 +63,13 @@ jobs:
             scripts/dev/test_issue1947_phase0_cutover_intent.mjs \
             scripts/dev/test_issue1947_phase0_cutover_private_store.mjs \
             scripts/dev/test_issue1947_phase0_cutover_bundle_attestation.mjs \
-            scripts/dev/test_issue1947_phase0_cutover_runtime_optional.mjs \
-            scripts/dev/test_issue1947_phase0_cutover_existing_ports.mjs \
             scripts/dev/test_issue1947_phase0_cutover_http_local.mjs
-          node --test scripts/dev/test_issue1947_phase0_cutover_offline_build_qa.mjs
-          ISSUE1947_EXPECTED_SOURCE_SHA="${{ github.event.pull_request.head.sha }}" \
-            node scripts/dev/issue1947_phase0_cutover_offline_build_qa.mjs
+      - name: Verify retired entry points stay absent and release holds still apply
+        run: |
+          set -euo pipefail
+          PYTHONPATH=scripts/vps python3 -B -m unittest -q \
+            test_dev_source_only_release_gate \
+            test_issue1947_standalone_retirement
           echo "ISSUE1947_PHASE0_CUTOVER_SOURCE_QA=PASS"
           echo "CORE_DEV_CUTOVER_AUTHORIZED=FALSE"
           echo "WORKER_DB_PROD_AUTHORIZED=FALSE"

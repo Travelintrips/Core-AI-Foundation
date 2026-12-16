@@ -7,7 +7,7 @@ Runs under a *separate non-root Linux reviewer system identity* only.
 - verify: verify a signed report against a separately OWNER-PINNED root-owned trust file
 
 Never invokes OpenClaw, sends email, approves Owner decisions, deploys, or dispatches.
-The runtime verifier in engineeringStage2ReviewAttestation.ts stays unprovisioned.
+The retired Stage2 runtime has no verifier in the shared application.
 """
 from __future__ import annotations
 
