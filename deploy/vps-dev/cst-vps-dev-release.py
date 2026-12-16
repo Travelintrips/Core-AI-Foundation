@@ -90,6 +90,9 @@ def env_guard():
 
 
 def start(name, port, image, sha):
+    if (type(sha) is not str or re.fullmatch(r"[a-f0-9]{40}", sha) is None
+            or type(name) is not str or name not in (DEV, "cst-dev-canary-" + sha[:12])):
+        raise RuntimeError("DEV_RELEASE_TARGET_INVALID")
     command("docker", "run", "-d", "--name", name,
             "--restart", "unless-stopped",
             "--network", DEV_NETWORK,
@@ -103,8 +106,8 @@ def start(name, port, image, sha):
             "-e", "PUBLIC_APP_URL=https://" + DOMAIN,
             "-e", "ALLOWED_ORIGINS=https://" + DOMAIN,
             "-e", "AI_PRODUCTION_WORKERS_ALLOWED=false",
-            "-e", "AI_DEV_SAFE_WORKERS_ENABLED=true",
-            "-e", "AI_DISPATCHER_ENABLED=true",
+            "-e", "AI_DEV_SAFE_WORKERS_ENABLED=false",
+            "-e", "AI_DISPATCHER_ENABLED=false",
             "-e", "AI_SCHEDULER_ENABLED=false",
             "-e", "AI_INCIDENT_WATCHER_ENABLED=false",
             "-e", "AI_PROVIDER_BILLING_MONITOR_ENABLED=false",

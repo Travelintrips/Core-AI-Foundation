@@ -4,6 +4,41 @@ The **DEV** application is built on Hostinger VPS `srv1792369`, Docker container
 
 **PROD** at `aicore.cstlogistic.co.id` remains independently deployed from the protected `main` branch on Hostinger's managed application service. The VPS `ai-core-prod-api` container, where deployed, has separate image, credentials, port and database; the DEV release script never changes it.
 
+## Routine worker policy
+
+The main DEV container and its temporary canary both receive explicit
+`AI_DEV_SAFE_WORKERS_ENABLED=false` and `AI_DISPATCHER_ENABLED=false` after
+the environment file. A routine release never authorizes a job dispatch.
+The policy applies to these two containers only. Keep the existing scheduler,
+production, review, OTP and deployment checks.
+
+The installed Hostinger executable has its own build cache, approval page,
+issuer socket and retention handling. Keep those customizations. Do not
+replace it with either repository template. The adjacent
+`cst-vps-dev-workers-off.patch` is only for the following exact SHA-256 pair.
+
+| File | SHA-256 |
+| --- | --- |
+| Installed base | `d12043c4fa6b8c3c33d07a3a9bdf2aa6568627933c7646e424854d0e02f5d16c` |
+| Reviewed result | `765c72350724c20957df04fe83e401ac6e1ec52eb0fb04667bcce7e8a9e9894b` |
+
+On this host the file defaults differ from the running DEV configuration.
+The overlay checks the rollback container, holds inactive B001-06 and GPT02
+features off before loader selection and only retains a pre-existing read-only
+issuer socket with its matching group. It checks the final Docker settings
+before starting by container ID and reads the effective flags inside each
+container before accepting it. The canary also suppresses background work.
+Keep the application health, immutable SHA, smoke and rollback checks.
+
+After independent review, CI and installation approval, check both watcher
+units are inactive and the release lock is free. Apply the patch with zero
+fuzz to an isolated copy of the exact base, verify the result hash, run
+synthetic checks, and rehearse restoring the base from a verified backup.
+Install atomically with the original owner and mode. Restore the verified
+backup on failure. Leave the timer and the running application untouched.
+A timer can be inactive and still enabled for boot. Review the current
+develop delta and classifier before any separate activation decision.
+
 ## Release sequence
 
 1. `develop` passes **CI Verify** and **DEV Fast Verify** at the *same immutable commit*. The on-host `cst-vps-dev-ci-watcher.timer` polls every few minutes.
