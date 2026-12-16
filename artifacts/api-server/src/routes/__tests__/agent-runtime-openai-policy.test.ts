@@ -15,11 +15,15 @@ const OTHER = "b2222222-2222-4222-8222-222222222222";
 const GENERATION = "c3333333-3333-4333-8333-333333333333";
 const TOKEN_HASH = "a".repeat(64);
 const originalAppEnv = process.env["APP_ENV"];
-const service = (id: string = APPROVED, scopes: string[] = ["model:chat"], name: string = B00106_REVIEWER_NAME) => ({
-  id, name, scopes, authenticatedTokenHash: TOKEN_HASH,
-  createdAt: new Date(Date.now() - 60_000),
-  expiresAt: new Date(Date.now() + 9 * 60_000),
-});
+const service = (id: string = APPROVED, scopes: string[] = ["model:chat"], name: string = B00106_REVIEWER_NAME) => {
+  // A clock tick between two reads would extend this exact ten-minute lease.
+  const now = Date.now();
+  return {
+    id, name, scopes, authenticatedTokenHash: TOKEN_HASH,
+    createdAt: new Date(now - 60_000),
+    expiresAt: new Date(now + 9 * 60_000),
+  };
+};
 
 describe("OpenAI default-off policy contract", () => {
   beforeEach(() => { process.env["APP_ENV"] = "development"; });
@@ -86,6 +90,11 @@ describe("OpenAI default-off policy contract", () => {
     expect(B00106_REVIEWER_MAX_LEASE_MINUTES).toBe(10);
     const now = Date.now();
     const s = service();
+    expect(s.expiresAt.getTime() - s.createdAt.getTime()).toBe(600_000);
+    expect(allowOpenAiForAuthenticatedService(s, "dedicated-service", APPROVED, now)).toBe(true);
+    expect(allowOpenAiForAuthenticatedService(
+      { ...s, expiresAt: new Date(s.expiresAt.getTime() + 1) }, "dedicated-service", APPROVED, now,
+    )).toBe(false);
     expect(allowOpenAiForAuthenticatedService(
       { ...s, expiresAt: null }, "dedicated-service", APPROVED, now,
     )).toBe(false);
