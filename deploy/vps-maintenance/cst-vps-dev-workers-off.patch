@@ -1,0 +1,154 @@
+--- cst-vps-dev-release.py
++++ cst-vps-dev-release.py
+@@ -224,21 +224,76 @@
+
+
+-def start(name, port, image, sha):
+-    # Revalidate immediately before both canary and live container creation.
+-    # Loader units only consume separately authorized, externally sealed inputs.
+-    values = env_guard()
++# The routine release path cannot grant background or custody authority.
++OFF_PROFILE = {
++    "AI_PRODUCTION_WORKERS_ALLOWED": "false",
++    "AI_DEV_SAFE_WORKERS_ENABLED": "false",
++    "AI_DISPATCHER_ENABLED": "false",
++    "AI_SCHEDULER_ENABLED": "false",
++    "AI_INCIDENT_WATCHER_ENABLED": "false",
++    "AI_PROVIDER_BILLING_MONITOR_ENABLED": "false",
++    "GCP_OLLAMA_AUTOSTART_ENABLED": "false",
++    "GCP_OLLAMA_REMOTE_AUTOSTOP_ENABLED": "false",
++    "GCP_CODING_WORKER_AUTOSTART_ENABLED": "false",
++    "OLLAMA_WORKER_RUNTIME_ENABLED": "false",
++    "B00106_REVIEWER_ISSUANCE_ENABLED": "false",
++    "GPT02_DEV_CUSTODY_HANDOFF_ENABLED": "false",
++    "GPT02_DEV_CUSTODY_WORKER_ISSUER_ENABLED": "false",
++    "GPT02_OWNER_LEDGER_READER_ENABLED": "false",
++    "GPT02_DEV_CANONICAL_PUBLICATION_ENABLED": "false",
++    "AI_AGENT_RUNTIME_OPENAI_APPROVAL_MODE": "disabled",
++    "AI_AGENT_RUNTIME_OPENAI_APPROVED_SERVICE_IDS": "",
++}
++
++
++def require_off(container, expected):
++    # Docker retains both env-file entries and CLI overrides on some versions.
++    entries = dict(item.split("=", 1) for item in container["Config"]["Env"])
++    for key, value in expected.items():
++        if entries.get(key) != value:
++            raise RuntimeError("DEV_RELEASE_PROFILE_MISMATCH:" + key)
++
++
++def verify_running_profile(container_id, expected):
++    # Only public policy constants enter argv. Nothing from process.env is logged.
++    script = ("const p=JSON.parse(process.argv[1]);"
++              "if(Object.keys(p).some(k=>process.env[k]!==p[k]))process.exit(1)")
++    command("docker", "exec", container_id, "node", "-e", script, json.dumps(expected))
++
++
++def retained_issuer_socket(previous):
++    # Never grant the socket or its group on a host whose live DEV lacks them.
++    root = "/run/gpt02-issuer-reader"
++    mounts = [m for m in previous["Mounts"] if m["Destination"] == root]
++    groups = previous["HostConfig"].get("GroupAdd") or []
++    if not mounts and "999" not in groups:
++        return ()
++    if (len(mounts) != 1 or mounts[0]["Type"] != "bind" or mounts[0]["Source"] != root
++            or mounts[0]["RW"] or "999" not in groups):
++        raise RuntimeError("DEV_ISSUER_SOCKET_PROFILE_MISMATCH")
++    return ("--group-add", "999", "--mount",
++            f"type=bind,source={root},target={root},readonly",
++            "-e", "GPT02_ISSUER_READER_SOCKET_GID=999")
++
++
++def start(name, port, image, sha, *, issuer_socket):
++    if (type(sha) is not str or not re.fullmatch(r"[0-9a-f]{40}", sha)
++            or (name, port) not in ((DEV, 18082), ("cst-dev-canary-" + sha[:12], 18084))):
++        raise RuntimeError("DEV_RELEASE_TARGET_INVALID")
++    flags = dict(OFF_PROFILE)
++    if name != DEV:
++        for key in ("AI_DEV_BACKGROUND_RUNTIME_ENABLED", "AI_CORE_DEV_CONTINUITY_ENABLED",
++                    "AI_CORE_DEV_BROWSER_WAKE_ENABLED", "AI_TASK_LEDGER_SYNC_ENABLED"):
++            flags[key] = "false"
++    # Apply the same values before any loader or Docker can see the profile.
++    values = {**env_guard(), **flags}
+     handoff_state = prepare_handoff_state(values, name)
+-    worker_issuer_mounts = prepare_worker_issuer_mounts(values)
+-    reader_mounts = prepare_reader_mounts(values)
+-    reader_ipv6 = validate_release_environment(values)
+-    if reader_ipv6:
+-        verify_gpt02_reader_ipv6_network()
+-    command("docker", "run", "-d", "--name", name,
+-            "--restart", "unless-stopped",
++    if (handoff_state != ("-e", HANDOFF_FLAG + "=false")
++            or prepare_worker_issuer_mounts(values) or prepare_reader_mounts(values)
++            or validate_release_environment(values)):
++        raise RuntimeError("DEV_UNEXPECTED_CUSTODY_CONFIGURATION")
++    options = [part for k, v in flags.items() for part in ("-e", k + "=" + v)]
++    cid = command("docker", "create", "--name", name,
++            "--restart", "unless-stopped" if name == DEV else "no",
+             "--network", DEV_NETWORK,
+-            *reader_mounts,
+-            *worker_issuer_mounts,
+-            "--group-add", "999",
+-            "--mount", "type=bind,source=/run/gpt02-issuer-reader,target=/run/gpt02-issuer-reader,readonly",
+             "--publish", "127.0.0.1:" + str(port) + ":3000",
+             "--memory", "1536m", "--memory-swap", "1536m",
+@@ -246,22 +301,21 @@
+             "--security-opt", "no-new-privileges", "--cap-drop", "ALL",
+             "--env-file", ENV,
+-            *handoff_state,
++            *issuer_socket,
++            *options,
+             "-e", "APP_ENV=development", "-e", "NODE_ENV=development",
+             "-e", "PORT=3000", "-e", "SERVE_STATIC_FRONTEND=true",
+-            "-e", "GPT02_ISSUER_READER_SOCKET_GID=999",
+             "-e", "PUBLIC_APP_URL=https://" + DOMAIN,
+             "-e", "ALLOWED_ORIGINS=https://" + DOMAIN,
+-            "-e", "AI_PRODUCTION_WORKERS_ALLOWED=false",
+-            "-e", "AI_DEV_SAFE_WORKERS_ENABLED=true",
+-            "-e", "AI_DISPATCHER_ENABLED=true",
+-            "-e", "AI_SCHEDULER_ENABLED=false",
+-            "-e", "AI_INCIDENT_WATCHER_ENABLED=false",
+-            "-e", "AI_PROVIDER_BILLING_MONITOR_ENABLED=false",
+-            "-e", "GCP_OLLAMA_AUTOSTART_ENABLED=false",
+-            "-e", "GCP_CODING_WORKER_AUTOSTART_ENABLED=false",
+-            "-e", "OLLAMA_WORKER_RUNTIME_ENABLED=false",
+-            "--label", "cst.dev.commit=" + sha, image)
+-    if reader_ipv6:
+-        command("docker", "network", "connect", GPT02_READER_IPV6_NETWORK, name)
++            "--label", "cst.dev.commit=" + sha, image, output=True)
++    if not re.fullmatch(r"[0-9a-f]{64}", cid):
++        raise RuntimeError("DEV_CONTAINER_ID_INVALID")
++    candidate = inspect(cid)
++    if (candidate["State"]["Status"] != "created" or candidate["Name"] != "/" + name
++            or candidate["Config"]["Labels"].get("cst.dev.commit") != sha
++            or retained_issuer_socket(candidate) != issuer_socket):
++        raise RuntimeError("DEV_RELEASE_CONTAINER_MISMATCH")
++    require_off(candidate, flags)
++    command("docker", "start", cid)
++    verify_running_profile(cid, flags)
+
+
+@@ -376,5 +430,8 @@
+         if not before_task["State"]["Running"]:
+             raise RuntimeError("AI Task PROD is not running")
+-        command("docker", "inspect", DEV, output=True)
++        previous = inspect(DEV)
++        require_off(previous, OFF_PROFILE)
++        verify_running_profile(previous["Id"], OFF_PROFILE)
++        issuer_socket = retained_issuer_socket(previous)
+         upstream = command("git", "ls-remote", REPO, "refs/heads/develop", output=True).split()[0]
+         if upstream != sha:
+@@ -411,5 +468,5 @@
+         complete = False
+         try:
+-            start(canary, 18084, image, sha)
++            start(canary, 18084, image, sha, issuer_socket=issuer_socket)
+             wait(18084, sha)
+             smoke(18084)
+@@ -430,5 +487,5 @@
+             command("docker", "rename", DEV, rollback)
+             command("docker", "stop", "--time", "15", rollback)
+-            start(DEV, 18082, image, sha)
++            start(DEV, 18082, image, sha, issuer_socket=issuer_socket)
+             wait(18082, sha)
+             smoke(18082)

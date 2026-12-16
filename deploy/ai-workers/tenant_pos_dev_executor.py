@@ -3,6 +3,7 @@ import fcntl
 import hashlib
 import json
 import os
+import stat
 from pathlib import Path
 import subprocess
 import sys
@@ -145,10 +146,68 @@ def verify_live():
     return live["Id"]
 
 
+
+# Proposed, fixed DEV intake location within the existing protected operator
+# directory. This does not stage an artifact or modify the running service.
+INTAKE_ROOT = Path("/usr/local/lib/ai-core-tenant-pos-dev")
+INTAKE_DIR = "candidate-intake"
+INTAKE_FILE = "tenant-pos-dev-dist-5c95696e.zip"
+
+
+def _require_private_directory(fd):
+    info = os.fstat(fd)
+    require(stat.S_ISDIR(info.st_mode) and info.st_uid == 0
+            and stat.S_IMODE(info.st_mode) == 0o700)
+
+
+def _read_pinned_candidate():
+    from tenant_pos_dev_candidate_intake import MAX_ZIP
+
+    dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    file_flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
+    root = os.open(INTAKE_ROOT, dir_flags)
+    try:
+        _require_private_directory(root)
+        stage = os.open(INTAKE_DIR, dir_flags, dir_fd=root)
+        try:
+            _require_private_directory(stage)
+            candidate = os.open(INTAKE_FILE, file_flags, dir_fd=stage)
+            try:
+                info = os.fstat(candidate)
+                require(stat.S_ISREG(info.st_mode) and info.st_uid == 0
+                        and stat.S_IMODE(info.st_mode) == 0o600
+                        and info.st_nlink == 1
+                        and 0 < info.st_size <= MAX_ZIP)
+                with os.fdopen(candidate, "rb", closefd=False) as source:
+                    return source.read(MAX_ZIP + 1)
+            finally:
+                os.close(candidate)
+        finally:
+            os.close(stage)
+    finally:
+        os.close(root)
+
+
+def intake_candidate():
+    # Lazy import leaves existing verify/storage/activate operations unchanged
+    # when the separately reviewed intake implementation is not installed.
+    from tenant_pos_dev_candidate_intake import verify_pinned_bytes
+
+    result = verify_pinned_bytes(_read_pinned_candidate())
+    require(result.get("stage") == "ARTIFACT_VALIDATED"
+            and result.get("environment") == "DEV"
+            and all(result.get(k) is False for k in (
+                "releaseAuthorized", "executorAccepted", "runtimeActivated",
+                "prodAuthorized")))
+    return result
+
 def run(args):
-    require(os.geteuid() == 0 and args in (["verify"], ["activate"], ["storage"]))
+    require(os.geteuid() == 0 and args in (["verify"], ["activate"], ["storage"], ["intake"]))
     with open(__file__, "rb") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if args == ["intake"]:
+            print(json.dumps(intake_candidate(), sort_keys=True))
+            return
         if args == ["activate"] and inspect(OLD)["State"]["Running"]:
             activate()
         cid = verify_live()
@@ -164,7 +223,10 @@ def run(args):
 if __name__ == "__main__":
     try:
         run(sys.argv[1:])
-        print("ai_core_tenant_dev=PASS")
+        if sys.argv[1:] == ["intake"]:
+            print("ai_core_tenant_dev_intake=ARTIFACT_VALIDATED")
+        else:
+            print("ai_core_tenant_dev=PASS")
     except Exception as exc:
         print("ai_core_tenant_dev=FAIL", type(exc).__name__, [f.lineno for f in traceback.extract_tb(exc.__traceback__)][:5])
         sys.exit(1)

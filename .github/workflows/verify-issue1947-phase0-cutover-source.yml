@@ -4,11 +4,21 @@ on:
   pull_request:
     paths:
       - ".github/workflows/verify-issue1947-phase0-cutover-source.yml"
-      - "artifacts/api-server/src/engineering-owner-otp-phase0-candidate-runtime.ts"
-      - "artifacts/api-server/src/routes/engineeringPhase0CutoverHttpCandidate.ts"
-      - "artifacts/api-server/src/services/engineeringPhase0Cutover*.ts"
-      - "scripts/dev/issue1947_phase0_cutover*.mjs"
-      - "scripts/dev/test_issue1947_phase0_cutover*.mjs"
+      - "scripts/vps/dev_source_only_release_gate.py"
+      - "scripts/vps/test_dev_source_only_release_gate.py"
+      - "scripts/vps/test_issue1947_standalone_retirement.py"
+      - ".github/workflows/cst-dev-issue1947-*.yml"
+      - ".github/workflows/cst-dev-owner-otp*.yml"
+      - "artifacts/api-server/**"
+      - "lib/**"
+      - "scripts/dev/issue1947_*.mjs"
+      - "scripts/dev/test_issue1947_*.mjs"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - "package.json"
+      - ".npmrc"
+      - "tsconfig*.json"
+      - "patches/**"
 
 permissions:
   contents: read
@@ -53,9 +63,13 @@ jobs:
             scripts/dev/test_issue1947_phase0_cutover_intent.mjs \
             scripts/dev/test_issue1947_phase0_cutover_private_store.mjs \
             scripts/dev/test_issue1947_phase0_cutover_bundle_attestation.mjs \
-            scripts/dev/test_issue1947_phase0_cutover_runtime_optional.mjs \
-            scripts/dev/test_issue1947_phase0_cutover_existing_ports.mjs \
             scripts/dev/test_issue1947_phase0_cutover_http_local.mjs
+      - name: Verify retired entry points stay absent and release holds still apply
+        run: |
+          set -euo pipefail
+          PYTHONPATH=scripts/vps python3 -B -m unittest -q \
+            test_dev_source_only_release_gate \
+            test_issue1947_standalone_retirement
           echo "ISSUE1947_PHASE0_CUTOVER_SOURCE_QA=PASS"
           echo "CORE_DEV_CUTOVER_AUTHORIZED=FALSE"
           echo "WORKER_DB_PROD_AUTHORIZED=FALSE"
