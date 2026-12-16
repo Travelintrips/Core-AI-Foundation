@@ -1,0 +1,121 @@
+{
+  "formatVersion": 1,
+  "repository": "Travelintrips/Core-AI-Foundation",
+  "reviewedRuntimeCommit": "97db08a31901f59c60a2d89bc76748887c2be66b",
+  "environment": "CST-DEV",
+  "automaticActivation": false,
+  "target": {
+    "host": "srv1792369",
+    "projectRef": "xssrfshdrtdfupgqwfdw",
+    "databaseHost": "db.xssrfshdrtdfupgqwfdw.supabase.co",
+    "database": "postgres",
+    "port": 5432,
+    "role": "dev_gpt02_relock_executor",
+    "connectionLimit": 1,
+    "service": "gpt02-issue159-relock-catalog-auditor.service",
+    "timer": "gpt02-issue159-relock-catalog-auditor.timer"
+  },
+  "credential": {
+    "systemdName": "relock-executor-dsn",
+    "encryptedSource": "/etc/credstore.encrypted/gpt02-dev-relock-executor-dsn",
+    "projectedPath": "/run/credentials/gpt02-issue159-relock-catalog-auditor.service/relock-executor-dsn",
+    "provisioningIncluded": false
+  },
+  "dependencies": {
+    "node": "/usr/bin/node",
+    "pg": "/opt/gpt02-reader-runtime/node_modules/pg",
+    "tlsCa": "/etc/gpt02-dev/supabase-root-ca-2021.crt",
+    "preserveExistingBaseService": true,
+    "preserveExistingDropIns": [
+      "10-node-jitless.conf",
+      "20-task183-reuse.conf"
+    ]
+  },
+  "artifacts": [
+    {
+      "source": "ops/dev/gpt02/gpt02_relock_maintenance_executor.mjs",
+      "sha256": "fe889d876b6cb0af32a45b712f4c414c394fc0e06e85ab2e6f76e8e3b8903a42",
+      "destination": "/opt/ai-coding-standalone-dev/gpt02_relock_maintenance_executor.mjs",
+      "phase": "install_before_first_run",
+      "owner": "root",
+      "group": "root",
+      "mode": "0644"
+    },
+    {
+      "source": "ops/dev/gpt02/gpt02_issue159_relock_catalog_supervisor.mjs",
+      "sha256": "8e62d5bccf7a20148f7daaab310ec1e7deb4bd7c3e47eb98dc519d4b9da24bb0",
+      "destination": "/opt/ai-coding-standalone-dev/gpt02_issue159_relock_catalog_supervisor.mjs",
+      "phase": "install_before_first_run",
+      "owner": "root",
+      "group": "root",
+      "mode": "0644"
+    },
+    {
+      "source": "ops/dev/gpt02/maintenance-candidate/30-maintenance-executor.service.conf",
+      "sha256": "b96d80d8841fdc9fba649a1ceb9af16671a3687d046f2c4f1f4f9e382c005b6d",
+      "destination": "/etc/systemd/system/gpt02-issue159-relock-catalog-auditor.service.d/zz-maintenance-executor.conf",
+      "phase": "install_before_first_run",
+      "owner": "root",
+      "group": "root",
+      "mode": "0644"
+    },
+    {
+      "source": "ops/dev/gpt02/maintenance-candidate/30-maintenance-executor.timer.conf",
+      "sha256": "5af87c711553ea35cc02727abdc333b4a912cc7029616254b47637dd61a4886c",
+      "destination": "/etc/systemd/system/gpt02-issue159-relock-catalog-auditor.timer.d/30-maintenance-executor.conf",
+      "phase": "install_before_first_run",
+      "owner": "root",
+      "group": "root",
+      "mode": "0644"
+    },
+    {
+      "source": "deploy/ai-coding-standalone-dev/gpt02-issue159-relock-catalog-auditor.timer",
+      "sha256": "67a3dc8332942603b2ec0c347e9d7a89a4ac20e4d70bd386af18dc277308fd53",
+      "destination": "/etc/systemd/system/gpt02-issue159-relock-catalog-auditor.timer",
+      "phase": "after_initial_acceptance",
+      "owner": "root",
+      "group": "root",
+      "mode": "0644"
+    },
+    {
+      "source": "ops/dev/gpt02/gpt02_relock_executor_stage.CANDIDATE.sql",
+      "sha256": "1337183386cd467a13a643d8f82906d828bfed40e08fedeb0edbdb907abb6034",
+      "destination": null,
+      "phase": "operator_sql"
+    },
+    {
+      "source": "ops/dev/gpt02/gpt02_relock_executor_attest_readonly.sql",
+      "sha256": "1a5faa1a42e938a22f6354ddc891e80d6e973cda203a0fe8d300072d80ce24ab",
+      "destination": null,
+      "phase": "operator_read_only"
+    },
+    {
+      "source": "ops/dev/gpt02/gpt02_relock_executor_abort.CANDIDATE.sql",
+      "sha256": "ad3ba491545fee45fb6a50598e2b408a399d9e8f1b1ea2b769d7cbe0c1bcf1c0",
+      "destination": null,
+      "phase": "operator_abort"
+    },
+    {
+      "source": "ops/dev/gpt02/gpt02_relock_executor_privileges_readonly.sql",
+      "sha256": "85970b955a5abfbad4f66b43f3e1156186cbf1211c0baa6832de352cba3f259e",
+      "destination": null,
+      "phase": "operator_read_only"
+    },
+    {
+      "source": "docs/dev/gpt02_relock_maintenance_executor.md",
+      "sha256": "b156a876273c3dd94ece5d259caee873fc19353734587dff49c4db74503f109a",
+      "destination": null,
+      "phase": "operator_reference"
+    }
+  ],
+  "activationOrder": [
+    "verify_authorized_inactive_stage_profile",
+    "stage_sql_while_nologin_and_password_null",
+    "approved_custody_provisioning_while_nologin",
+    "verify_and_install_reviewed_payload",
+    "one_bounded_systemd_run",
+    "independent_catalog_and_service_acceptance",
+    "restore_reviewed_timer_definition_and_enable_cadence"
+  ],
+  "canonicalSupervisorSourceCommit": "a439e1e56462ca773ef6722481d561071b13a284"
+}
