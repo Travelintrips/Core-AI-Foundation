@@ -9,6 +9,11 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/com
 export default function Login() {
   const { user } = useInternalAuth();
   const [, navigate] = useLocation();
+  const returnToQa = window.location.hostname === "dev.cstlogistic.co.id" && window.location.pathname === "/uji10-qa";
+  function finishLogin() {
+    if (returnToQa) window.location.assign("/uji10-qa");
+    else navigate("/");
+  }
   const [email, setEmail] = useState("");
   const [message, setMessage] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -17,7 +22,7 @@ export default function Login() {
   const [resetSubmitting, setResetSubmitting] = useState(false);
 
   if (user && !user.mustChangePassword) {
-    navigate("/");
+    finishLogin();
     return null;
   }
 
@@ -82,7 +87,7 @@ export default function Login() {
         setMessage(data.error ?? "Login gagal.");
         return;
       }
-      navigate("/");
+      finishLogin();
     } catch {
       setMessage("Tidak dapat menghubungi layanan login.");
     } finally {
