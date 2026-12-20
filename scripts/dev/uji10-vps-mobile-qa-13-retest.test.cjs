@@ -1,0 +1,12 @@
+const assert=require('node:assert/strict');
+const {acceptedSpawns,strictResult}=require('./uji10-vps-mobile-qa-13-retest.cjs');
+const detail={status:'accepted',childSessionKey:'agent:uji10-reviewer-dev:subagent:fixture',runId:'fixture-run',context:'isolated',resolvedModel:'ai-core-qa-reviewer/ai-core-agent',resolvedProvider:'ai-core-qa-reviewer',modelApplied:true};
+const accepted=acceptedSpawns({messages:[{role:'toolResult',content:[{text:JSON.stringify({tool:{name:'sessions_spawn'},result:{details:detail}})}]}]});
+assert.equal(accepted.length,1);
+assert.deepEqual(acceptedSpawns({messages:[{role:'assistant',content:[{text:JSON.stringify({tool:{name:'sessions_spawn'},result:{details:detail}})}]}]}),[]);
+assert.deepEqual(acceptedSpawns({messages:[{role:'toolResult',content:[{text:JSON.stringify({tool:{name:'sessions_spawn'},result:{details:{...detail,status:'error'}}})}]}]}),[]);
+const child={key:detail.childSessionKey,sessionId:'different',active:false,items:[{role:'assistant',type:'text',text:'UJI10-13-CHILD-42-PR2022'}]};
+const out={spawnCount:1,acceptedSpawns:accepted,childSessions:[{key:child.key}],childResults:[child],parentSessionId:'parent',active:false};
+assert.equal(strictResult(out),'CANDIDATE_PASS');
+for(const bad of [{...out,spawnCount:2},{...out,acceptedSpawns:[]},{...out,childSessions:[{},{}]},{...out,parentSessionId:'different'},{...out,active:true},{...out,childResults:[{...child,active:true}]},{...out,childResults:[{...child,items:[{role:'assistant',type:'text',text:'42'}]}]},{...out,acceptedSpawns:[{...accepted[0],modelApplied:false}]}])assert.equal(strictResult(bad),'HOLD');
+console.log('PASS: native accepted receipt and exact marker; eight false-pass cases denied');
