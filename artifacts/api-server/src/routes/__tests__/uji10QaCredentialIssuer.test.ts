@@ -4,7 +4,7 @@ import { PgDialect } from "drizzle-orm/pg-core";
 import request from "supertest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { db } from "@workspace/db";
-import { UJI10_QA_GRANT, UJI10_QA_HOST, UJI10_QA_ROLES, createUji10QaCredentialRouter } from "../uji10QaModelGrant.js";
+import { UJI10_QA_GRANT, UJI10_QA_HOST, UJI10_QA_ROLES, UJI10_QA_RETEST_GRANT, UJI10_QA_RETEST_ROLES, createUji10QaCredentialRouter } from "../uji10QaModelGrant.js";
 
 const auth = vi.hoisted(() => ({ owner: true, role: "owner", passwordChanged: true }));
 vi.mock("../../middleware/internalAuth.js", () => ({
@@ -218,5 +218,44 @@ describe("UJI-10 VPS mobile Owner approval", () => {
     }
     expect(audit).toMatchObject({ actorId: "uji10-qa-vps-cleanup", actorType: "worker" });
     expect(JSON.stringify(audit)).not.toContain(synthetic.revoke);
+  });
+});
+
+describe("separately reviewed #13 retest issuance", () => {
+  beforeEach(() => { auth.owner = true; auth.role = "owner"; auth.passwordChanged = true; arm(); vi.stubEnv("UJI10_QA_OPENAI_GRANT_ID", UJI10_QA_RETEST_GRANT); });
+  afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
+  it("requires explicit retest path, original both revoked, exact new pinned roles and no reissue", async () => {
+    let activeOld = true;
+    let attempts = 0;
+    let rows: any[] = [];
+    const tx = vi.spyOn(db, "transaction").mockImplementation((async (operation: (dbTx: any) => Promise<unknown>) => {
+      let inserts = 0;
+      return operation({
+        select: () => ({ from: () => ({ where: () => ({ for: async () => UJI10_QA_ROLES.map(role => ({ id: role.id, name: role.name, isActive: activeOld })) }) }) }),
+        insert: () => ({ values: (v: any) => {
+          if (++inserts === 1) {
+            rows = v;
+            return { onConflictDoNothing: () => ({ returning: async () => ++attempts === 1 ? rows.map(r => ({ id: r.id })) : [] }) };
+          }
+          expect(v.resourceId).toBe(UJI10_QA_RETEST_GRANT);
+          return { execute: async () => ({ rowCount: 1 }) };
+        } }),
+      });
+    }) as never);
+    const a = app();
+    const approve = (path: string) => request(a).post(path).set("Host", UJI10_QA_HOST).set("Origin", "https://" + UJI10_QA_HOST).send({});
+    expect((await approve(mobile + "/approve")).status).toBe(403);
+    expect((await issue(a)).status).toBe(403);
+    expect(tx).not.toHaveBeenCalled();
+    expect((await approve(mobile + "/retest/approve")).status).toBe(503);
+    expect(rows).toHaveLength(0);
+    activeOld = false;
+    const result = await approve(mobile + "/retest/approve");
+    expect(result.status).toBe(201);
+    expect(result.body.grant).toBe(UJI10_QA_RETEST_GRANT);
+    expect(rows.map(row => row.id)).toEqual(UJI10_QA_RETEST_ROLES.map(role => role.id));
+    expect(rows.map(row => row.tokenHash)).toEqual([sha(synthetic.coordinator), sha(synthetic.reviewer)]);
+    expect(rows.every(row => row.metadata.grant === UJI10_QA_RETEST_GRANT && row.metadata.delivery === "vps-mobile")).toBe(true);
+    expect((await approve(mobile + "/retest/approve")).status).toBe(409);
   });
 });
