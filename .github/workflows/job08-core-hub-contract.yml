@@ -1,0 +1,44 @@
+name: JOB-08 Core one-job contract (disposable only)
+on:
+  pull_request:
+    branches: [develop]
+    paths:
+      - 'artifacts/api-server/src/routes/job08-dev-onejob.ts'
+      - 'artifacts/api-server/src/services/job08DevOneJobScope.ts'
+      - 'scripts/dev/job08-*'
+      - 'scripts/migrations/job08-*'
+      - 'scripts/tests/job08-*'
+      - '.github/workflows/job08-core-hub-contract.yml'
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: fixture_job08_only
+          POSTGRES_DB: job08_disposable
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d job08_disposable"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: node --test scripts/dev/job08-dev-onejob-scope.test.mjs scripts/dev/job08-live-supervisor.test.mjs
+      - name: Disposable database only (reject real migration guard first)
+        env:
+          JOB08_DISPOSABLE_DATABASE_URL: postgresql://postgres:fixture_job08_only@127.0.0.1:5432/job08_disposable
+          JOB08_DISPOSABLE_APPROVED: LOCAL_EPHEMERAL_ONLY
+        run: bash scripts/tests/job08-disposable.sh
