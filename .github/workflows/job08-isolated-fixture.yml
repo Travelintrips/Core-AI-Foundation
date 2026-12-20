@@ -1,0 +1,20 @@
+name: JOB-08 isolated fixture (DEV source only)
+on:
+  pull_request:
+    branches: [develop]
+    paths:
+      - 'scripts/dev/job08-onejob-isolated-fixture.py'
+      - 'docs/dev/job08-onejob-isolated.md'
+      - '.github/workflows/job08-isolated-fixture.yml'
+permissions:
+  contents: read
+jobs:
+  fixture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Deterministic isolated fixture (no live job, no secrets)
+        run: python3 -I scripts/dev/job08-onejob-isolated-fixture.py
