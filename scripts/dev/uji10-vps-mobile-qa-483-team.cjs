@@ -63,7 +63,31 @@ function setup(tokens){
   return {env,cf};
 }
 async function cli(ctx,args,timeout=25000){return (await execFile(oc,args,{env:ctx.env,cwd:root,encoding:'utf8',timeout,maxBuffer:2*1024*1024})).stdout;}
-async function rpc(ctx,m,p,timeout=20000){return JSON.parse(await cli(ctx,['gateway','call',m,'--params',JSON.stringify(p),'--json','--timeout',String(timeout),'--expect-url','ws://127.0.0.1:'+port],timeout+10000));}
+// Running multiple native CLI processes at once can exhaust a bounded runner.
+ // Queue only the RPC transport; accepted model runs remain independent.
+function makeRpcLane(call){
+  let tail=Promise.resolve();
+  return (...args)=>{
+    const operation=tail.then(()=>call(...args));
+    tail=operation.then(()=>undefined,()=>undefined);
+    return operation;
+  };
+}
+function safeRpcError(e){
+  if(e?.signal==='SIGKILL')return 'CLI_SIGKILL';
+  if(e?.killed===true||e?.code==='ETIMEDOUT')return 'RPC_TIMEOUT';
+  if(e?.signal==='SIGTERM')return 'CLI_SIGTERM';
+  if(e?.code==='ERR_ASSERTION')return 'ASSERTION_FAILED';
+  if(e instanceof SyntaxError)return 'INVALID_RPC_JSON';
+  if(e?.code==='ENOENT')return 'CLI_NOT_FOUND';
+  if(Number.isInteger(e?.code))return 'CLI_EXIT_NONZERO';
+  if(e?.message==='OBSERVATION_TIMEOUT')return 'OBSERVATION_TIMEOUT';
+  return 'RPC_FAILED';
+}
+async function rpc(ctx,m,p,timeout=20000){
+  ctx.rpcLane??=makeRpcLane((method,params,ms)=>cli(ctx,['gateway','call',method,'--params',JSON.stringify(params),'--json','--timeout',String(ms),'--expect-url','ws://127.0.0.1:'+port],ms+10000).then(JSON.parse));
+  return ctx.rpcLane(m,p,timeout);
+}
 function tools(o){let a=[];function walk(v){if(Array.isArray(v))v.forEach(walk);else if(v&&typeof v==='object'){if(v.id&&v.status==='available')a.push(v.id);Object.values(v).forEach(walk)}}walk(o.toolAccess??o);return [...new Set(a)];}
 function record(file,value,initial=false){const p=path.join(evidence,file);if(initial){fs.writeFileSync(p,JSON.stringify(value,null,2),{flag:'wx',mode:0o600});return;}fs.writeFileSync(p+'.tmp',JSON.stringify(value,null,2),{mode:0o600});fs.renameSync(p+'.tmp',p);}
 async function request(route,token,method='GET'){const headers={Accept:'application/json'};if(token)headers.Authorization='Bearer '+token;if(method==='POST')headers['Content-Type']='application/json';return fetch(base+route,{headers,method,body:method==='POST'?'{}':undefined,redirect:'error',signal:AbortSignal.timeout(10000)});}
@@ -91,6 +115,7 @@ async function round(ctx,out,save,role,step,message,expected,index){
   assert(!cancelled&&!out.rounds[id]&&ctx.child.exitCode===null);
   out.rounds[id]={role,sessionId:session.sessionId,state:'SEND_ATTEMPTED',startedAt:new Date().toISOString()};save();
   const entry=out.rounds[id];
+  try {
   const sent=await rpc(ctx,'chat.send',{sessionKey:session.key,idempotencyKey:id,message,timeoutMs:60000},35000);
   assert.equal(typeof sent.runId,'string');entry.runId=sent.runId;entry.state='SEND_ACCEPTED';save();
   const deadline=Date.now()+90000;
@@ -106,9 +131,18 @@ async function round(ctx,out,save,role,step,message,expected,index){
     }
   }
   throw Error('OBSERVATION_TIMEOUT');
+  }catch(e){
+    entry.failedPhase=entry.state;
+    entry.error=safeRpcError(e);
+    entry.finishedAt=new Date().toISOString();
+    // SEND_ATTEMPTED is intentionally preserved when the outcome is unknown.
+    save();throw e;
+  }
 }
 async function run(){
   const preflight=process.argv.includes('--preflight'), sha=process.argv.find(x=>x.startsWith('--expected-sha='))?.slice(15);
+  // This exact grant is revoked and must never be used for another live run.
+  if(!preflight)throw Error('GRANT_RETIRED_NO_LIVE_RETRY');
   if(!preflight&&(!/^[a-f0-9]{40}$/.test(sha??'')||!fs.existsSync(evidence)))throw Error('EXACT_RELEASE_REQUIRED');
   const out={grant,release:sha??null,mode:preflight?'offline-preflight':'live',sessions:{},rounds:{},stage:'START',result:'HOLD',issued:false,revoked:false};
   let ctx, tokens, revoke, owns=false,published=false;
@@ -158,4 +192,5 @@ async function run(){
     console.log(JSON.stringify({mode:out.mode,stage:out.stage,result:out.result,admission:out.admission??null,sessions:Object.keys(out.sessions).length,observed:Object.values(out.rounds).filter(r=>r.state==='RESULT_OBSERVED').length,revoked:out.revoked,gatewayStopped:out.gatewayStopped??null,error:out.error??null}));
   }
 }
+module.exports={makeRpcLane,safeRpcError};
 if(require.main===module)run().catch(()=>{console.error('TEAM_PILOT_NOT_STARTED');process.exitCode=1;});
