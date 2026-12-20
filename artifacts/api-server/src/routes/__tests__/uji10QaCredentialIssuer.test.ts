@@ -1,17 +1,19 @@
 import express from "express";
+import { createHash } from "node:crypto";
+import { PgDialect } from "drizzle-orm/pg-core";
 import request from "supertest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { db } from "@workspace/db";
 import { UJI10_QA_GRANT, UJI10_QA_HOST, UJI10_QA_ROLES, createUji10QaCredentialRouter } from "../uji10QaModelGrant.js";
 
-const auth = vi.hoisted(() => ({ owner: true }));
+const auth = vi.hoisted(() => ({ owner: true, role: "owner", passwordChanged: true }));
 vi.mock("../../middleware/internalAuth.js", () => ({
   requireAuth: (req: any, res: any, next: any) => {
     if (!auth.owner) return res.sendStatus(401);
     req.internalUser = { id: "synthetic-owner" }; next();
   },
-  requireInternalRole: () => (_req: any, _res: any, next: any) => next(),
-  requirePasswordChanged: (_req: any, _res: any, next: any) => next(),
+  requireInternalRole: (...roles: string[]) => (_req: any, res: any, next: any) => roles.includes(auth.role) ? next() : res.sendStatus(403),
+  requirePasswordChanged: (_req: any, res: any, next: any) => auth.passwordChanged ? next() : res.sendStatus(403),
 }));
 
 function app() {
@@ -27,6 +29,9 @@ function issue(application: ReturnType<typeof app>, origin = "https://" + UJI10_
 describe("UJI-10 QA issuer (synthetic data)", () => {
   beforeEach(() => {
     auth.owner = true;
+    auth.role = "owner";
+    auth.passwordChanged = true;
+    vi.stubEnv("UJI10_QA_VPS_MOBILE_ENABLED", "false");
     vi.stubEnv("APP_ENV", "development");
     vi.stubEnv("UJI10_QA_OPENAI_GRANT_ID", UJI10_QA_GRANT);
     vi.stubEnv("AI_DISPATCHER_ENABLED", "false");
@@ -82,5 +87,136 @@ describe("UJI-10 QA issuer (synthetic data)", () => {
     const duplicated = await issue(application);
     expect(duplicated.status).toBe(409);
     expect(duplicated.body).not.toHaveProperty("roles");
+  });
+});
+
+const mobile = "/ai/agent-runtime/credentials/uji10-qa/vps";
+const sha = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
+const synthetic = { coordinator: "A".repeat(64), reviewer: "B".repeat(64), revoke: "C".repeat(64) };
+function arm() {
+  vi.stubEnv("APP_ENV", "development");
+  vi.stubEnv("UJI10_QA_OPENAI_GRANT_ID", UJI10_QA_GRANT);
+  vi.stubEnv("AI_DISPATCHER_ENABLED", "false");
+  vi.stubEnv("AI_DEV_SAFE_WORKERS_ENABLED", "false");
+  vi.stubEnv("AI_PRODUCTION_WORKERS_ALLOWED", "false");
+  vi.stubEnv("B00106_REVIEWER_ISSUANCE_ENABLED", "false");
+  vi.stubEnv("AI_AGENT_RUNTIME_OPENAI_APPROVED_SERVICE_IDS", "");
+  vi.stubEnv("UJI10_QA_VPS_MOBILE_ENABLED", "true");
+  vi.stubEnv("UJI10_QA_VPS_APPROVAL_EXPIRES_AT", new Date(Date.now() + 600_000).toISOString());
+  vi.stubEnv("UJI10_QA_VPS_COORDINATOR_TOKEN_SHA256", sha(synthetic.coordinator));
+  vi.stubEnv("UJI10_QA_VPS_REVIEWER_TOKEN_SHA256", sha(synthetic.reviewer));
+  vi.stubEnv("UJI10_QA_VPS_REVOKE_TOKEN_SHA256", sha(synthetic.revoke));
+}
+describe("UJI-10 VPS mobile Owner approval", () => {
+  beforeEach(() => { auth.owner = true; auth.role = "owner"; auth.passwordChanged = true; arm(); });
+  afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
+  const approve = (a: ReturnType<typeof app>, host = UJI10_QA_HOST, origin = "https://" + UJI10_QA_HOST, body: Record<string, unknown> = {}) =>
+    request(a).post(mobile + "/approve").set("Host", host).set("Origin", origin).send(body);
+
+  it("rejects anonymous, non-Owner, pending password, cross-origin, PROD, unpinned or unsafe mode before DB access", async () => {
+    const tx = vi.spyOn(db, "transaction");
+    const a = app();
+    auth.owner = false;
+    expect((await approve(a)).status).toBe(401);
+    auth.owner = true; auth.role = "admin";
+    expect((await approve(a)).status).toBe(403);
+    auth.role = "owner"; auth.passwordChanged = false;
+    expect((await approve(a)).status).toBe(403);
+    auth.passwordChanged = true;
+    expect((await approve(a, "aicore.cstlogistic.co.id")).status).toBe(403);
+    expect((await approve(a, UJI10_QA_HOST, "https://untrusted.example")).status).toBe(403);
+    expect((await approve(a, UJI10_QA_HOST, "https://" + UJI10_QA_HOST, { tokenHash: sha("attacker") })).status).toBe(400);
+    vi.stubEnv("APP_ENV", "production");
+    expect((await approve(a)).status).toBe(403);
+    arm(); vi.stubEnv("AI_DISPATCHER_ENABLED", "true");
+    expect((await approve(a)).status).toBe(403);
+    arm(); vi.stubEnv("B00106_REVIEWER_ISSUANCE_ENABLED", "true");
+    expect((await approve(a)).status).toBe(403);
+    arm(); vi.stubEnv("UJI10_QA_VPS_MOBILE_ENABLED", "false");
+    expect((await approve(a)).status).toBe(403);
+    arm(); vi.stubEnv("UJI10_QA_VPS_APPROVAL_EXPIRES_AT", new Date(Date.now() - 1).toISOString());
+    expect((await approve(a)).status).toBe(403);
+    arm(); vi.stubEnv("UJI10_QA_VPS_APPROVAL_EXPIRES_AT", new Date(Date.now() + 1_800_000).toISOString());
+    expect((await approve(a)).status).toBe(403);
+    arm(); vi.stubEnv("UJI10_QA_VPS_REVIEWER_TOKEN_SHA256", sha(synthetic.coordinator));
+    expect((await approve(a)).status).toBe(403);
+    arm();
+    expect((await issue(a)).status).toBe(403); // no plaintext issuance during mobile mode
+    expect(tx).not.toHaveBeenCalled();
+  });
+
+  it("status and approval expose no credential material; Owner inserts only pinned hashes, with fixed one-time roles and budgets", async () => {
+    let rows: any[] = [];
+    let audit: any;
+    let attempts = 0;
+    vi.spyOn(db, "transaction").mockImplementation((async (operation: (tx: any) => Promise<unknown>) => {
+      attempts++;
+      let inserts = 0;
+      return operation({ insert: () => ({ values: (v: any) => {
+        if (++inserts === 1) {
+          rows = v;
+          return { onConflictDoNothing: () => ({ returning: async () => attempts === 1 ? rows.map(r => ({ id: r.id })) : [] }) };
+        }
+        audit = v;
+        return { execute: async () => ({ rowCount: 1 }) };
+      } }) });
+    }) as never);
+    const a = app();
+    const status = await request(a).get(mobile + "/status").set("Host", UJI10_QA_HOST);
+    expect(status.status).toBe(200);
+    expect(status.headers["cache-control"]).toContain("no-store");
+    expect(status.body).toMatchObject({ grant: UJI10_QA_GRANT, ready: true, maxRequests: 6, leaseMinutes: 15 });
+    const result = await approve(a);
+    expect(result.status).toBe(201);
+    expect(result.body.roles).toEqual(UJI10_QA_ROLES);
+    expect(rows.map(r => r.id)).toEqual(UJI10_QA_ROLES.map(r => r.id));
+    expect(rows.map(r => r.tokenHash)).toEqual([sha(synthetic.coordinator), sha(synthetic.reviewer)]);
+    for (const row of rows) {
+      expect(row.scopes).toEqual(["model:chat"]);
+      expect(row.metadata).toMatchObject({ grant: UJI10_QA_GRANT, delivery: "vps-mobile", requestsUsed: 0 });
+      expect(row.expiresAt.getTime() - row.createdAt.getTime()).toBe(900_000);
+    }
+    expect(audit).toMatchObject({ actorId: "synthetic-owner", actorType: "internal_user" });
+    const publicEvidence = JSON.stringify([status.body, result.body, audit]);
+    for (const secret of Object.values(synthetic)) {
+      expect(publicEvidence).not.toContain(secret);
+      expect(publicEvidence).not.toContain(sha(secret));
+    }
+    expect((await approve(a)).status).toBe(409);
+  });
+
+  it("accepts only the separate VPS cleanup proof and fences revocation to the pinned mobile rows", async () => {
+    const tx = vi.spyOn(db, "transaction");
+    const a = app();
+    const cleanup = (token: string, host = UJI10_QA_HOST, body: Record<string, unknown> = {}) =>
+      request(a).post(mobile + "/revoke").set("Host", host).set("Authorization", "Bearer " + token).send(body);
+    expect((await cleanup(synthetic.coordinator)).status).toBe(403);
+    expect((await cleanup(synthetic.revoke, "aicore.cstlogistic.co.id")).status).toBe(403);
+    expect((await cleanup(synthetic.revoke, UJI10_QA_HOST, { role: "other" })).status).toBe(400);
+    vi.stubEnv("UJI10_QA_VPS_APPROVAL_EXPIRES_AT", new Date(Date.now() - 901_000).toISOString());
+    expect((await cleanup(synthetic.revoke)).status).toBe(403);
+    expect(tx).not.toHaveBeenCalled();
+    arm();
+    const wheres: any[] = [];
+    let audit: any;
+    tx.mockImplementation((async (operation: (dbTx: any) => Promise<unknown>) => operation({
+      update: () => ({ set: (v: any) => { expect(v.isActive).toBe(false); return ({
+        where: (w: any) => { wheres.push(w); return { returning: async () => [{ id: "synthetic" }] }; },
+      }); } }),
+      insert: () => ({ values: (v: any) => { audit = v; return { execute: async () => ({ rowCount: 1 }) }; } }),
+    })) as never);
+    const result = await cleanup(synthetic.revoke);
+    expect(result.status).toBe(200);
+    expect(result.body).toEqual({ revoked: 2 });
+    expect(wheres).toHaveLength(2);
+    const dialect = new PgDialect();
+    for (let i = 0; i < 2; i++) {
+      const query = dialect.sqlToQuery(wheres[i]);
+      expect(query.params).toContain(UJI10_QA_ROLES[i].id);
+      expect(query.params).toContain(sha(synthetic[UJI10_QA_ROLES[i].role]));
+      expect(query.sql).toContain("vps-mobile");
+    }
+    expect(audit).toMatchObject({ actorId: "uji10-qa-vps-cleanup", actorType: "worker" });
+    expect(JSON.stringify(audit)).not.toContain(synthetic.revoke);
   });
 });

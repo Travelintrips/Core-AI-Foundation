@@ -120,6 +120,7 @@ import AiCoreChat from "@/pages/ai-core-chat";
 import AiCoreActivityPage from "@/pages/ai-core-activity";
 import McpPairApproval from "@/pages/mcp-pair";
 import UserManagement from "@/pages/user-management";
+import Uji10QaMobileApproval from "@/pages/uji10-qa-mobile";
 
 const queryClient = new QueryClient();
 
@@ -265,6 +266,9 @@ function AdminRouter() {
 }
 
 function AppRoutes() {
+  if (window.location.hostname === "dev.cstlogistic.co.id" && window.location.pathname === "/uji10-qa") {
+    return <Uji10QaMobileApproval />;
+  }
   // Hostinger serves the SPA for direct deep links. Keep the authentication
   // entry points independent from router matching/base-path behaviour so a
   // direct request to /login can never fall through to the portal 404 page.
