@@ -61,6 +61,7 @@ import storageRouter from "./storage";
 import observabilityRouter from "./observability";
 import internalAuthRouter from "./internal-auth";
 import cstTeamOneJobOwnerConsentRouter from "./cst-team-onejob-owner-consent";
+import job08DevOneJobRouter from "./job08-dev-onejob";
 import internalCatalogRouter from "./internal-catalog";
 import brandKitEnterpriseRouter from "./brand-kit-enterprise";
 import assetLibraryRouter from "./asset-library";
@@ -215,6 +216,7 @@ router.use(localMediaRouter);
 router.use(local3dRouter);
 router.use(internalAuthRouter);
 router.use(cstTeamOneJobOwnerConsentRouter);
+router.use(job08DevOneJobRouter);
 router.use(internalCatalogRouter);
 router.use(agentsRouter);
 router.use(registryRouter);
@@ -402,3 +404,4 @@ if (process.env["NODE_ENV"] !== "production") {
 }
 
 export default router;
+
