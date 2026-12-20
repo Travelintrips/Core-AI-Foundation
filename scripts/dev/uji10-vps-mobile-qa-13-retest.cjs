@@ -49,14 +49,132 @@ function acceptedSpawns(h){
   }
   return found;
 }
-function readChildren(env,out){
-  const sessions=(rpc(env,'sessions.list',{limit:30},15000).sessions??[]).filter(x=>x.key?.startsWith('agent:'+reviewer+':subagent:'));
-  out.childSessions=sessions.map(x=>({key:x.key,sessionId:x.sessionId,model:x.model??null,modelProvider:x.modelProvider??null}));
-  out.childResults=[];
-  for(const k of sessions.slice(0,2)){
-    const h=rpc(env,'chat.history',{sessionKey:k.key,limit:20},15000);
-    out.childResults.push({key:k.key,sessionId:h.sessionId,active:h.sessionInfo?.hasActiveRun??null,items:receipt(h)});
+// Diagnostics are deliberately allowlisted. Never persist Error.message, stack, stdout,
+// stderr, command/args, environment, bearer material, provider body or raw gateway log.
+const transientCodes=new Set(['ETIMEDOUT','ECONNRESET','ECONNREFUSED','EPIPE','EAI_AGAIN','EHOSTUNREACH','ENETUNREACH']);
+const stableErrors=new Set(['GATEWAY_EXITED_AFTER_SEND','OBSERVATION_DEADLINE','OBSERVATION_CANCELLED','PARENT_SESSION_MISMATCH','CHILD_SESSION_MISMATCH','REVIEWER_MODEL_MISMATCH','RPC_RESPONSE_SCHEMA','READ_ONLY_METHOD_REQUIRED','OWNER_APPROVAL_NOT_OBSERVED','OPERATOR_CANCELLED','EXACT_APPROVED_SHA_AND_EVIDENCE_MOUNT_REQUIRED','GATEWAY_EXITED','ISOLATED_GATEWAY_NOT_READY','CONFIG_INVALID','ROSTER_MISMATCH','UNEXPECTED_PARENT_TOOLS','UNEXPECTED_REVIEWER_TOOLS','SEND_RECEIPT_MISSING']);
+const quotaPattern=/insufficient_quota|rate_limit_exceeded|quota_exceeded|billing_hard_limit|RESOURCE_EXHAUSTED|HTTP 429/gi;
+function safeFailure(e){
+  const code=typeof e?.code==='string'?e.code:'';
+  const message=typeof e?.message==='string'?e.message.slice(0,8192):'';
+  const stderr=typeof e?.stderr==='string'?e.stderr.slice(-8192):Buffer.isBuffer(e?.stderr)?e.stderr.subarray(-8192).toString('utf8'):'';
+  const diagnostic=message+'\n'+stderr; // inspected in memory, never persisted
+  let category='RPC_FAILED',retryable=false;
+  if(stableErrors.has(message))category=message;
+  else if(/(?:\bHTTP\s*[:=]?\s*429\b|insufficient_quota|rate_limit_exceeded|quota_exceeded|billing_hard_limit|RESOURCE_EXHAUSTED)/i.test(diagnostic))category='QUOTA_OR_RATE_LIMIT_SIGNAL';
+  else if(/(?:\bHTTP\s*[:=]?\s*(?:401|403)\b|unauthorized|forbidden|permission denied|invalid (?:token|credentials)|authentication failed)/i.test(diagnostic))category='AUTH_OR_PERMISSION_DENIED';
+  else if(e instanceof SyntaxError)category='RPC_INVALID_JSON';
+  else if(code==='ERR_ASSERTION')category='RPC_ASSERTION_FAILED';
+  else if(transientCodes.has(code)){category='RPC_TRANSPORT_'+code;retryable=true;}
+  else if(/\b(?:gateway (?:timeout|timed out|disconnected|closed|not connected|unreachable)|socket hang up|connection reset|connection refused|websocket (?:closed|disconnected)|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EPIPE|EAI_AGAIN)\b/i.test(diagnostic)){category='RPC_TRANSIENT_TRANSPORT';retryable=true;}
+  else if(code==='ENOENT')category='RPC_EXEC_NOT_FOUND';
+  else if(Number.isInteger(e?.status))category='RPC_EXEC_EXIT_NONZERO';
+  else if(e?.signal)category='RPC_EXEC_SIGNAL';
+  return {category,retryable,exitCode:Number.isInteger(e?.status)&&e.status>=0&&e.status<=255?e.status:null,signal:['SIGTERM','SIGKILL','SIGINT','SIGABRT','SIGSEGV'].includes(e?.signal)?e.signal:null};
+}
+const readMethods=new Set(['chat.history','sessions.list']);
+const execOverheadMs=12000;
+function recordObserver(out,save,now,entry){
+  const d=out.observer??={readAttempts:0,transientFailures:0,recent:[]};
+  d.last={...entry,at:new Date(now()).toISOString()};
+  d.recent.push(d.last);
+  if(d.recent.length>48)d.recent.shift();
+  save(); // preserve the operation before making the next RPC
+}
+function gatewayState(child){
+  return {exited:child.exitCode!==null||child.signalCode!==null,
+    exitCode:Number.isInteger(child.exitCode)&&child.exitCode>=0&&child.exitCode<=255?child.exitCode:null,
+    signal:['SIGTERM','SIGKILL','SIGINT','SIGABRT','SIGSEGV'].includes(child.signalCode)?child.signalCode:null};
+}
+function summarizeGatewayLog(file){
+  const maxBytes=131072;let fd;
+  try{
+    fd=fs.openSync(file,'r');const size=fs.fstatSync(fd).size;
+    const buf=Buffer.alloc(Math.min(maxBytes,size));
+    const bytes=fs.readSync(fd,buf,0,buf.length,Math.max(0,size-buf.length));const s=buf.subarray(0,bytes).toString('utf8');
+    const signals={};
+    for(const [k,re] of Object.entries({transportTimeout:/ETIMEDOUT|gateway timed out|gateway timeout/gi,connection:/ECONNRESET|ECONNREFUSED|socket hang up|gateway disconnected/gi,authentication:/HTTP (?:401|403)|unauthorized|forbidden/gi,rpcError:/RPC (?:error|failed)|gateway error/gi,quota:quotaPattern})){
+      signals[k]=(s.match(re)??[]).length;
+    }
+    return {present:true,bytesScanned:bytes,truncated:size>bytes,signals,quotaSignals:[...new Set((s.match(quotaPattern)??[]).map(x=>x.toLowerCase()))]};
+  }catch(e){return {present:false,category:e?.code==='ENOENT'?'LOG_NOT_FOUND':'LOG_UNREADABLE',quotaSignals:[]};}
+  finally{if(fd!==undefined)try{fs.closeSync(fd);}catch{/* diagnostic must not block cleanup */}}
+}
+// Post-send observer only. It cannot dispatch or retry chat.send/sessions_spawn.
+// A timeout after send is UNKNOWN, not a reason to replay. Preserve each verified
+// parent/list/child checkpoint. The 180s absolute budget includes CLI overhead.
+async function observeNativeRun({out,parentKey,sessionId,call,save,now=Date.now,pause=sleep,isCancelled=()=>false,isGatewayAlive=()=>true,budgetMs=180000}){
+  const deadline=now()+Math.min(180000,Math.max(0,budgetMs));
+  out.strictResult='HOLD';
+  out.observer={readAttempts:0,transientFailures:0,recent:[]};
+  save();
+  function check(){
+    if(isCancelled())throw Error('OBSERVATION_CANCELLED');
+    if(!isGatewayAlive())throw Error('GATEWAY_EXITED_AFTER_SEND');
+    if(now()>=deadline)throw Error('OBSERVATION_DEADLINE');
   }
+  async function wait(ms){
+    check();await pause(Math.min(ms,Math.max(0,deadline-now())));check();
+  }
+  async function read(step,method,params){
+    if(!readMethods.has(method))throw Error('READ_ONLY_METHOD_REQUIRED');
+    for(let attempt=1;attempt<=3;attempt++){
+      check();
+      const timeout=Math.min(15000,deadline-now()-execOverheadMs);
+      if(timeout<1000)throw Error('OBSERVATION_DEADLINE');
+      const begin=now();out.observer.readAttempts++;
+      recordObserver(out,save,now,{step,method,attempt,state:'READ_STARTED',timeoutMs:timeout});
+      let response;
+      try{response=await call(method,params,timeout);}
+      catch(e){
+        const error=safeFailure(e);
+        if(error.retryable)out.observer.transientFailures++;
+        out.observer.lastError={step,method,attempt,...error};
+        recordObserver(out,save,now,{step,method,attempt,state:'READ_FAILED',durationMs:Math.max(0,now()-begin),...error});
+        if(!error.retryable||attempt===3)throw e;
+        await wait(attempt*1000);continue;
+      }
+      check();
+      if(!response||typeof response!=='object'||Array.isArray(response))throw Error('RPC_RESPONSE_SCHEMA');
+      recordObserver(out,save,now,{step,method,attempt,state:'READ_SUCCEEDED',durationMs:Math.max(0,now()-begin)});
+      return response;
+    }
+    throw Error('OBSERVATION_DEADLINE');
+  }
+  while(true){
+    await wait(3000);
+    const h=await read('parent_history','chat.history',{sessionKey:parentKey,limit:45});
+    if(h.sessionId!==sessionId)throw Error('PARENT_SESSION_MISMATCH');
+    if(!Array.isArray(h.messages))throw Error('RPC_RESPONSE_SCHEMA');
+    out.active=h.sessionInfo?.hasActiveRun??null;
+    out.receipts=receipt(h);
+    out.spawnCount=out.receipts.filter(x=>x.name==='sessions_spawn'&&(x.type==='toolCall'||x.type==='tool_use')).length;
+    out.acceptedSpawns=acceptedSpawns(h);
+    save();
+    if(out.spawnCount>1||out.acceptedSpawns.length>1)break;
+    if(out.acceptedSpawns.length===1){
+      const list=await read('reviewer_sessions','sessions.list',{limit:30});
+      if(!Array.isArray(list.sessions))throw Error('RPC_RESPONSE_SCHEMA');
+      const sessions=list.sessions.filter(x=>x.key?.startsWith('agent:'+reviewer+':subagent:'));
+      out.childSessions=sessions.map(x=>({key:x.key,sessionId:x.sessionId,model:x.model??null,modelProvider:x.modelProvider??null}));
+      save(); // retain list even if the following history RPC fails
+      if(sessions.length>1)break;
+      if(sessions.length===1){
+        const summary=sessions[0], accepted=out.acceptedSpawns[0];
+        if(summary.key!==accepted.childSessionKey||typeof summary.sessionId!=='string'||summary.sessionId===sessionId)throw Error('CHILD_SESSION_MISMATCH');
+        if(out.observedChildSessionId&&out.observedChildSessionId!==summary.sessionId)throw Error('CHILD_SESSION_MISMATCH');
+        out.observedChildSessionId=summary.sessionId;save();
+        if((summary.modelProvider&&summary.modelProvider!==ra)||(summary.model&&![model(ra),'ai-core-agent'].includes(summary.model)))throw Error('REVIEWER_MODEL_MISMATCH');
+        const child=await read('child_history','chat.history',{sessionKey:summary.key,limit:20});
+        if(child.sessionId!==summary.sessionId||child.sessionId===sessionId)throw Error('CHILD_SESSION_MISMATCH');
+        if(!Array.isArray(child.messages))throw Error('RPC_RESPONSE_SCHEMA');
+        out.childResults=[{key:summary.key,sessionId:child.sessionId,active:child.sessionInfo?.hasActiveRun??null,items:receipt(child)}];
+        save();
+        if(out.childResults[0].active===false&&out.active===false&&out.childResults[0].items.some(x=>x.role==='assistant'&&x.type==='text'))break;
+      }
+    }else if(out.active===false&&out.receipts.some(x=>x.role==='assistant'&&x.type==='text'))break;
+  }
+  out.strictResult=strictResult(out);save();return out.strictResult;
 }
 function strictResult(out){
   const child=out.childResults?.[0], accepted=out.acceptedSpawns?.[0];
@@ -120,36 +238,38 @@ async function live(){
     // Exact native schema; the child receives the marker inside its actual task, not an unsupported extra field.
     const spawnArgs={task:'Calculate 19+23. If the sum is 42, output EXACTLY UJI10-13-CHILD-42-PR2022 (plain text only; no explanation). Otherwise output HOLD.',agentId:reviewer,model:model(ra),mode:'run',label:'CST-DEV UJI10 #13 retest',runTimeoutSeconds:45,context:'isolated'};
     const msg='CST-DEV synthetic UJI10 #13 retest. Your FIRST action must be precisely ONE native sessions_spawn invocation. If your interface uses tool_call, call tool_call with '+JSON.stringify({id:'sessions_spawn',args:spawnArgs})+'. Otherwise pass exactly these arguments to sessions_spawn: '+JSON.stringify(spawnArgs)+'. Do not invent fields (taskName, expectedOutput, etc.). Do not call sessions_yield before a status=accepted result. If spawn is rejected, immediately return HOLD; NEVER retry. After accepted, wait for the child completion via sessions_yield, then return actual child identifier and exact child output or HOLD. Do not solve the task yourself, spawn more children, or make any other assignment.';
+    // Consumed grant remains consumed: never retry the mutation, even if its result is unknown.
+    out.stage='chat_send';out.sendAttempted=true;out.strictResult='HOLD';save();
     const sent=rpc(env,'chat.send',{sessionKey:context.key,idempotencyKey:'uji10-13-pr2022-vps-mobile-retest-one',message:msg,timeoutMs:60000},45000);
-    out.runId=sent.runId??null;out.sent=true;save();
-    const stop=Date.now()+180000;
-    while(Date.now()<stop&&!cancelled){
-      await sleep(3000);const h=rpc(env,'chat.history',{sessionKey:context.key,limit:45},15000);
-      assert.equal(h.sessionId,context.s.sessionId);out.active=h.sessionInfo?.hasActiveRun??null;out.receipts=receipt(h);
-      out.spawnCount=out.receipts.filter(x=>x.name==='sessions_spawn'&&(x.type==='toolCall'||x.type==='tool_use')).length;
-      out.acceptedSpawns=acceptedSpawns(h);save();
-      if(out.spawnCount>1)break;
-      if(out.acceptedSpawns.length===1){
-        readChildren(env,out);save();
-        if(out.childSessions.length>1)break;
-        const child=out.childResults[0];
-        if(child?.active===false&&child.items.some(x=>x.role==='assistant'&&x.type==='text')&&out.active===false)break;
-      } else if(out.active===false&&out.receipts.some(x=>x.role==='assistant'&&x.type==='text'))break;
-    }
-    readChildren(env,out);
-    // Keep validation independent of coordinator prose and do not count an unaccepted tool call.
-    out.strictResult=strictResult(out);
+    out.runId=typeof sent.runId==='string'?sent.runId:null;out.sent=true;save();
+    if(!out.runId)throw Error('SEND_RECEIPT_MISSING');
+    out.stage='post_send_observation';save();
+    await observeNativeRun({out,parentKey:context.key,sessionId:context.s.sessionId,call:(method,params,timeout)=>rpc(env,method,params,timeout),save,isCancelled:()=>cancelled,isGatewayAlive:()=>!gatewayState(context.child).exited});
     out.stage='verification_pending';save();
-  }catch(e){out.stage='failed';out.error=String(e.message??'').match(/^[A-Z][A-Z_0-9]+$/)?.[0]??'SAFE_ERROR_DETAILS_WITHHELD';process.exitCode=1;}
+  }catch(e){
+    const failedStage=out.stage;out.stage='failed';out.strictResult='HOLD';
+    const failure=safeFailure(e);out.error=failure.category;out.failure={stage:failedStage,...failure};
+    if(out.sendAttempted&&!out.sent)out.sendOutcomeUnknown=true;
+    if(ownsRecord)try{save();}catch{}
+    process.exitCode=1;
+  }
   finally{
     if(context&&env&&out.sent&&(out.active!==false||cancelled||out.spawnCount>1)){
-      try{rpc(env,'chat.abort',{sessionKey:context.key,sessionId:context.s.sessionId,runId:out.runId},10000);out.abortRequested=true;}catch{}
+      try{rpc(env,'chat.abort',{sessionKey:context.key,sessionId:context.s.sessionId,runId:out.runId},10000);out.abortRequested=true;out.abortOutcome='ACKNOWLEDGED';}
+      catch(e){out.abortOutcome='UNKNOWN';out.abortDiagnostic=safeFailure(e);}
     }
-    if(context){context.child.kill('SIGTERM');await sleep(1800);if(context.child.exitCode===null)context.child.kill('SIGKILL');out.gatewayStopped=true;}
-    if(fs.existsSync(root+'/gateway.log')){
-      const log=fs.readFileSync(root+'/gateway.log','utf8');
-      out.quotaSignals=[...new Set(log.match(/insufficient_quota|rate_limit_exceeded|quota_exceeded|billing_hard_limit|RESOURCE_EXHAUSTED|HTTP 429/gi)??[])];
+    if(context){
+      try{
+        out.gatewayBeforeStop=gatewayState(context.child);
+        if(!out.gatewayBeforeStop.exited){context.child.kill('SIGTERM');await sleep(1800);}
+        if(!gatewayState(context.child).exited){context.child.kill('SIGKILL');await sleep(1000);}
+        out.gatewayAfterStop=gatewayState(context.child);out.gatewayStopped=out.gatewayAfterStop.exited;
+      }catch(e){out.gatewayStopped=false;out.gatewayStopDiagnostic=safeFailure(e);}
     }
+    // A diagnostic failure must not prevent the existing exact-DEV revocation attempt.
+    try{out.gatewayDiagnostic=summarizeGatewayLog(root+'/gateway.log');out.quotaSignals=out.gatewayDiagnostic.quotaSignals;}
+    catch(e){out.gatewayDiagnostic={present:false,category:'LOG_UNREADABLE',quotaSignals:[]};out.quotaSignals=[];}
+    // No raw gateway output persists; only bounded allowlisted counters and exit information.
     if(env){env[ck]='';env[rk]='';env.OPENCLAW_GATEWAY_TOKEN='';env=null;}
     // Only the exact DEV release may receive the narrow cleanup proof.
     if(published&&revoke){
@@ -167,9 +287,11 @@ async function live(){
     console.log(JSON.stringify({stage:out.stage,issued:out.issued,revoked:out.revoked,finished:out.finished,admission:out.admission??null,spawnCount:out.spawnCount??0,childCount:out.childSessions?.length??0,quotaSignals:out.quotaSignals??[],error:out.error??null}));
   }
 }
-module.exports={acceptedSpawns,strictResult};
+module.exports={acceptedSpawns,strictResult,safeFailure,observeNativeRun,summarizeGatewayLog};
 if(require.main===module){
   if(process.argv.includes('--preflight'))offlinePreflight();
-  else if(process.argv.some(x=>x.startsWith('--expected-sha=')))live().catch(()=>{console.error('DEV_QA_RUN_NOT_STARTED');process.exitCode=1;});
-  else {console.error('Explicit --preflight or --expected-sha=<approved DEV merge SHA> required');process.exitCode=2;}
+  // The #2026 grant was issued and revoked on 2026-12-20. This source-only
+  // repair may be tested offline but cannot authorize a third live attempt.
+  else if(process.argv.some(x=>x.startsWith('--expected-sha='))){console.error('CONSUMED_GRANT_LIVE_DISABLED');process.exitCode=2;}
+  else {console.error('Explicit --preflight required; live grant consumed');process.exitCode=2;}
 }
