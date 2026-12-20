@@ -10,6 +10,7 @@ const DEV_HOST = "dev.cstlogistic.co.id";
 type Readiness = { ready: boolean; grant: string; approvalExpiresAt: string | null; maxRequests: number; leaseMinutes: number };
 const grant = "uji10-483-20261220";
 const retestGrant = "uji10-483-13-retest-20261220";
+const observerRetestGrant = "uji10-483-13-observer-retest-20261220";
 
 export default function Uji10QaMobileApproval() {
   const { user, loading } = useInternalAuth();
@@ -30,7 +31,7 @@ export default function Uji10QaMobileApproval() {
         return await res.json() as Readiness;
       })
       .then(data => {
-        if (mounted && (data.grant === grant || data.grant === retestGrant) && data.maxRequests === 6 && data.leaseMinutes === 15) setReady(data);
+        if (mounted && (data.grant === grant || data.grant === retestGrant || data.grant === observerRetestGrant) && data.maxRequests === 6 && data.leaseMinutes === 15) setReady(data);
       })
       .catch(() => { if (mounted) setMessage("Status VPS belum dapat diverifikasi. Jangan lanjutkan."); });
     return () => { mounted = false; };
@@ -41,7 +42,7 @@ export default function Uji10QaMobileApproval() {
     setBusy(true);
     setMessage("");
     try {
-      const res = await fetch(API + (ready.grant === retestGrant ? "/vps/retest/approve" : "/vps/approve"), {
+      const res = await fetch(API + (ready.grant === observerRetestGrant ? "/vps/observer-retest/approve" : ready.grant === retestGrant ? "/vps/retest/approve" : "/vps/approve"), {
         method: "POST", credentials: "same-origin", cache: "no-store",
         headers: { "Content-Type": "application/json" }, body: "{}",
       });
@@ -65,7 +66,7 @@ export default function Uji10QaMobileApproval() {
     if (!owner || busy || revoked) return;
     setBusy(true);
     try {
-      const res = await fetch(API + (ready?.grant === retestGrant ? "/retest/revoke" : "/revoke"), {
+      const res = await fetch(API + (ready?.grant === observerRetestGrant ? "/observer-retest/revoke" : ready?.grant === retestGrant ? "/retest/revoke" : "/revoke"), {
         method: "POST", credentials: "same-origin", cache: "no-store",
         headers: { "Content-Type": "application/json" }, body: "{}",
       });
@@ -87,7 +88,7 @@ export default function Uji10QaMobileApproval() {
       <Card className="w-full max-w-md">
         <CardHeader>
           <CardTitle>Persetujuan UJI-10 DEV</CardTitle>
-          <CardDescription>{ready?.grant === retestGrant ? "Uji ulang khusus nomor 13: satu penugasan sintetis. Grant lama tetap dicabut." : "Izinkan OpenClaw di VPS menjalankan satu pengujian sintetis yang terisolasi."}</CardDescription>
+          <CardDescription>{ready?.grant === observerRetestGrant ? "Uji nomor 13 dengan observer baru: hanya satu penugasan sintetis. Empat principal lama tetap dicabut." : ready?.grant === retestGrant ? "Uji ulang khusus nomor 13: satu penugasan sintetis. Grant lama tetap dicabut." : "Izinkan OpenClaw di VPS menjalankan satu pengujian sintetis yang terisolasi."}</CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
           <dl className="space-y-2 text-sm">

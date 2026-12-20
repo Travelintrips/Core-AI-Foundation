@@ -4,7 +4,7 @@ import { PgDialect } from "drizzle-orm/pg-core";
 import request from "supertest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { db } from "@workspace/db";
-import { UJI10_QA_GRANT, UJI10_QA_HOST, UJI10_QA_ROLES, UJI10_QA_RETEST_GRANT, UJI10_QA_RETEST_ROLES, createUji10QaCredentialRouter } from "../uji10QaModelGrant.js";
+import { UJI10_QA_GRANT, UJI10_QA_HOST, UJI10_QA_ROLES, UJI10_QA_RETEST_GRANT, UJI10_QA_RETEST_ROLES, UJI10_QA_OBSERVER_RETEST_GRANT, UJI10_QA_OBSERVER_RETEST_ROLES, createUji10QaCredentialRouter } from "../uji10QaModelGrant.js";
 
 const auth = vi.hoisted(() => ({ owner: true, role: "owner", passwordChanged: true }));
 vi.mock("../../middleware/internalAuth.js", () => ({
@@ -257,5 +257,80 @@ describe("separately reviewed #13 retest issuance", () => {
     expect(rows.map(row => row.tokenHash)).toEqual([sha(synthetic.coordinator), sha(synthetic.reviewer)]);
     expect(rows.every(row => row.metadata.grant === UJI10_QA_RETEST_GRANT && row.metadata.delivery === "vps-mobile")).toBe(true);
     expect((await approve(mobile + "/retest/approve")).status).toBe(409);
+  });
+});
+
+
+describe("one distinct #13 observer retest approval (synthetic fixtures only)", () => {
+  const historical = [...UJI10_QA_ROLES, ...UJI10_QA_RETEST_ROLES];
+  beforeEach(() => { auth.owner = true; auth.role = "owner"; auth.passwordChanged = true; arm(); vi.stubEnv("UJI10_QA_OPENAI_GRANT_ID", UJI10_QA_OBSERVER_RETEST_GRANT); });
+  afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
+  it("fences old routes and requires four exact revoked historical rows before issuing two new pinned roles once", async () => {
+    const prior = historical.map(role => ({ id: role.id, name: role.name, isActive: false }));
+    let observed = prior.slice(0, 3);
+    let attempts = 0;
+    let rows: any[] = [];
+    const dialect = new PgDialect();
+    const tx = vi.spyOn(db, "transaction").mockImplementation((async (operation: (dbTx: any) => Promise<unknown>) => {
+      let inserts = 0;
+      return operation({
+        select: () => ({ from: () => ({ where: (predicate: any) => {
+          expect(dialect.sqlToQuery(predicate).params).toEqual(historical.map(role => role.id));
+          return { for: async (mode: string) => { expect(mode).toBe("update"); return observed; } };
+        } }) }),
+        insert: () => ({ values: (v: any) => {
+          if (++inserts === 1) {
+            rows = v;
+            return { onConflictDoNothing: () => ({ returning: async () => ++attempts === 1 ? rows.map(r => ({ id: r.id })) : [] }) };
+          }
+          expect(v.resourceId).toBe(UJI10_QA_OBSERVER_RETEST_GRANT);
+          return { execute: async () => ({ rowCount: 1 }) };
+        } }),
+      });
+    }) as never);
+    const a = app();
+    const approve = (suffix: string) => request(a).post(mobile + suffix).set("Host", UJI10_QA_HOST).set("Origin", "https://" + UJI10_QA_HOST).send({});
+    expect((await approve("/approve")).status).toBe(403);
+    expect((await approve("/retest/approve")).status).toBe(403);
+    expect((await issue(a)).status).toBe(403);
+    expect(tx).not.toHaveBeenCalled();
+    expect((await approve("/observer-retest/approve")).status).toBe(503);
+    observed = prior.map((r, i) => i === 3 ? {...r,isActive:true} : r);
+    expect((await approve("/observer-retest/approve")).status).toBe(503);
+    observed = prior.map((r, i) => i === 2 ? {...r,name:"wrong"} : r);
+    expect((await approve("/observer-retest/approve")).status).toBe(503);
+    expect(rows).toHaveLength(0);
+    observed = prior;
+    const status = await request(a).get(mobile + "/status").set("Host", UJI10_QA_HOST);
+    expect(status.body).toMatchObject({ grant: UJI10_QA_OBSERVER_RETEST_GRANT, ready:true, maxRequests:6, leaseMinutes:15 });
+    const result = await approve("/observer-retest/approve");
+    expect(result.status).toBe(201);
+    expect(result.body.roles).toEqual(UJI10_QA_OBSERVER_RETEST_ROLES);
+    expect(rows.map(r => r.id)).toEqual(UJI10_QA_OBSERVER_RETEST_ROLES.map(r => r.id));
+    expect(rows.map(r => r.tokenHash)).toEqual([sha(synthetic.coordinator), sha(synthetic.reviewer)]);
+    expect(rows.every(r => r.metadata.grant === UJI10_QA_OBSERVER_RETEST_GRANT && r.metadata.delivery === "vps-mobile" && r.metadata.requestsUsed === 0 && r.expiresAt.getTime()-r.createdAt.getTime() === 900000)).toBe(true);
+    expect(JSON.stringify(result.body)).not.toContain(sha(synthetic.coordinator));
+    expect((await approve("/observer-retest/approve")).status).toBe(409);
+  });
+  it("VPS cleanup proof touches only the observer retest identities", async () => {
+    const dialect = new PgDialect(), where: any[] = [];
+    const tx = vi.spyOn(db, "transaction").mockImplementation((async (operation: (dbTx: any) => Promise<unknown>) => operation({
+      update: () => ({ set: (v: any) => { expect(v.isActive).toBe(false); return {
+        where: (predicate: any) => { where.push(dialect.sqlToQuery(predicate)); return { returning: async () => [{ id: "fixture" }] }; },
+      }; } }),
+      insert: () => ({ values: (v: any) => { expect(v.resourceId).toBe(UJI10_QA_OBSERVER_RETEST_GRANT); return {execute: async()=>({rowCount:1})}; } }),
+    })) as never);
+    const a = app();
+    const revoke = (token: string) => request(a).post(mobile + "/revoke").set("Host", UJI10_QA_HOST).set("Authorization","Bearer " + token).send({});
+    expect((await revoke(synthetic.coordinator)).status).toBe(403);
+    expect(tx).not.toHaveBeenCalled();
+    expect((await revoke(synthetic.revoke)).body).toEqual({revoked:2});
+    expect(where).toHaveLength(2);
+    for(let i=0;i<2;i++){
+      expect(where[i].params).toContain(UJI10_QA_OBSERVER_RETEST_ROLES[i].id);
+      expect(where[i].params).toContain(UJI10_QA_OBSERVER_RETEST_GRANT);
+      expect(where[i].params).toContain(sha(synthetic[UJI10_QA_OBSERVER_RETEST_ROLES[i].role]));
+      for(const old of historical)expect(where[i].params).not.toContain(old.id);
+    }
   });
 });

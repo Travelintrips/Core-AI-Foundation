@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PgDialect } from "drizzle-orm/pg-core";
 import { db } from "@workspace/db";
-import { authorizeUji10Qa, consumeUji10QaRequest, isUji10QaIdentity, UJI10_QA_GRANT, UJI10_QA_HOST, UJI10_QA_ROLES, UJI10_QA_RETEST_GRANT, UJI10_QA_RETEST_ROLES } from "../uji10QaModelGrant.js";
+import { authorizeUji10Qa, consumeUji10QaRequest, isUji10QaIdentity, UJI10_QA_GRANT, UJI10_QA_HOST, UJI10_QA_ROLES, UJI10_QA_RETEST_GRANT, UJI10_QA_RETEST_ROLES, UJI10_QA_OBSERVER_RETEST_GRANT, UJI10_QA_OBSERVER_RETEST_ROLES } from "../uji10QaModelGrant.js";
 
 const NOW = 1797768000000;
 const env = { APP_ENV: "development", UJI10_QA_OPENAI_GRANT_ID: UJI10_QA_GRANT,
@@ -101,5 +101,45 @@ describe("one-time #13 retest identity isolation", () => {
       expect(isUji10QaIdentity(service(role))).toBe(true);
       expect(authorizeUji10Qa(service(role), UJI10_QA_HOST, NOW, retestEnv)).toBeNull();
     }
+  });
+});
+
+
+describe("#13 observer retest exact identities and reserved budget", () => {
+  afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
+  const observerEnv = {...env, UJI10_QA_OPENAI_GRANT_ID: UJI10_QA_OBSERVER_RETEST_GRANT, UJI10_QA_VPS_MOBILE_ENABLED:"true", B00106_REVIEWER_ISSUANCE_ENABLED:"false"};
+  it("admits only two new model:chat principals and rejects both historical pairs", () => {
+    expect(UJI10_QA_OBSERVER_RETEST_ROLES.reduce((sum, role) => sum+role.limit,0)).toBe(6);
+    for(const role of UJI10_QA_OBSERVER_RETEST_ROLES){
+      const candidate={...service(),id:role.id,name:role.name};
+      expect(isUji10QaIdentity(candidate)).toBe(true);
+      expect(authorizeUji10Qa(candidate,UJI10_QA_HOST,NOW,observerEnv)).toEqual(role);
+      expect(authorizeUji10Qa(candidate,UJI10_QA_HOST,NOW,{...observerEnv,UJI10_QA_VPS_MOBILE_ENABLED:"false"})).toBeNull();
+      expect(authorizeUji10Qa(candidate,UJI10_QA_HOST,NOW,{...observerEnv,B00106_REVIEWER_ISSUANCE_ENABLED:"true"})).toBeNull();
+      expect(authorizeUji10Qa(candidate,UJI10_QA_HOST,NOW,{...observerEnv,UJI10_QA_OPENAI_GRANT_ID:UJI10_QA_RETEST_GRANT})).toBeNull();
+      expect(authorizeUji10Qa(candidate,"aicore.cstlogistic.co.id",NOW,observerEnv)).toBeNull();
+    }
+    for(const role of [...UJI10_QA_ROLES,...UJI10_QA_RETEST_ROLES]){
+      const candidate={...service(),id:role.id,name:role.name};
+      expect(isUji10QaIdentity(candidate)).toBe(true);
+      expect(authorizeUji10Qa(candidate,UJI10_QA_HOST,NOW,observerEnv)).toBeNull();
+    }
+  });
+  it("uses exactly the new grant ID for durable counter lock and update", async ()=>{
+    for(const [k,v] of Object.entries(observerEnv))vi.stubEnv(k,v);
+    vi.stubEnv("AI_AGENT_RUNTIME_OPENAI_APPROVED_SERVICE_IDS","");
+    const role=UJI10_QA_OBSERVER_RETEST_ROLES[1];
+    const candidate={...service(UJI10_QA_ROLES[1],Date.now()),id:role.id,name:role.name};
+    const dialect=new PgDialect();
+    let lock: any, update: any;
+    vi.spyOn(db,"transaction").mockImplementation((async (operation:(tx:any)=>Promise<unknown>)=>operation({
+      select:()=>({from:()=>({where:(p:any)=>{lock=dialect.sqlToQuery(p);return {for:()=>({limit:async()=>[{id:role.id}]})};}})}),
+      update:()=>({set:()=>({where:(p:any)=>{update=dialect.sqlToQuery(p);return {returning:async()=>[{id:role.id}]};}})}),
+    })) as never);
+    expect(await consumeUji10QaRequest(candidate,UJI10_QA_HOST)).toBe(true);
+    expect(lock.params).toContain(UJI10_QA_OBSERVER_RETEST_GRANT);
+    expect(update.params).toContain(UJI10_QA_OBSERVER_RETEST_GRANT);
+    expect(update.params).toContain(2);
+    expect(update.params).not.toContain(UJI10_QA_RETEST_GRANT);
   });
 });
