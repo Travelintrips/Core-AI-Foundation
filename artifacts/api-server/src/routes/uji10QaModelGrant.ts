@@ -64,11 +64,45 @@ export const UJI10_QA_TEAM_ROLES = [
     "limit": 1
   }
 ] as const;
+export const UJI10_QA_TEAM_RESUME_GRANT = "uji10-483-team-resume-20261221";
+export const UJI10_QA_TEAM_RESUME_ROLES = [
+  {
+    "role": "leader",
+    "id": "c4285a9c-9958-4af6-a233-c0f0c0d31596",
+    "name": "openclaw-483-resume-leader-dev",
+    "limit": 1
+  },
+  {
+    "role": "team_a",
+    "id": "41cd1800-c68f-4f52-9fcd-a780ae1923b2",
+    "name": "openclaw-483-resume-team-a-dev",
+    "limit": 1
+  },
+  {
+    "role": "team_b",
+    "id": "f129afba-de6f-4cc7-be54-30a7a0d098c4",
+    "name": "openclaw-483-resume-team-b-dev",
+    "limit": 1
+  },
+  {
+    "role": "team_c",
+    "id": "91c15e8f-c82e-4e67-b0ba-3cbbb9d324d2",
+    "name": "openclaw-483-resume-team-c-dev",
+    "limit": 1
+  },
+  {
+    "role": "team_d",
+    "id": "4f6bd9ac-e4a1-471d-aaed-8c0a7379ae39",
+    "name": "openclaw-483-resume-team-d-dev",
+    "limit": 1
+  }
+] as const;
+const TEAM_RESUME = { id: UJI10_QA_TEAM_RESUME_GRANT, roles: UJI10_QA_TEAM_RESUME_ROLES } as const;
 const TEAM = { id: UJI10_QA_TEAM_GRANT, roles: UJI10_QA_TEAM_ROLES } as const;
 const ORIGINAL = { id: UJI10_QA_GRANT, roles: UJI10_QA_ROLES } as const;
 const RETEST = { id: UJI10_QA_RETEST_GRANT, roles: UJI10_QA_RETEST_ROLES } as const;
 const OBSERVER_RETEST = { id: UJI10_QA_OBSERVER_RETEST_GRANT, roles: UJI10_QA_OBSERVER_RETEST_ROLES } as const;
-type Grant = typeof ORIGINAL | typeof RETEST | typeof OBSERVER_RETEST | typeof TEAM;
+type Grant = typeof ORIGINAL | typeof RETEST | typeof OBSERVER_RETEST | typeof TEAM | typeof TEAM_RESUME;
 type Principal = Grant["roles"][number];
 const t = aiAgentServiceTokensTable;
 
@@ -76,10 +110,12 @@ function configuredGrant(env = process.env): Grant | null {
   if (env.UJI10_QA_OPENAI_GRANT_ID === ORIGINAL.id) return ORIGINAL;
   if (env.UJI10_QA_OPENAI_GRANT_ID === RETEST.id && env.UJI10_QA_VPS_MOBILE_ENABLED === "true") return RETEST;
   if (env.UJI10_QA_OPENAI_GRANT_ID === OBSERVER_RETEST.id && env.UJI10_QA_VPS_MOBILE_ENABLED === "true") return OBSERVER_RETEST;
+  if (env.UJI10_QA_OPENAI_GRANT_ID === TEAM_RESUME.id && env.UJI10_QA_VPS_MOBILE_ENABLED === "true") return TEAM_RESUME;
   if (env.UJI10_QA_OPENAI_GRANT_ID === TEAM.id && env.UJI10_QA_VPS_MOBILE_ENABLED === "true") return TEAM;
   return null;
 }
 function principalGrant(principal: Principal): Grant {
+  if (TEAM_RESUME.roles.some(role => role.id === principal.id)) return TEAM_RESUME;
   if (TEAM.roles.some(role => role.id === principal.id)) return TEAM;
   if (OBSERVER_RETEST.roles.some(role => role.id === principal.id)) return OBSERVER_RETEST;
   return RETEST.roles.some(role => role.id === principal.id) ? RETEST : ORIGINAL;
@@ -92,7 +128,7 @@ function asService(value: unknown): Service | null {
 
 export function isUji10QaIdentity(value: unknown): boolean {
   const service = asService(value);
-  return !!service && [...ORIGINAL.roles, ...RETEST.roles, ...OBSERVER_RETEST.roles, ...TEAM.roles].some(role => role.id === service.id || role.name === service.name);
+  return !!service && [...ORIGINAL.roles, ...RETEST.roles, ...OBSERVER_RETEST.roles, ...TEAM.roles, ...TEAM_RESUME.roles].some(role => role.id === service.id || role.name === service.name);
 }
 
 export function uji10QaEnabled(host: unknown, env: NodeJS.ProcessEnv = process.env): boolean {
@@ -220,6 +256,15 @@ async function insertGrant(actorId: string, roles: RoleCommitment[], mobile: boo
         throw new Error("QA_TEAM_HISTORICAL_NOT_REVOKED");
       }
     }
+    if (grant === TEAM_RESUME) {
+      if (!mobile || configuredGrant() !== TEAM_RESUME) throw new Error("QA_TEAM_RESUME_MOBILE_ONLY");
+      const historical = [...ORIGINAL.roles, ...RETEST.roles, ...OBSERVER_RETEST.roles, ...TEAM.roles];
+      const prior = await tx.select({ id: t.id, name: t.name, isActive: t.isActive }).from(t)
+        .where(sql`${t.id} IN (${sql.join(historical.map(role => sql`${role.id}::uuid`), sql`, `)})`).for("update");
+      if (prior.length !== 11 || !historical.every(role => prior.some(row => row.id === role.id && row.name === role.name && row.isActive === false))) {
+        throw new Error("QA_TEAM_RESUME_HISTORICAL_NOT_REVOKED");
+      }
+    }
     if (mobile && (expiresBefore === undefined || now.getTime() >= expiresBefore)) throw new Error("QA_MOBILE_APPROVAL_EXPIRED");
     const expiresAt = new Date(now.getTime() + UJI10_QA_LEASE_MS);
     const rows = await tx.insert(t).values(roles.map(role => ({
@@ -299,7 +344,7 @@ export function createUji10QaCredentialRouter() {
     });
   // Owner can terminate early. No reset/re-issue; revocation remains available
   // after the enable flag is removed, and never touches any other principal.
-  for (const [path, grant] of [["/ai/agent-runtime/credentials/uji10-qa/revoke", ORIGINAL], ["/ai/agent-runtime/credentials/uji10-qa/retest/revoke", RETEST], ["/ai/agent-runtime/credentials/uji10-qa/observer-retest/revoke", OBSERVER_RETEST], ["/ai/agent-runtime/credentials/uji10-qa/team/revoke", TEAM]] as const) {
+  for (const [path, grant] of [["/ai/agent-runtime/credentials/uji10-qa/revoke", ORIGINAL], ["/ai/agent-runtime/credentials/uji10-qa/retest/revoke", RETEST], ["/ai/agent-runtime/credentials/uji10-qa/observer-retest/revoke", OBSERVER_RETEST], ["/ai/agent-runtime/credentials/uji10-qa/team/revoke", TEAM], ["/ai/agent-runtime/credentials/uji10-qa/team-resume/revoke", TEAM_RESUME]] as const) {
   router.post(path,
     requireAuth, requireInternalRole("owner"), requirePasswordChanged,
     async (req, res): Promise<void> => {
@@ -324,9 +369,9 @@ export function createUji10QaCredentialRouter() {
       }
       const c = mobileCommitments(req.headers.host, Date.now());
       res.json({ grant: c?.grant.id ?? configuredGrant()?.id ?? UJI10_QA_GRANT, ready: !!c, approvalExpiresAt: c ? new Date(c.deadline).toISOString() : null,
-        maxRequests: 6, leaseMinutes: 15 });
+        maxRequests: (c?.grant ?? configuredGrant() ?? ORIGINAL).roles.reduce((total, role) => total + role.limit, 0), leaseMinutes: 15 });
     });
-  for (const [suffix, expectedGrant] of [["/approve", ORIGINAL], ["/retest/approve", RETEST], ["/observer-retest/approve", OBSERVER_RETEST], ["/team/approve", TEAM]] as const) {
+  for (const [suffix, expectedGrant] of [["/approve", ORIGINAL], ["/retest/approve", RETEST], ["/observer-retest/approve", OBSERVER_RETEST], ["/team/approve", TEAM], ["/team-resume/approve", TEAM_RESUME]] as const) {
   router.post(MOBILE_PATH + suffix, requireAuth, requireInternalRole("owner"), requirePasswordChanged,
     async (req, res): Promise<void> => {
       res.setHeader("Cache-Control", "no-store, private");
