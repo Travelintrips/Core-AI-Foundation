@@ -1,0 +1,11 @@
+# #483 targeted team resume (CST-DEV only)
+
+Owner approved exactly five calls, 15 min, one per Team A/B/C/D and one Leader review. No provider call for the retained plan; no authentication or previously passed live checklist reruns. New separate grant `uji10-483-team-resume-20261221`. Eleven historical identities must remain inactive; no renewal, exchange, deletion or reissue. No PROD, B001-06 HOLD, global dispatcher and worker OFF.
+
+Before approval: official distinct human review and required CI, exact DEV release health SHA, verified CST-DEV project, exact temporary insert policy only via reviewed manual migration, no automatic migration. Preserve baseline RLS and prior policies. Do not apply before official gates.
+
+Runner binds prior status file read-only at /checkpoint/team-pilot-status.json. Its SHA-256 is e4cef97485e3b6805681ea38a2c2f651d6e770a0d40b7b996eac078eef86f969. Verify prior release, plan, denied/unaccepted team send states, revoke and gateway stopped before any approval commitments. No raw tokens or model prompts in evidence. Use separate evidence directory; no write to old checkpoint. Native admission is runtime setup, not repeating prior acceptance checklist; model work limited to pending team results and leader review. Serialized RPC transport, accepted work may overlap; no retry after possible mutation; failure phase and allowlisted class only. No claim of autonomous original job completion, sessions_spawn, or final operational ACK from synthetic marker results.
+
+After any result/failure: revoke scoped grant, stop isolated gateway, confirm five identities inactive and request usage <= 5, exact audit receipt, drop only uji10_483_team_resume_insert_20261221, restore temporary DEV runtime commitments via official release procedure, confirm existing baseline policies, global OFF, B001-06 HOLD, PROD unchanged. Retain actual per-team acceptance and result receipts; Master #483 remains 44/58 unless separately supported by operational evidence.
+
+Local checks: four new targeted API fixtures pass, 19 historical cases filtered (network none, synthetic DB identity); isolated PostgreSQL 17 migration fixture 7 negative + 5 inserts, duplicate refused, prior 11 retained; actual read-only checkpoint hash and tamper denial verified; Node syntax passes. No live calls or actual policy applied.
