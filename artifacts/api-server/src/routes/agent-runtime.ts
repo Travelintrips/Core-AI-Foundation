@@ -22,9 +22,11 @@ import { subscribeExternalAgentWork } from "../services/externalAgentWorkEventSe
 import { DEV_DELL_WAKE_CLIENT_ID, listDevDellQueuedWakeCommandIds } from "../services/gpt02DevQueuedWakeService.js";
 import { createGpt02ReaderCustodyWorkerIssuerRouter } from "./gpt02-reader-custody-worker-issuer.js";
 import { createIssue238ReadonlyClaimRouter } from "./dev-issue238-readonly-claim.js";
+import { authorizeUji10Qa, consumeUji10QaRequest, createUji10QaCredentialRouter, isUji10QaIdentity } from "./uji10QaModelGrant.js";
 
 const router = Router();
 router.use(createGpt02ReaderCustodyWorkerIssuerRouter());
+router.use(createUji10QaCredentialRouter());
 router.use("/ai/agent-runtime/dev/issue238/claim-readiness", createIssue238ReadonlyClaimRouter());
 
 // Agent credentials management. Secrets are returned once, never persisted in plaintext.
@@ -1732,15 +1734,17 @@ router.post("/ai/agent-runtime/native-checkpoint/:responseId/ack",
 router.get(
   "/ai/agent-runtime/health",
   requireAgentServiceScope("model:chat"),
-  (_req, res) => {
+  (req, res) => {
     const service = res.locals["aiAgentService"];
     const reviewerOnly = isB00106ReviewerIdentity(service);
-    const openAiAuthorized = allowOpenAiForAuthenticatedService(service);
+    const qaOnly = isUji10QaIdentity(service);
+    const qaAuthorized = authorizeUji10Qa(service, req.headers.host) !== null;
+    const openAiAuthorized = qaOnly ? qaAuthorized : allowOpenAiForAuthenticatedService(service);
     const upstreams = configuredUpstreams();
-    // Routine services retain non-OpenAI providers; only the dedicated,
-    // expiring B001-06 principal can see OpenAI, and it cannot fall back.
+    // Routine services retain non-OpenAI providers. Separately authorized
+    // B001-06 and UJI-10 QA identities can see OpenAI only, without fallback.
     const allowedUpstreams = upstreams.filter(item =>
-      item.provider === "openai" ? openAiAuthorized : !reviewerOnly,
+      item.provider === "openai" ? openAiAuthorized : !reviewerOnly && !qaOnly,
     );
     res.json({
       status: allowedUpstreams.length > 0 ? "ok" : "degraded",
@@ -1808,16 +1812,18 @@ router.post(
 
     const service = res.locals["aiAgentService"];
     const reviewerOnly = isB00106ReviewerIdentity(service);
-    const openAiAuthorized = allowOpenAiForAuthenticatedService(service);
+    const qaOnly = isUji10QaIdentity(service);
+    const qaAuthorized = authorizeUji10Qa(service, req.headers.host) !== null;
+    const openAiAuthorized = qaOnly ? qaAuthorized : allowOpenAiForAuthenticatedService(service);
     const configured = configuredUpstreams();
     // Routine identities may use non-OpenAI providers but never OpenAI.
-    // The dedicated reviewer may use OpenAI only and cannot fall back.
+    // The two independently authorized grant types cannot fall back.
     const upstreams = configured.filter(item =>
-      item.provider === "openai" ? openAiAuthorized : !reviewerOnly,
+      item.provider === "openai" ? openAiAuthorized : !reviewerOnly && !qaOnly,
     );
     if (upstreams.length === 0) {
       const deniedByPolicy =
-        (reviewerOnly && !openAiAuthorized) ||
+        ((reviewerOnly || qaOnly) && !openAiAuthorized) ||
         (!reviewerOnly && configured.length > 0 && configured.every(item => item.provider === "openai"));
       res.status(deniedByPolicy ? 403 : 503).json({
         error: {
@@ -1832,7 +1838,7 @@ router.post(
 
     // Spend one atomic request credit before the dedicated reviewer can
     // reach a paid upstream. DB failure and exhausted budgets fail closed.
-    if (reviewerOnly && openAiAuthorized) {
+    if (reviewerOnly && !qaOnly && openAiAuthorized) {
       let claimed = false;
       try {
         const authenticatedService = service as {
@@ -1863,10 +1869,34 @@ router.post(
       }
     }
 
+    if (qaOnly) {
+      // Fail closed before spending a credit or sending any provider request.
+      // This grant has no fallback, no renewal and no B001-06 dependency.
+      if (!qaAuthorized || Buffer.byteLength(JSON.stringify(req.body), "utf8") > 256 * 1024) {
+        res.status(403).json({ error: { message: "QA model request outside authorized scope.", type: "qa_request_denied" } });
+        return;
+      }
+      try {
+        if (!await consumeUji10QaRequest(service, req.headers.host)) {
+          res.status(403).json({ error: { message: "QA request budget exhausted or invalid.", type: "qa_request_budget_denied" } });
+          return;
+        }
+      } catch {
+        res.status(503).json({ error: { message: "QA request budget temporarily unavailable.", type: "qa_request_budget_unavailable" } });
+        return;
+      }
+    }
     let lastStatus = 503;
     const normalizedRequest = normalizeAgentRuntimeRequest(
       req.body as Record<string, unknown>,
     );
+    if (qaOnly) {
+      // A single completion per credit with bounded output; never forward a
+      // caller's competing output-token parameter to the paid QA provider.
+      delete normalizedRequest.body["max_tokens"];
+      normalizedRequest.body["max_completion_tokens"] = 2048;
+      normalizedRequest.body["n"] = 1;
+    }
     const clientAbortController = new AbortController();
     const abortOnClientDisconnect = () => {
       if (!res.writableEnded) clientAbortController.abort(new Error("Downstream client disconnected."));
@@ -1880,9 +1910,14 @@ router.post(
       const clientJobClaim = sanitizeClientJobClaim(req.get("x-ai-core-job-id"));
       for (let index = 0; index < upstreams.length; index += 1) {
         const upstreamConfig = upstreams[index]!;
+        const remainingQaMs = qaOnly ? new Date(service.expiresAt).getTime() - Date.now() : 180_000;
+        if (qaOnly && (!authorizeUji10Qa(service, req.headers.host) || remainingQaMs <= 0)) {
+          res.status(403).json({ error: { message: "QA grant expired or disabled.", type: "qa_request_denied" } });
+          return;
+        }
         const upstreamSignal = AbortSignal.any([
           clientAbortController.signal,
-          AbortSignal.timeout(180_000),
+          AbortSignal.timeout(Math.max(1, Math.min(180_000, remainingQaMs))),
         ]);
         const upstream = await proxyUpstream(
           upstreamConfig,
