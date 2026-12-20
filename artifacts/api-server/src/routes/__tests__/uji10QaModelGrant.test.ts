@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PgDialect } from "drizzle-orm/pg-core";
 import { db } from "@workspace/db";
-import { authorizeUji10Qa, consumeUji10QaRequest, isUji10QaIdentity, UJI10_QA_GRANT, UJI10_QA_HOST, UJI10_QA_ROLES } from "../uji10QaModelGrant.js";
+import { authorizeUji10Qa, consumeUji10QaRequest, isUji10QaIdentity, UJI10_QA_GRANT, UJI10_QA_HOST, UJI10_QA_ROLES, UJI10_QA_RETEST_GRANT, UJI10_QA_RETEST_ROLES } from "../uji10QaModelGrant.js";
 
 const NOW = 1797768000000;
 const env = { APP_ENV: "development", UJI10_QA_OPENAI_GRANT_ID: UJI10_QA_GRANT,
@@ -83,5 +83,23 @@ describe("UJI-10 one-time DEV grant (synthetic tests)", () => {
     vi.stubEnv("APP_ENV", "production");
     expect(await consumeUji10QaRequest(candidate, UJI10_QA_HOST)).toBe(false);
     expect(transaction).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe("one-time #13 retest identity isolation", () => {
+  it("does not reopen the retired pair or permit non-mobile retest access", () => {
+    const retestEnv = { ...env, UJI10_QA_OPENAI_GRANT_ID: UJI10_QA_RETEST_GRANT, UJI10_QA_VPS_MOBILE_ENABLED: "true", B00106_REVIEWER_ISSUANCE_ENABLED: "false" };
+    for (const role of UJI10_QA_RETEST_ROLES) {
+      const candidate = { ...service(), id: role.id, name: role.name };
+      expect(isUji10QaIdentity(candidate)).toBe(true);
+      expect(authorizeUji10Qa(candidate, UJI10_QA_HOST, NOW, retestEnv)).toEqual(role);
+      expect(authorizeUji10Qa(candidate, UJI10_QA_HOST, NOW, env)).toBeNull();
+      expect(authorizeUji10Qa(candidate, UJI10_QA_HOST, NOW, { ...retestEnv, UJI10_QA_VPS_MOBILE_ENABLED: "false" })).toBeNull();
+      expect(authorizeUji10Qa(candidate, UJI10_QA_HOST, NOW, { ...retestEnv, B00106_REVIEWER_ISSUANCE_ENABLED: "true" })).toBeNull();
+    }
+    for (const role of UJI10_QA_ROLES) {
+      expect(isUji10QaIdentity(service(role))).toBe(true);
+      expect(authorizeUji10Qa(service(role), UJI10_QA_HOST, NOW, retestEnv)).toBeNull();
+    }
   });
 });
