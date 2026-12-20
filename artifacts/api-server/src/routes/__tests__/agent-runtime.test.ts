@@ -3,15 +3,21 @@ import express from "express";
 import { EventEmitter } from "node:events";
 import request from "supertest";
 
-const { mockGetProviderApiKey, mockBudgetClaim, mockService } = vi.hoisted(() => ({
+const { mockGetProviderApiKey, mockBudgetClaim, mockQaBudgetClaim, mockService } = vi.hoisted(() => ({
   mockGetProviderApiKey: vi.fn(),
   mockBudgetClaim: vi.fn(),
+  mockQaBudgetClaim: vi.fn(),
   mockService: { current: null as Record<string, unknown> | null },
 }));
 vi.mock("../b00106ReviewerModelBudget.js", () => ({
   B00106_REVIEWER_SOURCE_COMMIT: "700ee8ecb121c56dc830cf0d8552277b1a3f4aa5",
   B00106_REVIEWER_SOURCE_BUNDLE_SHA256: "3788683299d5a9d037b69170d225e0a87a283c3e7b0f7a7a8dd27594c674a963",
   consumeB00106ReviewerModelRequest: mockBudgetClaim,
+}));
+
+vi.mock("../uji10QaModelGrant.js", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../uji10QaModelGrant.js")>(),
+  consumeUji10QaRequest: mockQaBudgetClaim,
 }));
 
 vi.mock("../../services/aiSecretService.js", () => ({
@@ -424,6 +430,8 @@ describe("agent runtime provider fallback", () => {
     vi.restoreAllMocks();
     mockGetProviderApiKey.mockReset();
     mockBudgetClaim.mockReset();
+    mockQaBudgetClaim.mockReset();
+    mockQaBudgetClaim.mockResolvedValue(true);
     mockBudgetClaim.mockImplementation(async (serviceId: unknown, tokenHash: unknown) =>
       serviceId === REVIEWER_SERVICE_ID && tokenHash === REVIEWER_TOKEN_HASH,
     );
@@ -444,6 +452,7 @@ describe("agent runtime provider fallback", () => {
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     if (originalAppEnv === undefined) delete process.env["APP_ENV"];
     else process.env["APP_ENV"] = originalAppEnv;
   });
@@ -775,4 +784,56 @@ describe("agent runtime provider fallback", () => {
     const body = JSON.parse(String(init?.body)) as { model: string };
     expect(body.model).toBe("claude-opus-4-8");
   });
+  async function authorizeQa() {
+    const { UJI10_QA_ROLES, UJI10_QA_GRANT } = await import("../uji10QaModelGrant.js");
+    vi.stubEnv("APP_ENV", "development");
+    vi.stubEnv("UJI10_QA_OPENAI_GRANT_ID", UJI10_QA_GRANT);
+    vi.stubEnv("AI_DISPATCHER_ENABLED", "false");
+    vi.stubEnv("AI_DEV_SAFE_WORKERS_ENABLED", "false");
+    vi.stubEnv("AI_PRODUCTION_WORKERS_ALLOWED", "false");
+    const now = Date.now();
+    mockService.current = { ...UJI10_QA_ROLES[0], scopes: ["model:chat"], createdAt: new Date(now - 1000),
+      expiresAt: new Date(now + 60_000), authenticatedTokenHash: "b".repeat(64) };
+  }
+
+  it("allows only OpenAI for QA, debits once, bounds output, and preserves actual 429 without fallback", async () => {
+    await authorizeQa();
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response(JSON.stringify({
+      error: { type: "insufficient_quota", code: "insufficient_quota", message: "synthetic fixture" },
+    }), { status: 429 }));
+    const app = await buildApp();
+    const health = await request(app).get("/ai/agent-runtime/health").set("Host", "dev.cstlogistic.co.id");
+    expect(health.body.providers).toEqual([{ provider: "openai", model: "gpt-4o" }]);
+    const result = await request(app).post("/ai/agent-runtime/v1/chat/completions").set("Host", "dev.cstlogistic.co.id")
+      .send({ model: "ai-core-agent", messages: [{ role: "user", content: "synthetic fixture" }], n: 9, max_tokens: 999999 });
+    expect(result.status).toBe(429);
+    expect(result.body.error.upstream.code).toBe("insufficient_quota");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(String(fetchMock.mock.calls[0]![0])).toBe("https://api.openai.com/v1/chat/completions");
+    const sent = JSON.parse(String(fetchMock.mock.calls[0]![1]?.body));
+    expect(sent).toMatchObject({ n: 1, max_completion_tokens: 2048 });
+    expect(sent).not.toHaveProperty("max_tokens");
+    expect(mockQaBudgetClaim).toHaveBeenCalledTimes(1);
+    expect(mockBudgetClaim).not.toHaveBeenCalled();
+  });
+
+  it("denies QA on the wrong host, disabled window, or exhausted budget without fallback", async () => {
+    await authorizeQa();
+    const fetchMock = vi.spyOn(globalThis, "fetch");
+    const app = await buildApp();
+    const body = { model: "ai-core-agent", messages: [{ role: "user", content: "synthetic" }] };
+    expect((await request(app).post("/ai/agent-runtime/v1/chat/completions").set("Host", "aicore.cstlogistic.co.id").send(body)).status).toBe(403);
+    expect(mockQaBudgetClaim).not.toHaveBeenCalled();
+    vi.stubEnv("AI_DISPATCHER_ENABLED", "true");
+    expect((await request(app).post("/ai/agent-runtime/v1/chat/completions").set("Host", "dev.cstlogistic.co.id").send(body)).status).toBe(403);
+    expect(mockQaBudgetClaim).not.toHaveBeenCalled();
+    vi.stubEnv("AI_DISPATCHER_ENABLED", "false");
+    mockQaBudgetClaim.mockResolvedValueOnce(false);
+    const denied = await request(app).post("/ai/agent-runtime/v1/chat/completions").set("Host", "dev.cstlogistic.co.id").send(body);
+    expect(denied.status).toBe(403);
+    expect(denied.body.error.type).toBe("qa_request_budget_denied");
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(mockBudgetClaim).not.toHaveBeenCalled();
+  });
+
 });
