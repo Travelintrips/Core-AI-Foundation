@@ -12,6 +12,8 @@ const grant = "uji10-483-20261220";
 const retestGrant = "uji10-483-13-retest-20261220";
 const observerRetestGrant = "uji10-483-13-observer-retest-20261220";
 
+const teamGrant = "uji10-483-team-pilot-20261221";
+
 export default function Uji10QaMobileApproval() {
   const { user, loading } = useInternalAuth();
   const owner = user?.role === "owner" && user.accountType === "internal" && user.status === "active" && !user.mustChangePassword;
@@ -31,7 +33,7 @@ export default function Uji10QaMobileApproval() {
         return await res.json() as Readiness;
       })
       .then(data => {
-        if (mounted && (data.grant === grant || data.grant === retestGrant || data.grant === observerRetestGrant) && data.maxRequests === 6 && data.leaseMinutes === 15) setReady(data);
+        if (mounted && (data.grant === grant || data.grant === retestGrant || data.grant === observerRetestGrant || data.grant === teamGrant) && data.maxRequests === 6 && data.leaseMinutes === 15) setReady(data);
       })
       .catch(() => { if (mounted) setMessage("Status VPS belum dapat diverifikasi. Jangan lanjutkan."); });
     return () => { mounted = false; };
@@ -42,7 +44,7 @@ export default function Uji10QaMobileApproval() {
     setBusy(true);
     setMessage("");
     try {
-      const res = await fetch(API + (ready.grant === observerRetestGrant ? "/vps/observer-retest/approve" : ready.grant === retestGrant ? "/vps/retest/approve" : "/vps/approve"), {
+      const res = await fetch(API + (ready.grant === teamGrant ? "/vps/team/approve" : ready.grant === observerRetestGrant ? "/vps/observer-retest/approve" : ready.grant === retestGrant ? "/vps/retest/approve" : "/vps/approve"), {
         method: "POST", credentials: "same-origin", cache: "no-store",
         headers: { "Content-Type": "application/json" }, body: "{}",
       });
@@ -66,7 +68,7 @@ export default function Uji10QaMobileApproval() {
     if (!owner || busy || revoked) return;
     setBusy(true);
     try {
-      const res = await fetch(API + (ready?.grant === observerRetestGrant ? "/observer-retest/revoke" : ready?.grant === retestGrant ? "/retest/revoke" : "/revoke"), {
+      const res = await fetch(API + (ready?.grant === teamGrant ? "/team/revoke" : ready?.grant === observerRetestGrant ? "/observer-retest/revoke" : ready?.grant === retestGrant ? "/retest/revoke" : "/revoke"), {
         method: "POST", credentials: "same-origin", cache: "no-store",
         headers: { "Content-Type": "application/json" }, body: "{}",
       });
@@ -88,12 +90,12 @@ export default function Uji10QaMobileApproval() {
       <Card className="w-full max-w-md">
         <CardHeader>
           <CardTitle>Persetujuan UJI-10 DEV</CardTitle>
-          <CardDescription>{ready?.grant === observerRetestGrant ? "Uji nomor 13 dengan observer baru: hanya satu penugasan sintetis. Empat principal lama tetap dicabut." : ready?.grant === retestGrant ? "Uji ulang khusus nomor 13: satu penugasan sintetis. Grant lama tetap dicabut." : "Izinkan OpenClaw di VPS menjalankan satu pengujian sintetis yang terisolasi."}</CardDescription>
+          <CardDescription>{ready?.grant === teamGrant ? "Pilot #483: satu Team Leader dan empat agent QA terpisah, hanya koordinasi baca-saja; enam principal lama tetap dicabut." : ready?.grant === observerRetestGrant ? "Uji nomor 13 dengan observer baru: hanya satu penugasan sintetis. Empat principal lama tetap dicabut." : ready?.grant === retestGrant ? "Uji ulang khusus nomor 13: satu penugasan sintetis. Grant lama tetap dicabut." : "Izinkan OpenClaw di VPS menjalankan satu pengujian sintetis yang terisolasi."}</CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
           <dl className="space-y-2 text-sm">
             <div className="flex justify-between gap-4"><dt>Lingkungan</dt><dd className="font-medium">CST-DEV</dd></div>
-            <div className="flex justify-between gap-4"><dt>Batas permintaan</dt><dd>6 (4 + 2)</dd></div>
+            <div className="flex justify-between gap-4"><dt>Batas permintaan</dt><dd>{ready?.grant === teamGrant ? "6 (2 + 1 + 1 + 1 + 1)" : "6 (4 + 2)"}</dd></div>
             <div className="flex justify-between gap-4"><dt>Masa akses</dt><dd>15 menit</dd></div>
             <div className="flex justify-between gap-4"><dt>B001-06 / worker global</dt><dd>HOLD / OFF</dd></div>
             <div className="flex justify-between gap-4"><dt>PROD</dt><dd>Tidak diubah</dd></div>

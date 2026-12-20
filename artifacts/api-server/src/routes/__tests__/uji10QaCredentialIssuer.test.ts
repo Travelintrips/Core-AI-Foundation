@@ -4,7 +4,7 @@ import { PgDialect } from "drizzle-orm/pg-core";
 import request from "supertest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { db } from "@workspace/db";
-import { UJI10_QA_GRANT, UJI10_QA_HOST, UJI10_QA_ROLES, UJI10_QA_RETEST_GRANT, UJI10_QA_RETEST_ROLES, UJI10_QA_OBSERVER_RETEST_GRANT, UJI10_QA_OBSERVER_RETEST_ROLES, createUji10QaCredentialRouter } from "../uji10QaModelGrant.js";
+import { UJI10_QA_GRANT, UJI10_QA_HOST, UJI10_QA_ROLES, UJI10_QA_RETEST_GRANT, UJI10_QA_RETEST_ROLES, UJI10_QA_OBSERVER_RETEST_GRANT, UJI10_QA_OBSERVER_RETEST_ROLES, UJI10_QA_TEAM_GRANT, UJI10_QA_TEAM_ROLES, createUji10QaCredentialRouter } from "../uji10QaModelGrant.js";
 
 const auth = vi.hoisted(() => ({ owner: true, role: "owner", passwordChanged: true }));
 vi.mock("../../middleware/internalAuth.js", () => ({
@@ -331,6 +331,72 @@ describe("one distinct #13 observer retest approval (synthetic fixtures only)", 
       expect(where[i].params).toContain(UJI10_QA_OBSERVER_RETEST_GRANT);
       expect(where[i].params).toContain(sha(synthetic[UJI10_QA_OBSERVER_RETEST_ROLES[i].role]));
       for(const old of historical)expect(where[i].params).not.toContain(old.id);
+    }
+  });
+});
+
+describe("#483 five role mobile Owner approval", () => {
+  const historical = [...UJI10_QA_ROLES,...UJI10_QA_RETEST_ROLES,...UJI10_QA_OBSERVER_RETEST_ROLES];
+  const tokens=Object.fromEntries(UJI10_QA_TEAM_ROLES.map((r,i)=>[r.role,String(i+1).repeat(64)]));
+  beforeEach(()=>{
+    auth.owner=true; auth.role="owner"; auth.passwordChanged=true; arm();
+    vi.stubEnv("UJI10_QA_OPENAI_GRANT_ID",UJI10_QA_TEAM_GRANT);
+    for(const role of UJI10_QA_TEAM_ROLES)vi.stubEnv("UJI10_QA_VPS_"+role.role.toUpperCase()+"_TOKEN_SHA256",sha(tokens[role.role]));
+  });
+  afterEach(()=>{vi.restoreAllMocks();vi.unstubAllEnvs();});
+  it("requires six retired identities, five unique commitments, one atomic issuance, no legacy route",async()=>{
+    const prior=historical.map(r=>({id:r.id,name:r.name,isActive:false}));
+    let observed=prior.slice(0,5), rows:any[]=[], attempts=0;
+    const dialect=new PgDialect();
+    const tx=vi.spyOn(db,"transaction").mockImplementation((async(operation:(tx:any)=>Promise<unknown>)=>{
+      let inserts=0;
+      return operation({
+        select:()=>({from:()=>({where:(p:any)=>{
+          expect(dialect.sqlToQuery(p).params).toEqual(historical.map(r=>r.id));
+          return {for:async(mode:string)=>{expect(mode).toBe("update");return observed;}};
+        }})}),
+        insert:()=>({values:(v:any)=>{
+          if(++inserts===1){rows=v;return {onConflictDoNothing:()=>({returning:async()=>++attempts===1?rows.map(r=>({id:r.id})):[]})};}
+          expect(v.resourceId).toBe(UJI10_QA_TEAM_GRANT);
+          expect(v.details.limits).toEqual({leader:2,team_a:1,team_b:1,team_c:1,team_d:1});
+          return {execute:async()=>({rowCount:1})};
+        }}),
+      });
+    }) as never);
+    const a=app();
+    const approve=(suffix:string)=>request(a).post(mobile+suffix).set("Host",UJI10_QA_HOST).set("Origin","https://"+UJI10_QA_HOST).send({});
+    for(const suffix of ["/approve","/retest/approve","/observer-retest/approve"])expect((await approve(suffix)).status).toBe(403);
+    auth.owner=false;expect((await approve("/team/approve")).status).toBe(401);auth.owner=true;
+    vi.stubEnv("UJI10_QA_VPS_TEAM_D_TOKEN_SHA256",sha(tokens.team_c));
+    expect((await approve("/team/approve")).status).toBe(403);
+    vi.stubEnv("UJI10_QA_VPS_TEAM_D_TOKEN_SHA256",sha(tokens.team_d));
+    expect(tx).not.toHaveBeenCalled();
+    expect((await approve("/team/approve")).status).toBe(503);
+    observed=prior.map((r,i)=>i===5?{...r,isActive:true}:r);
+    expect((await approve("/team/approve")).status).toBe(503);
+    observed=prior;
+    const result=await approve("/team/approve");
+    expect(result.status).toBe(201);
+    expect(result.body.roles).toEqual(UJI10_QA_TEAM_ROLES);
+    expect(rows.map(r=>r.tokenHash)).toEqual(UJI10_QA_TEAM_ROLES.map(r=>sha(tokens[r.role])));
+    expect(rows.every(r=>r.metadata.grant===UJI10_QA_TEAM_GRANT && r.metadata.requestsUsed===0 && r.expiresAt.getTime()-r.createdAt.getTime()===900000 && r.scopes.join(",")==="model:chat")).toBe(true);
+    expect(JSON.stringify(result.body)).not.toContain(sha(tokens.leader));
+    expect((await approve("/team/approve")).status).toBe(409);
+  });
+  it("cleanup proof revokes only five fixed team identities", async()=>{
+    const dialect=new PgDialect(), predicates:any[]=[];
+    vi.spyOn(db,"transaction").mockImplementation((async(operation:(tx:any)=>Promise<unknown>)=>operation({
+      update:()=>({set:(v:any)=>{expect(v.isActive).toBe(false);return {where:(p:any)=>{predicates.push(dialect.sqlToQuery(p));return {returning:async()=>[{id:"fixture"}]};}};}}),
+      insert:()=>({values:(v:any)=>{expect(v.resourceId).toBe(UJI10_QA_TEAM_GRANT);return {execute:async()=>({rowCount:1})};}}),
+    })) as never);
+    const a=app(), revoke=(token:string)=>request(a).post(mobile+"/revoke").set("Host",UJI10_QA_HOST).set("Authorization","Bearer "+token).send({});
+    expect((await revoke(tokens.leader)).status).toBe(403);
+    expect((await revoke(synthetic.revoke)).body).toEqual({revoked:5});
+    expect(predicates).toHaveLength(5);
+    for(const [i,role] of UJI10_QA_TEAM_ROLES.entries()){
+      expect(predicates[i].params).toContain(role.id);
+      expect(predicates[i].params).toContain(sha(tokens[role.role]));
+      for(const old of historical)expect(predicates[i].params).not.toContain(old.id);
     }
   });
 });
