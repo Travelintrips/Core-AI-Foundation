@@ -46,6 +46,7 @@ import { cn } from "@/lib/utils";
 import { useHealthCheck } from "@workspace/api-client-react";
 import { useInternalAuth } from "@/hooks/use-internal-auth";
 import { useLang } from "@/lib/i18n";
+import { Uji10DevNav } from "./uji10-dev-nav";
 
 interface LayoutProps {
   children: React.ReactNode;
@@ -222,6 +223,7 @@ export function Layout({ children }: LayoutProps) {
 
         {/* Nav sections */}
         <div className="flex-1 overflow-y-auto py-3 scrollbar-none">
+          <Uji10DevNav hostname={window.location.hostname} user={user} />
           {NAV_SECTIONS_DEF.map((section) => (
             <div key={section.sectionKey} className="mb-1">
               <div
