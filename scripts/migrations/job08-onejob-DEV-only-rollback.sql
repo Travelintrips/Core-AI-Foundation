@@ -55,6 +55,7 @@ DROP FUNCTION job08_dev.recover_b(uuid,text,text,integer,integer,text,integer,in
 DROP FUNCTION job08_dev.checkpoint_a(uuid,bigint,text,integer);
 DROP FUNCTION job08_dev.claim_a(uuid,text,text,integer,integer);
 DROP FUNCTION job08_dev._validate_runner(text,text,integer,integer);
+DROP FUNCTION job08_dev.admit_from_reserved(uuid,text,text,text);
 DROP FUNCTION job08_dev.admit(uuid,text,text,text,text);
 DROP FUNCTION job08_dev._live(uuid);
 DROP FUNCTION job08_dev.register(uuid,text,text,text,timestamptz);
