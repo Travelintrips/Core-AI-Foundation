@@ -17,7 +17,8 @@ const PURPOSE='master483-job08-v1', WORKER_A='job08-v1-worker-a', WORKER_B='job0
 const A_LEASE=20, B_LEASE=20, MAX_MS=90_000, SQL_TIMEOUT=5_000;
 const CA_FILE='/etc/job08-dev-supervisor/dev-ca.pem', EVIDENCE='/var/lib/job08-dev-supervisor/receipts';
 const HERE=fileURLToPath(import.meta.url), require=createRequire(new URL('../../lib/db/package.json',import.meta.url));
-const MIN_ENV={PATH:'/usr/bin:/bin',LANG:'C.UTF-8',LC_ALL:'C.UTF-8',TZ:'UTC',APP_ENV:'development',NODE_ENV:'development'};
+const PRELOAD='/opt/job08-dev-supervisor/custody/libjob08-nondump.so';
+const MIN_ENV={LD_PRELOAD:PRELOAD,PATH:'/usr/bin:/bin',LANG:'C.UTF-8',LC_ALL:'C.UTF-8',TZ:'UTC',APP_ENV:'development',NODE_ENV:'development'};
 const UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const SHA=/^[a-f0-9]{40}$/, DIGEST=/^[a-f0-9]{64}$/;
 const SEQ=['CORE_ADMITTED','A_CLAIMED','A_CHECKPOINTED','B_RECOVERED','B_COMPLETED'];
@@ -96,6 +97,29 @@ export function makeExitAttestation(m,key,supervisor,old,next,exit,checkpointEve
   need(key?.asymmetricKeyType==='ed25519'&&hash(createPublicKey(key).export({format:'der',type:'spki'}))===m.supervisorKeySha256,'SIGNER_KEY_PIN_MISMATCH');
   const signature=sign(null,Buffer.from(canonical(payload)),key).toString('base64url');
   const envelope=canonical({payload,signature});return {envelope,ref:hash(envelope)};
+}
+export function verifyCustodyKernelState(status, limits, scope, procOwners){
+  const lines=status.split('\n');
+  const field=name=>lines.find(x=>x.startsWith(name+':'))?.slice(name.length+1).trim();
+  // Real kernel evidence, not a caller-asserted environment marker. Root-only
+  // signer descriptor still binds an authorized custodian; this guard alone
+  // cannot identify every BPF instruction or authenticate arbitrary launchers.
+  need(field('NoNewPrivs')==='1'&&field('Seccomp')==='2'&&Number(field('Seccomp_filters'))>=1&&
+    ['CapInh','CapPrm','CapEff','CapBnd','CapAmb'].every(x=>/^0+$/.test(field(x)??''))&&
+    /^[123]$/.test(scope.trim())&&Array.isArray(procOwners)&&procOwners.length===2&&procOwners.every(x=>x.uid===0&&x.gid===0)&&
+    /^Max core file size\s+0\s+0\s+bytes\s*$/m.test(limits),'CUSTODY_KERNEL_STATE_DENIED');
+}
+function requireCustody(){
+  verifyCustodyKernelState(readFileSync('/proc/self/status','utf8'),readFileSync('/proc/self/limits','utf8'),
+    readFileSync('/proc/sys/kernel/yama/ptrace_scope','utf8'),[lstatSync('/proc/self/environ'),lstatSync('/proc/self/mem')]);
+  const p=lstatSync(PRELOAD);need(process.env.LD_PRELOAD===PRELOAD&&p.isFile()&&p.uid===0&&(p.mode&0o022)===0&&process.versions.node.startsWith('22.'),'PINNED_RUNTIME_DENIED');
+}
+function loadWorkerDsn(){
+  need(process.env.JOB08_SUPERVISOR_DSN_FD==='4','DSN_FD_SCOPE_DENIED');
+  const fd=4;let b;
+  try{const st=fstatSync(fd);need(st.isFile()&&st.uid===0&&(st.mode&0o077)===0&&st.size>0&&st.size<=4096,'DSN_FD_SCOPE_DENIED');
+    b=readFileSync(fd);const raw=b.toString('utf8').replace(/\n$/,'');need(!/[\r\n\t ]/.test(raw),'DSN_FD_SCOPE_DENIED');parseWorkerDsn(raw);return raw;
+  }finally{b?.fill(0);closeSync(fd);}
 }
 function checkExecutable(m){need(hash(readFileSync(HERE))===m.sourceSha256,'SUPERVISOR_SOURCE_HASH_MISMATCH');}
 function evidenceDirectory(){const s=lstatSync(EVIDENCE);need(s.isDirectory()&&!s.isSymbolicLink()&&s.uid===process.getuid()&&(s.mode&0o077)===0,'EVIDENCE_DIRECTORY_DENIED');}
@@ -177,9 +201,11 @@ function awaitEvent(child,event,deadline){return new Promise((resolve,reject)=>{
   timer=setTimeout(()=>{clean();reject(new Hold('CHILD_TIMEOUT'));},left(deadline));
 });}
 async function workerMain(mode){
-  need(process.connected&&typeof process.send==='function','IPC_REQUIRED');
+  need(process.connected&&typeof process.send==='function','IPC_REQUIRED');requireCustody();
   process.on('disconnect',()=>process.exit(1));
-  const request=await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Hold('PARENT_ASSIGNMENT_TIMEOUT')),SQL_TIMEOUT);process.once('message',x=>{clearTimeout(timer);resolve(x);});});
+  const assignment=new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Hold('PARENT_ASSIGNMENT_TIMEOUT')),SQL_TIMEOUT);process.once('message',x=>{clearTimeout(timer);resolve(x);});});
+  await new Promise((resolve,reject)=>process.send({ready:true,mode,process:processIdentity()},err=>err?reject(new Hold('IPC_READY_FAILED')):resolve()));
+  const request=await assignment;
   need(exactKeys(request,['manifest','dsn','process','old','exitRef','exitAttestation']),'IPC_SCOPE_DENIED');
   const m=validateManifest(request.manifest);checkExecutable(m);
   const proc=processIdentity();need(sameProc(proc,request.process),'IPC_PROCESS_SCOPE_DENIED');
@@ -192,9 +218,9 @@ async function workerMain(mode){
 }
 function startChild(mode,deadline){
   const child=fork(HERE,[`--worker-${mode}`],{env:MIN_ENV,execArgv:[],stdio:['ignore','ignore','ignore','ipc']});
-  const receipt=awaitEvent(child,'message',deadline);receipt.catch(()=>{}); // attach immediately
+  const ready=awaitEvent(child,'message',deadline);ready.catch(()=>{}); // attach immediately
   const exit=awaitEvent(child,'exit',deadline);exit.catch(()=>{});
-  try{const proc=processIdentity(child.pid);return {child,proc,receipt,exit,assign(m,dsn,old=null,exitRef=null,exitAttestation=null){child.send({manifest:m,dsn,process:proc,old,exitRef,exitAttestation});}};}
+  try{const proc=processIdentity(child.pid);return {child,proc,exit,async assign(m,dsn,old=null,exitRef=null,exitAttestation=null){const [r]=await ready;need(r?.ready===true&&r.mode===mode&&sameProc(r.process,proc),'CHILD_CUSTODY_READY_DENIED');const receipt=awaitEvent(child,'message',deadline);receipt.catch(()=>{});child.send({manifest:m,dsn,process:proc,old,exitRef,exitAttestation});return receipt;}};}
   catch(e){if(child.pid)child.kill('SIGKILL');throw e;}
 }
 async function reap(c){if(!c||c.child.exitCode!==null||c.child.signalCode!==null)return;const exit=new Promise(resolve=>c.child.once('exit',resolve));c.child.kill('SIGKILL');await Promise.race([exit,delay(1000)]);}
@@ -202,15 +228,15 @@ function checkChildMessage(message,mode,proc){need(message?.ok===true&&message.m
 
 async function supervisorMain(){
   need(process.platform==='linux'&&process.argv.length===2&&process.getuid()>0,'DEDICATED_UNPRIVILEGED_LINUX_REQUIRED');
-  const m=manifestFromEnv(process.env);checkExecutable(m);evidenceDirectory();const key=loadSigner(m);
-  const raw=process.env.JOB08_WORKER_DATABASE_URL;parseWorkerDsn(raw);delete process.env.JOB08_WORKER_DATABASE_URL;
+  requireCustody();const m=manifestFromEnv(process.env);checkExecutable(m);evidenceDirectory();const key=loadSigner(m);
+  need(!process.env.JOB08_WORKER_DATABASE_URL,'DSN_ENV_DENIED');const raw=loadWorkerDsn();
   const deadline=performance.now()+MAX_MS, supervisor=processIdentity();let db,a,b;
   try{
     db=await connect(raw,m);
     const initial=await db.call('snapshot',[m.jobId]);checkSnapshot(initial.value,m,'ADMITTED');
     need(millis(initial.value.approval_deadline)-millis(initial.db_now)>MAX_MS,'OWNER_WINDOW_TOO_SHORT');
     writeReceipt(m,'start',{supervisor,observedAt:new Date().toISOString(),source:cleanSnapshot(initial.value)});
-    a=startChild('a',deadline);a.assign(m,raw);const [aMessage]=await a.receipt;
+    a=startChild('a',deadline);const [aMessage]=await a.assign(m,raw);
     const aReceipt=checkChildMessage(aMessage,'a',a.proc);
     const checkpoint=await db.call('snapshot',[m.jobId]);const before=checkSnapshot(checkpoint.value,m,'A_CHECKPOINTED',a.proc);
     need(JSON.stringify(aReceipt)===JSON.stringify(cleanSnapshot(before))&&sameProc(processIdentity(a.proc.pid),a.proc)&&millis(before.lease_until)>millis(checkpoint.db_now),'A_CHECKPOINT_NOT_CONFIRMED');
@@ -227,7 +253,7 @@ async function supervisorMain(){
       if(millis(check.db_now)>=millis(s.lease_until)){dbLeaseObservedAt=new Date(millis(check.db_now)).toISOString();break;}await delay(Math.min(500,left(deadline)));}
     proveGone(a.proc);b=startChild('b',deadline);const att=makeExitAttestation(m,key,supervisor,a.proc,b.proc,{signal,exitCode,killRequestedAt,exitedAt},before.source_events[2].event_id,before.lease_until,dbLeaseObservedAt);
     const exitRef=persistBytes(m,'exit-attestation',Buffer.from(att.envelope));need(exitRef===att.ref,'EXIT_ATTESTATION_HASH_MISMATCH');
-    b.assign(m,raw,a.proc,exitRef,att.envelope);const [bMessage]=await b.receipt;
+    const [bMessage]=await b.assign(m,raw,a.proc,exitRef,att.envelope);
     const bReceipt=checkChildMessage(bMessage,'b',b.proc);const [bExit,bSig]=await b.exit;
     need(bExit===0&&bSig===null,'B_PROCESS_EXIT_MISMATCH');
     const final=await db.call('snapshot',[m.jobId]);const s=checkSnapshot(final.value,m,'COMPLETED',b.proc,a.proc,exitRef,att.envelope);
