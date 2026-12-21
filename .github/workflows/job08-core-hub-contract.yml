@@ -37,6 +37,11 @@ jobs:
         with:
           node-version: 24
       - run: node --test scripts/dev/job08-dev-onejob-scope.test.mjs scripts/dev/job08-live-supervisor.test.mjs
+      - name: Isolated custodian source checks (no Docker run)
+        run: |
+          sh -n scripts/dev/job08-custodian-entry.sh
+          python3 scripts/dev/job08-custodian-launch-test.py
+          node --test scripts/dev/job08-owner-ui.test.mjs
       - name: Disposable database only (reject real migration guard first)
         env:
           JOB08_DISPOSABLE_DATABASE_URL: postgresql://postgres:fixture_job08_only@127.0.0.1:5432/job08_disposable
