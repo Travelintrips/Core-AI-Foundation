@@ -21,12 +21,16 @@ export function exactDevDatabaseUrl(raw: string): boolean {
   } catch { return false; }
 }
 
-export function exactJob08Scope(env: Env, buildSha: string, host: string, dbUrl: string) {
+export function exactJob08Scope(env: Env, buildSha: string, host: string, dbUrl: string, nowMs = Date.now()) {
   const jobId = env.JOB08_CORE_EXPECTED_JOB_ID ?? "";
   const sha = env.JOB08_CORE_REVIEWED_SHA ?? "";
+  const expiry = env.JOB08_CORE_ACTIVATION_EXPIRES_AT ?? "";
+  const expiryMs = Date.parse(expiry);
+  if (!Number.isFinite(expiryMs) || new Date(expiryMs).toISOString() !== expiry ||
+      !Number.isFinite(nowMs) || expiryMs <= nowMs || expiryMs - nowMs > 900_000) return null;
   if (env.APP_ENV !== "development" || env.NODE_ENV !== "development" ||
     env.JOB08_CORE_ADMISSION_ENABLED !== "true" || env.AI_DEV_SAFE_WORKERS_ENABLED !== "false" ||
-    env.AI_DISPATCHER_ENABLED !== "false" || env.B00106_REVIEWER_ISSUANCE_ENABLED !== "false" ||
+    env.AI_DISPATCHER_ENABLED !== "false" || env.AI_PRODUCTION_WORKERS_ALLOWED !== "false" || env.B00106_REVIEWER_ISSUANCE_ENABLED !== "false" ||
     env.SUPABASE_PROD_DATABASE_URL ||
     env.SUPABASE_URL_DEV !== "https://" + JOB08_DEV_PROJECT + ".supabase.co" ||
     host !== JOB08_DEV_HOST || !UUID.test(jobId) || !SHA.test(sha) ||
