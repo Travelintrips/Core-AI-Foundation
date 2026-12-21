@@ -299,6 +299,24 @@ BEGIN
 END;
 $$;
 
+-- Core's authenticated Owner page reads the already persisted Hub reservation
+-- server-side. The approval reference never crosses browser origins or appears
+-- in a URL/form. Restricted to the existing scoped Core runtime principal.
+CREATE FUNCTION job08_dev.admit_from_reserved(p_job_id uuid,p_approver text,p_release_sha text,p_owner_session_digest text) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog SET TimeZone='UTC'
+AS $$
+DECLARE r job08_dev.reservation%ROWTYPE; ref text;
+BEGIN
+  r := job08_dev._live(p_job_id);
+  IF r.purpose <> 'master483-job08-v1'
+    OR p_approver IS NULL OR p_approver !~ '^core-owner:[^[:cntrl:]]+$' OR length(p_approver)>256
+    OR p_owner_session_digest IS NULL OR p_owner_session_digest !~ '^[a-f0-9]{64}$'
+  THEN RAISE EXCEPTION 'JOB08: invalid bound Core Owner admission'; END IF;
+  ref := encode(sha256(convert_to(jsonb_build_array(r.owner_approval_ref,p_job_id,p_approver,p_release_sha,p_owner_session_digest)::text,'UTF8')),'hex');
+  RETURN job08_dev.admit(p_job_id,r.owner_approval_ref,p_approver,p_release_sha,ref);
+END;
+$$;
+
 CREATE FUNCTION job08_dev._validate_runner(p_runner_id text,p_process_id text,p_pid integer,p_lease_seconds integer) RETURNS void
 LANGUAGE plpgsql SET search_path=pg_catalog
 AS $$
@@ -430,7 +448,7 @@ AS $$ SELECT to_jsonb(a) FROM job08_dev.hub_ack a WHERE a.job_id=p_job_id; $$;
 -- Default PostgreSQL FUNCTION execute privilege includes PUBLIC: remove it
 -- after all definitions, but before COMMIT. No direct table grants.
 REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA job08_dev FROM PUBLIC, aicore_dev_runtime, job08_dev_worker, job08_dev_hub, job08_dev_receiver;
-GRANT EXECUTE ON FUNCTION job08_dev.admit(uuid,text,text,text,text),job08_dev.source_snapshot(uuid) TO aicore_dev_runtime;
+GRANT EXECUTE ON FUNCTION job08_dev.admit(uuid,text,text,text,text),job08_dev.admit_from_reserved(uuid,text,text,text),job08_dev.source_snapshot(uuid) TO aicore_dev_runtime;
 GRANT EXECUTE ON FUNCTION job08_dev.claim_a(uuid,text,text,integer,integer),job08_dev.checkpoint_a(uuid,bigint,text,integer),
   job08_dev.recover_b(uuid,text,text,integer,integer,text,integer,integer,text,text),
   job08_dev.complete_b(uuid,bigint,text,integer),job08_dev.source_snapshot(uuid) TO job08_dev_worker;
