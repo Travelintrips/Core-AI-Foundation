@@ -121,6 +121,7 @@ import AiCoreActivityPage from "@/pages/ai-core-activity";
 import McpPairApproval from "@/pages/mcp-pair";
 import UserManagement from "@/pages/user-management";
 import Uji10QaMobileApproval from "@/pages/uji10-qa-mobile";
+import Job08OwnerAdmission from "@/pages/job08-owner-admission";
 
 const queryClient = new QueryClient();
 
@@ -266,6 +267,9 @@ function AdminRouter() {
 }
 
 function AppRoutes() {
+  if (window.location.hostname === "dev.cstlogistic.co.id" && window.location.pathname === "/job08-owner-admission") {
+    return <Job08OwnerAdmission />;
+  }
   if (window.location.hostname === "dev.cstlogistic.co.id" && window.location.pathname === "/uji10-qa") {
     return <Uji10QaMobileApproval />;
   }
