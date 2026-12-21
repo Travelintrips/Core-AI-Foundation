@@ -24,7 +24,11 @@ export function exactDevDatabaseUrl(raw: string): boolean {
 export function exactJob08Scope(env: Env, buildSha: string, host: string, dbUrl: string) {
   const jobId = env.JOB08_CORE_EXPECTED_JOB_ID ?? "";
   const sha = env.JOB08_CORE_REVIEWED_SHA ?? "";
-  if (env.APP_ENV !== "development" || env.NODE_ENV !== "development" ||
+  const deadline = Date.parse(env.JOB08_CORE_ACTIVATION_DEADLINE ?? "");
+  const now = Date.now();
+  if (!Number.isFinite(deadline) || deadline <= now || deadline > now + 30 * 60_000 ||
+    env.AI_PRODUCTION_WORKERS_ALLOWED !== "false" ||
+    env.APP_ENV !== "development" || env.NODE_ENV !== "development" ||
     env.JOB08_CORE_ADMISSION_ENABLED !== "true" || env.AI_DEV_SAFE_WORKERS_ENABLED !== "false" ||
     env.AI_DISPATCHER_ENABLED !== "false" || env.B00106_REVIEWER_ISSUANCE_ENABLED !== "false" ||
     env.SUPABASE_PROD_DATABASE_URL ||
