@@ -2,11 +2,12 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { Router, type Request, type Response, type NextFunction } from "express";
+import { Router, urlencoded, type Request, type Response, type NextFunction } from "express";
 import jwt from "jsonwebtoken";
 import { pool, resolveDatabaseUrl } from "@workspace/db";
 import { requireAuth, requireInternalRole, requirePasswordChanged } from "../middleware/internalAuth.js";
 import { SESSION_COOKIE_NAME } from "../services/internalAuthService.js";
+import { ownerFormToken, validOwnerForm, ownerApprovalHtml } from "../services/job08OwnerApprovalPage.js";
 import { exactJob08Scope, exactJob08Intent, JOB08_DEV_HOST, JOB08_PURPOSE } from "../services/job08DevOneJobScope.js";
 
 const router = Router();
@@ -73,5 +74,48 @@ router.post(base + "/admit", ...guards, async (req, res) => {
     if (!r.rows[0]?.source) { res.status(409).json({ error: "JOB08_ADMISSION_NOT_COMMITTED" }); return; }
     res.status(202).json({ source: r.rows[0].source, purpose: JOB08_PURPOSE, genericDispatchPermitted: false });
   } catch { res.status(409).json({ error: "JOB08_ADMISSION_NOT_COMMITTED" }); }
+});
+// Browser form uses the same Owner guards, exact purpose, DB reservation and
+// deployment pin. No cross-origin popup, raw session or Hub approval reference.
+function page(res: Response, status: number, view: "approve" | "committed" | "hold", jobId?: string, csrf?: string) {
+  res.setHeader("Content-Security-Policy", "default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'");
+  res.setHeader("Referrer-Policy", "no-referrer");
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  return res.status(status).type("html").send(ownerApprovalHtml(view, jobId, csrf));
+}
+router.get(base + "/approval", ...guards, async (req, res) => {
+  const token = freshOwner(req);
+  if (!token) { page(res, 401, "hold"); return; }
+  const { jobId, sha } = res.locals.job08 as { jobId: string; sha: string };
+  try {
+    const result = await pool.query("SELECT job08_dev.source_snapshot($1::uuid) AS source", [jobId]);
+    const source = result.rows[0]?.source;
+    if (!source || source.job_id !== jobId || source.purpose !== JOB08_PURPOSE) { page(res, 409, "hold"); return; }
+    if (source.source_state !== "RESERVED") {
+      page(res, source.core_release_sha === sha && !!source.task_id && !!source.command_id ? 200 : 409,
+        source.core_release_sha === sha && !!source.task_id && !!source.command_id ? "committed" : "hold"); return;
+    }
+    if (!(Date.parse(source.approval_deadline) > Date.parse(source.db_now))) { page(res, 409, "hold"); return; }
+    page(res, 200, "approve", jobId, ownerFormToken(process.env.SESSION_SECRET!, token, jobId, sha));
+  } catch { page(res, 503, "hold"); }
+});
+router.post(base + "/approval", ...guards, urlencoded({ extended: false, limit: "1kb", parameterLimit: 3 }), async (req, res) => {
+  const token = freshOwner(req);
+  if (!token) { page(res, 401, "hold"); return; }
+  if (req.get("origin") !== "https://" + JOB08_DEV_HOST || !req.is("application/x-www-form-urlencoded")) {
+    page(res, 403, "hold"); return;
+  }
+  const { jobId, sha } = res.locals.job08 as { jobId: string; sha: string };
+  if (!validOwnerForm(req.body, jobId, ownerFormToken(process.env.SESSION_SECRET!, token, jobId, sha))) {
+    page(res, 400, "hold"); return;
+  }
+  const approver = "core-owner:" + String(req.internalUser!.id);
+  const sessionDigest = createHash("sha256").update(JSON.stringify([JOB08_PURPOSE, jobId, sha, approver, token])).digest("hex");
+  try {
+    const result = await pool.query("SELECT job08_dev.admit_from_reserved($1::uuid,$2::text,$3::text,$4::text) AS source", [jobId, approver, sha, sessionDigest]);
+    const source = result.rows[0]?.source;
+    if (!source || source.job_id !== jobId || source.core_release_sha !== sha || !source.task_id || !source.command_id) { page(res, 409, "hold"); return; }
+    page(res, 202, "committed");
+  } catch { page(res, 409, "hold"); }
 });
 export default router;
