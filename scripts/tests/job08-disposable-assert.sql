@@ -19,6 +19,8 @@ $$;
 SELECT job08_fixture.require(NOT has_function_privilege('aicore_dev_runtime','job08_dev.register(uuid,text,text,text,timestamptz)','EXECUTE'),'Core cannot register');
 SELECT job08_fixture.require(NOT has_function_privilege('aicore_dev_runtime','job08_dev.claim_a(uuid,text,text,integer,integer)','EXECUTE'),'Core cannot claim');
 SELECT job08_fixture.require(NOT has_function_privilege('job08_dev_worker','job08_dev.admit(uuid,text,text,text,text)','EXECUTE'),'worker cannot admit');
+SELECT job08_fixture.require(has_function_privilege('aicore_dev_runtime','job08_dev.admit_from_reserved(uuid,text,text,text)','EXECUTE'),'Core-only bound Owner admission');
+SELECT job08_fixture.require(NOT has_function_privilege('job08_dev_worker','job08_dev.admit_from_reserved(uuid,text,text,text)','EXECUTE') AND NOT has_function_privilege('job08_dev_receiver','job08_dev.admit_from_reserved(uuid,text,text,text)','EXECUTE') AND NOT has_function_privilege('job08_dev_hub','job08_dev.admit_from_reserved(uuid,text,text,text)','EXECUTE'),'no temporary role can admit');
 SELECT job08_fixture.require(NOT has_function_privilege('job08_dev_worker','job08_dev.ack(uuid,bigint,uuid,text)','EXECUTE'),'worker cannot ACK');
 SELECT job08_fixture.require(NOT has_function_privilege('job08_dev_hub','job08_dev.ack(uuid,bigint,uuid,text)','EXECUTE'),'registrar cannot ACK');
 SELECT job08_fixture.require(NOT has_function_privilege('job08_dev_receiver','job08_dev.register(uuid,text,text,text,timestamptz)','EXECUTE'),'receiver cannot register');
@@ -46,7 +48,8 @@ SELECT job08_fixture.expect_denied(format('DELETE FROM public.ai_tasks WHERE id=
 SELECT job08_fixture.expect_denied(format('INSERT INTO public.ai_execution_jobs(company_id,task_id) VALUES(%L,%s)','default',current_setting('job08.fixture_hub_id')),'generic execution linkage denied');
 SET ROLE aicore_dev_runtime;
 SELECT job08_fixture.expect_denied(format('SELECT job08_dev.admit(%L,%L,%L,%L,%L)',current_setting('job08.fixture_job_id'),repeat('f',64),'fixture-core-owner',repeat('c',40),repeat('d',64)),'invalid independent Core admission');
-SELECT job08_dev.admit(current_setting('job08.fixture_job_id')::uuid,repeat('a',64),'fixture-core-owner',repeat('c',40),repeat('d',64)) AS admitted \gset
+SELECT job08_fixture.expect_denied(format('SELECT job08_dev.admit_from_reserved(%L,%L,%L,%L)',current_setting('job08.fixture_job_id'),'unbound-owner',repeat('c',40),repeat('d',64)),'invalid bound Core Owner admission');
+SELECT job08_dev.admit_from_reserved(current_setting('job08.fixture_job_id')::uuid,'core-owner:fixture',repeat('c',40),repeat('d',64)) AS admitted \gset
 SELECT job08_fixture.require((:'admitted'::jsonb->>'source_state')='ADMITTED','admitted');
 RESET ROLE;
 SET ROLE job08_dev_worker;
