@@ -5,6 +5,7 @@ on:
     paths:
       - 'artifacts/api-server/src/routes/job08-dev-onejob.ts'
       - 'artifacts/api-server/src/services/job08DevOneJobScope.ts'
+      - 'artifacts/api-server/src/services/job08OwnerApprovalPage.ts'
       - 'scripts/dev/job08-*'
       - 'scripts/migrations/job08-*'
       - 'scripts/tests/job08-*'
@@ -36,7 +37,18 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-      - run: node --test scripts/dev/job08-dev-onejob-scope.test.mjs scripts/dev/job08-live-supervisor.test.mjs
+      - run: node --test scripts/dev/job08-dev-onejob-scope.test.mjs scripts/dev/job08-live-supervisor.test.mjs scripts/dev/job08-owner-form.test.mjs scripts/dev/job08-custody-kernel.test.mjs
+      - name: New custody native synthetic tests (no secrets or live host)
+        run: |
+          set -euo pipefail
+          temp="$(mktemp -d)"
+          trap 'rm -rf -- "$temp"' EXIT
+          cc -std=c17 -O2 -Wall -Wextra -Werror scripts/dev/job08-custody-launcher.c -lcrypto -o "$temp/launcher"
+          cc -std=c17 -O2 -Wall -Wextra -Werror scripts/dev/job08-custody-launcher.test.c -lcrypto -o "$temp/test"
+          "$temp/test"
+          cc -std=c17 -O2 -Wall -Wextra -Werror -fPIC -shared -Wl,-z,relro,-z,now scripts/dev/job08-nondump-preload.c -o "$temp/libguard.so"
+          cc -std=c17 -O2 -Wall -Wextra -Werror scripts/dev/job08-nondump-preload.test.c -o "$temp/preload-test"
+          LD_PRELOAD="$temp/libguard.so" "$temp/preload-test"
       - name: Disposable database only (reject real migration guard first)
         env:
           JOB08_DISPOSABLE_DATABASE_URL: postgresql://postgres:fixture_job08_only@127.0.0.1:5432/job08_disposable
