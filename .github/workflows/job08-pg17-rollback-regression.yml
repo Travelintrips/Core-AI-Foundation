@@ -1,0 +1,37 @@
+name: JOB-08 PG17 creator-edge rollback regression (disposable only)
+on:
+  pull_request:
+    branches: [develop]
+    paths:
+      - 'scripts/migrations/job08-onejob-DEV-only-rollback.sql'
+      - 'scripts/tests/job08-rollback-pg17.sh'
+      - '.github/workflows/job08-pg17-rollback-regression.yml'
+permissions:
+  contents: read
+jobs:
+  pg17-rollback:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: job08_fixture_bootstrap
+          POSTGRES_PASSWORD: fixture_rollback_only
+          POSTGRES_DB: job08_rollback_disposable
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U job08_fixture_bootstrap -d job08_rollback_disposable"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: New nonsuperuser PG17 rollback-only regression
+        env:
+          JOB08_ROLLBACK_DATABASE_URL: postgresql://job08_fixture_bootstrap:fixture_rollback_only@127.0.0.1:5432/job08_rollback_disposable
+          JOB08_DISPOSABLE_APPROVED: LOCAL_EPHEMERAL_ONLY
+        run: bash scripts/tests/job08-rollback-pg17.sh

@@ -25,7 +25,16 @@ BEGIN
   IF (SELECT count(*) FROM pg_roles WHERE rolname IN('job08_dev_hub','job08_dev_receiver','job08_dev_worker')
     AND NOT rolcanlogin AND NOT rolsuper AND NOT rolbypassrls AND NOT rolcreaterole AND NOT rolcreatedb AND NOT rolreplication)<>3
     OR EXISTS(SELECT 1 FROM pg_auth_members m JOIN pg_roles r ON r.oid=m.roleid OR r.oid=m.member
-      WHERE r.rolname IN('job08_dev_hub','job08_dev_receiver','job08_dev_worker'))
+      WHERE r.rolname IN('job08_dev_hub','job08_dev_receiver','job08_dev_worker')
+        -- PG16+ CREATEROLE automatically grants its creator ADMIN OPTION,
+        -- without INHERIT or SET, from bootstrap superuser (OID 10).
+        -- DEV metadata independently confirmed this exact edge. It is not a
+        -- runtime membership. Reject all other inbound/outbound edges,
+        -- including additional grants to postgres and any consumer LOGIN.
+        AND NOT (m.roleid=r.oid
+          AND m.member=(SELECT oid FROM pg_roles WHERE rolname=current_user)
+          AND m.grantor=10
+          AND m.admin_option AND NOT m.inherit_option AND NOT m.set_option))
   THEN RAISE EXCEPTION 'JOB08: role drift or membership; rollback prohibited'; END IF;
   IF NOT EXISTS(SELECT 1 FROM pg_trigger t JOIN pg_proc p ON p.oid=t.tgfoid
       JOIN pg_namespace n ON n.oid=p.pronamespace WHERE t.tgrelid='public.ai_tasks'::regclass
