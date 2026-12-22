@@ -77,3 +77,51 @@ test("uncertain persistence must reconcile, no retry",async()=>{
   assert.equal((await acceptSopReadReceipt(receipt,ctx,ctx.executorId,read,store)).reason,"STORE_RESULT_UNCERTAIN_RECONCILE");
   assert.equal(writes,1);
 });
+
+function projectContext(repository) {
+  return {...ctx, repository, projectPin:pin(repository,base,"AGENTS.md",guide)};
+}
+for (const repository of ["bizportal/bizportal-app","divarestorxr-dev/Tenant-POS"]) {
+  test("exact staged external project pin "+repository,async()=>{
+    const c=projectContext(repository),r=await buildSopReadReceipt(c,read);
+    assert.equal((await verifySopReadReceipt(r,c,c.executorId,read)).matched,true);
+  });
+}
+for (const repository of ["bizportal/other-repo","divarestorxr-dev/other-repo","BIZPORTAL/bizportal-app"]) {
+  test("reject unrelated external pin "+repository,async()=>
+    assert.rejects(buildSopReadReceipt(projectContext(repository),read),/INVALID_DOCUMENT_PINS/));
+}
+test("deny cross-project external runbook",async()=>{
+  const c=projectContext("bizportal/bizportal-app");
+  await assert.rejects(buildSopReadReceipt({...c,runbookPins:[...c.runbookPins,
+    pin("divarestorxr-dev/Tenant-POS",base,"AGENTS.md",guide)]},read),/INVALID_DOCUMENT_PINS/);
+});
+test("persist verified request snapshot during async read, not mutated caller object",async()=>{
+  const c=structuredClone(ctx),r=structuredClone(await buildSopReadReceipt(c,read));let row;
+  const result=await acceptSopReadReceipt(r,c,c.executorId,async p=>{
+    r.checkpointRef="unverified";r.approvedActions.push("deploy");return read(p);
+  },{async commitIfCurrent({evidence,fingerprint}){
+    row={...evidence,fingerprint};return "inserted";
+  },async readBack(){return row}});
+  assert.equal(result.matched,true);assert.equal(row.checkpointRef,ctx.checkpointRef);
+  assert.deepEqual(row.approvedActions,["read"]);
+});
+test("store compares original context against changed live fence",async()=>{
+  const c=structuredClone(ctx),r=await buildSopReadReceipt(c,read);let liveFence=c.leaseFence;
+  const result=await acceptSopReadReceipt(r,c,c.executorId,async p=>{
+    liveFence=3;c.leaseFence=3;return read(p);
+  },{async commitIfCurrent({context}){assert.equal(context.leaseFence,2);return context.leaseFence===liveFence?"inserted":"conflict"},
+  async readBack(){assert.fail("no ACK on fence conflict")}});
+  assert.equal(result.reason,"STALE_OR_CONFLICT");
+});
+test("snapshot refuses non-data receipt before store",async()=>{
+  const r={...receipt,bad:()=>{}};let writes=0;
+  const result=await acceptSopReadReceipt(r,ctx,ctx.executorId,read,{async commitIfCurrent(){writes++;return "inserted"},async readBack(){assert.fail("not called")}});
+  assert.equal(result.reason,"RECEIPT_SCOPE_DENIED");assert.equal(writes,0);
+});
+test("build pins immutable assignment while source reads await",async()=>{
+  const c=structuredClone(ctx),r=await buildSopReadReceipt(c,async p=>{
+    c.checkpointRef="changed";c.approvedActions.push("write");return read(p);
+  });
+  assert.equal(r.checkpointRef,ctx.checkpointRef);assert.deepEqual(r.approvedActions,["read"]);
+});

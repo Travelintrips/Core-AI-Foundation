@@ -89,3 +89,9 @@ read back receipt. Use an isolated, separately scoped actual read-only
 runtime E2E, without changing active release identity or global switches;
 defer if the active recovery has exclusive custody. Existing gates remain
 mandatory. No project-adoption claim until pilot live acceptance is verified.
+
+## Stage 3 — isolated source hardening and exact repository scope
+
+Owner 22 Dec 2026: remove the blanket SOP HOLD; preserve HOLD for resources or deployments actually overlapping B001-06, or where isolation is unproven. Source-only pilot changes do not alter active release identity, recovery custody, active database, grants, OTP or worker/dispatcher flags. A separately reviewed, demonstrably isolated DEV runtime path may proceed without waiting for the unrelated recovery to finish.
+
+Snapshot receipt and authoritative context before asynchronous reads, so the store receives the verified data rather than a subsequently mutated caller object. The durable store must still compare current policy, scope and lease/fence atomically and independently read back ACK. The exact staged project repository pins for BizPortal and Tenant POS permit source verification only when equal to the authoritative job target; they are not a grant and do not activate adoption. No broader owner wildcard or cross-project external runbook pin. Preserve prior source/fixture/transition evidence; repeat only affected suites or mandatory CI against the new candidate. Do not claim runtime PASS until the actual authenticated integration and independent durable readback are verified.

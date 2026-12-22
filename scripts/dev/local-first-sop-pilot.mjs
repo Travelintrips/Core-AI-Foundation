@@ -9,11 +9,27 @@ const fieldNames = ["jobId","repository","branch","environment","policyVersion",
   "policyCommit","projectGuidancePath","projectGuidanceBlob","baseSha",
   "checkpointRef","executorId","leaseId","leaseFence","approvedActions"];
 const hash = (algorithm, bytes) => createHash(algorithm).update(bytes).digest("hex");
+// Snapshot JSON-compatible request/context data before async document reads.
+// This does not replace the authoritative store CAS against live state.
+function snapshot(value) {
+  const copy = structuredClone(value);
+  const seen = new WeakSet();
+  function freeze(v) {
+    if (v && typeof v === "object" && !seen.has(v)) {
+      seen.add(v); for (const child of Object.values(v)) freeze(child); Object.freeze(v);
+    }
+    return v;
+  }
+  return freeze(copy);
+}
 export function gitBlobSha(bytes) {
   return hash("sha1", Buffer.concat([Buffer.from("blob "+bytes.length+"\0"), bytes]));
 }
-const validPin = p => p && typeof p.repo === "string" &&
-  /^Travelintrips\/[A-Za-z0-9_.-]+$/.test(p.repo) &&
+// Staged external project pins only; a name is not a dispatch or adoption grant.
+const stagedExternalProjectPins = new Set(["bizportal/bizportal-app", "divarestorxr-dev/Tenant-POS"]);
+const validPin = (p, targetRepo) => p && typeof p.repo === "string" &&
+  (/^Travelintrips\/[A-Za-z0-9_.-]+$/.test(p.repo) ||
+    (p.repo === targetRepo && stagedExternalProjectPins.has(targetRepo))) &&
   typeof p.commit === "string" && /^[a-f0-9]{40}$/.test(p.commit) &&
   typeof p.blob === "string" && /^[a-f0-9]{40}$/.test(p.blob) &&
   typeof p.path === "string" && /^[A-Za-z0-9_.\/-]+$/.test(p.path) &&
@@ -23,10 +39,10 @@ function pinsFor(context) {
   const {policyPin, projectPin, runbookPins} = context;
   if (!validPin(policyPin) || policyPin.repo !== canonicalRepo ||
       policyPin.path !== canonicalPath || policyPin.commit !== context.policyCommit ||
-      !validPin(projectPin) || projectPin.repo !== context.repository ||
+      !validPin(projectPin, context.repository) || projectPin.repo !== context.repository ||
       projectPin.commit !== context.baseSha || projectPin.path !== context.projectGuidancePath ||
       projectPin.blob !== context.projectGuidanceBlob || !Array.isArray(runbookPins) ||
-      !runbookPins.every(validPin)) throw Error("INVALID_DOCUMENT_PINS");
+      !runbookPins.every(p => validPin(p, context.repository))) throw Error("INVALID_DOCUMENT_PINS");
   const pins = [policyPin, projectPin, ...runbookPins];
   if (new Set(pins.map(uniqueKey)).size !== pins.length) throw Error("DUPLICATE_DOCUMENT_PIN");
   return pins;
@@ -59,6 +75,7 @@ function boundContext(context) {
 // OpenClaw-side read-only adapter. The caller supplies the already authenticated
 // assignment and a pinned read connector. It may not call the runtime claim API.
 export async function buildSopReadReceipt(context, readDocument) {
+  context = snapshot(context);
   boundContext(context);
   const receipt = Object.fromEntries(fieldNames.map(k => [k, context[k]]));
   receipt.kind = "SOP_READ";
@@ -74,6 +91,7 @@ export async function buildSopReadReceipt(context, readDocument) {
 // Authentication is supplied by existing transport; worker claims are not trusted.
 export async function verifySopReadReceipt(receipt, context, authenticatedExecutorId, readDocument) {
   try {
+    receipt = snapshot(receipt); context = snapshot(context);
     boundContext(context);
     if (!receipt || authenticatedExecutorId !== context.executorId ||
         ["commandId","correlationId","eventId"].some(k => receipt[k] !== context[k]) ||
@@ -90,6 +108,8 @@ export async function verifySopReadReceipt(receipt, context, authenticatedExecut
 // The existing durable store must atomically compare current policy, job and
 // lease/fence and consume the unique event. No fallback or in-memory store here.
 export async function acceptSopReadReceipt(receipt, context, authenticatedExecutorId, readDocument, store) {
+  try { receipt = snapshot(receipt); context = snapshot(context); }
+  catch { return {matched:false,reason:"RECEIPT_SCOPE_DENIED"}; }
   const check = await verifySopReadReceipt(receipt,context,authenticatedExecutorId,readDocument);
   if (!check.matched) return check;
   if (typeof store?.commitIfCurrent !== "function" || typeof store?.readBack !== "function")
