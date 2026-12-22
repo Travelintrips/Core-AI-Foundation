@@ -6,7 +6,7 @@ AI Core is the only operational executor. OpenClaw may coordinate work and revie
 
 The installed local adapter covers Tenant POS DEV only. See [runtime scope and evidence](deploy/ai-workers/tenant-pos-dev.md). Other deployments need their own enforcement before claiming global coverage.
 
-**CST DEV development standard:** [CST Global Development SOP & Auto-Recovery](CST-GLOBAL-DEVELOPMENT-SOP.md). Use the versioned standard for job classification, DEV verification, recovery, and checkpoints. The communication SOP below governs authority and transport.
+**CST DEV development standard:** [CST Global Development SOP & Auto-Recovery](CST-GLOBAL-DEVELOPMENT-SOP.md). Read the active version at the pinned canonical source commit before coding, dispatching, or resuming a job. Read the target repository's AGENTS.md and relevant project runbooks; record job ID, policy version/commit, project guidance reference, base SHA, scope, checkpoint and SOP_READ evidence. Follow LOCAL FIRST: audit/fix/test in a verified isolated local or existing DEV workspace, group related fixes before ready-for-review PR, preserve applicable PASS evidence and mandatory exact-SHA CI/security gates. Use draft PR only when needed for collaboration or isolated runner access and mark missing tests. Team Leader verifies policy references on handoff; documentation does not establish runtime enforcement. The communication SOP below governs authority and transport.
 
 **Canonical communication SOP:** [AI Core ↔ ChatGPT ↔ OpenClaw SOP](docs/SOP_AI_CORE_CHATGPT_OPENCLAW_COMMUNICATION.md). Read before dispatching jobs, reporting callback receipt, or claiming E2E verification. Specialized authority/protocol documents remain references; this Markdown is not executable enforcement.
 
@@ -14,7 +14,7 @@ The installed local adapter covers Tenant POS DEV only. See [runtime scope and e
 ## Owner policy: risk-based coding review (2026-12-13)
 
 - ChatGPT is the primary coder and self-reviewer for ChatGPT-channel work. OpenClaw coordinates and reviews; additional AI review is optional and risk-based.
-- Follow CST Global Development SOP v1.1 or later. Do not spend reviewer API tokens on routine checks, every commit, or unchanged source. Record actual source review and test evidence; never impersonate an independent reviewer or fabricate an OpenClaw receipt.
+- Follow the active CST Global Development SOP version (v1.2 LOCAL FIRST after reviewed adoption). Do not spend reviewer API tokens on routine checks, every commit, or unchanged source. Record actual source review and test evidence; never impersonate an independent reviewer or fabricate an OpenClaw receipt.
 - Keep existing human approvals for sensitive changes, CI, DEV functional validation and Owner OTP/PROD gates. A self-review does not grant authorization. Until technical policy activation is verified, existing enforced gates remain in force.
 
 ## Owner policy: dual coding execution by explicit channel (2026-10-11)
