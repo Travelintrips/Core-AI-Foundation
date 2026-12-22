@@ -4,6 +4,7 @@ on:
     paths:
       - 'scripts/dev/local-first-sop-native-*.mjs'
       - 'scripts/dev/local-first-sop-native-*.sql'
+      - 'scripts/dev/local-first-sop-openclaw-qa/**'
       - 'scripts/dev/local-first-sop-http.mjs'
       - 'scripts/dev/local-first-sop-pilot.mjs'
       - 'scripts/dev/validate-sop-read.mjs'
@@ -28,4 +29,4 @@ jobs:
       - name: Verify new native adapter tests only (no active services)
         run: |
           set -euo pipefail
-          node --test scripts/dev/local-first-sop-native-client.test.mjs scripts/dev/local-first-sop-native-authority.test.mjs scripts/dev/local-first-sop-native-tls.test.mjs scripts/dev/local-first-sop-native-public-github.test.mjs scripts/dev/local-first-sop-native-isolated-pg.test.mjs
+          node --test scripts/dev/local-first-sop-native-client.test.mjs scripts/dev/local-first-sop-native-authority.test.mjs scripts/dev/local-first-sop-native-tls.test.mjs scripts/dev/local-first-sop-native-public-github.test.mjs scripts/dev/local-first-sop-native-isolated-pg.test.mjs scripts/dev/local-first-sop-native-openclaw.test.mjs
