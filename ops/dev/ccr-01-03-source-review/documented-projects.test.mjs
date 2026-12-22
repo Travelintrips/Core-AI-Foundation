@@ -76,3 +76,31 @@ for (const [message, project, intent] of userPhrasingChecks) {
   if(project==='UNKNOWN'||project==='MULTI_PROJECT') assert.equal(r.next,'CLARIFY');
  });
 }
+
+const independentReviewCases = [
+ ['What is Project Zephyr?', 'UNKNOWN', 'CLARIFY'],
+ ['Apa itu proyek Zephyr?', 'UNKNOWN', 'CLARIFY'],
+ ['Status AI Task and Project Zephyr', 'MULTI_PROJECT', 'CLARIFY'],
+ ['Status AI Task dan proyek Zephyr', 'MULTI_PROJECT', 'CLARIFY'],
+ ['What is Tenant?', 'UNKNOWN', 'CLARIFY'],
+ ['Apa itu tenant?', 'UNKNOWN', 'CLARIFY'],
+ ['Status project AI Task', 'AI_TASK', 'ANSWER_ONLY'],
+ ['Status proyek Tenant', 'TENANT', 'ANSWER_ONLY'],
+ ['Status AI Task; implement AI Task', 'AI_TASK', 'CLARIFY'],
+ ['Status AI Task. Continue AI Task', 'AI_TASK', 'CLARIFY'],
+ ['Status AI Task! silakan siapkan AI Task', 'AI_TASK', 'CLARIFY'],
+ ['Status AI Task dan tambahkan AI Task', 'AI_TASK', 'CLARIFY'],
+ ['Status AI Task? prepare AI Task', 'AI_TASK', 'CLARIFY'],
+ ['Status AI Task\nplease refactor AI Task', 'AI_TASK', 'CLARIFY'],
+];
+for (const [message,project,next] of independentReviewCases) {
+ test('independent review regression '+JSON.stringify(message),()=>{
+  const r=previewCcrDocumentedProject(message);
+  assert.deepEqual([r.project,r.next],[project,next]);
+  if(next==='CLARIFY') assert.equal(r.risk,'HOLD');
+  assert.equal(r.authorization,'NOT_EVALUATED');
+  assert.equal(r.automaticDispatch,false);
+  assert.equal(r.registrationPerformed,false);
+  assert.equal(r.continuationVerified,false);
+ });
+}

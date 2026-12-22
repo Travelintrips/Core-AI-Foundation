@@ -71,3 +71,23 @@ test('topic changes on each invocation',()=>{
 });
 test('existing routing descriptions unchanged',()=>assert.deepEqual(candidate.describeAiCoreWorkloadRouting(),base.describeAiCoreWorkloadRouting()));
 test('existing exports retained',()=>assert.deepEqual(Object.keys(candidate).sort(),[...Object.keys(base),'previewCcrConversation','previewCcrDocumentedProject'].sort()));
+
+for (const [message,project,next] of [
+ ['What is Project Zephyr?', 'UNKNOWN', 'CLARIFY'],
+ ['Status AI Task and Project Zephyr', 'MULTI_PROJECT', 'CLARIFY'],
+ ['Status AI Task; implement AI Task', 'AI_TASK', 'CLARIFY'],
+ ['Status AI Task. Continue AI Task', 'AI_TASK', 'CLARIFY'],
+ ['Status AI Task; please prepare AI Task', 'AI_TASK', 'CLARIFY'],
+ ['Status Project AI Task', 'AI_TASK', 'ANSWER_ONLY'],
+]) {
+ test('independent review integration '+JSON.stringify(message),()=>{
+  const result=candidate.previewCcrConversation(message,registry);
+  assert.deepEqual([result.project,result.next],[project,next]);
+  if(next==='CLARIFY') assert.equal(result.risk,'HOLD');
+  assert.equal(result.authorization,'NOT_EVALUATED');
+  assert.equal(result.automaticDispatch,false);
+  assert.equal(result.registrationPerformed,false);
+  assert.equal(result.continuationVerified,false);
+  assert.deepEqual(candidate.classifyAiCoreWorkload(message),base.classifyAiCoreWorkload(message));
+ });
+}

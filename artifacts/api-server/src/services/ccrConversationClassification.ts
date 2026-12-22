@@ -29,27 +29,53 @@ const question = /^(?:apa(?:kah)?|bagaimana|kenapa|mengapa|berapa|siapa|kapan|wh
 const discussion = /^(?:diskusi|diskusikan|mari bahas|mari diskusi|let.s discuss|discuss|brainstorm|bahas)\b/i;
 const decision = /^(?:saya setuju|saya tidak setuju|setuju|tidak setuju|keputusan|decision|i agree|i disagree|approved)\b/i;
 const status = /^(?:status|progress|progres|cek status|check status|lihat status|show status|cek progress|check progress|cek sampai mana|sampai mana|cek sudah sampai mana)\b/i;
-const continuation = /^(?:tolong\s+|please\s+|silakan\s+|silahkan\s+)?(?:lanjut(?:kan)?|continue|resume)\b/i;
-const instruction = /^(?:tolong\s+|please\s+|silakan\s+|silahkan\s+)?(?:buat(?:kan)?|perbaiki|implement(?:asikan)?|ubah|tambah(?:kan)?|fix|create|implement|refactor|edit|draft|siapkan|prepare)\b/i;
+// Shared grammar prevents mixed-intent detection from drifting from intent detection.
+const politePrefix = String.raw`(?:tolong\s+|please\s+|silakan\s+|silahkan\s+)?`;
+const continuationWords = "(?:lanjut(?:kan)?|continue|resume)";
+const instructionWords = "(?:buat(?:kan)?|perbaiki|implement(?:asikan)?|ubah|tambah(?:kan)?|fix|create|refactor|edit|draft|siapkan|prepare|jalankan|run|execute|eksekusi)";
+const continuation = new RegExp("^" + politePrefix + continuationWords + "\\b", "i");
+const instruction = new RegExp("^" + politePrefix + instructionWords + "\\b", "i");
 const negate = /\b(?:jangan|tanpa|tidak boleh|tidak perlu|bukan|do not|don.t|without|never|must not)\b/i;
 const uncertain = /\b(?:mungkin|misalnya|contoh|hypothetical|example|jika|kalau|if|maybe)\b/i;
-const mixedDirective = /(?:[,;:\n]\s*|\b(?:dan|and|lalu|then)\s+)(?:tolong\s+|please\s+)?(?:lanjut(?:kan)?|continue|resume|buat(?:kan)?|create|ubah|edit|perbaiki|fix|jalankan|run)\b/i;
+const mixedDirective = new RegExp(
+  String.raw`(?:[,.!?;:\r\n]\s*|\b(?:dan|and|lalu|then)\s+)` +
+  politePrefix + "(?:" + continuationWords + "|" + instructionWords + ")\\b", "i",
+);
 const quoted = /["“”`]/;
 const operational = /\b(?:merge|deploy|production|produksi|prod|database|worker|receiver|otp|authorization|approval|permission|secret|credential|dispatch|execute|eksekusi)\b/i;
 const arithmeticQuestion = /^(?:berapa(?:\s+hasil)?|what\s+is)\s+\d+(?:[.,]\d+)?(?:\s*[+×*/−-]\s*\d+(?:[.,]\d+)?)+\s*\??$/i;
 const general = /^(?:halo|hai|hello|hi|terima kasih|thanks|apa itu|what is|jelaskan konsep|explain the concept)\b/i;
 
 function classifyProject(text: string, registry: readonly CcrRegistryEntry[]): CcrProjectLabel {
-  const normalized = " " + norm(text) + " ";
+  const words = norm(text).split(" ").filter(Boolean);
   const found = new Set<CcrProject>();
+  const matches: { start: number; end: number }[] = [];
   for (const entry of registry) {
     if (!PROJECTS.includes(entry.project)) continue;
     for (const alias of entry.aliases) {
-      const candidate = norm(alias);
-      if (candidate && normalized.includes(" " + candidate + " ")) found.add(entry.project);
+      const candidate = norm(alias).split(" ").filter(Boolean);
+      if (!candidate.length) continue;
+      for (let start = 0; start + candidate.length <= words.length; start++) {
+        if (candidate.every((word, index) => words[start + index] === word)) {
+          found.add(entry.project);
+          matches.push({ start, end: start + candidate.length });
+        }
+      }
     }
   }
-  if (found.size > 1) return "MULTI_PROJECT";
+  // An explicit project/proyek reference not covered by a recognized alias
+  // (or immediately introducing one) must not fall through to GENERAL.
+  // This intentionally clarifies generic or incomplete project references,
+  // rather than guessing an operational identity.
+  const unresolvedProject = words.some((word, index) =>
+    (word === "project" || word === "proyek") &&
+    !matches.some(match =>
+      (match.start <= index && index < match.end) || match.start === index + 1),
+  );
+  const unresolvedTenant = words.some((word, index) => word === "tenant" &&
+    !matches.some(match => match.start <= index && index < match.end));
+  if (found.size > 1 || (found.size === 1 && (unresolvedProject || unresolvedTenant))) return "MULTI_PROJECT";
+  if (unresolvedProject || unresolvedTenant) return "UNKNOWN";
   if (found.size === 1) return [...found][0]!;
   return general.test(text) || arithmeticQuestion.test(text) ? "GENERAL" : "UNKNOWN";
 }
