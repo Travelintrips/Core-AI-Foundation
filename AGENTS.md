@@ -10,6 +10,8 @@ The installed local adapter covers Tenant POS DEV only. See [runtime scope and e
 
 **READ FIRST (DEV):** Before LOCAL FIRST or any coding/write/dispatch, follow the READ FIRST section of the canonical SOP and record existing `SOP_READ` evidence. Read applicable repository/path guidance, relevant issue/PR/commit history, runbooks, and the durable checkpoint before troubleshooting. Revalidate on new/resumed session, handoff, scope/base/policy change, CI failure and before merge/deploy/Final ACK. Missing or stale mandatory evidence means `BLOCKED_PRE_CODING` (existing BLOCKED stage; authorized read-only audit only). Do not rely on session memory, self-attested PASS, or assume this Markdown enforces tools. Preserve active recovery, valid prior evidence and all existing gates; no worker or PROD authorization.
 
+**Adopsi dokumentasi 22 Desember 2026 (DEV):** SOP v1.2.2 pada branch kebijakan khusus ini ditetapkan Owner untuk READ FIRST dan LOCAL FIRST, terpisah dari binding runtime. Catat versi/commit dan bukti pembacaan dalam AI Task/checkpoint berizin; tidak perlu binding baru untuk membaca SOP. Semua otorisasi, gate keamanan, review sensitif, lease/fencing, receipt runtime dan Final ACK otomatis tetap berlaku pada eksekusi yang membutuhkannya. Tidak ada rilis atau aktivasi worker/PROD dari dokumen ini.
+
 **Canonical communication SOP:** [AI Core ↔ ChatGPT ↔ OpenClaw SOP](docs/SOP_AI_CORE_CHATGPT_OPENCLAW_COMMUNICATION.md). Read before dispatching jobs, reporting callback receipt, or claiming E2E verification. Specialized authority/protocol documents remain references; this Markdown is not executable enforcement.
 
 
