@@ -1,12 +1,12 @@
 # CST Global Development SOP & Auto-Recovery
 
-Versi 1.1.0 · 13 Desember 2026 · Pemilik: CST
+Versi 1.2.0 · 22 Desember 2026 · Pemilik: CST
 
 ## Sumber resmi dan cakupan
 
 Core AI Foundation menyimpan standar ini. GPT02, OpenClaw, dan sesi ChatGPT yang diberi akses membaca versi aktif untuk DEV dari branch `develop` dan mencatat versi serta commit sumber pada setiap job. Aktivasi untuk PROD membutuhkan persetujuan pemilik. Saat melanjutkan job, baca checkpoint dan periksa apakah perubahan standar memengaruhi izin atau langkah selanjutnya. Gunakan [SOP komunikasi Core AI](docs/SOP_AI_CORE_CHATGPT_OPENCLAW_COMMUNICATION.md) untuk otoritas, transport, callback, dan bukti penerimaan. Gunakan [protokol job Core AI](docs/ai-core-autonomous-job-protocol-v1.md) untuk identitas pesan, status dan handoff.
 
-Standar ini berlaku untuk Core AI, AI Task, Sport Center, BizPortal, Fleet, WA Gateway, dan Tenant POS. Validasi alur pada Core AI, GPT02 dan OpenClaw DEV sebelum adopsi repo aplikasi lain.
+Standar ini berlaku untuk Core AI, AI Task, OpenClaw, Sport Center, BizPortal, Customer Portal, Fleet, WA Gateway, dan Tenant POS. Validasi alur pada Core AI, GPT02 dan OpenClaw DEV sebelum adopsi repo aplikasi lain.
 
 ## Penerimaan dan klasifikasi
 
@@ -31,10 +31,41 @@ ChatGPT adalah coder sekaligus reviewer utama untuk pekerjaan yang diterima mela
 
 Format self-review PR (DEV): satu komentar JSON `CST_CHATGPT_SELF_REVIEW_V1` dengan `reviewer: ChatGPT`, `sourceSha`, `verdict: PASS_SELF_REVIEW`, dan `reviewedPaths` yang sama dengan daftar file PR. Ini deklarasi author, bukan bukti independen atau otorisasi rilis.
 
+## Kebijakan LOCAL FIRST dan kesiapan PR — keputusan Owner 22 Desember 2026
+
+Berlaku untuk pekerjaan baru maupun kelanjutan job CST pada DEV. Pemberlakuan tidak membatalkan izin, checkpoint, evidence, PR, atau persetujuan yang sah sebelumnya dan tidak memperluas otoritas runtime.
+
+### 1. Ketentuan wajib sebelum mulai
+
+- Team Leader/AI Core menyertakan Task ID/job ID, repository, branch, target DEV, scope, tindakan berizin, acceptance criteria, checkpoint dan referensi bukti sebelumnya pada penugasan. Gunakan identitas job persisten; jangan bergantung pada Conversation ID.
+- Setiap GPT atau agent (termasuk pengganti setelah restart) membuka SOP global dari commit aktif resmi, membaca `AGENTS.md` pada repository tujuan serta runbook/SOP khusus yang relevan, dan mencatat versi/commit global, path/blob atau commit ketentuan project, serta ringkasan batas pekerjaan. Untuk pekerjaan lintas project, baca ketentuan tiap repository.
+- Sebelum coding/dispatch, catat `SOP_READ` dengan identitas agent, waktu, job ID, repository, versi dan commit SOP, referensi ketentuan project, base SHA, environment, scope izin dan checkpoint. Catatan ini hanya bukti pembacaan, bukan otorisasi baru. Team Leader memeriksa kelengkapannya pada setiap handoff. Bila referensi wajib tidak tersedia, catat gap; lanjutkan hanya audit aman sampai ketentuan yang diperlukan tersedia. Jika ada konflik, pertahankan aturan keamanan/otoritas yang lebih ketat dan eskalasi bila benar-benar diperlukan.
+- Repository project harus memiliki tautan ke SOP global kanonis dalam `AGENTS.md` atau panduan operasional yang setara. Adopsi per project melalui perubahan terkontrol, bukan mengubah semua repository sekaligus. AI Task/Core/OpenClaw harus memvalidasi referensi SOP dan scope sebelum dispatch pada jalur yang kelak diimplementasikan. Ketentuan ini adalah kontrak kebijakan; jangan klaim enforcement otomatis sampai perubahan dan uji runtime aktual membuktikannya.
+
+### 2. LOCAL FIRST — audit, perbaiki, uji, baru integrasikan
+
+1. Identifikasi source-of-truth GitHub dan pin base commit; jika menggunakan source lokal, pastikan berasal dari base yang tepat, periksa working tree dan diff. Perubahan yang belum di-commit harus dibedakan dari source yang telah direview. Catat versi runtime, dependency/lockfile, konfigurasi nonrahasia dan identitas lingkungan uji.
+2. Gunakan worktree/workspace lokal atau VPS DEV existing yang terisolasi dengan synthetic/QA fixtures. Jangan memakai PROD maupun database operasional sebagai tempat debugging. Jaga role, worker, dispatcher dan grant sesuai izin job; tidak ada aktivasi baru untuk memaksa kelulusan.
+3. Audit keseluruhan jalur terkait (positive path, failure/recovery, state/lease, idempotency, receiver/ACK jika relevan) sebelum membuat PR siap review. Jalankan test terfokus, integrasi dan simulasi E2E yang dapat dilaksanakan secara aman. Bedakan fixture, local, CI, dan E2E DEV aktual. Untuk kendala multi-lapisan, cari akar penyebab dan perbaiki semua temuan terkait dalam scope yang sama. Jangan membuat PR untuk setiap percobaan debugging, jangan melakukan percobaan destruktif pada data aktif.
+4. Gabungkan perbaikan terkait menjadi satu kandidat yang koheren dan dapat di-review; jangan menggabungkan perubahan tidak terkait atau menyembunyikan perubahan sensitif. Bila perlu draft PR untuk kolaborasi atau akses runner resmi, tandai belum siap review serta jelaskan uji lokal yang belum tersedia. Draft/branch checkpoint tidak mengizinkan merge/deploy.
+5. Sebelum meminta review siap rilis, catat base/candidate SHA, diff dan file terdampak, test command/result, bukti positif/negatif, batas bukti, risiko, regresi yang dipertahankan, dan rencana rollback bila relevan. Bila kemampuan lokal tidak memadai, gunakan runner/fixture resmi terisolasi dan catat alasan; jangan mengarang kelulusan. Jangan ulangi permintaan approval pada perubahan yang belum siap.
+
+### 3. CI dan approval berbasis risiko — tidak melewati gate resmi
+
+- Jalankan pengujian relevan lebih dahulu secara lokal; CI resmi tetap diperlukan pada exact kandidat dan exact merge/release jika diwajibkan. Gunakan workflow dan branch protection existing. Bukti lokal tidak menggantikan CI wajib. Perbedaan hasil harus diselidiki (SHA, lockfile, versi runtime, OS, data fixture, config, build artifact).
+- Gunakan ulang bukti PASS bila identitas source, dependency/config/test scope dan kriteria masih berlaku. Dokumentasikan alasan reuse dan uji kembali hanya dampak perubahan atau pemeriksaan wajib. Jangan menandai PASS karena status terdahulu tanpa kecocokan.
+- Optimasi CI berbasis path/risk, caching atau parallelism harus melalui PR dan verifikasi; tidak boleh melemahkan mandatory checks, RLS, security, migration, protected execution, approval, exact SHA atau deployment gate. Kebijakan ini tidak mengubah konfigurasi workflow yang ada.
+- Minta human review sensitif sekali untuk kandidat siap review pada exact HEAD, sesuai gerbang existing. Jika kandidat berubah, approval lama tidak diperluas; ikuti review exact baru yang diwajibkan. Siapkan CI, readiness, backup, rollback dan koordinasi deployment terlebih dahulu sejauh diizinkan, sebelum meminta consent runtime sementara. Jangan membuat consent yang diketahui akan habis saat masih menunggu persiapan. Masa berlaku consent, OTP, job-specific grants dan kuota tetap mengikuti kebijakan khusus yang sudah direview; SOP ini bukan pemberian grant.
+- Team Leader menjaga satu executor per job dan rilis yang terkait, mencegah rollout paralel membatalkan consent atau menggandakan side effect. Owner hanya dihubungi untuk keputusan strategis, gate wajib, atau blocker yang tidak bisa diselesaikan melalui mekanisme resmi; polling rutin tidak memerlukan inference/model call.
+
+### 4. Penerimaan kebijakan
+
+Adopsi dimulai pada DEV. Uji positif pembacaan SOP/ketentuan project dan handoff checkpoint, serta uji negatif missing/stale policy reference, scope/izin tidak cocok, duplikasi executor, klaim PASS tanpa evidence, dan percobaan melewati gate. Catat status adopsi per project dan bedakan dokumentasi, source/CI, maupun enforcement live. Tidak perlu mengulang job historis yang sudah PASS hanya untuk mengadopsi SOP ini.
+
 ## Fastlane DEV
 
-1. Cocokkan perubahan dengan workflow resmi aplikasi dan periksa trigger, branch, dan environment. Gunakan workflow yang sudah ada dan pertahankan pemeriksaan yang masih berlaku. Untuk Core AI, `dev-fast-verify.yml` menjalankan typecheck pada `develop` atau melalui dispatch yang sah.
-2. Catat patch dan commit. Jalankan pemeriksaan sumber dan CI yang relevan pada SHA kandidat. Gunakan PR ketika perubahan perlu ditinjau atau diintegrasikan. Ikuti branch protection dan gerbang persetujuan.
+1. Selesaikan persiapan LOCAL FIRST sesuai ketentuan di atas. Cocokkan perubahan dengan workflow resmi aplikasi dan periksa trigger, branch, dan environment. Gunakan workflow yang sudah ada dan pertahankan pemeriksaan yang masih berlaku. Untuk Core AI, `dev-fast-verify.yml` menjalankan typecheck pada `develop` atau melalui dispatch yang sah.
+2. Catat patch, commit dan bukti uji lokal. Buat PR kandidat koheren ketika perubahan perlu ditinjau atau diintegrasikan; gunakan draft bila belum siap. Jalankan pemeriksaan sumber dan CI resmi yang diwajibkan pada SHA kandidat. Ikuti branch protection dan gerbang persetujuan.
 3. Deploy kandidat ke DEV yang ditetapkan. Catat SHA/image yang benar-benar aktif, readiness, identitas lingkungan dan rujukan rollback. Verifikasi E2E melalui entry point biasa dengan data QA.
 4. Simpan bukti sebelum merge atau menyatakan siap rilis. Bila merge menghasilkan artefak berbeda, verifikasi kandidat rilis yang dihasilkan sesuai kebijakan. Untuk kegagalan, perbaiki penyebab, jalankan ulang pemeriksaan yang terdampak dan perbarui bukti.
 
