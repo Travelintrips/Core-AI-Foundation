@@ -1,0 +1,1 @@
+{"id":"cst-sop198-coordinate-qa","name":"CST SOP198 isolated coordinator","description":"Task #198 exact scoped QA reservation only","configSchema":{"type":"object","additionalProperties":false,"properties":{}},"cliCommands":[{"name":"cst-sop198-coordinate-qa","description":"One isolated coordination step","hasSubcommands":false}]}
