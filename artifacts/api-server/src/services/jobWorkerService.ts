@@ -19,7 +19,8 @@ import {
   withTransientDatabaseRetry,
 } from "@workspace/db";
 import type { AiJob, AiWorker } from "@workspace/db";
-import { createHash } from "crypto";
+import { createHash, randomUUID } from "crypto";
+import { internalSopScope, requireInternalSopRead } from "./internalSopReadGate.js";
 import { MAX_ACTIVE_JOBS_PER_WORKER } from "./workerClusterService.js";
 import { logAudit } from "./aiAuditService.js";
 import { prepareCstDevModelCompletionEvent,
@@ -456,6 +457,12 @@ function exponentialBackoffMs(retryCount: number): number {
  * Uses SELECT … FOR UPDATE SKIP LOCKED so multiple workers never take the same job.
  */
 export async function claimJob(workerId: number): Promise<AiJob | null> {
+  const sopScope = internalSopScope();
+  if (sopScope && workerId !== sopScope.workerId) return null;
+  const sopQaClaim = sopScope
+    ? sql`AND id = ${sopScope.jobId} AND job_code = 'SOP-READ-INTERNAL-QA'
+        AND job_type = 'noop' AND payload_json->'_devSmoke' = 'true'::jsonb`
+    : sql``;
   // ── Pre-flight: validate worker lease and capacity ───────────────────────
   const [worker] = await withTransientDatabaseRetry(
     () => db
@@ -531,6 +538,7 @@ export async function claimJob(workerId: number): Promise<AiJob | null> {
         OR ${capJson}::jsonb ? required_capability
       )
       ${safeDevClaim}
+      ${sopQaClaim}
       ORDER BY priority_score DESC, created_at ASC
       LIMIT 1
       FOR UPDATE SKIP LOCKED
@@ -563,15 +571,19 @@ export async function claimJob(workerId: number): Promise<AiJob | null> {
     // `current_job` is a legacy single-slot summary. Keep an ownership marker
     // on every claimed job so recovery remains correct when a worker has more
     // than one concurrent slot.
-    const [claimedWithOwner] = await tx
-      .update(aiJobsTable)
-      .set({
-        payloadJson: sql`jsonb_set(
+    const ownerPayload = sql`jsonb_set(
           COALESCE(payload_json, '{}'::jsonb),
           '{_claimedByWorkerId}',
           to_jsonb(${workerId}::int),
           true
-        )`,
+        )`;
+    const attemptPayload = sopScope
+      ? sql`jsonb_set(${ownerPayload}, '{_sopReadAttemptId}', to_jsonb(${randomUUID()}::text), true)`
+      : ownerPayload;
+    const [claimedWithOwner] = await tx
+      .update(aiJobsTable)
+      .set({
+        payloadJson: attemptPayload,
         updatedAt: new Date(),
       })
       .where(eq(aiJobsTable.id, claimed.id))
@@ -602,6 +614,12 @@ export async function executeJob(job: AiJob, workerId: number): Promise<Record<s
   if (isDevSafeRuntimeEnabled() && !isDevSmokeJob(job.jobType, job.payloadJson)) {
     throw new Error("DEV sandbox blocks non-smoke job execution.");
   }
+  await requireInternalSopRead(job, workerId, async ({ jobId, workerId, attempt }) => {
+    const result = await db.execute(sql`
+      SELECT sop_internal_qa.consume_attempt(${jobId}::int, ${workerId}::int, ${attempt}::uuid) AS admitted
+    `);
+    return (result as unknown as { rows?: { admitted?: unknown }[] }).rows?.[0]?.admitted;
+  });
   // WP-06 — Build a RequestContext for this job so downstream handlers have
   // a structured, tenant-scoped identity without DB round-trips.
   const workerCtx = buildWorkerContext(job);

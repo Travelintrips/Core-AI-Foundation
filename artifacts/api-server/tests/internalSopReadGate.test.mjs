@@ -1,0 +1,13 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { internalSopScope, requireInternalSopRead } from '../src/services/internalSopReadGate.ts';
+const env={CST_SOP_INTERNAL_QA:'1',APP_ENV:'development',NODE_ENV:'test',AI_DEV_SAFE_WORKERS_ENABLED:'false',AI_DISPATCHER_ENABLED:'false',CST_SOP_INTERNAL_QA_JOB_ID:'91',CST_SOP_INTERNAL_QA_WORKER_ID:'92'};
+const attempt='12345678-1234-4234-9234-123456789abc';
+const job={id:91,jobCode:'SOP-READ-INTERNAL-QA',jobType:'noop',payloadJson:{_devSmoke:true,_claimedByWorkerId:92,_sopReadAttemptId:attempt}};
+const never=async()=>{throw new Error('unexpected authority call')};
+test('existing default disabled execution does not contact QA authority',async()=>{await requireInternalSopRead(job,92,never,{});assert.equal(internalSopScope({}),null)});
+test('production, global switches or malformed config fail closed',()=>{for(const x of [{NODE_ENV:'production'},{APP_ENV:'production'},{AI_DISPATCHER_ENABLED:'true'},{AI_DEV_SAFE_WORKERS_ENABLED:'true'},{CST_SOP_INTERNAL_QA_JOB_ID:'0'},{CST_SOP_INTERNAL_QA:'yes'}])assert.throws(()=>internalSopScope({...env,...x}))});
+test('wrong worker, job, type, code or missing fresh attempt denied before authority',async()=>{for(const [j,w] of [[job,93],[{...job,id:90},92],[{...job,jobType:'coding_ai_execution'},92],[{...job,jobCode:'B001-06'},92],[{...job,payloadJson:{...job.payloadJson,_sopReadAttemptId:undefined}},92]])await assert.rejects(requireInternalSopRead(j,w,never,env),/ATTEMPT_DENIED/)});
+test('actual execution boundary requires literal authority true',async()=>{for(const decision of [false,null,{admitted:true},'true'])await assert.rejects(requireInternalSopRead(job,92,async()=>decision,env),/AUTHORITY_DENIED/)});
+test('exact binding only reaches independent authority; success admitted',async()=>{await requireInternalSopRead(job,92,async b=>{assert.deepEqual(b,{jobId:91,workerId:92,attempt});return true},env)});
+test('ambiguous database error fails closed without automatic retry',async()=>{let calls=0;await assert.rejects(requireInternalSopRead(job,92,async()=>{calls++;throw new Error('uncertain commit')},env),/uncertain commit/);assert.equal(calls,1)});
