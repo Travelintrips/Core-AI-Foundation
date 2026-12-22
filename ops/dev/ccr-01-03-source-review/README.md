@@ -14,9 +14,9 @@ The harness checks the baseline Git blob, uses the actual candidate source, stri
 ## Existing contracts (read-only source review)
 
 - The existing Hub Unified Job Registry and execution schema define persistence/idempotency constraints. Do not treat static source as proof of live durable replay prevention. Existing local pure helper checks passed separately.
-- The documented global SOP defines project vocabulary, but no unified operational scoped project registry was established. Tenant POS repository binding remains unverified.
+- The documented global SOP defines project vocabulary. The existing continuation source allowlist supplies the five relevant project references; source parity is checked without loading the operational route. It is not a unified authenticated project registry. Tenant POS has a documented display reference, not a verified repository slug. BizPortal continuation reference differs from the public repository inventory; this candidate classifies labels only, never selects a repository.
 - Existing signed checkpoint/continuation controls remain unchanged. Need separate authorized correlation, durable duplicate verification, and actual registry mapping before any runtime integration.
 
 ## Review disposition
 
-Local tests 67/67 PASS; source-only candidate. Independent exact-SHA reviewer, required CI, operational registry mapping and persistent deduplication acceptance remain pending. Keep draft; no merge, deploy, auto-merge, live mutation or operational activation. No private evidence.
+Local tests 73/73 PASS; source-only candidate. Independent exact-SHA reviewer, required CI, operational registry mapping and persistent deduplication acceptance remain pending. Keep draft; no merge, deploy, auto-merge, live mutation or operational activation. No private evidence.
