@@ -27,4 +27,4 @@ jobs:
       - name: Verify new native adapter tests only (no active services)
         run: |
           set -euo pipefail
-          node --test scripts/dev/local-first-sop-native-client.test.mjs scripts/dev/local-first-sop-native-authority.test.mjs scripts/dev/local-first-sop-native-tls.test.mjs
+          node --test scripts/dev/local-first-sop-native-client.test.mjs scripts/dev/local-first-sop-native-authority.test.mjs scripts/dev/local-first-sop-native-tls.test.mjs scripts/dev/local-first-sop-native-public-github.test.mjs

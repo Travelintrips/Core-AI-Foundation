@@ -69,3 +69,30 @@ credential lookup or provisioning, no use of existing GPT02 DELL session.
    six existing project adoption PRs. Before release, retarget/rebase this
    distinct candidate once its reviewed parent is safely integrated and verify
    mandatory exact-HEAD CI and official human review.
+
+
+## VMSC isolated native source preflight (22 Dec 2026)
+
+Approved Owner continuation: use a separate GPT02 DEV session and OpenClaw
+read-only, no B001-06, worker, active grant, active database or PROD change.
+VMSC PC2 profile `gpt02-vmsc` exists, old auto-register result 1, no PC2
+allowlist at the checked canonical path. Browser-only launch to ChatGPT home
+(not old bound conversation) made the dedicated profile listener available:
+11 profile processes, 1 loopback-only listener on 18802. OpenClaw PC2 and
+registration scheduled tasks remained Ready, not started. Native OpenClaw
+CLI 2026.10.5, Node 24.20.0 present; no Git or GitHub CLI and no dedicated
+OpenClaw SOP profile/gateway. Authenticated GPT02 conversation and fresh
+dedicated authority binding remain unverified. Owner needs VMSC access;
+RDP disabled and no known remote desktop service found; do not enable access
+or change firewall/password without specific approval.
+
+New explicit `githubMode: "public-https"` fallback is opt-in and limited to
+public reviewed pinned refs when no local checkout is available. Fixed
+GitHub API URL, no authorization header, no redirect/retry, bounded bytes,
+exact Git blob and size independently validated. No private repo fallback,
+no active credential used. VMSC actual read-only PowerShell public GitHub
+probe verified active v1.2.0 blob 8866eb666f74dfa4b5432c8b3abc75a3ac2c8711
+(14143 bytes); actual new Node module read verified candidate v1.2.1 blob
+da63b28796f2e3b4ce12166ae4ee0d68f5dd3316 (17213 bytes), temporary script
+removed. New 4/4 focused source tests PASS; previous 18/18 retained; required
+CI on changed HEAD only. No native Final ACK from source read alone.

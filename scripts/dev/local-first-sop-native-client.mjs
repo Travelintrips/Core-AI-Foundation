@@ -8,6 +8,7 @@ import {constants} from "node:fs";
 import {isAbsolute} from "node:path";
 import {pathToFileURL} from "node:url";
 import {buildSopReadReceipt,gitBlobSha} from "./local-first-sop-pilot.mjs";
+import {readPublicGitHubPin} from "./local-first-sop-native-public-github.mjs";
 
 const exec = promisify(execFile);
 const sha = x => typeof x==="string" && /^[a-f0-9]{40}$/.test(x);
@@ -101,7 +102,8 @@ function safeChildEnv(allowGithub) {
   return {...Object.fromEntries(keys.filter(k=>process.env[k]!==undefined).map(k=>[k,process.env[k]])),
     GIT_OPTIONAL_LOCKS:"0",GIT_NO_LAZY_FETCH:"1",GH_PROMPT_DISABLED:"1",GH_HOST:"github.com"};
 }
-export function createNativeDocumentReader({checkouts={},allowGithub=false,execute=exec}) {
+export function createNativeDocumentReader({checkouts={},allowGithub=false,githubMode="gh",execute=exec,fetchImpl=fetch}) {
+  if(!["gh","public-https"].includes(githubMode))throw Error("NATIVE_GITHUB_MODE_DENIED");
   const trusted=new Map(Object.entries(checkouts));
   for(const [repo,root] of trusted)if(!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)||!isAbsolute(root))throw Error("NATIVE_CHECKOUT_INVALID");
   return async pin=>{
@@ -117,6 +119,7 @@ export function createNativeDocumentReader({checkouts={},allowGithub=false,execu
       bytes=(await execute("git",["--no-replace-objects","-C",root,"cat-file","blob",pin.blob],{...opts,env:safeChildEnv(false)})).stdout;
     } else {
       if(allowGithub!==true)throw Error("NATIVE_LOCAL_CHECKOUT_REQUIRED");
+      if(githubMode==="public-https")return readPublicGitHubPin(pin,{enabled:true,fetchImpl});
       const target="/repos/"+pin.repo+"/contents/"+pin.path.split("/").map(encodeURIComponent).join("/")+"?ref="+pin.commit;
       const out=await execute("gh",["api","--hostname","github.com","--method","GET",target],{...opts,env:safeChildEnv(true)});
       const doc=JSON.parse(out.stdout.toString("utf8"));
@@ -174,7 +177,7 @@ async function main(){
   const transport=createNativeSopTransport({endpoint:cfg.endpoint,approvedOrigin:cfg.approvedOrigin,
     role,token:process.env.CST_SOP_READ_TOKEN,isolated:cfg.isolated===true});
   const result=role==="producer"?await runNativeSopProducer({binding:cfg.binding,transport,
-    readDocument:createNativeDocumentReader({checkouts:cfg.checkouts,allowGithub:cfg.allowGithub===true})}):
+    readDocument:createNativeDocumentReader({checkouts:cfg.checkouts,allowGithub:cfg.allowGithub===true,githubMode:cfg.githubMode??"gh"})}):
     await runNativeSopReceiver({binding:cfg.binding,transport,expectedFingerprint:cfg.expectedFingerprint});
   console.log(JSON.stringify(result));
 }
