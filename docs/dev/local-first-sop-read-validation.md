@@ -47,3 +47,45 @@ Status: local fixture only. No runtime activation, deployment, schema change,
 global worker/dispatcher activation or new operational grant. Do not merge
 or release competing changes during an active scoped recovery; coordinate
 with its current executor and follow the existing official review/CI gates.
+
+## Stage 2: read-only reference and ACK pilot
+
+`scripts/dev/local-first-sop-pilot.mjs` separates a read adapter from the
+independent verifier and durable-store port. It admits only the action "read"
+on CST-DEV, binds command/correlation/event, verified executor and lease, verifies
+Git blob hashes for each pinned document, independently rereads the canonical
+policy and project guidance/runbooks, and requires a matching persisted ACK.
+Uncertain store outcomes must be reconciled; the adapter does not retry writes.
+Unknown fields are excluded from persisted evidence. There is deliberately no
+runtime store, endpoint, claim, dispatcher, browser wake or new credential.
+
+Local verification (Node 24.24.0): 43/43 test cases across the reference and
+pilot suites. Actual source reads additionally confirmed four exact blobs:
+canonical SOP at Core develop 19eba0f8fcfa042a14c1106becb1fcc557b1151a
+(8866eb666f74dfa4b5432c8b3abc75a3ac2c8711); Core AGENTS.md at that commit
+(3bbe392d3275f7ba63b2180c0f4dcc5a497e5e2d); OpenClaw PC worker guide at that
+commit (e7f8f81f9a5387e93298f59c1131b2c529d8d27d); AI Task AGENTS.md at
+develop 25fa9dec273106352420869ae8e9eb3401d15902
+(1d0ea5cd10566adc0b0ca2167edae01543b80ef2). Both Core and AI Task project
+reference receipts matched using those actual source bytes and synthetic
+scope/lease/identity. This is source/read verification, NOT native OpenClaw
+execution or live persistence.
+
+Existing integration surfaces:
+- Core: existing `devSopCheckpointIssuer.ts` signs paused-checkpoint receipts,
+  not this SOP_READ envelope. Keep that contract unchanged.
+- Hub: existing `ai-core-execution-bridge.ts` authenticated bridge and timeline.
+  Its generic metadata cannot be used as authoritative scope or lease facts.
+- OpenClaw: `scripts/windows/openclaw-pc-dev-consumer.mjs` already has
+  SOP_DEV_READ_V1, which checks a pinned canonical digest but does not bind the
+  complete project/lease receipt. Do not start its generic claim loop for this
+  pilot or disturb the existing GPT02/B001-06 role. Backup repository is not
+  the live OpenClaw application source.
+
+Before wiring: resolve approved current source from authoritative Core/Hub
+state, authenticate the caller, atomically compare scope/policy/lease and
+deduplicate event through the existing durable store, and independently
+read back receipt. Use an isolated, separately scoped actual read-only
+runtime E2E, without changing active release identity or global switches;
+defer if the active recovery has exclusive custody. Existing gates remain
+mandatory. No project-adoption claim until pilot live acceptance is verified.
