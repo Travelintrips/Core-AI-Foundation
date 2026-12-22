@@ -91,3 +91,53 @@ for (const [message,project,next] of [
   assert.deepEqual(candidate.classifyAiCoreWorkload(message),base.classifyAiCoreWorkload(message));
  });
 }
+
+for (const [message,next] of [
+ ['Continue AI Task; check status AI Task','CLARIFY'],
+ ['Check status AI Task; continue AI Task','CLARIFY'],
+ ['Lanjut AI Task. Cek status AI Task','CLARIFY'],
+ ['Buat draft AI Task; diskusi AI Task','CLARIFY'],
+ ['Status AI Task; status AI Task','ANSWER_ONLY'],
+ ['Apa itu AI Task?','ANSWER_ONLY'],
+]) {
+ test('second independent review integration '+JSON.stringify(message),()=>{
+  const result=candidate.previewCcrConversation(message,registry);
+  assert.equal(result.project,'AI_TASK');
+  assert.equal(result.next,next);
+  if(next==='CLARIFY') assert.equal(result.risk,'HOLD');
+  assert.equal(result.authorization,'NOT_EVALUATED');
+  assert.equal(result.automaticDispatch,false);
+  assert.equal(result.registrationPerformed,false);
+  assert.equal(result.continuationVerified,false);
+  assert.deepEqual(candidate.classifyAiCoreWorkload(message),base.classifyAiCoreWorkload(message));
+ });
+}
+
+// Exercise every ordered pair of different supported intent families,
+// including both Indonesian and English representatives and separators.
+const supportedClauses = [
+ ['Q&A','Apa itu AI Task?'],['Q&A','What is AI Task?'],
+ ['DISKUSI','Diskusi AI Task'],['DISKUSI','Discuss AI Task'],
+ ['KEPUTUSAN','Setuju AI Task'],['KEPUTUSAN','I agree AI Task'],
+ ['INSTRUKSI_JOB','Buat draft AI Task'],['INSTRUKSI_JOB','Create draft AI Task'],
+ ['STATUS','Cek status AI Task'],['STATUS','Check status AI Task'],
+ ['CONTINUE_JOB','Lanjut AI Task'],['CONTINUE_JOB','Continue AI Task'],
+];
+for (const [i,[firstType,first]] of supportedClauses.entries()) {
+ for (const [j,[secondType,second]] of supportedClauses.entries()) {
+  if(firstType===secondType) continue;
+  const separator=['; ','. ',' dan ',' and ','\n'][(i+j)%5];
+  const message=first+separator+second;
+  test('ordered mixed intent matrix '+i+'/'+j+' '+JSON.stringify(message),()=>{
+   const result=candidate.previewCcrConversation(message,registry);
+   assert.equal(result.project,'AI_TASK');
+   assert.equal(result.next,'CLARIFY');
+   assert.equal(result.risk,'HOLD');
+   assert.equal(result.authorization,'NOT_EVALUATED');
+   assert.equal(result.automaticDispatch,false);
+   assert.equal(result.registrationPerformed,false);
+   assert.equal(result.continuationVerified,false);
+   assert.deepEqual(candidate.classifyAiCoreWorkload(message),base.classifyAiCoreWorkload(message));
+  });
+ }
+}

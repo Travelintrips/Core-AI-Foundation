@@ -90,6 +90,20 @@ function classifyIntent(text: string): CcrIntent {
   return "UNKNOWN";
 }
 
+// Reuse supported intent detection for each clause, in either order.
+// Retain the stricter mixedDirective guard for a repeated or unclear directive.
+// Lexical boundaries are advisory: they do not establish semantic identity.
+function hasConflictingClauseIntents(text: string): boolean {
+  const clauses = text.split(/[,;:\r\n]+\s*|(?<=[.!?])\s*|\b(?:dan|and|lalu|then)\s+/i);
+  const intents = new Set<CcrIntent>();
+  for (const clause of clauses) {
+    const intent = classifyIntent(clause.trim());
+    if (intent !== "UNKNOWN") intents.add(intent);
+    if (intents.size > 1) return true;
+  }
+  return false;
+}
+
 export function classifyCcrAdvisory(
   message: string,
   registry: readonly CcrRegistryEntry[],
@@ -100,7 +114,7 @@ export function classifyCcrAdvisory(
   const intent = classifyIntent(text);
   const ambiguous = !text || project === "UNKNOWN" || project === "MULTI_PROJECT" ||
     intent === "UNKNOWN" || negate.test(text) || uncertain.test(text) ||
-    mixedDirective.test(text) || quoted.test(text);
+    mixedDirective.test(text) || hasConflictingClauseIntents(text) || quoted.test(text);
   const existingGate = workload.requiresApproval || workload.requiresAgent ||
     workload.workload === "CRITICAL_ACTION";
   // Never turn an existing route into authority. Even a clear continuation

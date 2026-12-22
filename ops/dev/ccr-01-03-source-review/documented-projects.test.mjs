@@ -104,3 +104,31 @@ for (const [message,project,next] of independentReviewCases) {
   assert.equal(r.continuationVerified,false);
  });
 }
+
+const reverseMixedCases = [
+ ['Continue AI Task; check status AI Task', 'CLARIFY'],
+ ['Check status AI Task; continue AI Task', 'CLARIFY'],
+ ['Lanjut AI Task. Cek status AI Task', 'CLARIFY'],
+ ['Cek status AI Task. Lanjut AI Task', 'CLARIFY'],
+ ['Buat draft AI Task; diskusi AI Task', 'CLARIFY'],
+ ['Diskusi AI Task; buat draft AI Task', 'CLARIFY'],
+ ['Setuju AI Task; bagaimana AI Task bekerja?', 'CLARIFY'],
+ ['Bagaimana AI Task bekerja? Setuju AI Task', 'CLARIFY'],
+ ['Status AI Task; setuju AI Task', 'CLARIFY'],
+ ['Setuju AI Task; status AI Task', 'CLARIFY'],
+ ['Status AI Task; status AI Task', 'ANSWER_ONLY'],
+ ['Apa itu AI Task?', 'ANSWER_ONLY'],
+ ['Buat draft AI Task?', 'ANSWER_ONLY'],
+];
+for (const [message,next] of reverseMixedCases) {
+ test('second independent review clause order '+JSON.stringify(message),()=>{
+  const r=previewCcrDocumentedProject(message);
+  assert.equal(r.project,'AI_TASK');
+  assert.equal(r.next,next);
+  if(next==='CLARIFY') assert.equal(r.risk,'HOLD');
+  assert.equal(r.authorization,'NOT_EVALUATED');
+  assert.equal(r.automaticDispatch,false);
+  assert.equal(r.registrationPerformed,false);
+  assert.equal(r.continuationVerified,false);
+ });
+}
