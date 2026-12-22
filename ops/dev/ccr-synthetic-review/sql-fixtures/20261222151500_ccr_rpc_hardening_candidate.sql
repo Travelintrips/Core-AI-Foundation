@@ -66,6 +66,8 @@ BEGIN
     RETURN jsonb_build_object('status','denied');
   END IF;
   PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(p_record->>'consentId', 0));
+  -- Revalidate the signed authorization after the lock wait; the request deadline alone is not authority.
+  IF (ai_platform.ccr_claim_candidate('ccr_dev_runtime','CAPTURE',jsonb_build_object('ownerId',p_record->>'ownerId', 'companyId',p_record->>'companyId', 'projectId',p_record->>'projectId', 'consentId',p_record->>'consentId', 'policyVersion',p_record->>'policyVersion', 'eventId',p_record->>'eventId', 'taskId',p_record->>'taskId', 'topic',p_record->>'topic', 'intent',p_record->>'intent', 'reviewDigest',p_review_digest, 'key',p_record->>'key', 'fingerprint',p_record->>'fingerprint', 'explicitGeneral',p_explicit_general, 'eventIssuedAt',(extract(epoch from p_event_issued_at)*1000)::bigint,'expiresAt',(p_record->>'expiresAt')::bigint)) AND (p_review_digest = encode(sha256(convert_to('["CCR_SUMMARY_V1",'||to_json(p_record->>'summary')::text||']','UTF8')),'hex'))) IS DISTINCT FROM TRUE THEN RETURN jsonb_build_object('status','denied'); END IF;
   t := clock_timestamp();
   IF p_valid_until IS NULL OR p_valid_until <= t OR p_valid_until > t + interval '60 seconds'
     OR p_event_issued_at IS NULL OR p_event_issued_at > t OR p_event_issued_at < t-interval '24 hours'
@@ -112,6 +114,8 @@ BEGIN
   IF (ai_platform.ccr_claim_candidate('ccr_dev_runtime','READ',jsonb_build_object('ownerId',p_owner_id, 'companyId',p_company_id, 'projectId',p_project_id, 'consentId',p_consent_id, 'policyVersion',p_policy_version, 'eventId',p_event_id::text, 'taskId',p_task_id))) IS DISTINCT FROM TRUE THEN RETURN NULL; END IF;
   IF current_user <> 'ccr_runtime_exec_candidate' OR auth.uid() IS NULL THEN RETURN NULL; END IF;
   PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(p_consent_id,0));
+  -- Revalidate the signed authorization after the lock wait; the request deadline alone is not authority.
+  IF (ai_platform.ccr_claim_candidate('ccr_dev_runtime','READ',jsonb_build_object('ownerId',p_owner_id, 'companyId',p_company_id, 'projectId',p_project_id, 'consentId',p_consent_id, 'policyVersion',p_policy_version, 'eventId',p_event_id::text, 'taskId',p_task_id))) IS DISTINCT FROM TRUE THEN RETURN NULL; END IF;
   t:=clock_timestamp();
   IF p_valid_until IS NULL OR p_valid_until<=t OR p_valid_until>t+interval '60 seconds' THEN RETURN NULL; END IF;
   SELECT rec.* INTO r FROM ai_platform.ccr_conversation_records rec JOIN ai_platform.ccr_capture_grants g
@@ -135,6 +139,8 @@ BEGIN
  IF current_user <> 'ccr_lifecycle_exec_candidate' OR auth.uid() IS NULL OR p_consent IS NULL OR p_valid_until IS NULL
  THEN RETURN jsonb_build_object('status','denied'); END IF;
  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(p_consent,0));
+  -- Revalidate the signed authorization after the lock wait; the request deadline alone is not authority.
+  IF (ai_platform.ccr_claim_candidate('ccr_dev_lifecycle','ISSUE',jsonb_build_object('ownerId',p_owner, 'companyId',p_company, 'projectId',p_project, 'consentId',p_consent, 'topic',p_topic, 'policyVersion',p_policy, 'approvalRef',p_approval, 'optIn',p_opt_in, 'expiresAt',(extract(epoch from p_expires)*1000)::bigint))) IS DISTINCT FROM TRUE THEN RETURN jsonb_build_object('status','denied'); END IF;
  t:=clock_timestamp();
  IF p_valid_until<=t OR p_valid_until>t+interval '60 seconds' OR p_expires IS NULL OR p_expires<=t
  OR p_expires>t+interval '720 hours' OR p_approval IS NULL OR p_approval !~ '^[A-Za-z0-9_-]{1,120}$'
@@ -168,6 +174,8 @@ BEGIN
  OR p_action IS NULL OR p_action NOT IN ('REVOKE','PURGE_EXPIRED')
  THEN RETURN jsonb_build_object('status','denied'); END IF;
  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(p_consent,0));
+  -- Revalidate the signed authorization after the lock wait; the request deadline alone is not authority.
+  IF (ai_platform.ccr_claim_candidate('ccr_dev_lifecycle',p_action,jsonb_build_object('ownerId',p_owner, 'companyId',p_company, 'projectId',p_project, 'consentId',p_consent))) IS DISTINCT FROM TRUE THEN RETURN jsonb_build_object('status','denied'); END IF;
  t:=clock_timestamp();
  IF p_valid_until<=t OR p_valid_until>t+interval '60 seconds' THEN RETURN jsonb_build_object('status','denied'); END IF;
  SELECT * INTO g FROM ai_platform.ccr_capture_grants WHERE consent_id=p_consent AND owner_auth_id=auth.uid()
@@ -199,6 +207,8 @@ BEGIN
  IF current_user <> 'ccr_lifecycle_exec_candidate' OR auth.uid() IS NULL OR p_consent IS NULL OR p_valid_until IS NULL
  THEN RETURN NULL; END IF;
  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(p_consent,0));
+  -- Revalidate the signed authorization after the lock wait; the request deadline alone is not authority.
+  IF (ai_platform.ccr_claim_candidate('ccr_dev_lifecycle','LIFECYCLE_READ',jsonb_build_object('ownerId',p_owner, 'companyId',p_company, 'projectId',p_project, 'consentId',p_consent))) IS DISTINCT FROM TRUE THEN RETURN NULL; END IF;
  t:=clock_timestamp();
  IF p_valid_until<=t OR p_valid_until>t+interval '60 seconds' THEN RETURN NULL; END IF;
  SELECT * INTO g FROM ai_platform.ccr_capture_grants WHERE consent_id=p_consent AND owner_auth_id=auth.uid()

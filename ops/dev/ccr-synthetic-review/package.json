@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "description": "CCR lifecycle isolated PG17 source-only checkpoint",
   "scripts": {
-    "test": "node --test hardening.test.mjs hardened-http.test.mjs owner-pilot.test.mjs"
+    "test": "node --test hardening.test.mjs hardened-http.test.mjs owner-pilot.test.mjs expiry-delay.test.mjs"
   },
   "keywords": [],
   "author": "",
