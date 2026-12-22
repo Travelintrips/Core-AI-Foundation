@@ -18,11 +18,11 @@ const entry = (project: CcrRegistryEntry["project"], aliases: readonly string[])
   Object.freeze({ project, aliases: Object.freeze([...aliases]) });
 
 export const CCR_DOCUMENTED_PROJECT_NAMES: readonly CcrRegistryEntry[] = Object.freeze([
-  entry("AI_TASK", ["AI Task", "AI-Task-Hub", "Travelintrips/AI-Task-Hub"]),
-  entry("AI_CORE", ["Core AI", "AI Core", "Core-AI-Foundation", "Travelintrips/Core-AI-Foundation"]),
+  entry("AI_TASK", ["AI Task", "AITask", "AI-Task-Hub", "Travelintrips/AI-Task-Hub"]),
+  entry("AI_CORE", ["Core AI", "AI Core", "AICore", "Core-AI-Foundation", "Travelintrips/Core-AI-Foundation"]),
   entry("SPORT_CENTER", ["Sport Center", "Sport-Center-Admin", "Travelintrips/Sport-Center-Admin"]),
   entry("BIZPORTAL", ["BizPortal", "CST-BIZPORTAL", "bizportal/bizportal-app"]),
-  entry("TENANT", ["Tenant POS", "CST Tenant POS"]),
+  entry("TENANT", ["Tenant POS", "CST Tenant POS", "proyek Tenant", "Tenant project"]),
 ]);
 
 /** Other named SOP scopes are not among the five CCR project labels. */

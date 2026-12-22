@@ -50,3 +50,29 @@ test('documented project changes per message',()=>{
   assert.equal(previewCcrDocumentedProject('Status BizPortal').project,'BIZPORTAL');
   assert.equal(previewCcrDocumentedProject('Status').project,'UNKNOWN');
 });
+
+const userPhrasingChecks = [
+ ['Berapa hasil 2 + 3?', 'GENERAL', 'Q&A'],
+ ['Berapa hasil 2 + 3 AI Task?', 'AI_TASK', 'Q&A'],
+ ['Bagaimana status aitask?', 'AI_TASK', 'Q&A'],
+ ['Apa fungsi aicore?', 'AI_CORE', 'Q&A'],
+ ['Cek sampai mana AI Task', 'AI_TASK', 'STATUS'],
+ ['Cek sudah sampai mana Sport Center', 'SPORT_CENTER', 'STATUS'],
+ ['Status proyek Tenant', 'TENANT', 'STATUS'],
+ ['Apa fungsi tenant?', 'UNKNOWN', 'Q&A'],
+ ['Cek sampai mana', 'UNKNOWN', 'STATUS'],
+ ['Status aitasking', 'UNKNOWN', 'STATUS'],
+ ['Berapa biaya proyek tidak dikenal?', 'UNKNOWN', 'Q&A'],
+ ['Lanjut aicore', 'AI_CORE', 'CONTINUE_JOB'],
+ ['Apa itu aitask dan aicore?', 'MULTI_PROJECT', 'Q&A'],
+];
+for (const [message, project, intent] of userPhrasingChecks) {
+ test('user phrasing '+JSON.stringify(message),()=>{
+  const r=previewCcrDocumentedProject(message);
+  assert.deepEqual([r.project,r.intent],[project,intent]);
+  assert.equal(r.automaticDispatch,false);
+  assert.equal(r.registrationPerformed,false);
+  assert.equal(r.authorization,'NOT_EVALUATED');
+  if(project==='UNKNOWN'||project==='MULTI_PROJECT') assert.equal(r.next,'CLARIFY');
+ });
+}

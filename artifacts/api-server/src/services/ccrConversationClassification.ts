@@ -28,7 +28,7 @@ const norm = (value: string): string => value.normalize("NFKC").toLowerCase().re
 const question = /^(?:apa(?:kah)?|bagaimana|kenapa|mengapa|berapa|siapa|kapan|what|how|why|when|which|who|can|could|is|are|does)\b/i;
 const discussion = /^(?:diskusi|diskusikan|mari bahas|mari diskusi|let.s discuss|discuss|brainstorm|bahas)\b/i;
 const decision = /^(?:saya setuju|saya tidak setuju|setuju|tidak setuju|keputusan|decision|i agree|i disagree|approved)\b/i;
-const status = /^(?:status|progress|progres|cek status|check status|lihat status|show status|cek progress|check progress)\b/i;
+const status = /^(?:status|progress|progres|cek status|check status|lihat status|show status|cek progress|check progress|cek sampai mana|sampai mana|cek sudah sampai mana)\b/i;
 const continuation = /^(?:tolong\s+|please\s+|silakan\s+|silahkan\s+)?(?:lanjut(?:kan)?|continue|resume)\b/i;
 const instruction = /^(?:tolong\s+|please\s+|silakan\s+|silahkan\s+)?(?:buat(?:kan)?|perbaiki|implement(?:asikan)?|ubah|tambah(?:kan)?|fix|create|implement|refactor|edit|draft|siapkan|prepare)\b/i;
 const negate = /\b(?:jangan|tanpa|tidak boleh|tidak perlu|bukan|do not|don.t|without|never|must not)\b/i;
@@ -36,6 +36,7 @@ const uncertain = /\b(?:mungkin|misalnya|contoh|hypothetical|example|jika|kalau|
 const mixedDirective = /(?:[,;:\n]\s*|\b(?:dan|and|lalu|then)\s+)(?:tolong\s+|please\s+)?(?:lanjut(?:kan)?|continue|resume|buat(?:kan)?|create|ubah|edit|perbaiki|fix|jalankan|run)\b/i;
 const quoted = /["“”`]/;
 const operational = /\b(?:merge|deploy|production|produksi|prod|database|worker|receiver|otp|authorization|approval|permission|secret|credential|dispatch|execute|eksekusi)\b/i;
+const arithmeticQuestion = /^(?:berapa(?:\s+hasil)?|what\s+is)\s+\d+(?:[.,]\d+)?(?:\s*[+×*/−-]\s*\d+(?:[.,]\d+)?)+\s*\??$/i;
 const general = /^(?:halo|hai|hello|hi|terima kasih|thanks|apa itu|what is|jelaskan konsep|explain the concept)\b/i;
 
 function classifyProject(text: string, registry: readonly CcrRegistryEntry[]): CcrProjectLabel {
@@ -50,7 +51,7 @@ function classifyProject(text: string, registry: readonly CcrRegistryEntry[]): C
   }
   if (found.size > 1) return "MULTI_PROJECT";
   if (found.size === 1) return [...found][0]!;
-  return general.test(text) ? "GENERAL" : "UNKNOWN";
+  return general.test(text) || arithmeticQuestion.test(text) ? "GENERAL" : "UNKNOWN";
 }
 
 function classifyIntent(text: string): CcrIntent {
