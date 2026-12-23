@@ -1,0 +1,38 @@
+name: CCR isolated source verification
+
+on:
+  pull_request:
+    branches: [develop]
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - 'ops/dev/ccr-synthetic-review/**'
+      - '.github/workflows/ccr-source-only-verify.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  synthetic:
+    if: github.event.pull_request.number == 2046 && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: ops/dev/ccr-synthetic-review
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Run synthetic Core regression
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm test
+      - name: Run isolated PostgreSQL native regression
+        working-directory: ops/dev/ccr-synthetic-review/native-pg
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          bash run-disposable-native.sh
