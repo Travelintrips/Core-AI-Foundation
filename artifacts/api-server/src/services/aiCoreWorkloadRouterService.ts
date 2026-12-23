@@ -1,3 +1,5 @@
+import { CCR_DOCUMENTED_PROJECT_NAMES, mentionsOutsideCcrScope } from "./ccrDocumentedProjectNames.js";
+import { classifyCcrAdvisory, type CcrRegistryEntry, type CcrAdvisory } from "./ccrConversationClassification.js";
 import { getAllActiveModels, type ModelWithProvider } from "./aiModelService.js";
 import { getProviderApiKey } from "./aiSecretService.js";
 
@@ -370,5 +372,33 @@ export function describeAiCoreWorkloadRouting(): Record<string, unknown> {
       route: "Control plane + explicit approval",
       llmCannotAuthorize: true,
     },
+  };
+}
+
+/**
+ * Source-only CCR preview; independent of existing dispatch and model selection.
+ * The caller must supply the trusted project registry snapshot. No route is
+ * mounted and no registry, task, or authorization state is modified here.
+ */
+export function previewCcrConversation(
+  message: string,
+  registry: readonly CcrRegistryEntry[],
+): CcrAdvisory {
+  return classifyCcrAdvisory(message, registry, classifyAiCoreWorkload(message));
+}
+
+/** Documented names only, for offline/explicit advisory preview. Not authority. */
+export function previewCcrDocumentedProject(
+  message: string,
+): CcrAdvisory {
+  const preview = previewCcrConversation(message, CCR_DOCUMENTED_PROJECT_NAMES);
+  if (!mentionsOutsideCcrScope(message)) return preview;
+  // Known out-of-scope project names never become a general answer binding.
+  return {
+    ...preview,
+    project: preview.project === "GENERAL" || preview.project === "UNKNOWN"
+      ? "UNKNOWN" : "MULTI_PROJECT",
+    risk: "HOLD",
+    next: "CLARIFY",
   };
 }
