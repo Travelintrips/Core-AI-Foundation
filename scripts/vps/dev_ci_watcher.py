@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Pull-only DEV release watchdog; promotes only a CI-green develop commit."""
+import argparse
 import json
 import subprocess
 import sys
@@ -86,10 +87,15 @@ def local_sha():
         return response.headers.get("x-cst-commit-sha")
 
 
-def main():
+def main(expected_sha=None):
+    # A manual pin is an additional restriction, never authorization.
+    if expected_sha is not None:
+        canonical_sha(expected_sha)
     sha = latest_sha()
     if len(sha) != 40 or any(x not in "0123456789abcdef" for x in sha):
         raise RuntimeError("remote develop SHA is invalid")
+    if expected_sha is not None and sha != expected_sha:
+        raise RuntimeError("manual release target differs from current develop")
     active_sha = None
     try:
         active_sha = local_sha()
@@ -105,6 +111,10 @@ def main():
     # Source-only Windows commits must not restart the running VPS DEV app.
     # Unknown Git ancestry or API failures are BLOCKED, not treated as a
     # source-only pass or a reason to redeploy.
+    if expected_sha is not None:
+        # Manual releases require an observable, valid baseline. Do not reuse
+        # the unattended recovery path for a manually approved candidate.
+        canonical_sha(active_sha)
     if isinstance(active_sha, str) and len(active_sha) == 40:
         baseline = canonical_sha(active_sha)
         decision = compare_remote(baseline, sha)
@@ -114,6 +124,8 @@ def main():
             return
         if decision["decision"] != DECISION_RELEASE:
             raise RuntimeError("source-only classification did not authorize normal release")
+    if expected_sha is not None and latest_sha() != expected_sha:
+        raise RuntimeError("develop changed during manual release checks")
     print("VPS_DEV_POLL=RELEASING sha=" + sha, flush=True)
     subprocess.run(
         ["/usr/bin/python3", "/usr/local/sbin/cst-vps-dev-release.py", sha],
@@ -126,7 +138,10 @@ def main():
 
 if __name__ == "__main__":
     try:
-        main()
+        parser = argparse.ArgumentParser(description=__doc__)
+        parser.add_argument("--expected-sha", help="Additional exact develop SHA restriction for manual release; not an approval")
+        args = parser.parse_args()
+        main(expected_sha=args.expected_sha)
     except Exception as error:
         print("VPS_DEV_POLL=BLOCKED " + str(error), file=sys.stderr)
         sys.exit(1)
