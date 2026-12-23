@@ -27,10 +27,15 @@ const scopeOk = (a, s) => a && a.verified === true && a.active === true &&
   a.consentRevoked === false && a.policyEnabled === true &&
   a.consentPurpose === 'CCR_RECORD' && a.consentScopeVerified === true &&
   a.privacyExcluded === false;
+// Legacy trusted issuance evidence remains supported. A current scoped DB
+// readback may instead prove consent at an observed instant without claiming granted_at.
+export const consentEvidenceFresh = (a, now) => time(a.consentExpiresAt) && now < a.consentExpiresAt &&
+  (Object.hasOwn(a,'consentObservedAt')
+    ? time(a.consentObservedAt) && a.consentObservedAt <= now && now-a.consentObservedAt <= 60_000
+    : time(a.consentGrantedAt) && a.consentGrantedAt <= now);
 const authorityFresh = (a, now) => time(now) && time(a.verifiedAt) && time(a.validUntil) &&
   a.verifiedAt <= now && now < a.validUntil && a.validUntil - a.verifiedAt <= 60_000 &&
-  time(a.consentGrantedAt) && time(a.consentExpiresAt) &&
-  a.consentGrantedAt <= now && now < a.consentExpiresAt;
+  consentEvidenceFresh(a,now);
 const taskOk = (a,s) => a.topic === 'GENERAL' ? s.taskId === null && a.taskId === null :
   a.taskId === s.taskId && (s.taskId === null || a.taskScopeVerified === true);
 const canonical = r => [r.ownerId,r.companyId,r.projectId,r.topic,r.taskId,r.eventId,r.intent,r.summary,r.policyVersion,r.consentId];

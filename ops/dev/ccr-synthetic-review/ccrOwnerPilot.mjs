@@ -1,7 +1,7 @@
 // Source-only, unmounted; no actual issuer, routes, credentials, or external calls.
 // Ports must be server-owned integrations. Never populate their evidence from a request body.
 import {createHash} from 'node:crypto';
-import {createCcrRecordingService,summaryDigest} from './ccrRecordingService.mjs';
+import {createCcrRecordingService,summaryDigest,consentEvidenceFresh} from './ccrRecordingService.mjs';
 import {createCcrSupabaseRepository} from './ccrSupabaseRepository.mjs';
 const id=x=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/.test(x);
 const uuid=x=>typeof x==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(x);
@@ -37,7 +37,7 @@ export function createCcrOwnerPilot({environment,enabled=false,ports={},clock=Da
     !same(a,i,['ownerId','ownerAuthId'])||a.projectId!==selectors.projectId||a.taskId!==selectors.taskId||
     !id(a.companyId)||!id(a.projectId)||!id(a.consentId)||!id(a.policyVersion)||!topics.has(a.topic)||
     a.consentScopeVerified!==true||a.policyEnabled!==true||a.consentRevoked!==false||a.privacyExcluded!==false||
-    !Number.isSafeInteger(a.consentGrantedAt)||!Number.isSafeInteger(a.consentExpiresAt)||a.consentGrantedAt>t||a.consentExpiresAt<=t||
+    !consentEvidenceFresh(a,t)||
     (a.topic==='GENERAL'?a.taskId!==null:a.taskId!==null&&a.taskScopeVerified!==true)||
     (a.readGrant!==true||(action==='CAPTURE'&&a.recordGrant!==true)))deny();
   const validUntil=cutoff(i,a);
