@@ -1,0 +1,110 @@
+import {createRequire} from "node:module";
+import {readFileSync} from "node:fs";
+import {timingSafeEqual} from "node:crypto";
+import {createSopReadServer} from "./transport.mjs";
+import {buildSopReadReceipt,gitBlobSha} from "./local-first-sop-pilot.mjs";
+import assert from "node:assert/strict";
+const repo="Travelintrips/Core-AI-Foundation",
+  guideCommit="19eba0f8fcfa042a14c1106becb1fcc557b1151a",
+  policyCommit="5356e4f8d6c3b160dbf4dbc6ea11e9d0ffc40335";
+const entries=[
+  ["policy.txt",policyCommit,"CST-GLOBAL-DEVELOPMENT-SOP.md","da63b28796f2e3b4ce12166ae4ee0d68f5dd3316"],
+  ["guide.txt",guideCommit,"AGENTS.md","3bbe392d3275f7ba63b2180c0f4dcc5a497e5e2d"],
+  ["runbook.txt",guideCommit,"scripts/windows/OPENCLAW_PC_WORKER.md","e7f8f81f9a5387e93298f59c1131b2c529d8d27d"]
+].map(([file,commit,path,blob])=>{
+  const bytes=readFileSync(new URL(file,import.meta.url));assert.equal(gitBlobSha(bytes),blob);
+  return {pin:{repo,commit,path,blob},bytes};
+});
+const readDocument=async p=>{
+  const entry=entries.find(e=>Object.keys(e.pin).every(k=>e.pin[k]===p[k]));
+  if(!entry)throw Error("PIN_DENIED");return entry.bytes;
+};
+const stage=process.argv[2];
+const check=(name,actual,expected)=>{assert.equal(actual,expected,name);console.log("PASS "+name);};
+const job="SOP-RUNTIME-HTTP-QA";
+if(stage==="server"){
+  const {Pool}=createRequire("/app/artifacts/api-server/package.json")("pg");
+  const pool=(user,password)=>new Pool({host:"db",database:"postgres",user,password,max:2,connectionTimeoutMillis:3000,statement_timeout:4000});
+  const writer=pool("qa_writer",process.env.WRITER_PW), reader=pool("qa_reader",process.env.READER_PW);
+  const roles=[["producer","qa-openclaw",process.env.OPENCLAW_TOKEN],["producer","qa-gpt02",process.env.GPT_TOKEN],["receiver","qa-independent",process.env.ACK_TOKEN]];
+  const authenticate=async header=>{
+    for(const [role,executorId,token] of roles) {
+      const a=Buffer.from(header??""),b=Buffer.from("Bearer "+token);
+      if (a.length===b.length && timingSafeEqual(a,b))return {role,executorId,jobId:job};
+    }return null;
+  };
+  const contextFor=async principal=>{
+    const {rows}=await writer.query("SELECT ctx FROM qa.authority WHERE job_id=$1",[principal.jobId]);
+    const c=rows[0]?.ctx;
+    if(!c||c.executorId!==principal.executorId||c.leaseExpiresAtMs<=Date.now())return null;
+    return c;
+  };
+  const store={
+    async commitIfCurrent({context,evidence,fingerprint}){
+      const {rows}=await writer.query("SELECT qa.commit_receipt($1,$2,$3,$4) AS decision",[job,JSON.stringify(context),JSON.stringify(evidence),fingerprint]);
+      return rows[0].decision;
+    },
+    async readBack(eventId,principal){
+      if (principal && principal.jobId!==job)return null;
+      const {rows}=await reader.query('SELECT fingerprint,job_id AS "jobId" FROM qa.receipt WHERE job_id=$1 AND event_id=$2',[job,eventId]);
+      return rows[0]??null;
+    }
+  };
+  check("independent postgres identity",(await reader.query("select current_user")).rows[0].current_user,"qa_reader");
+  try{await reader.query("INSERT INTO qa.receipt(job_id,event_id,fingerprint,evidence) VALUES ('bad','bad','bad','{}')");assert.fail("reader write accepted")}
+  catch(e){check("independent reader cannot insert",e.code,"42501")}
+  createSopReadServer({authenticate,contextFor,readDocument,store}).listen(8080,"0.0.0.0",()=>console.log("READY"));
+}else if(stage==="context"){
+  const now=Date.now();
+  console.log(JSON.stringify({
+    jobId:job, commandId:"qa-command", correlationId:"qa-correlation",eventId:"qa-event-1",
+    repository:repo,branch:"develop",environment:"CST-DEV",policyVersion:"1.2.1",
+    policyCommit,baseSha:guideCommit,projectGuidancePath:"AGENTS.md",projectGuidanceBlob:entries[1].pin.blob,
+    checkpointRef:"isolated-qa:checkpoint1",executorId:"qa-openclaw",leaseId:"qa-lease1",leaseFence:1,
+    approvedActions:["read"],activeExecutorCount:1,nowMs:now,leaseIssuedAtMs:now-1000,leaseExpiresAtMs:now+300000,
+    policyPin:entries[0].pin,projectPin:entries[1].pin,runbookPins:[entries[2].pin]
+  }));
+}else{
+  const oc=process.env.OPENCLAW_TOKEN,gpt=process.env.GPT_TOKEN,ack=process.env.ACK_TOKEN;
+  async function request(path,token,body){
+    const out=await fetch("http://sop:8080"+path,{method:body===undefined?"GET":"POST",headers:{...(token?{authorization:"Bearer "+token}:{}),...(body===undefined?{}:{"content-type":"application/json"})},body:body===undefined?undefined:JSON.stringify(body),signal:AbortSignal.timeout(10000)});
+    return {status:out.status,body:await out.json()};
+  }
+  if(stage==="first"){
+    check("missing authentication",(await request("/assignment",null)).status,401);
+    check("invalid authentication",(await request("/assignment","invalid")).status,401);
+    check("wrong executor assignment",(await request("/assignment",gpt)).status,403);
+    check("receiver cannot claim assignment",(await request("/assignment",ack)).status,403);
+    const assignment=await request("/assignment",oc);check("authenticated assignment",assignment.status,200);
+    const receipt=await buildSopReadReceipt(assignment.body,readDocument);
+    check("receiver cannot submit receipt",(await request("/receipt",ack,receipt)).status,403);
+    check("missing receipt rejected",(await request("/receipt",oc,{})).status,409);
+    check("wrong scope rejected",(await request("/receipt",oc,{...receipt,repository:"unrelated/repo"})).status,409);
+    check("wrong version rejected",(await request("/receipt",oc,{...receipt,policyVersion:"1.2.0"})).status,409);
+    check("stale fence rejected",(await request("/receipt",oc,{...receipt,leaseFence:0})).status,409);
+    const result=await request("/receipt",oc,receipt);
+    check("authenticated SOP receipt persisted",result.body.reason,"SOP_READ_ACK_VERIFIED");
+    check("first acceptance not duplicate",result.body.duplicate,false);
+    check("producer cannot read independent ACK",(await request("/ack/"+receipt.eventId,oc)).status,403);
+    const reading=await request("/ack/"+receipt.eventId,ack);
+    check("independent HTTP ACK",reading.status,200);
+    check("ACK fingerprint matches persisted receipt",reading.body.fingerprint,result.body.fingerprint);
+    const replay=await request("/receipt",oc,receipt);
+    check("identical retry idempotent",replay.body.duplicate,true);
+    const conflict=await request("/receipt",oc,{...receipt,readAt:new Date(Date.parse(receipt.readAt)-1).toISOString()});
+    check("conflicting replay rejected",conflict.status,409);
+    console.log("RECEIPT1 "+result.body.fingerprint);
+  } else if(stage==="second"){
+    check("former executor denied after handoff",(await request("/assignment",oc)).status,403);
+    const a=await request("/assignment",gpt);check("new executor gets resumed assignment",a.status,200);
+    check("resumed fence",a.body.leaseFence,2);
+    check("resumed checkpoint",a.body.checkpointRef,"isolated-qa:checkpoint2");
+    const r=await buildSopReadReceipt(a.body,readDocument);
+    check("former executor cannot submit new receipt",(await request("/receipt",oc,r)).status,403);
+    const result=await request("/receipt",gpt,r);
+    check("resumed receipt persisted",result.body.reason,"SOP_READ_ACK_VERIFIED");
+    const read=await request("/ack/"+r.eventId,ack);
+    check("resumed independent ACK fingerprint",read.body.fingerprint,result.body.fingerprint);
+    console.log("RECEIPT2 "+result.body.fingerprint);
+  }else throw Error("invalid stage");
+}
