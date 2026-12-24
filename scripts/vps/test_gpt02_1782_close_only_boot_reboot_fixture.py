@@ -67,7 +67,7 @@ class BootRestartFixtureTests(unittest.TestCase):
         ).replace("import fcntl\n", "").replace("import types\n", "")
         self.assertEqual(
             hashlib.sha256(old_source.encode()).hexdigest(),
-            "c1b854f64e35f6024316c280ddaa115a7bdfd48e7a392da0cf34f786b8dd852a",
+            "f94d66b244957372062a3de21f4e672b9725d9f628cc2d8ea38722c80c9bc051",
         )
 
     def test_boot_with_closed_gate_and_no_backup_passes_without_write(self):
