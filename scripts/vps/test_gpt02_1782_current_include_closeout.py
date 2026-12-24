@@ -25,7 +25,7 @@ from test_gpt02_1782_failclosed_boot_precheck import CLOSED as BASE
 SOURCE = Path(__file__).with_name("gpt02_1782_failclosed_boot_precheck.py")
 PR1920_BASELINE = SOURCE.parent / "fixtures/gpt02_1782_boot_window_83adf6d6.py.txt"
 CORE_WINDOW_SHA = "83adf6d6cb94eab7598b9d885614b8eeaebd35d2f7e019e447ec85a10a8e08a7"
-HUB283_SHA = "c1b854f64e35f6024316c280ddaa115a7bdfd48e7a392da0cf34f786b8dd852a"
+HUB283_SHA = "f94d66b244957372062a3de21f4e672b9725d9f628cc2d8ea38722c80c9bc051"
 HUB281_SHA = "a1c5d978e7dd73175141c0ab9dd9d7406ad65393b20ffc7d1182e502d043d899"
 HISTORICAL_PATH = Path("/etc/nginx/dev-ai-task.gpt02-1782-guard-backup.conf")
 WINDOW_PATH = Path("/etc/nginx/dev-ai-task.gpt02-1782-window-backup.conf")
@@ -448,6 +448,11 @@ class ReviewedSourceBoundaryTests(unittest.TestCase):
         new_admission.args.args.pop()
         new_admission.args.defaults.pop()
         new_admission.body[0] = old_admission.body[0]  # explanatory docstring only
+        pr488_additions = [n for n in new_admission.body if isinstance(n, ast.If)
+                           and any(isinstance(x, ast.Name) and x.id == "PR488_RECONCILED_CLOSED_SHA256"
+                                   for x in ast.walk(n.test))]
+        self.assertEqual(len(pr488_additions), 1)
+        new_admission.body.remove(pr488_additions[0])
         additions = [n for n in new_admission.body if isinstance(n, ast.If)
                      and any(isinstance(x, ast.Name) and x.id == "B00105_CLOSED_SHA256"
                              for x in ast.walk(n.test))]
