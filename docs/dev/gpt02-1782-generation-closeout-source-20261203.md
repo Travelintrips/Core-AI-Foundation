@@ -28,11 +28,11 @@ No code in this branch publishes a worker proof, issues a DBA receipt, changes `
 | Source | SHA-256 |
 |---|---|
 | `scripts/vps/gpt02_1782_attempt_context.py` | `66fb302b4b4b22fba5d9dc19f6cfecd1e702b3c950834afbe3edd6a984f76287` |
-| `scripts/vps/gpt02_1782_failclosed_boot_precheck.py` | `3acc06aada7f139280ba7d80296e00699b4c004ecf9edf698fe84ca9fac18d90` |
-| `scripts/vps/gpt02_owner_ledger_nginx_restore_guard.py` | `67813c266d7aab9dfff3395cee3b645f8d9d1c0c4591199a2be34e07cd8281fe` |
-| `scripts/vps/gpt02_1782_close_only_fallback.py` | `9e091afa110e8b6e543a0e6985ccc2ba62df08cc39c1b07c2973b2f302bc3d4a` |
-| `scripts/vps/gpt02_owner_ledger_fresh_readiness_readonly.py` | `c7dd31c804f6ba4cb0ec5fec3fd4c1b0d6e71cc8768e6d447294f442c2c92bd5` |
-| `scripts/vps/gpt02_1782_negative_window_v10_readonly.py` | `38d495475f223c059fb1b22d6e6aaa0ad79c84375ac63b80c38c5901b7152d23` |
+| `scripts/vps/gpt02_1782_failclosed_boot_precheck.py` | `fe47c10714f857fbffd0160ad2bdc02ef8e61712b5ddc784b8f44b9893dc9656` |
+| `scripts/vps/gpt02_owner_ledger_nginx_restore_guard.py` | `c70143e284c0037fd797e8c58836f90675631d8105a373929f040c98d1787d9f` |
+| `scripts/vps/gpt02_1782_close_only_fallback.py` | `ea22a89204351dd3980aa5fed6c78dc1011f6e340cd90ad1c795c3f42edb6d4a` |
+| `scripts/vps/gpt02_owner_ledger_fresh_readiness_readonly.py` | `b470b5f1ff2e29f623f3958335ef250383671fd78bb7cda7028b4c471d163a51` |
+| `scripts/vps/gpt02_1782_negative_window_v10_readonly.py` | `685dca308da128254f2b1ac1e60a45f6c1642299c29ffca699e7287069995fd7` |
 | `scripts/vps/gpt02_1782_primary_timer_budget_readonly.py` | `4daed19973f9d1f4274b210f40ce873ac93ad25eda286e86b9341650b808cacc` |
 | `scripts/vps/gpt02_1782_signed_evidence_preflight.py` | `ddff8e89e9ca0b2e867008528ecf1b5f6b2b0870e40b4f4de22f3973267f20af` |
 | `scripts/vps/gpt02_1782_native_custodian_observation_readonly.py` | `8b3bba88070d98d887020c16660173d0f8d091278d8f56ec6ae65d5c024e95ba` |

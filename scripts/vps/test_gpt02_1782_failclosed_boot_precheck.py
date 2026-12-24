@@ -285,5 +285,37 @@ class WholeVhostAllowlistedCutoverTests(TestCase):
             with self.subTest(name=name):
                 self.assertFalse(guard.canonical_closed(candidate))
 
+
+class PR488ReconciledCandidatePinTests(TestCase):
+    def test_exact_pr488_candidate_is_admitted_only_with_pinned_b00104_b00105_and_no_b00106(self):
+        candidate = (Path(__file__).with_name("fixtures") /
+                     "gpt02-pr488-closed-candidate.conf").read_bytes()
+        self.assertEqual(hashlib.sha256(candidate).hexdigest(),
+                         guard.PR488_RECONCILED_CLOSED_SHA256)
+        self.assertEqual(candidate.count(guard.B00104_INCLUDE), 1)
+        self.assertEqual(candidate.count(guard.B00105_INCLUDE), 1)
+        self.assertEqual(candidate.count(guard.B00106_SUCCESSOR_OTP_INCLUDE), 0)
+        with patch.object(guard, "pinned_b00104_snippet", return_value=True), \
+             patch.object(guard, "pinned_b00105_snippet", return_value=True):
+            self.assertTrue(guard.canonical_closed(candidate))
+            drift_cases = (
+                candidate + b"# unreviewed drift\n",
+                candidate.replace(guard.B00104_INCLUDE, b"", 1),
+                candidate.replace(guard.B00105_INCLUDE, b"", 1),
+                candidate.replace(b"    location / {",
+                    guard.B00106_SUCCESSOR_OTP_INCLUDE + b"\n    location / {", 1),
+                candidate.replace(b"proxy_pass http://127.0.0.1:18181;",
+                                  b"proxy_pass http://127.0.0.1:18182;", 1),
+            )
+            for altered in drift_cases:
+                with self.subTest(sha256=hashlib.sha256(altered).hexdigest()):
+                    self.assertFalse(guard.canonical_closed(altered))
+        with patch.object(guard, "pinned_b00104_snippet", return_value=False), \
+             patch.object(guard, "pinned_b00105_snippet", return_value=True):
+            self.assertFalse(guard.canonical_closed(candidate))
+        with patch.object(guard, "pinned_b00104_snippet", return_value=True), \
+             patch.object(guard, "pinned_b00105_snippet", return_value=False):
+            self.assertFalse(guard.canonical_closed(candidate))
+
 if __name__ == "__main__":
     main()
