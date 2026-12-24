@@ -16,3 +16,9 @@ The boot precheck admits only this exact full-vhost digest, and only when the tw
 ## Validation boundary
 
 Offline fixture regression checks the exact candidate and negative cases for drift, missing includes, changed upstream, and reintroduced B001-06 include. This is not a live boot-gate PASS or cutover authorization. The current VPS restore backup must be independently re-baselined to the candidate in a separately approved maintenance window; the existing backup mismatch must not be bypassed. The separate public-readiness and generation-install audit source bundle also retains its own existing source pins and must be reconciled before any installation.
+
+## Review follow-up — PR2051 source-only
+
+The follow-up regression matrix now exercises the exact 51,641-byte PR488 candidate through: matching boot snapshot acceptance; exact gate-to-comment restoration; primary restore/readback and the existing public 503 verification hook; rejection of an older canonical snapshot by boot, primary and fallback paths; fallback planning; and generation-bound boot closeout. It also loads byte-exact copies of the two production snippets as test fixtures and checks their pinned sizes, SHA-256 digests and metadata rejection paths.
+
+The fallback, negative-window and closed-pin workflows now trigger on the boot precheck, restore guard, readiness dependency where applicable, candidate fixture, both snippet fixtures and the closeout test. The fallback and negative-window workflows execute the current include closeout matrix as a consumer regression. Latest local offline run after the snippet-fixture expansion: **251/251 tests PASS**.

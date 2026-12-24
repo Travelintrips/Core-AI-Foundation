@@ -5,6 +5,14 @@ on:
     branches: [develop]
     paths:
       - 'scripts/vps/gpt02_1782_negative_window_v10_readonly.py'
+      - 'scripts/vps/gpt02_1782_failclosed_boot_precheck.py'
+      - 'scripts/vps/gpt02_owner_ledger_nginx_restore_guard.py'
+      - 'scripts/vps/gpt02_owner_ledger_fresh_readiness_readonly.py'
+      - 'scripts/vps/test_gpt02_1782_current_include_closeout.py'
+      - 'scripts/vps/fixtures/gpt02-pr488-closed-candidate.conf'
+      - 'scripts/vps/fixtures/gpt02-pr488-b00104-snippet.conf'
+      - 'scripts/vps/fixtures/gpt02-pr488-b00105-snippet.conf'
+      - 'docs/dev/gpt02-pr488-closed-candidate-boot-pin-20261224.md'
       - 'scripts/vps/test_gpt02_1782_negative_window_v10_readonly.py'
       - '.github/workflows/gpt02-1782-v10-negative-window-readonly.yml'
       - 'docs/dev/gpt02-1782-negative-window-v10-no-go-20261127.md'
@@ -12,6 +20,14 @@ on:
     branches: [develop]
     paths:
       - 'scripts/vps/gpt02_1782_negative_window_v10_readonly.py'
+      - 'scripts/vps/gpt02_1782_failclosed_boot_precheck.py'
+      - 'scripts/vps/gpt02_owner_ledger_nginx_restore_guard.py'
+      - 'scripts/vps/gpt02_owner_ledger_fresh_readiness_readonly.py'
+      - 'scripts/vps/test_gpt02_1782_current_include_closeout.py'
+      - 'scripts/vps/fixtures/gpt02-pr488-closed-candidate.conf'
+      - 'scripts/vps/fixtures/gpt02-pr488-b00104-snippet.conf'
+      - 'scripts/vps/fixtures/gpt02-pr488-b00105-snippet.conf'
+      - 'docs/dev/gpt02-pr488-closed-candidate-boot-pin-20261224.md'
       - 'scripts/vps/test_gpt02_1782_negative_window_v10_readonly.py'
       - '.github/workflows/gpt02-1782-v10-negative-window-readonly.yml'
       - 'docs/dev/gpt02-1782-negative-window-v10-no-go-20261127.md'
