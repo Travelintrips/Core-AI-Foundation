@@ -9,7 +9,7 @@ import { z } from "zod";
 import { getProviderApiKey } from "../services/aiSecretService.js";
 import { requireAgentServiceScope } from "../middleware/agentServiceAuth.js";
 import { logger } from "../lib/logger.js";
-import { allowOpenAiForAuthenticatedService, getB00106ReviewerTargetManifest, B00106_REVIEWER_LEGACY_SOURCE_COMMIT, B00106_REVIEWER_LEGACY_SOURCE_BUNDLE_SHA256, isB00106ReviewerIdentity, B00106_REVIEWER_NAME, B00106_REVIEWER_ISSUER_SOURCE, B00106_REVIEWER_LEGACY_ISSUER_SOURCE, isB00106ReviewerManagedName, parseApprovedB00106ReviewerId } from "./agentRuntimeOpenAiPolicy.js";
+import { allowOpenAiForRoutineDevService, allowOpenAiForAuthenticatedService, getB00106ReviewerTargetManifest, B00106_REVIEWER_LEGACY_SOURCE_COMMIT, B00106_REVIEWER_LEGACY_SOURCE_BUNDLE_SHA256, isB00106ReviewerIdentity, B00106_REVIEWER_NAME, B00106_REVIEWER_ISSUER_SOURCE, B00106_REVIEWER_LEGACY_ISSUER_SOURCE, isB00106ReviewerManagedName, parseApprovedB00106ReviewerId } from "./agentRuntimeOpenAiPolicy.js";
 import { B00106_REVIEWER_MAX_MODEL_REQUESTS, B00106_REVIEWER_COUNTER_KEY, consumeB00106ReviewerModelRequest } from "./b00106ReviewerModelBudget.js";
 import { ExternalAgentRegistryError, getExternalAgentRegistrySnapshot, heartbeatExternalAgent } from "../services/externalAgentRegistryService.js";
 import { claimCodingBridgeCommand, completeCodingBridgeCommand, renewCodingBridgeCommandClaim, recordClaimedCodingBridgeProgress, getCodingBridgeCommandExecutionState } from "../services/localCodingControlBridgeService.js";
@@ -1739,7 +1739,9 @@ router.get(
     const reviewerOnly = isB00106ReviewerIdentity(service);
     const qaOnly = isUji10QaIdentity(service);
     const qaAuthorized = authorizeUji10Qa(service, req.headers.host) !== null;
-    const openAiAuthorized = qaOnly ? qaAuthorized : allowOpenAiForAuthenticatedService(service);
+    const openAiAuthorized = qaOnly ? qaAuthorized : reviewerOnly
+      ? allowOpenAiForAuthenticatedService(service)
+      : allowOpenAiForRoutineDevService(service);
     const upstreams = configuredUpstreams();
     // Routine services retain non-OpenAI providers. Separately authorized
     // B001-06 and UJI-10 QA identities can see OpenAI only, without fallback.
@@ -1814,7 +1816,9 @@ router.post(
     const reviewerOnly = isB00106ReviewerIdentity(service);
     const qaOnly = isUji10QaIdentity(service);
     const qaAuthorized = authorizeUji10Qa(service, req.headers.host) !== null;
-    const openAiAuthorized = qaOnly ? qaAuthorized : allowOpenAiForAuthenticatedService(service);
+    const openAiAuthorized = qaOnly ? qaAuthorized : reviewerOnly
+      ? allowOpenAiForAuthenticatedService(service)
+      : allowOpenAiForRoutineDevService(service);
     const configured = configuredUpstreams();
     // Routine identities may use non-OpenAI providers but never OpenAI.
     // The two independently authorized grant types cannot fall back.

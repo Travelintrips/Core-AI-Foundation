@@ -111,3 +111,26 @@ export function allowOpenAiForAuthenticatedService(
 
   return true;
 }
+
+
+/** A single routine OpenClaw DEV coordinator may use the configured OpenAI upstream.
+ * This grant is separate from the B001-06 reviewer lease and UJI-10 one-time grants.
+ * The identity comes only from the authenticated service-token row, never request headers.
+ */
+export const OPENCLAW_ROUTINE_DEV_SERVICE_NAME = "openclaw-pc-worker-99";
+export function allowOpenAiForRoutineDevService(
+  service: unknown,
+  mode: unknown = process.env["AI_AGENT_RUNTIME_OPENAI_ROUTINE_MODE"],
+  id: unknown = process.env["AI_AGENT_RUNTIME_OPENAI_ROUTINE_SERVICE_ID"],
+  appEnv: unknown = process.env["APP_ENV"],
+): boolean {
+  if (appEnv !== "development" || mode !== "single-service" ||
+      typeof id !== "string" || !CANONICAL_UUID.test(id) ||
+      !service || typeof service !== "object" || Array.isArray(service)) return false;
+  const record = service as AuthenticatedService;
+  if (record.id !== id || record.name !== OPENCLAW_ROUTINE_DEV_SERVICE_NAME ||
+      !Array.isArray(record.scopes) || record.scopes.length !== 1 ||
+      record.scopes[0] !== "model:chat") return false;
+  if (isB00106ReviewerIdentity(record)) return false;
+  return true;
+}
