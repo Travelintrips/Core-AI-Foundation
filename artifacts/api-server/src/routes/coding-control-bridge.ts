@@ -409,7 +409,7 @@ router.post("/ai/coding/bridge/ai-task-dispatch",async(req,res):Promise<void>=>{
  const target=p.data.preferredClientId??OPENCLAW_AGENT_CLIENT_ID;
  const boundedPcInstructions=new Set(["ping","status"]);
  const primaryHostnameInstructions=new Set(["hostname","read hostname","baca hostname","cek hostname","get hostname","hostname pc travelintrips","baca hostname pc travelintrips","cek hostname pc travelintrips","read hostname pc travelintrips","jalankan hostname pada pc travelintrips"]);
- const isModelFreePc=[OPENCLAW_AGENT_CLIENT_ID,"openclaw-pc-worker-dev","openclaw-pc-worker","openclaw-pc-worker-2","openclaw-pc-worker-3"].includes(target);
+ const isModelFreePc=[OPENCLAW_AGENT_CLIENT_ID,"openclaw-pc-worker-dev","openclaw-pchp-dev","openclaw-pc-worker","openclaw-pc-worker-2","openclaw-pc-worker-3"].includes(target);
  if(isModelFreePc && !(boundedPcInstructions.has(normalizedInstruction) || (target==="openclaw-pc-worker" && primaryHostnameInstructions.has(normalizedInstruction)))){
   console.info("AI_CORE_DEV_INSTRUCTION_CLASSIFICATION",JSON.stringify({clientId:target,classification:"reasoning_required",dispatched:false}));
   res.status(422).json({error:"AI_CORE_REASONING_ROUTE_REQUIRED",classification:"reasoning_required",dispatched:false,executed:false,message:"Use the authorized AI Core orchestration path for reasoning tasks; bounded PC workers cannot process this instruction."});return;
