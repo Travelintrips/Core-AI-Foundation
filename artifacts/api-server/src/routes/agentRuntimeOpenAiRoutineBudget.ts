@@ -9,10 +9,21 @@ export const OPENCLAW_ROUTINE_DEV_DATE_KEY = "openclaw_routine_openai_budget_dat
 const t = aiAgentServiceTokensTable;
 
 type AuthenticatedRoutineService = { id?: unknown; name?: unknown; scopes?: unknown; authenticatedTokenHash?: unknown };
+type BudgetMetadata = Record<string, unknown>;
 
-/** Reserve one credit before paid upstream dispatch. Row locking and UPDATE are
- * in one transaction so parallel requests and restarts share the same budget.
- * A malformed counter for the current UTC day fails closed. */
+function isRecord(value: unknown): value is BudgetMetadata {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function isUtcDate(value: unknown): value is string {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(`${value}T00:00:00.000Z`);
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
+
+/** Reserve one credit before paid upstream dispatch. Row locking serializes callers.
+ * One UTC date is captured after the lock and reused for validation and persistence.
+ * Only a wholly absent counter pair initializes; malformed/future state fails closed. */
 export async function consumeOpenClawRoutineDevRequest(
   value: unknown,
   database: Pick<typeof db, "transaction"> = db,
@@ -22,24 +33,40 @@ export async function consumeOpenClawRoutineDevRequest(
   if (service.id !== OPENCLAW_ROUTINE_DEV_SERVICE_ID || service.name !== OPENCLAW_ROUTINE_DEV_SERVICE_NAME ||
       !Array.isArray(service.scopes) || service.scopes.length !== 1 || service.scopes[0] !== "model:chat" ||
       typeof service.authenticatedTokenHash !== "string" || !/^[a-f0-9]{64}$/.test(service.authenticatedTokenHash)) return false;
+
   const identity = and(eq(t.id, OPENCLAW_ROUTINE_DEV_SERVICE_ID), eq(t.name, OPENCLAW_ROUTINE_DEV_SERVICE_NAME),
     eq(t.tokenHash, service.authenticatedTokenHash), eq(t.isActive, true),
     sql`${t.scopes} = ARRAY['model:chat']::text[]`);
-  const priorCount = sql<number | null>`CASE
-    WHEN ${t.metadata}->>${OPENCLAW_ROUTINE_DEV_DATE_KEY} = to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD')
-      AND (${t.metadata}->>${OPENCLAW_ROUTINE_DEV_COUNTER_KEY}) ~ '^(0|[1-9][0-9]*)$'
-      THEN (${t.metadata}->>${OPENCLAW_ROUTINE_DEV_COUNTER_KEY})::integer
-    WHEN COALESCE(${t.metadata}->>${OPENCLAW_ROUTINE_DEV_DATE_KEY}, '') <> to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD')
-      THEN 0
-    ELSE NULL END`;
+
   return database.transaction(async tx => {
-    const [locked] = await tx.select({ id: t.id }).from(t).where(identity).for("update").limit(1);
-    if (locked?.id !== OPENCLAW_ROUTINE_DEV_SERVICE_ID || process.env["APP_ENV"] !== "development") return false;
-    const [updated] = await tx.update(t).set({
-      metadata: sql`jsonb_set(jsonb_set(${t.metadata}, ARRAY[${OPENCLAW_ROUTINE_DEV_DATE_KEY}], to_jsonb(to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD')), true), ARRAY[${OPENCLAW_ROUTINE_DEV_COUNTER_KEY}], to_jsonb(${priorCount} + 1), true)`,
-      updatedAt: new Date(),
-    }).where(and(identity, sql`${priorCount} >= 0 AND ${priorCount} < ${OPENCLAW_ROUTINE_DEV_MAX_REQUESTS_PER_UTC_DAY}`))
-      .returning({ id: t.id });
+    const [locked] = await tx.select({ id: t.id, metadata: t.metadata }).from(t).where(identity).for("update").limit(1);
+    if (locked?.id !== OPENCLAW_ROUTINE_DEV_SERVICE_ID || process.env["APP_ENV"] !== "development" ||
+        !isRecord(locked.metadata)) return false;
+
+    const today = new Date().toISOString().slice(0, 10);
+    const metadata = locked.metadata;
+    const hasDate = Object.prototype.hasOwnProperty.call(metadata, OPENCLAW_ROUTINE_DEV_DATE_KEY);
+    const hasCount = Object.prototype.hasOwnProperty.call(metadata, OPENCLAW_ROUTINE_DEV_COUNTER_KEY);
+    let priorCount = 0;
+
+    if (hasDate !== hasCount) return false;
+    if (hasDate && hasCount) {
+      const storedDate = metadata[OPENCLAW_ROUTINE_DEV_DATE_KEY];
+      const storedCount = metadata[OPENCLAW_ROUTINE_DEV_COUNTER_KEY];
+      if (!isUtcDate(storedDate) || storedDate > today ||
+          typeof storedCount !== "number" || !Number.isSafeInteger(storedCount) ||
+          storedCount < 0 || storedCount > OPENCLAW_ROUTINE_DEV_MAX_REQUESTS_PER_UTC_DAY) return false;
+      priorCount = storedDate === today ? storedCount : 0;
+    }
+
+    if (priorCount >= OPENCLAW_ROUTINE_DEV_MAX_REQUESTS_PER_UTC_DAY) return false;
+    const nextMetadata: BudgetMetadata = {
+      ...metadata,
+      [OPENCLAW_ROUTINE_DEV_DATE_KEY]: today,
+      [OPENCLAW_ROUTINE_DEV_COUNTER_KEY]: priorCount + 1,
+    };
+    const [updated] = await tx.update(t).set({ metadata: nextMetadata, updatedAt: new Date() })
+      .where(identity).returning({ id: t.id });
     return updated?.id === OPENCLAW_ROUTINE_DEV_SERVICE_ID;
   });
 }

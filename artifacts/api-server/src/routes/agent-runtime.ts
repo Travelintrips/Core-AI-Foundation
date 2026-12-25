@@ -1826,6 +1826,12 @@ router.post(
     const upstreams = configured.filter(item =>
       item.provider === "openai" ? openAiAuthorized : !reviewerOnly && !qaOnly,
     );
+    const routineOpenAiAttempt = !reviewerOnly && !qaOnly && openAiAuthorized && upstreams[0]?.provider === "openai";
+    if (routineOpenAiAttempt && Buffer.byteLength(JSON.stringify(req.body), "utf8") > 64 * 1024) {
+      res.status(413).json({ error: { message: "Routine OpenAI request exceeds the 64 KiB input limit.", type: "routine_request_too_large" } });
+      return;
+    }
+
     if (upstreams.length === 0) {
       const deniedByPolicy =
         ((reviewerOnly || qaOnly) && !openAiAuthorized) ||
@@ -1874,7 +1880,7 @@ router.post(
       }
     }
 
-    if (!reviewerOnly && !qaOnly && openAiAuthorized) {
+    if (routineOpenAiAttempt) {
       let claimed = false;
       try {
         claimed = await consumeOpenClawRoutineDevRequest(service);
@@ -1909,11 +1915,7 @@ router.post(
     const normalizedRequest = normalizeAgentRuntimeRequest(
       req.body as Record<string, unknown>,
     );
-    if (!reviewerOnly && !qaOnly && openAiAuthorized) {
-      if (Buffer.byteLength(JSON.stringify(req.body), "utf8") > 64 * 1024) {
-        res.status(413).json({ error: { message: "Routine OpenAI request exceeds the 64 KiB input limit.", type: "routine_request_too_large" } });
-        return;
-      }
+    if (routineOpenAiAttempt) {
       delete normalizedRequest.body["max_tokens"];
       normalizedRequest.body["max_completion_tokens"] = 2048;
       normalizedRequest.body["n"] = 1;
