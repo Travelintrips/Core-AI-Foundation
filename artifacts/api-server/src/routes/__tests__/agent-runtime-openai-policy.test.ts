@@ -297,6 +297,27 @@ describe("OpenAI default-off HTTP enforcement with synthetic service identity", 
     expect(forwarded).toMatchObject({ max_tokens: 9000, n: 4 });
   });
 
+  it("restores caller parameters for Gemini fallback after an OpenAI attempt", async () => {
+    process.env["AI_AGENT_RUNTIME_OPENAI_ROUTINE_MODE"] = "single-service";
+    process.env["AI_AGENT_RUNTIME_OPENAI_ROUTINE_SERVICE_ID"] = "0866d8d1-ee56-4d08-a457-804c0daf73cf";
+    mockService.current = { id: "0866d8d1-ee56-4d08-a457-804c0daf73cf", name: "openclaw-pc-worker-99", scopes: ["model:chat"] };
+    mockGetProviderApiKey.mockImplementation((provider: string) => ["openai", "gemini"].includes(provider) ? "synthetic-key" : null);
+    const spy = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ error: { message: "temporary" } }), { status: 429 }))
+      .mockResolvedValueOnce(upstreamResponse());
+    vi.stubGlobal("fetch", spy);
+    const response = await request(await app()).post(endpoint).send({ ...body, max_tokens: 9000, n: 4 });
+    expect(response.status).toBe(200);
+    expect(response.headers["x-ai-core-provider"]).toBe("gemini");
+    expect(mockRoutineBudgetClaim).toHaveBeenCalledExactlyOnceWith(mockService.current);
+    const openAiBody = JSON.parse(String(spy.mock.calls[0]?.[1]?.body));
+    expect(openAiBody).toMatchObject({ max_completion_tokens: 2048, n: 1 });
+    expect(openAiBody.max_tokens).toBeUndefined();
+    const geminiBody = JSON.parse(String(spy.mock.calls[1]?.[1]?.body));
+    expect(geminiBody).toMatchObject({ max_tokens: 9000, n: 4 });
+    expect(geminiBody.max_completion_tokens).toBeUndefined();
+  });
+
   it("rejects oversized routine OpenAI input before consuming budget", async () => {
     process.env["AI_AGENT_RUNTIME_OPENAI_ROUTINE_MODE"] = "single-service";
     process.env["AI_AGENT_RUNTIME_OPENAI_ROUTINE_SERVICE_ID"] = "0866d8d1-ee56-4d08-a457-804c0daf73cf";

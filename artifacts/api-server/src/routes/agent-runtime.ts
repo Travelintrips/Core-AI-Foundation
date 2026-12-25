@@ -1915,11 +1915,6 @@ router.post(
     const normalizedRequest = normalizeAgentRuntimeRequest(
       req.body as Record<string, unknown>,
     );
-    if (routineOpenAiAttempt) {
-      delete normalizedRequest.body["max_tokens"];
-      normalizedRequest.body["max_completion_tokens"] = 2048;
-      normalizedRequest.body["n"] = 1;
-    }
     if (qaOnly) {
       // A single completion per credit with bounded output; never forward a
       // caller's competing output-token parameter to the paid QA provider.
@@ -1949,9 +1944,18 @@ router.post(
           clientAbortController.signal,
           AbortSignal.timeout(Math.max(1, Math.min(180_000, remainingQaMs))),
         ]);
+        const providerRequestBody = { ...normalizedRequest.body };
+        if (routineOpenAiAttempt && upstreamConfig.provider === "openai") {
+          // Apply OpenAI-specific paid-request limits only to the OpenAI attempt.
+          // A later Gemini/Mistral fallback must receive the caller's normalized
+          // request semantics rather than OpenAI-only parameter rewriting.
+          delete providerRequestBody["max_tokens"];
+          providerRequestBody["max_completion_tokens"] = 2048;
+          providerRequestBody["n"] = 1;
+        }
         const upstream = await proxyUpstream(
           upstreamConfig,
-          normalizedRequest.body,
+          providerRequestBody,
           upstreamSignal,
         );
 
