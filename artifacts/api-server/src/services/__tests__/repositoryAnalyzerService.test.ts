@@ -1,7 +1,7 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { execFile } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -73,6 +73,7 @@ vi.mock("../codingTaskTerminalReportingService.js", () => ({
 
 const {
   buildRepositoryCloneArgs,
+  cleanupStaleRepositoryAnalyzerWorkspaces,
   buildRepositoryCloneEnvironment,
   isRetryableRepositoryCloneResourceError,
   isRecoverableRepositoryAnalyzerOperationalFailure,
@@ -89,6 +90,27 @@ const taskId = "11111111-1111-4111-8111-111111111111";
 const runId = "22222222-2222-4222-8222-222222222222";
 
 const execFileAsync = promisify(execFile);
+
+describe("repository analyzer startup temporary workspace cleanup", () => {
+  it("removes only analyzer-prefixed directories older than the stale-workspace TTL", async () => {
+    const root = await mkdtemp(join(tmpdir(), "analyzer-cleanup-fixture-"));
+    const stale = join(root, "coding-analyzer-stale");
+    const current = join(root, "coding-analyzer-current");
+    try {
+      await mkdir(stale);
+      await mkdir(current);
+      const old = new Date(Date.now() - 48 * 60 * 60 * 1000);
+      await utimes(stale, old, old);
+
+      const removed = await cleanupStaleRepositoryAnalyzerWorkspaces(root);
+      expect(removed).toBe(1);
+      expect(() => readdirSync(stale)).toThrow();
+      expect(readdirSync(current)).toEqual([]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+});
 
 describe("repository analyzer isolated multi-worker workspace", () => {
   it("creates a local isolated branch only when cloned HEAD matches the approved base SHA", async () => {
@@ -666,6 +688,17 @@ describe("repository remote HEAD resource-pressure recovery", () => {
       "utf8",
     );
     expect(source).toContain("return withRepositoryCloneSlot(async () => {");
+    const prepareStart = source.indexOf("export async function prepareRepositoryWorkspace(");
+    const cloneSlotStart = source.indexOf(
+      "return withRepositoryCloneSlot(async () => {",
+      prepareStart,
+    );
+    const workspaceAllocation = source.indexOf(
+      "const workspace = join(tmpdir(), `coding-analyzer-",
+      prepareStart,
+    );
+    expect(prepareStart).toBeGreaterThanOrEqual(0);
+    expect(workspaceAllocation).toBeGreaterThan(cloneSlotStart);
     expect(source).toContain("for (let attempt = 1; attempt <= 3; attempt += 1)");
     expect(source).toContain("isRetryableRepositoryCloneResourceError(detail)");
   });
