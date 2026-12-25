@@ -1,4 +1,6 @@
 import {
+  aiCoreCodingDeniedResponse,
+  isAiCoreCodingCommandBlocked,
 } from "../services/aiCoreCodingPolicyGuardService.js";
 import { createHmac, randomUUID } from "node:crypto";
 import { Router, type Response } from "express";
@@ -274,7 +276,7 @@ const ASK_SYSTEM_PROMPT = [
   "You are AI Core Chat, the internal assistant for the AI Core control plane.",
   "Answer the user's question directly and concisely.",
   "This is the non-mutating answer path for the current response: do not claim that this path itself executed code, shell commands, deployments, merges, database changes, or external actions.",
-  "AI Core Chat as a whole can execute read-only checks through trusted workers and can route coding work into the Coding Orchestrator/control plane automatically. When asked about capabilities, describe the overall AI Core Chat system, not only this answer path.",
+  "AI Core Chat can perform read-only and authorized non-coding operations through trusted workers such as OpenClaw. ChatGPT owns source-code authoring; AI Core Chat must not create or route source-changing coding jobs. OpenClaw may review an exact SHA and execute bounded build/test/DEV checks, but does not author application source code.",
   "Mutating requests are routed by AI Core to the control plane before this prompt is used; critical production actions must still stop at explicit approval gates.",
   "Never reveal or request secret values, API keys, passwords, tokens, or private credentials.",
   "Prefer Indonesian when the user writes Indonesian; otherwise follow the user's language.",
@@ -3690,6 +3692,11 @@ router.post("/ai/core-chat/messages/stream", async (req, res): Promise<void> => 
     return;
   }
 
+  if (isAiCoreCodingCommandBlocked(parsed.data.message)) {
+    res.status(403).json(aiCoreCodingDeniedResponse());
+    return;
+  }
+
   if (parsed.data.mode === "agent") {
     res.status(400).json({
       error: "Streaming endpoint supports Ask/Auto only; Agent Mode uses the control-plane endpoint.",
@@ -3839,8 +3846,12 @@ router.post("/ai/core-chat/messages", async (req, res): Promise<void> => {
     return;
   }
 
-  // Refuse source-changing coding at the chat boundary in every mode,
-  // rather than returning the ambiguous internal NO_WORKER routing lane.
+  // Keep ChatGPT as the single source-code author. Block coding before any
+  // LLM, control-plane, or worker dispatch; OpenClaw remains an ops/review worker.
+  if (isAiCoreCodingCommandBlocked(parsed.data.message)) {
+    res.status(403).json(aiCoreCodingDeniedResponse());
+    return;
+  }
 
   if (parsed.data.mode === "agent" && (parsed.data.source === "voice" || parsed.data.source === "whatsapp_voice")) {
     // Keep the required @ authorization marker while normalizing spoken wake words.
