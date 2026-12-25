@@ -118,6 +118,7 @@ export function allowOpenAiForAuthenticatedService(
  * The identity comes only from the authenticated service-token row, never request headers.
  */
 export const OPENCLAW_ROUTINE_DEV_SERVICE_NAME = "openclaw-pc-worker-99";
+export const OPENCLAW_ROUTINE_DEV_SERVICE_ID = "0866d8d1-ee56-4d08-a457-804c0daf73cf";
 export function allowOpenAiForRoutineDevService(
   service: unknown,
   mode: unknown = process.env["AI_AGENT_RUNTIME_OPENAI_ROUTINE_MODE"],
@@ -125,7 +126,7 @@ export function allowOpenAiForRoutineDevService(
   appEnv: unknown = process.env["APP_ENV"],
 ): boolean {
   if (appEnv !== "development" || mode !== "single-service" ||
-      typeof id !== "string" || !CANONICAL_UUID.test(id) ||
+      id !== OPENCLAW_ROUTINE_DEV_SERVICE_ID ||
       !service || typeof service !== "object" || Array.isArray(service)) return false;
   const record = service as AuthenticatedService;
   if (record.id !== id || record.name !== OPENCLAW_ROUTINE_DEV_SERVICE_NAME ||

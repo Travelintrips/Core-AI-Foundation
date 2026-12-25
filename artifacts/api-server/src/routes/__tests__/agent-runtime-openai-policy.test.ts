@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import express from "express";
 import request from "supertest";
 
-const { mockBudgetClaim } = vi.hoisted(() => ({ mockBudgetClaim: vi.fn() }));
+const { mockBudgetClaim, mockRoutineBudgetClaim } = vi.hoisted(() => ({ mockBudgetClaim: vi.fn(), mockRoutineBudgetClaim: vi.fn() }));
+vi.mock("../agentRuntimeOpenAiRoutineBudget.js", () => ({ consumeOpenClawRoutineDevRequest: mockRoutineBudgetClaim }));
 vi.mock("../b00106ReviewerModelBudget.js", () => ({
   B00106_REVIEWER_SOURCE_COMMIT: "700ee8ecb121c56dc830cf0d8552277b1a3f4aa5",
   B00106_REVIEWER_SOURCE_BUNDLE_SHA256: "3788683299d5a9d037b69170d225e0a87a283c3e7b0f7a7a8dd27594c674a963",
@@ -69,6 +70,8 @@ describe("OpenAI default-off policy contract", () => {
     expect(allowOpenAiForRoutineDevService(routine, "single-service", routine.id, "production")).toBe(false);
     expect(allowOpenAiForRoutineDevService(routine, "disabled", routine.id, "development")).toBe(false);
     expect(allowOpenAiForRoutineDevService({ ...routine, id: OTHER }, "single-service", routine.id, "development")).toBe(false);
+    expect(allowOpenAiForRoutineDevService({ ...routine, id: OTHER }, "single-service", OTHER, "development")).toBe(false);
+    expect(allowOpenAiForRoutineDevService(routine, "single-service", routine.id, null)).toBe(false);
     expect(allowOpenAiForRoutineDevService({ ...routine, name: "openclaw-pc-worker-88" }, "single-service", routine.id, "development")).toBe(false);
     expect(allowOpenAiForRoutineDevService({ ...routine, scopes: ["model:chat", "agent:work"] }, "single-service", routine.id, "development")).toBe(false);
     expect(allowOpenAiForRoutineDevService(service(APPROVED), "single-service", APPROVED, "development")).toBe(false);
@@ -165,6 +168,8 @@ describe("OpenAI default-off HTTP enforcement with synthetic service identity", 
     mockService.current = { id: OTHER, name: "routine-automated", scopes: ["model:chat"] };
     mockBudgetClaim.mockReset();
     mockBudgetClaim.mockResolvedValue(true);
+    mockRoutineBudgetClaim.mockReset();
+    mockRoutineBudgetClaim.mockResolvedValue(true);
     mockGetProviderApiKey.mockImplementation((provider: string) => provider === "openai" ? "synthetic-key" : null);
     vi.stubGlobal("fetch", vi.fn(() => { throw new Error("UNEXPECTED_UPSTREAM_NETWORK"); }));
   });
@@ -225,7 +230,35 @@ describe("OpenAI default-off HTTP enforcement with synthetic service identity", 
     expect(res.status).toBe(200);
     expect(res.headers["x-ai-core-provider"]).toBe("openai");
     expect(spy).toHaveBeenCalledTimes(1);
+    expect(mockRoutineBudgetClaim).toHaveBeenCalledExactlyOnceWith(mockService.current);
     expect(mockBudgetClaim).not.toHaveBeenCalled();
+    const forwarded = JSON.parse(String(spy.mock.calls[0]?.[1]?.body));
+    expect(forwarded).toMatchObject({ n: 1, max_completion_tokens: 2048 });
+    expect(forwarded.max_tokens).toBeUndefined();
+  });
+
+  it("rejects client identity headers when the authenticated service is not the routine coordinator", async () => {
+    process.env["AI_AGENT_RUNTIME_OPENAI_ROUTINE_MODE"] = "single-service";
+    process.env["AI_AGENT_RUNTIME_OPENAI_ROUTINE_SERVICE_ID"] = "0866d8d1-ee56-4d08-a457-804c0daf73cf";
+    mockService.current = { id: OTHER, name: "routine-automated", scopes: ["model:chat"] };
+    const res = await request(await app()).post(endpoint)
+      .set("x-ai-agent-service-id", "0866d8d1-ee56-4d08-a457-804c0daf73cf")
+      .set("x-ai-core-manual-approval", "true")
+      .send(body);
+    expect(res.status).toBe(403);
+    expect(mockRoutineBudgetClaim).not.toHaveBeenCalled();
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
+
+  it("fails closed without an atomic routine budget credit", async () => {
+    process.env["AI_AGENT_RUNTIME_OPENAI_ROUTINE_MODE"] = "single-service";
+    process.env["AI_AGENT_RUNTIME_OPENAI_ROUTINE_SERVICE_ID"] = "0866d8d1-ee56-4d08-a457-804c0daf73cf";
+    mockService.current = { id: "0866d8d1-ee56-4d08-a457-804c0daf73cf", name: "openclaw-pc-worker-99", scopes: ["model:chat"] };
+    mockRoutineBudgetClaim.mockResolvedValue(false);
+    const res = await request(await app()).post(endpoint).send(body);
+    expect(res.status).toBe(429);
+    expect(res.body.error.type).toBe("routine_request_budget_denied");
+    expect(globalThis.fetch).not.toHaveBeenCalled();
   });
 
   it("denies the routine grant outside DEV and for reviewer or UJI-10 identities", async () => {

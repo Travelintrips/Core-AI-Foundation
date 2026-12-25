@@ -11,6 +11,7 @@ import { requireAgentServiceScope } from "../middleware/agentServiceAuth.js";
 import { logger } from "../lib/logger.js";
 import { allowOpenAiForRoutineDevService, allowOpenAiForAuthenticatedService, getB00106ReviewerTargetManifest, B00106_REVIEWER_LEGACY_SOURCE_COMMIT, B00106_REVIEWER_LEGACY_SOURCE_BUNDLE_SHA256, isB00106ReviewerIdentity, B00106_REVIEWER_NAME, B00106_REVIEWER_ISSUER_SOURCE, B00106_REVIEWER_LEGACY_ISSUER_SOURCE, isB00106ReviewerManagedName, parseApprovedB00106ReviewerId } from "./agentRuntimeOpenAiPolicy.js";
 import { B00106_REVIEWER_MAX_MODEL_REQUESTS, B00106_REVIEWER_COUNTER_KEY, consumeB00106ReviewerModelRequest } from "./b00106ReviewerModelBudget.js";
+import { consumeOpenClawRoutineDevRequest } from "./agentRuntimeOpenAiRoutineBudget.js";
 import { ExternalAgentRegistryError, getExternalAgentRegistrySnapshot, heartbeatExternalAgent } from "../services/externalAgentRegistryService.js";
 import { claimCodingBridgeCommand, completeCodingBridgeCommand, renewCodingBridgeCommandClaim, recordClaimedCodingBridgeProgress, getCodingBridgeCommandExecutionState } from "../services/localCodingControlBridgeService.js";
 import { OPENCLAW_PC_CLIENT_IDS } from "../services/openClawFailoverSelectionService.js";
@@ -1873,6 +1874,20 @@ router.post(
       }
     }
 
+    if (!reviewerOnly && !qaOnly && openAiAuthorized) {
+      let claimed = false;
+      try {
+        claimed = await consumeOpenClawRoutineDevRequest(service);
+      } catch {
+        res.status(503).json({ error: { message: "Routine OpenAI request budget is temporarily unavailable.", type: "routine_request_budget_unavailable" } });
+        return;
+      }
+      if (!claimed) {
+        res.status(429).json({ error: { message: "Routine OpenAI daily request budget is exhausted or invalid.", type: "routine_request_budget_denied" } });
+        return;
+      }
+    }
+
     if (qaOnly) {
       // Fail closed before spending a credit or sending any provider request.
       // This grant has no fallback, no renewal and no B001-06 dependency.
@@ -1894,6 +1909,15 @@ router.post(
     const normalizedRequest = normalizeAgentRuntimeRequest(
       req.body as Record<string, unknown>,
     );
+    if (!reviewerOnly && !qaOnly && openAiAuthorized) {
+      if (Buffer.byteLength(JSON.stringify(req.body), "utf8") > 64 * 1024) {
+        res.status(413).json({ error: { message: "Routine OpenAI request exceeds the 64 KiB input limit.", type: "routine_request_too_large" } });
+        return;
+      }
+      delete normalizedRequest.body["max_tokens"];
+      normalizedRequest.body["max_completion_tokens"] = 2048;
+      normalizedRequest.body["n"] = 1;
+    }
     if (qaOnly) {
       // A single completion per credit with bounded output; never forward a
       // caller's competing output-token parameter to the paid QA provider.
