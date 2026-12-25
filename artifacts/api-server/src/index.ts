@@ -58,8 +58,10 @@ const { ensureSubmitIdempotencyTable } =
   await import("./services/submitIdempotencyService.js");
 const { verifyMaterialImportTables } =
   await import("./services/materialImportService.js");
-const { failStaleRepositoryAnalyzerRuns } =
-  await import("./services/repositoryAnalyzerService.js");
+const {
+  cleanupStaleRepositoryAnalyzerWorkspaces,
+  failStaleRepositoryAnalyzerRuns,
+} = await import("./services/repositoryAnalyzerService.js");
 const { reconcileStaleMultiWorkerRuns } =
   await import("./services/localCodingMultiWorkerRecoveryService.js");
 const { ensureCodingControlBridgeTables } =
@@ -135,6 +137,18 @@ async function initializeRuntimeServices(): Promise<void> {
     }
     return;
   }
+
+  // The container keeps /tmp across application process restarts. Remove only
+  // our disposable analyzer workspaces before any queued analyzer work resumes.
+  await runStartupStep("[coding-analyzer] Temporary workspace cleanup", async () => {
+    const removed = await cleanupStaleRepositoryAnalyzerWorkspaces();
+    if (removed > 0) {
+      logger.warn(
+        { removed },
+        "[coding-analyzer] Removed stale temporary workspaces from the previous process lifetime",
+      );
+    }
+  });
 
   // A bad production database credential is not transient. Starting every
   // database-backed poller in that state creates a retry storm that can keep
