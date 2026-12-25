@@ -27,6 +27,7 @@ function isUtcDate(value: unknown): value is string {
 export async function consumeOpenClawRoutineDevRequest(
   value: unknown,
   database: Pick<typeof db, "transaction"> = db,
+  now: () => Date = () => new Date(),
 ): Promise<boolean> {
   if (!value || typeof value !== "object" || Array.isArray(value) || process.env["APP_ENV"] !== "development") return false;
   const service = value as AuthenticatedRoutineService;
@@ -43,7 +44,7 @@ export async function consumeOpenClawRoutineDevRequest(
     if (locked?.id !== OPENCLAW_ROUTINE_DEV_SERVICE_ID || process.env["APP_ENV"] !== "development" ||
         !isRecord(locked.metadata)) return false;
 
-    const today = new Date().toISOString().slice(0, 10);
+    const today = now().toISOString().slice(0, 10);
     const metadata = locked.metadata;
     const hasDate = Object.prototype.hasOwnProperty.call(metadata, OPENCLAW_ROUTINE_DEV_DATE_KEY);
     const hasCount = Object.prototype.hasOwnProperty.call(metadata, OPENCLAW_ROUTINE_DEV_COUNTER_KEY);
