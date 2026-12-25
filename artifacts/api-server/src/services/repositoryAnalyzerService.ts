@@ -76,7 +76,35 @@ const MAX_FILE_BYTES = 80_000;
 const CLONE_TIMEOUT_MS = 120_000;
 const PRIMARY_CLONE_DEPTH = 1;
 const FALLBACK_CLONE_DEPTH = 1;
+const STALE_ANALYZER_WORKSPACE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 let cloneQueueTail: Promise<void> = Promise.resolve();
+
+/**
+ * Remove disposable analyzer workspaces left by a previous process lifetime.
+ * This is called once during application startup, before analyzer jobs resume.
+ */
+export async function cleanupStaleRepositoryAnalyzerWorkspaces(
+  root = tmpdir(),
+  now = Date.now(),
+): Promise<number> {
+  const entries = await readdir(root, { withFileTypes: true });
+  let removed = 0;
+
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !entry.name.startsWith("coding-analyzer-")) {
+      continue;
+    }
+    const workspace = join(root, entry.name);
+    const info = await stat(workspace).catch(() => null);
+    if (!info || now - info.mtimeMs < STALE_ANALYZER_WORKSPACE_MAX_AGE_MS) {
+      continue;
+    }
+    await rm(workspace, { recursive: true, force: true });
+    removed += 1;
+  }
+
+  return removed;
+}
 const IGNORED_DIRECTORIES = new Set([
   ".git",
   ".next",
@@ -599,10 +627,11 @@ export async function prepareRepositoryWorkspace(
     throw new Error("Isolated repository branch requires expectedBaseSha binding");
   }
 
-  const workspace = join(tmpdir(), `coding-analyzer-${crypto.randomUUID()}`);
-  await mkdir(workspace, { recursive: true });
-
   return withRepositoryCloneSlot(async () => {
+    // Allocate only after acquiring the clone slot. Creating this directory
+    // before queueing leaves one empty directory per waiting analyzer job.
+    const workspace = join(tmpdir(), `coding-analyzer-${crypto.randomUUID()}`);
+    await mkdir(workspace, { recursive: true });
     // A workstream branch is created locally from the approved base SHA and
     // is not guaranteed to exist remotely until a candidate is materialized.
     // Clone the requested branch when it exists; otherwise, for an isolated
