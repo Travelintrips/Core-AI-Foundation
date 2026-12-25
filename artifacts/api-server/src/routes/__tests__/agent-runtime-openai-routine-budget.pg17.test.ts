@@ -14,16 +14,21 @@ vi.mock("@workspace/db", async () => {
 });
 
 const URL = "postgresql://qa:qa-only-local@127.0.0.1:55496/qa";
-const enabled = process.env["OPENCLAW_ROUTINE_PG17_LOCAL_URL"] === URL && process.env["SUPABASE_DEV_DATABASE_URL"] === URL;
+const RUN_ID = process.env["OPENCLAW_ROUTINE_PG17_RUN_ID"] ?? "";
+const DATABASE_MARKER = `OPENCLAW_ROUTINE_PG17_TEST_RUN:${RUN_ID}`;
+const enabled = process.env["OPENCLAW_ROUTINE_PG17_LOCAL_URL"] === URL &&
+  process.env["SUPABASE_DEV_DATABASE_URL"] === URL &&
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(RUN_ID);
 const requireForDb = createRequire(new globalThis.URL("../../../../../lib/db/package.json", import.meta.url));
 const { Pool } = requireForDb("pg") as { Pool: new (...args: any[]) => any };
 const ID = "0866d8d1-ee56-4d08-a457-804c0daf73cf";
 const HASH = "a".repeat(64);
 const NAME = "openclaw-pc-worker-99";
-const pool: any = enabled ? new Pool({ connectionString: URL, max: 40, connectionTimeoutMillis: 5000 }) : null;
+const pool: any = enabled ? new Pool({ connectionString: URL, max: 40, connectionTimeoutMillis: 5000, application_name: `openclaw-budget-${RUN_ID}` }) : null;
 const schema = await import("@workspace/db/schema");
 const database = enabled ? drizzle(pool, { schema: { aiAgentServiceTokensTable: schema.aiAgentServiceTokensTable } }) : null;
 const service = { id: ID, name: NAME, scopes: ["model:chat"], authenticatedTokenHash: HASH };
+let fixtureOwned = false;
 
 async function seed(metadata: Record<string, unknown> = {}, overrides: Record<string, unknown> = {}) {
   await pool.query(
@@ -40,27 +45,46 @@ async function currentMetadata() {
 
 beforeAll(async () => {
   if (!enabled) return;
-  const identity = await pool.query("SELECT current_database() AS db, current_user AS role, inet_server_port() AS port, current_setting('server_version_num')::int AS version");
+  const identity = await pool.query(`SELECT current_database() AS db, current_user AS role,
+    inet_server_port() AS port, current_setting('server_version_num')::int AS version,
+    shobj_description(oid, 'pg_database') AS marker
+    FROM pg_database WHERE datname=current_database()`);
   const row = identity.rows[0];
-  if (row.db !== "qa" || row.role !== "qa" || row.port !== 5432 || row.version < 170000 || row.version >= 180000) {
-    throw new Error("OPENCLAW_ROUTINE_PG17_TARGET_NOT_ISOLATED");
+  if (row.db !== "qa" || row.role !== "qa" || row.port !== 5432 ||
+      row.version < 170000 || row.version >= 180000 || row.marker !== DATABASE_MARKER) {
+    throw new Error("OPENCLAW_ROUTINE_PG17_TARGET_NOT_RUN_OWNED");
   }
-  await pool.query("CREATE SCHEMA IF NOT EXISTS ai_platform");
-  await pool.query(`CREATE TABLE IF NOT EXISTS ai_platform.ai_agent_service_tokens (
-    id uuid PRIMARY KEY, name text NOT NULL, token_hash text NOT NULL, scopes text[] NOT NULL,
-    is_active boolean NOT NULL DEFAULT true, metadata jsonb NOT NULL DEFAULT '{}'::jsonb,
+  const existing = await pool.query(`SELECT nspname FROM pg_namespace WHERE nspname='ai_platform'`);
+  if (existing.rowCount !== 0) throw new Error("OPENCLAW_ROUTINE_PG17_REFUSING_PREEXISTING_SCHEMA");
+  await pool.query("CREATE SCHEMA ai_platform");
+  fixtureOwned = true;
+  await pool.query(`CREATE TABLE ai_platform.ai_agent_service_tokens (
+    id uuid PRIMARY KEY, name text UNIQUE NOT NULL, token_hash text NOT NULL UNIQUE,
+    scopes text[] NOT NULL, is_active boolean NOT NULL DEFAULT true,
+    last_used_at timestamptz, expires_at timestamptz,
+    metadata jsonb NOT NULL DEFAULT '{}'::jsonb,
     created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now()
   )`);
 });
 afterAll(async () => {
   if (!enabled) return;
-  await pool.query("DROP SCHEMA IF EXISTS ai_platform CASCADE");
-  await pool.end();
+  try {
+    if (fixtureOwned) {
+      const result = await pool.query(`SELECT shobj_description(oid, 'pg_database') AS marker
+        FROM pg_database WHERE datname=current_database()`);
+      if (result.rows[0]?.marker !== DATABASE_MARKER) {
+        throw new Error("OPENCLAW_ROUTINE_PG17_CLEANUP_OWNERSHIP_CHANGED");
+      }
+      await pool.query("DROP SCHEMA ai_platform CASCADE");
+      fixtureOwned = false;
+    }
+  } finally {
+    await pool.end();
+  }
 });
 beforeEach(async () => {
   if (!enabled) return;
-  await pool.query("DROP TRIGGER IF EXISTS openclaw_budget_test_fail ON ai_platform.ai_agent_service_tokens");
-  await pool.query("DROP FUNCTION IF EXISTS ai_platform.openclaw_budget_test_fail()");
+  if (!fixtureOwned) throw new Error("OPENCLAW_ROUTINE_PG17_FIXTURE_NOT_OWNED");
   await pool.query("TRUNCATE ai_platform.ai_agent_service_tokens");
 });
 
@@ -103,11 +127,21 @@ describe.skipIf(!enabled)("routine OpenAI budget on disposable PostgreSQL 17", (
       await locker.query("BEGIN");
       await locker.query("SELECT id FROM ai_platform.ai_agent_service_tokens WHERE id=$1 FOR UPDATE", [ID]);
       let clockCalls = 0;
+      let clockValue = new Date("2026-12-25T23:59:59.000Z");
       const pending = consumeOpenClawRoutineDevRequest(service, database!, () => {
         clockCalls += 1;
-        return new Date("2026-12-26T00:00:01.000Z");
+        return new Date(clockValue);
       });
-      await new Promise((resolve) => setTimeout(resolve, 75));
+      let blocked = false;
+      for (let attempt = 0; attempt < 100; attempt += 1) {
+        const wait = await pool.query(`SELECT wait_event_type FROM pg_stat_activity
+          WHERE application_name=$1 AND state='active' AND wait_event_type='Lock'`, [`openclaw-budget-${RUN_ID}`]);
+        if (wait.rowCount === 1) { blocked = true; break; }
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(blocked).toBe(true);
+      expect(clockCalls).toBe(0);
+      clockValue = new Date("2026-12-26T00:00:01.000Z");
       await locker.query("COMMIT");
       expect(await pending).toBe(true);
       expect(clockCalls).toBe(1);
