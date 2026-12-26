@@ -1,6 +1,6 @@
 # PR #2055 — ChatGPT + DeepSeek reviewer evidence aligned to Owner protocol
 
-Status: DESIGN ONLY / NOT IMPLEMENTED / NO_GO. This document records the review evidence contract for this PR. It does not authorize an Owner decision, OTP delivery, route/table creation, signer enrollment, worker activity, merge, deployment or production change.
+Status: LOCAL SOURCE CANDIDATE ADDED / NOT PUSHED / NOT MERGED / NOT DEPLOYED / NOT PROVISIONED / NO_GO. This document records the review evidence contract for this PR. It does not authorize an Owner decision, OTP delivery, route/table creation, signer enrollment, worker activity, merge, deployment or production change.
 
 ## 1. Roles and authority
 
@@ -74,3 +74,8 @@ The repository contains `engineeringReviewOwnerHttpPg17Integrated.QA.md`, which 
 This is useful existing evidence that the draft-intent transport and disposable store adapter can be exercised. It is **not** evidence that the actual Owner email-OTP step-up protocol has been implemented or tested, that an email was sent/delivered, that a real Owner identity was verified, or that a durable Owner decision receipt exists. The report also records an earlier broad ad hoc harness with 5 PASS / 18 FAIL and says the exact failure cause was not conclusively established; do not silently discard or reinterpret that historical result. The corrected 10/10 run is narrower and is not a committed reproducible CI test.
 
 No additional Owner OTP or receipt test was run as part of this PR update. A future authorized implementation must separately test the full OTP/challenge/append-only decision-receipt contract against a disposable database and real mail transport test double, while never sending an actual OTP or touching active databases in this source-only phase.
+
+
+## 8. Post-approval source-only Owner OTP candidate
+
+A local-only source candidate now exists in docs/runbooks/pr2055-owner-otp-source-only-implementation.md. It ports the default-off standalone Owner email-OTP route and PostgreSQL receipt store, bound to core-ai-pr-2055-owner-review. It is not mounted in the shared app, has not been pushed, and has not been provisioned or deployed. Unit tests currently pass 58/58 and offline role-guard tests 14/14. The disposable PostgreSQL 17.12 SQL, restricted-role/RLS, core-store and HTTP end-to-end gates now PASS on a local isolated cluster; the cluster was stopped and removed. The TypeScript project typecheck is running separately and remains pending. This Owner receipt remains separate from the OpenClaw receipt contract. Release remains NO_GO.
