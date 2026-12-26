@@ -13,10 +13,10 @@ const SERVICE = {
   authenticatedTokenHash: "a".repeat(64),
 };
 
-function fakeDatabase(metadata: unknown, rowId = SERVICE.id) {
+function fakeDatabase(metadata: unknown, rowId = SERVICE.id, expiresAt: Date | null = null) {
   let updated: Record<string, unknown> | null = null;
   const tx = {
-    select: () => ({ from: () => ({ where: () => ({ for: () => ({ limit: async () => [{ id: rowId, metadata }] }) }) }) }),
+    select: () => ({ from: () => ({ where: () => ({ for: () => ({ limit: async () => [{ id: rowId, metadata, expiresAt }] }) }) }) }),
     update: () => ({ set: (value: Record<string, unknown>) => ({ where: () => ({ returning: async () => { updated = value; return [{ id: rowId }]; } }) }) }),
   };
   return {
@@ -66,6 +66,14 @@ describe("routine OpenAI daily budget state validation", () => {
     const exhausted = fakeDatabase({ [OPENCLAW_ROUTINE_DEV_DATE_KEY]: today, [OPENCLAW_ROUTINE_DEV_COUNTER_KEY]: OPENCLAW_ROUTINE_DEV_MAX_REQUESTS_PER_UTC_DAY });
     expect(await consumeOpenClawRoutineDevRequest(SERVICE, exhausted.database)).toBe(false);
     expect(exhausted.updated()).toBeNull();
+  });
+  it("denies expired or malformed expiration at reservation time", async () => {
+    process.env["APP_ENV"] = "development";
+    for (const expiresAt of [new Date("2026-12-25T00:00:00Z"), new Date(NaN)]) {
+      const fake = fakeDatabase({}, SERVICE.id, expiresAt);
+      expect(await consumeOpenClawRoutineDevRequest(SERVICE, fake.database, () => new Date("2026-12-26T00:00:00Z"))).toBe(false);
+      expect(fake.updated()).toBeNull();
+    }
   });
   it("fails closed for invalid service identity and non-DEV environment", async () => {
     process.env["APP_ENV"] = "production";

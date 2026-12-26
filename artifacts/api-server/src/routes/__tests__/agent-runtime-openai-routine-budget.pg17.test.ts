@@ -14,6 +14,7 @@ vi.mock("@workspace/db", async () => {
 });
 
 const URL = "postgresql://qa:qa-only-local@127.0.0.1:55496/qa";
+const RUNTIME_URL = "postgresql://aicore_dev_runtime:qa-runtime-only-local@127.0.0.1:55496/qa";
 const RUN_ID = process.env["OPENCLAW_ROUTINE_PG17_RUN_ID"] ?? "";
 const DATABASE_MARKER = `OPENCLAW_ROUTINE_PG17_TEST_RUN:${RUN_ID}`;
 const enabled = process.env["OPENCLAW_ROUTINE_PG17_LOCAL_URL"] === URL &&
@@ -26,11 +27,14 @@ const HASH = "a".repeat(64);
 const NAME = "openclaw-pc-worker-99";
 const pool: any = enabled ? new Pool({ connectionString: URL, max: 40, connectionTimeoutMillis: 5000, application_name: `openclaw-budget-${RUN_ID}` }) : null;
 const schema = await import("@workspace/db/schema");
-const database = enabled ? drizzle(pool, { schema: { aiAgentServiceTokensTable: schema.aiAgentServiceTokensTable } }) : null;
+const runtimePool: any = enabled ? new Pool({ connectionString: RUNTIME_URL, max: 40, connectionTimeoutMillis: 5000, application_name: `openclaw-budget-runtime-${RUN_ID}` }) : null;
+const database = enabled ? drizzle(runtimePool, { schema: { aiAgentServiceTokensTable: schema.aiAgentServiceTokensTable } }) : null;
 const service = { id: ID, name: NAME, scopes: ["model:chat"], authenticatedTokenHash: HASH };
 let fixtureOwned = false;
+let schemaOid: string | null = null;
+let tableOid: string | null = null;
 
-async function seed(metadata: Record<string, unknown> = {}, overrides: Record<string, unknown> = {}) {
+async function seed(metadata: Record<string, unknown> = {}) {
   await pool.query(
     `INSERT INTO ai_platform.ai_agent_service_tokens
       (id,name,token_hash,scopes,is_active,metadata,created_at,updated_at)
@@ -47,24 +51,43 @@ beforeAll(async () => {
   if (!enabled) return;
   const identity = await pool.query(`SELECT current_database() AS db, current_user AS role,
     inet_server_port() AS port, current_setting('server_version_num')::int AS version,
+    (SELECT rolsuper FROM pg_roles WHERE rolname=current_user) AS superuser,
     shobj_description(oid, 'pg_database') AS marker
     FROM pg_database WHERE datname=current_database()`);
   const row = identity.rows[0];
   if (row.db !== "qa" || row.role !== "qa" || row.port !== 5432 ||
-      row.version < 170000 || row.version >= 180000 || row.marker !== DATABASE_MARKER) {
+      row.superuser !== true || row.version < 170000 || row.version >= 180000 || row.marker !== DATABASE_MARKER) {
     throw new Error("OPENCLAW_ROUTINE_PG17_TARGET_NOT_RUN_OWNED");
   }
   const existing = await pool.query(`SELECT nspname FROM pg_namespace WHERE nspname='ai_platform'`);
   if (existing.rowCount !== 0) throw new Error("OPENCLAW_ROUTINE_PG17_REFUSING_PREEXISTING_SCHEMA");
+  const runtimeIdentity = await runtimePool.query(`SELECT current_database() AS db, current_user AS role,
+    r.rolsuper, r.rolbypassrls, shobj_description(d.oid, 'pg_database') AS marker
+    FROM pg_roles r CROSS JOIN pg_database d WHERE r.rolname=current_user AND d.datname=current_database()`);
+  const runtime = runtimeIdentity.rows[0];
+  if (runtime?.db !== "qa" || runtime.role !== "aicore_dev_runtime" || runtime.rolsuper !== false ||
+      runtime.rolbypassrls !== false || runtime.marker !== DATABASE_MARKER) {
+    throw new Error("OPENCLAW_ROUTINE_PG17_RUNTIME_IDENTITY_INVALID");
+  }
   await pool.query("CREATE SCHEMA ai_platform");
-  fixtureOwned = true;
+  schemaOid = (await pool.query("SELECT oid::text AS oid FROM pg_namespace WHERE nspname='ai_platform'")).rows[0]?.oid;
   await pool.query(`CREATE TABLE ai_platform.ai_agent_service_tokens (
-    id uuid PRIMARY KEY, name text UNIQUE NOT NULL, token_hash text NOT NULL UNIQUE,
-    scopes text[] NOT NULL, is_active boolean NOT NULL DEFAULT true,
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(), name text UNIQUE NOT NULL, token_hash text NOT NULL UNIQUE,
+    scopes text[] NOT NULL DEFAULT ARRAY['model:chat']::text[], is_active boolean NOT NULL DEFAULT true,
     last_used_at timestamptz, expires_at timestamptz,
     metadata jsonb NOT NULL DEFAULT '{}'::jsonb,
     created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now()
   )`);
+  tableOid = (await pool.query("SELECT 'ai_platform.ai_agent_service_tokens'::regclass::oid::text AS oid")).rows[0]?.oid;
+  await pool.query(`CREATE INDEX ai_agent_service_tokens_active_idx ON ai_platform.ai_agent_service_tokens(is_active);
+    ALTER TABLE ai_platform.ai_agent_service_tokens ENABLE ROW LEVEL SECURITY;
+    GRANT USAGE ON SCHEMA ai_platform TO aicore_dev_runtime;
+    GRANT SELECT, UPDATE ON ai_platform.ai_agent_service_tokens TO aicore_dev_runtime;
+    CREATE POLICY ai_agent_service_tokens_dev_runtime_select ON ai_platform.ai_agent_service_tokens FOR SELECT TO aicore_dev_runtime USING (true);
+    CREATE POLICY ai_agent_service_tokens_dev_runtime_update ON ai_platform.ai_agent_service_tokens FOR UPDATE TO aicore_dev_runtime USING (true) WITH CHECK (true);
+    CREATE POLICY aicore_dev_runtime_token_lookup ON ai_platform.ai_agent_service_tokens FOR SELECT TO aicore_dev_runtime USING (is_active=true);
+    CREATE POLICY aicore_dev_runtime_token_usage_update ON ai_platform.ai_agent_service_tokens FOR UPDATE TO aicore_dev_runtime USING (is_active=true) WITH CHECK (is_active=true);`);
+  fixtureOwned = true;
 });
 afterAll(async () => {
   if (!enabled) return;
@@ -75,10 +98,18 @@ afterAll(async () => {
       if (result.rows[0]?.marker !== DATABASE_MARKER) {
         throw new Error("OPENCLAW_ROUTINE_PG17_CLEANUP_OWNERSHIP_CHANGED");
       }
-      await pool.query("DROP SCHEMA ai_platform CASCADE");
+      const objects = await pool.query(`SELECT n.oid::text AS schema_oid, c.oid::text AS table_oid
+        FROM pg_namespace n JOIN pg_class c ON c.relnamespace=n.oid
+        WHERE n.nspname='ai_platform' AND c.relname='ai_agent_service_tokens'`);
+      if (!schemaOid || !tableOid || objects.rows[0]?.schema_oid !== schemaOid || objects.rows[0]?.table_oid !== tableOid) {
+        throw new Error("OPENCLAW_ROUTINE_PG17_CLEANUP_OBJECT_CHANGED");
+      }
+      await pool.query("DROP TABLE ai_platform.ai_agent_service_tokens RESTRICT");
+      await pool.query("DROP SCHEMA ai_platform RESTRICT");
       fixtureOwned = false;
     }
   } finally {
+    await runtimePool.end();
     await pool.end();
   }
 });
@@ -89,6 +120,14 @@ beforeEach(async () => {
 });
 
 describe.skipIf(!enabled)("routine OpenAI budget on disposable PostgreSQL 17", () => {
+  it("uses the actual DEV-style non-owner runtime role with RLS active", async () => {
+    const result = await runtimePool.query(`SELECT current_user AS role, row_security_active('ai_platform.ai_agent_service_tokens'::regclass) AS rls_active,
+      has_table_privilege(current_user,'ai_platform.ai_agent_service_tokens','SELECT') AS can_select,
+      has_table_privilege(current_user,'ai_platform.ai_agent_service_tokens','UPDATE') AS can_update,
+      pg_get_userbyid(c.relowner) AS owner FROM pg_class c WHERE c.oid='ai_platform.ai_agent_service_tokens'::regclass`);
+    expect(result.rows[0]).toEqual({ role: "aicore_dev_runtime", rls_active: true, can_select: true, can_update: true, owner: "qa" });
+  });
+
   it("serializes 32 concurrent claims and never exceeds the 30-request daily cap", async () => {
     await seed();
     const results = await Promise.all(Array.from({ length: 32 }, () => consumeOpenClawRoutineDevRequest(service, database!)));
@@ -135,7 +174,7 @@ describe.skipIf(!enabled)("routine OpenAI budget on disposable PostgreSQL 17", (
       let blocked = false;
       for (let attempt = 0; attempt < 100; attempt += 1) {
         const wait = await pool.query(`SELECT wait_event_type FROM pg_stat_activity
-          WHERE application_name=$1 AND state='active' AND wait_event_type='Lock'`, [`openclaw-budget-${RUN_ID}`]);
+          WHERE application_name=$1 AND state='active' AND wait_event_type='Lock'`, [`openclaw-budget-runtime-${RUN_ID}`]);
         if (wait.rowCount === 1) { blocked = true; break; }
         await new Promise((resolve) => setTimeout(resolve, 10));
       }
@@ -164,13 +203,23 @@ describe.skipIf(!enabled)("routine OpenAI budget on disposable PostgreSQL 17", (
     expect(await currentMetadata()).toEqual({});
   });
 
+  it("denies an expired token at budget reservation without a debit", async () => {
+    await seed();
+    await pool.query("UPDATE ai_platform.ai_agent_service_tokens SET expires_at=now()-interval '1 minute' WHERE id=$1", [ID]);
+    expect(await consumeOpenClawRoutineDevRequest(service, database!)).toBe(false);
+    expect(await currentMetadata()).toEqual({});
+  });
+
   it("rolls back failed counter updates and leaves no partial budget debit", async () => {
     await seed();
     await pool.query(`CREATE FUNCTION ai_platform.openclaw_budget_test_fail() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic update failure'; END $$`);
     await pool.query("CREATE TRIGGER openclaw_budget_test_fail BEFORE UPDATE ON ai_platform.ai_agent_service_tokens FOR EACH ROW EXECUTE FUNCTION ai_platform.openclaw_budget_test_fail()");
-    await expect(consumeOpenClawRoutineDevRequest(service, database!)).rejects.toThrow();
-    await pool.query("DROP TRIGGER openclaw_budget_test_fail ON ai_platform.ai_agent_service_tokens");
-    await pool.query("DROP FUNCTION ai_platform.openclaw_budget_test_fail()");
+    try {
+      await expect(consumeOpenClawRoutineDevRequest(service, database!)).rejects.toThrow();
+    } finally {
+      await pool.query("DROP TRIGGER openclaw_budget_test_fail ON ai_platform.ai_agent_service_tokens");
+      await pool.query("DROP FUNCTION ai_platform.openclaw_budget_test_fail()");
+    }
     expect(await currentMetadata()).toEqual({});
   });
 });
