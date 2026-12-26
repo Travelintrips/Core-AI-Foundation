@@ -254,6 +254,7 @@ describe("OpenAI default-off HTTP enforcement with synthetic service identity", 
     process.env["AI_AGENT_RUNTIME_OPENAI_ROUTINE_MODE"] = "single-service";
     process.env["AI_AGENT_RUNTIME_OPENAI_ROUTINE_SERVICE_ID"] = "0866d8d1-ee56-4d08-a457-804c0daf73cf";
     mockService.current = { id: "0866d8d1-ee56-4d08-a457-804c0daf73cf", name: "openclaw-pc-worker-99", scopes: ["model:chat"] };
+    mockGetProviderApiKey.mockImplementation((provider: string) => ["openai", "gemini"].includes(provider) ? "synthetic-key" : null);
     mockRoutineBudgetClaim.mockResolvedValue(false);
     const res = await request(await app()).post(endpoint).send(body);
     expect(res.status).toBe(429);

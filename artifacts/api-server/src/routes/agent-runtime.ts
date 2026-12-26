@@ -1826,7 +1826,9 @@ router.post(
     const upstreams = configured.filter(item =>
       item.provider === "openai" ? openAiAuthorized : !reviewerOnly && !qaOnly,
     );
-    const routineOpenAiAttempt = !reviewerOnly && !qaOnly && openAiAuthorized && upstreams[0]?.provider === "openai";
+    // Guard the paid OpenAI path regardless of its position in the provider list.
+    // A denied routine budget remains request-wide fail-closed (no fallback).
+    const routineOpenAiAttempt = !reviewerOnly && !qaOnly && openAiAuthorized && upstreams.some(item => item.provider === "openai");
     if (routineOpenAiAttempt && Buffer.byteLength(JSON.stringify(req.body), "utf8") > 64 * 1024) {
       res.status(413).json({ error: { message: "Routine OpenAI request exceeds the 64 KiB input limit.", type: "routine_request_too_large" } });
       return;

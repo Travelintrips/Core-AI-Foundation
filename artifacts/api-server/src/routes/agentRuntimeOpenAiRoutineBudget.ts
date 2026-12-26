@@ -27,7 +27,7 @@ function isUtcDate(value: unknown): value is string {
 export async function consumeOpenClawRoutineDevRequest(
   value: unknown,
   database: Pick<typeof db, "transaction"> = db,
-  now: () => Date = () => new Date(),
+  now?: () => Date,
 ): Promise<boolean> {
   if (!value || typeof value !== "object" || Array.isArray(value) || process.env["APP_ENV"] !== "development") return false;
   const service = value as AuthenticatedRoutineService;
@@ -44,7 +44,20 @@ export async function consumeOpenClawRoutineDevRequest(
     if (locked?.id !== OPENCLAW_ROUTINE_DEV_SERVICE_ID || process.env["APP_ENV"] !== "development" ||
         !isRecord(locked.metadata)) return false;
 
-    const reservationTime = now();
+    // Use the database's wall clock after the row lock, not a replica's clock
+    // or transaction-start time. Injection is only for deterministic tests.
+    let reservationTime: Date;
+    if (now) {
+      reservationTime = now();
+    } else {
+      // Explicit epoch milliseconds avoids driver-dependent timestamp parsing.
+      const raw = (await tx.execute<{ reservation_ms: string }>(
+        sql`SELECT floor(extract(epoch from clock_timestamp()) * 1000)::bigint::text AS reservation_ms`,
+      )).rows[0]?.reservation_ms;
+      if (typeof raw !== "string" || !/^[0-9]{1,16}$/.test(raw) || !Number.isSafeInteger(Number(raw))) return false;
+      reservationTime = new Date(Number(raw));
+    }
+    if (!(reservationTime instanceof Date) || !Number.isFinite(reservationTime.getTime())) return false;
     if (locked.expiresAt !== null && (!(locked.expiresAt instanceof Date) ||
         !Number.isFinite(locked.expiresAt.getTime()) || locked.expiresAt.getTime() <= reservationTime.getTime())) return false;
     const today = reservationTime.toISOString().slice(0, 10);
@@ -69,7 +82,7 @@ export async function consumeOpenClawRoutineDevRequest(
       [OPENCLAW_ROUTINE_DEV_DATE_KEY]: today,
       [OPENCLAW_ROUTINE_DEV_COUNTER_KEY]: priorCount + 1,
     };
-    const [updated] = await tx.update(t).set({ metadata: nextMetadata, updatedAt: new Date() })
+    const [updated] = await tx.update(t).set({ metadata: nextMetadata, updatedAt: reservationTime })
       .where(identity).returning({ id: t.id });
     return updated?.id === OPENCLAW_ROUTINE_DEV_SERVICE_ID;
   });

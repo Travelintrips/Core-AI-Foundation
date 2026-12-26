@@ -69,54 +69,75 @@ beforeAll(async () => {
       runtime.rolbypassrls !== false || runtime.marker !== DATABASE_MARKER) {
     throw new Error("OPENCLAW_ROUTINE_PG17_RUNTIME_IDENTITY_INVALID");
   }
-  await pool.query("CREATE SCHEMA ai_platform");
-  schemaOid = (await pool.query("SELECT oid::text AS oid FROM pg_namespace WHERE nspname='ai_platform'")).rows[0]?.oid;
-  await pool.query(`CREATE TABLE ai_platform.ai_agent_service_tokens (
-    id uuid PRIMARY KEY DEFAULT gen_random_uuid(), name text UNIQUE NOT NULL, token_hash text NOT NULL UNIQUE,
-    scopes text[] NOT NULL DEFAULT ARRAY['model:chat']::text[], is_active boolean NOT NULL DEFAULT true,
-    last_used_at timestamptz, expires_at timestamptz,
-    metadata jsonb NOT NULL DEFAULT '{}'::jsonb,
-    created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now()
-  )`);
-  tableOid = (await pool.query("SELECT 'ai_platform.ai_agent_service_tokens'::regclass::oid::text AS oid")).rows[0]?.oid;
-  await pool.query(`CREATE INDEX ai_agent_service_tokens_active_idx ON ai_platform.ai_agent_service_tokens(is_active);
-    ALTER TABLE ai_platform.ai_agent_service_tokens ENABLE ROW LEVEL SECURITY;
-    GRANT USAGE ON SCHEMA ai_platform TO aicore_dev_runtime;
-    GRANT SELECT, UPDATE ON ai_platform.ai_agent_service_tokens TO aicore_dev_runtime;
-    CREATE POLICY ai_agent_service_tokens_dev_runtime_select ON ai_platform.ai_agent_service_tokens FOR SELECT TO aicore_dev_runtime USING (true);
-    CREATE POLICY ai_agent_service_tokens_dev_runtime_update ON ai_platform.ai_agent_service_tokens FOR UPDATE TO aicore_dev_runtime USING (true) WITH CHECK (true);
-    CREATE POLICY aicore_dev_runtime_token_lookup ON ai_platform.ai_agent_service_tokens FOR SELECT TO aicore_dev_runtime USING (is_active=true);
-    CREATE POLICY aicore_dev_runtime_token_usage_update ON ai_platform.ai_agent_service_tokens FOR UPDATE TO aicore_dev_runtime USING (is_active=true) WITH CHECK (is_active=true);`);
-  fixtureOwned = true;
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("CREATE SCHEMA ai_platform");
+    schemaOid = (await client.query("SELECT oid::text AS oid FROM pg_namespace WHERE nspname='ai_platform'")).rows[0]?.oid;
+    await client.query(`CREATE TABLE ai_platform.ai_agent_service_tokens (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(), name text UNIQUE NOT NULL, token_hash text NOT NULL UNIQUE,
+      scopes text[] NOT NULL DEFAULT ARRAY['model:chat']::text[], is_active boolean NOT NULL DEFAULT true,
+      last_used_at timestamptz, expires_at timestamptz,
+      metadata jsonb NOT NULL DEFAULT '{}'::jsonb,
+      created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now()
+    )`);
+    tableOid = (await client.query("SELECT 'ai_platform.ai_agent_service_tokens'::regclass::oid::text AS oid")).rows[0]?.oid;
+    await client.query(`CREATE INDEX ai_agent_service_tokens_active_idx ON ai_platform.ai_agent_service_tokens(is_active);
+      ALTER TABLE ai_platform.ai_agent_service_tokens ENABLE ROW LEVEL SECURITY;
+      GRANT USAGE ON SCHEMA ai_platform TO aicore_dev_runtime;
+      GRANT SELECT, UPDATE ON ai_platform.ai_agent_service_tokens TO aicore_dev_runtime;
+      CREATE POLICY ai_agent_service_tokens_dev_runtime_select ON ai_platform.ai_agent_service_tokens FOR SELECT TO aicore_dev_runtime USING (true);
+      CREATE POLICY ai_agent_service_tokens_dev_runtime_update ON ai_platform.ai_agent_service_tokens FOR UPDATE TO aicore_dev_runtime USING (true) WITH CHECK (true);
+      CREATE POLICY aicore_dev_runtime_token_lookup ON ai_platform.ai_agent_service_tokens FOR SELECT TO aicore_dev_runtime USING (is_active=true);
+      CREATE POLICY aicore_dev_runtime_token_usage_update ON ai_platform.ai_agent_service_tokens FOR UPDATE TO aicore_dev_runtime USING (is_active=true) WITH CHECK (is_active=true);`);
+    await client.query("COMMIT");
+    fixtureOwned = true;
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
 });
+// The outer QA runner owns the disposable container lifecycle. Never DROP
+// schema/table by name or TRUNCATE here, even if ownership appears valid.
+async function resetOwnedFixture(client: any) {
+  if (!fixtureOwned || !schemaOid || !tableOid) throw new Error("OPENCLAW_ROUTINE_PG17_FIXTURE_NOT_OWNED");
+  const marker = await client.query(`SELECT shobj_description(oid, 'pg_database') AS marker
+    FROM pg_database WHERE datname=current_database()`);
+  if (marker.rows[0]?.marker !== DATABASE_MARKER) throw new Error("OPENCLAW_ROUTINE_PG17_RESET_OWNERSHIP_CHANGED");
+  await client.query("LOCK TABLE ai_platform.ai_agent_service_tokens IN ACCESS EXCLUSIVE MODE");
+  const objects = await client.query(`SELECT n.oid::text AS schema_oid, c.oid::text AS table_oid,
+    shobj_description(d.oid, 'pg_database') AS marker
+    FROM pg_namespace n JOIN pg_class c ON c.relnamespace=n.oid
+    CROSS JOIN pg_database d WHERE d.datname=current_database() AND n.nspname='ai_platform' AND c.relname='ai_agent_service_tokens'`);
+  if (objects.rows[0]?.marker !== DATABASE_MARKER) throw new Error("OPENCLAW_ROUTINE_PG17_RESET_OWNERSHIP_CHANGED");
+  if (objects.rows[0]?.schema_oid !== schemaOid || objects.rows[0]?.table_oid !== tableOid) {
+    throw new Error("OPENCLAW_ROUTINE_PG17_RESET_OBJECT_CHANGED");
+  }
+  await client.query("DELETE FROM ai_platform.ai_agent_service_tokens WHERE id=$1 AND name=$2 AND token_hash=$3", [ID, NAME, HASH]);
+}
 afterAll(async () => {
   if (!enabled) return;
   try {
-    if (fixtureOwned) {
-      const result = await pool.query(`SELECT shobj_description(oid, 'pg_database') AS marker
-        FROM pg_database WHERE datname=current_database()`);
-      if (result.rows[0]?.marker !== DATABASE_MARKER) {
-        throw new Error("OPENCLAW_ROUTINE_PG17_CLEANUP_OWNERSHIP_CHANGED");
-      }
-      const objects = await pool.query(`SELECT n.oid::text AS schema_oid, c.oid::text AS table_oid
-        FROM pg_namespace n JOIN pg_class c ON c.relnamespace=n.oid
-        WHERE n.nspname='ai_platform' AND c.relname='ai_agent_service_tokens'`);
-      if (!schemaOid || !tableOid || objects.rows[0]?.schema_oid !== schemaOid || objects.rows[0]?.table_oid !== tableOid) {
-        throw new Error("OPENCLAW_ROUTINE_PG17_CLEANUP_OBJECT_CHANGED");
-      }
-      await pool.query("DROP TABLE ai_platform.ai_agent_service_tokens RESTRICT");
-      await pool.query("DROP SCHEMA ai_platform RESTRICT");
-      fixtureOwned = false;
-    }
-  } finally {
     await runtimePool.end();
+  } finally {
     await pool.end();
   }
 });
 beforeEach(async () => {
   if (!enabled) return;
-  if (!fixtureOwned) throw new Error("OPENCLAW_ROUTINE_PG17_FIXTURE_NOT_OWNED");
-  await pool.query("TRUNCATE ai_platform.ai_agent_service_tokens");
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await resetOwnedFixture(client);
+    await client.query("COMMIT");
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
 });
 
 describe.skipIf(!enabled)("routine OpenAI budget on disposable PostgreSQL 17", () => {
@@ -126,6 +147,43 @@ describe.skipIf(!enabled)("routine OpenAI budget on disposable PostgreSQL 17", (
       has_table_privilege(current_user,'ai_platform.ai_agent_service_tokens','UPDATE') AS can_update,
       pg_get_userbyid(c.relowner) AS owner FROM pg_class c WHERE c.oid='ai_platform.ai_agent_service_tokens'::regclass`);
     expect(result.rows[0]).toEqual({ role: "aicore_dev_runtime", rls_active: true, can_select: true, can_update: true, owner: "qa" });
+  });
+
+  it("proves the isolated role cannot DELETE fixture rows without a grant", async () => {
+    // This is a fixture privilege boundary, not a claim about all live grants.
+    // Existing permissive DEV-style policies do not isolate rows; the exact
+    // application identity predicate is checked by the stale-identity tests.
+    await seed({ retained: true });
+    await expect(runtimePool.query("DELETE FROM ai_platform.ai_agent_service_tokens WHERE id=$1", [ID])).rejects.toMatchObject({ code: "42501" });
+    expect(await currentMetadata()).toEqual({ retained: true });
+  });
+
+  it("uses the PostgreSQL wall clock for the default budget reservation", async () => {
+    await seed();
+    const before = (await pool.query("SELECT clock_timestamp() AS ts")).rows[0].ts;
+    expect(await consumeOpenClawRoutineDevRequest(service, database!)).toBe(true);
+    const after = (await pool.query("SELECT clock_timestamp() AS ts")).rows[0].ts;
+    const result = await pool.query("SELECT updated_at, metadata FROM ai_platform.ai_agent_service_tokens WHERE id=$1", [ID]);
+    const row = result.rows[0];
+    expect(row.updated_at.getTime()).toBeGreaterThanOrEqual(before.getTime());
+    expect(row.updated_at.getTime()).toBeLessThanOrEqual(after.getTime());
+    expect(row.metadata[OPENCLAW_ROUTINE_DEV_DATE_KEY]).toBe(row.updated_at.toISOString().slice(0, 10));
+  });
+
+  it("refuses reset with changed object ownership and preserves the row", async () => {
+    await seed({ retained: true });
+    const client = await pool.connect();
+    const original = tableOid;
+    try {
+      await client.query("BEGIN");
+      tableOid = "0";
+      await expect(resetOwnedFixture(client)).rejects.toThrow("OPENCLAW_ROUTINE_PG17_RESET_OBJECT_CHANGED");
+    } finally {
+      tableOid = original;
+      await client.query("ROLLBACK");
+      client.release();
+    }
+    expect(await currentMetadata()).toEqual({ retained: true });
   });
 
   it("serializes 32 concurrent claims and never exceeds the 30-request daily cap", async () => {
@@ -212,8 +270,9 @@ describe.skipIf(!enabled)("routine OpenAI budget on disposable PostgreSQL 17", (
 
   it("rolls back failed counter updates and leaves no partial budget debit", async () => {
     await seed();
-    await pool.query(`CREATE FUNCTION ai_platform.openclaw_budget_test_fail() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic update failure'; END $$`);
-    await pool.query("CREATE TRIGGER openclaw_budget_test_fail BEFORE UPDATE ON ai_platform.ai_agent_service_tokens FOR EACH ROW EXECUTE FUNCTION ai_platform.openclaw_budget_test_fail()");
+    // Single multi-statement query: PostgreSQL rolls back both DDL statements if either fails.
+    await pool.query(`CREATE FUNCTION ai_platform.openclaw_budget_test_fail() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic update failure'; END $$;
+      CREATE TRIGGER openclaw_budget_test_fail BEFORE UPDATE ON ai_platform.ai_agent_service_tokens FOR EACH ROW EXECUTE FUNCTION ai_platform.openclaw_budget_test_fail();`);
     try {
       await expect(consumeOpenClawRoutineDevRequest(service, database!)).rejects.toThrow();
     } finally {
