@@ -66,3 +66,11 @@ Use synthetic fixtures and disposable PostgreSQL only. Tests must prove:
 This proposal does not send an OTP, read or expose the Owner's email/OTP, provision credentials, write keys, enable a custodian service, create a database route/table, change grants/RLS, update the active workflow/checker, publish a receipt, authorize a release, merge, deploy, dispatch a worker or modify PROD.
 
 Current decision remains `NO_GO` for receipt/release until the existing Owner protocol is separately implemented and authorized, its evidence gates are satisfied, and the active governance check contract is legitimately updated by its authorized owner. This PR alone cannot make that decision or activate the protocol.
+
+## 7. Existing disposable Owner-draft QA — exact scope
+
+The repository contains `engineeringReviewOwnerHttpPg17Integrated.QA.md`, which records a corrected focused **10/10 PASS** Node HTTP → PostgreSQL 17 disposable integration run for the unmounted Owner draft modules. It verifies loopback-only HTTP, synthetic Owner cookie/CSRF, mock review evidence, PostgreSQL nonce issue/consume, replay denial and one `DRAFT_INTENT_ONLY` audit event. It explicitly reports `ownerApprovalRecorded=false`, `releaseDecision=NO_GO`, `AUTHENTICATED_SUPERADMIN_APPROVAL_NOT_RECORDED` and `IMPLEMENTATION_NO_GO`.
+
+This is useful existing evidence that the draft-intent transport and disposable store adapter can be exercised. It is **not** evidence that the actual Owner email-OTP step-up protocol has been implemented or tested, that an email was sent/delivered, that a real Owner identity was verified, or that a durable Owner decision receipt exists. The report also records an earlier broad ad hoc harness with 5 PASS / 18 FAIL and says the exact failure cause was not conclusively established; do not silently discard or reinterpret that historical result. The corrected 10/10 run is narrower and is not a committed reproducible CI test.
+
+No additional Owner OTP or receipt test was run as part of this PR update. A future authorized implementation must separately test the full OTP/challenge/append-only decision-receipt contract against a disposable database and real mail transport test double, while never sending an actual OTP or touching active databases in this source-only phase.
