@@ -9,8 +9,9 @@ import { z } from "zod";
 import { getProviderApiKey } from "../services/aiSecretService.js";
 import { requireAgentServiceScope } from "../middleware/agentServiceAuth.js";
 import { logger } from "../lib/logger.js";
-import { allowOpenAiForAuthenticatedService, getB00106ReviewerTargetManifest, B00106_REVIEWER_LEGACY_SOURCE_COMMIT, B00106_REVIEWER_LEGACY_SOURCE_BUNDLE_SHA256, isB00106ReviewerIdentity, B00106_REVIEWER_NAME, B00106_REVIEWER_ISSUER_SOURCE, B00106_REVIEWER_LEGACY_ISSUER_SOURCE, isB00106ReviewerManagedName, parseApprovedB00106ReviewerId } from "./agentRuntimeOpenAiPolicy.js";
+import { allowOpenAiForRoutineDevService, allowOpenAiForAuthenticatedService, getB00106ReviewerTargetManifest, B00106_REVIEWER_LEGACY_SOURCE_COMMIT, B00106_REVIEWER_LEGACY_SOURCE_BUNDLE_SHA256, isB00106ReviewerIdentity, B00106_REVIEWER_NAME, B00106_REVIEWER_ISSUER_SOURCE, B00106_REVIEWER_LEGACY_ISSUER_SOURCE, isB00106ReviewerManagedName, parseApprovedB00106ReviewerId } from "./agentRuntimeOpenAiPolicy.js";
 import { B00106_REVIEWER_MAX_MODEL_REQUESTS, B00106_REVIEWER_COUNTER_KEY, consumeB00106ReviewerModelRequest } from "./b00106ReviewerModelBudget.js";
+import { consumeOpenClawRoutineDevRequest } from "./agentRuntimeOpenAiRoutineBudget.js";
 import { ExternalAgentRegistryError, getExternalAgentRegistrySnapshot, heartbeatExternalAgent } from "../services/externalAgentRegistryService.js";
 import { claimCodingBridgeCommand, completeCodingBridgeCommand, renewCodingBridgeCommandClaim, recordClaimedCodingBridgeProgress, getCodingBridgeCommandExecutionState } from "../services/localCodingControlBridgeService.js";
 import { OPENCLAW_PC_CLIENT_IDS } from "../services/openClawFailoverSelectionService.js";
@@ -1739,7 +1740,9 @@ router.get(
     const reviewerOnly = isB00106ReviewerIdentity(service);
     const qaOnly = isUji10QaIdentity(service);
     const qaAuthorized = authorizeUji10Qa(service, req.headers.host) !== null;
-    const openAiAuthorized = qaOnly ? qaAuthorized : allowOpenAiForAuthenticatedService(service);
+    const openAiAuthorized = qaOnly ? qaAuthorized : reviewerOnly
+      ? allowOpenAiForAuthenticatedService(service)
+      : allowOpenAiForRoutineDevService(service);
     const upstreams = configuredUpstreams();
     // Routine services retain non-OpenAI providers. Separately authorized
     // B001-06 and UJI-10 QA identities can see OpenAI only, without fallback.
@@ -1814,13 +1817,23 @@ router.post(
     const reviewerOnly = isB00106ReviewerIdentity(service);
     const qaOnly = isUji10QaIdentity(service);
     const qaAuthorized = authorizeUji10Qa(service, req.headers.host) !== null;
-    const openAiAuthorized = qaOnly ? qaAuthorized : allowOpenAiForAuthenticatedService(service);
+    const openAiAuthorized = qaOnly ? qaAuthorized : reviewerOnly
+      ? allowOpenAiForAuthenticatedService(service)
+      : allowOpenAiForRoutineDevService(service);
     const configured = configuredUpstreams();
     // Routine identities may use non-OpenAI providers but never OpenAI.
     // The two independently authorized grant types cannot fall back.
     const upstreams = configured.filter(item =>
       item.provider === "openai" ? openAiAuthorized : !reviewerOnly && !qaOnly,
     );
+    // Guard the paid OpenAI path regardless of its position in the provider list.
+    // A denied routine budget remains request-wide fail-closed (no fallback).
+    const routineOpenAiAttempt = !reviewerOnly && !qaOnly && openAiAuthorized && upstreams.some(item => item.provider === "openai");
+    if (routineOpenAiAttempt && Buffer.byteLength(JSON.stringify(req.body), "utf8") > 64 * 1024) {
+      res.status(413).json({ error: { message: "Routine OpenAI request exceeds the 64 KiB input limit.", type: "routine_request_too_large" } });
+      return;
+    }
+
     if (upstreams.length === 0) {
       const deniedByPolicy =
         ((reviewerOnly || qaOnly) && !openAiAuthorized) ||
@@ -1865,6 +1878,20 @@ router.post(
             type: "reviewer_request_budget_denied",
           },
         });
+        return;
+      }
+    }
+
+    if (routineOpenAiAttempt) {
+      let claimed = false;
+      try {
+        claimed = await consumeOpenClawRoutineDevRequest(service);
+      } catch {
+        res.status(503).json({ error: { message: "Routine OpenAI request budget is temporarily unavailable.", type: "routine_request_budget_unavailable" } });
+        return;
+      }
+      if (!claimed) {
+        res.status(429).json({ error: { message: "Routine OpenAI daily request budget is exhausted or invalid.", type: "routine_request_budget_denied" } });
         return;
       }
     }
@@ -1919,9 +1946,18 @@ router.post(
           clientAbortController.signal,
           AbortSignal.timeout(Math.max(1, Math.min(180_000, remainingQaMs))),
         ]);
+        const providerRequestBody = { ...normalizedRequest.body };
+        if (routineOpenAiAttempt && upstreamConfig.provider === "openai") {
+          // Apply OpenAI-specific paid-request limits only to the OpenAI attempt.
+          // A later Gemini/Mistral fallback must receive the caller's normalized
+          // request semantics rather than OpenAI-only parameter rewriting.
+          delete providerRequestBody["max_tokens"];
+          providerRequestBody["max_completion_tokens"] = 2048;
+          providerRequestBody["n"] = 1;
+        }
         const upstream = await proxyUpstream(
           upstreamConfig,
-          normalizedRequest.body,
+          providerRequestBody,
           upstreamSignal,
         );
 

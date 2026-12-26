@@ -2,13 +2,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import express from "express";
 import request from "supertest";
 
-const { mockBudgetClaim } = vi.hoisted(() => ({ mockBudgetClaim: vi.fn() }));
+const { mockBudgetClaim, mockRoutineBudgetClaim } = vi.hoisted(() => ({ mockBudgetClaim: vi.fn(), mockRoutineBudgetClaim: vi.fn() }));
+vi.mock("../agentRuntimeOpenAiRoutineBudget.js", () => ({ consumeOpenClawRoutineDevRequest: mockRoutineBudgetClaim }));
 vi.mock("../b00106ReviewerModelBudget.js", () => ({
   B00106_REVIEWER_SOURCE_COMMIT: "700ee8ecb121c56dc830cf0d8552277b1a3f4aa5",
   B00106_REVIEWER_SOURCE_BUNDLE_SHA256: "3788683299d5a9d037b69170d225e0a87a283c3e7b0f7a7a8dd27594c674a963",
   consumeB00106ReviewerModelRequest: mockBudgetClaim,
 }));
-import { allowOpenAiForAuthenticatedService, B00106_REVIEWER_NAME, B00106_REVIEWER_MAX_LEASE_MINUTES, isB00106ReviewerIdentity, isB00106ReviewerName } from "../agentRuntimeOpenAiPolicy.js";
+import { allowOpenAiForRoutineDevService, OPENCLAW_ROUTINE_DEV_SERVICE_NAME, allowOpenAiForAuthenticatedService, B00106_REVIEWER_NAME, B00106_REVIEWER_MAX_LEASE_MINUTES, isB00106ReviewerIdentity, isB00106ReviewerName } from "../agentRuntimeOpenAiPolicy.js";
 
 const APPROVED = "a1111111-1111-4111-8111-111111111111";
 const OTHER = "b2222222-2222-4222-8222-222222222222";
@@ -61,6 +62,20 @@ describe("OpenAI default-off policy contract", () => {
     expect(allowOpenAiForAuthenticatedService(service(), "dedicated-service", " " + APPROVED)).toBe(false);
     expect(allowOpenAiForAuthenticatedService(service(), "dedicated-service", APPROVED + ";anything")).toBe(false);
     expect(allowOpenAiForAuthenticatedService(service(), "dedicated-service", APPROVED.toUpperCase())).toBe(false);
+  });
+
+  it("allows only the exact routine OpenClaw DEV service under its separate grant", () => {
+    const routine = { id: "0866d8d1-ee56-4d08-a457-804c0daf73cf", name: OPENCLAW_ROUTINE_DEV_SERVICE_NAME, scopes: ["model:chat"] };
+    expect(allowOpenAiForRoutineDevService(routine, "single-service", routine.id, "development")).toBe(true);
+    expect(allowOpenAiForRoutineDevService(routine, "single-service", routine.id, "production")).toBe(false);
+    expect(allowOpenAiForRoutineDevService(routine, "disabled", routine.id, "development")).toBe(false);
+    expect(allowOpenAiForRoutineDevService({ ...routine, id: OTHER }, "single-service", routine.id, "development")).toBe(false);
+    expect(allowOpenAiForRoutineDevService({ ...routine, id: OTHER }, "single-service", OTHER, "development")).toBe(false);
+    expect(allowOpenAiForRoutineDevService(routine, "single-service", routine.id, null)).toBe(false);
+    expect(allowOpenAiForRoutineDevService({ ...routine, name: "openclaw-pc-worker-88" }, "single-service", routine.id, "development")).toBe(false);
+    expect(allowOpenAiForRoutineDevService({ ...routine, scopes: ["model:chat", "agent:work"] }, "single-service", routine.id, "development")).toBe(false);
+    expect(allowOpenAiForRoutineDevService(service(APPROVED), "single-service", APPROVED, "development")).toBe(false);
+    expect(allowOpenAiForRoutineDevService(routine, "single-service", routine.id.toUpperCase(), "development")).toBe(false);
   });
 
   it("allows the reviewer exception only in development", () => {
@@ -148,9 +163,13 @@ describe("OpenAI default-off HTTP enforcement with synthetic service identity", 
     process.env["APP_ENV"] = "development";
     delete process.env["AI_AGENT_RUNTIME_OPENAI_APPROVAL_MODE"];
     delete process.env["AI_AGENT_RUNTIME_OPENAI_APPROVED_SERVICE_IDS"];
+    delete process.env["AI_AGENT_RUNTIME_OPENAI_ROUTINE_MODE"];
+    delete process.env["AI_AGENT_RUNTIME_OPENAI_ROUTINE_SERVICE_ID"];
     mockService.current = { id: OTHER, name: "routine-automated", scopes: ["model:chat"] };
     mockBudgetClaim.mockReset();
     mockBudgetClaim.mockResolvedValue(true);
+    mockRoutineBudgetClaim.mockReset();
+    mockRoutineBudgetClaim.mockResolvedValue(true);
     mockGetProviderApiKey.mockImplementation((provider: string) => provider === "openai" ? "synthetic-key" : null);
     vi.stubGlobal("fetch", vi.fn(() => { throw new Error("UNEXPECTED_UPSTREAM_NETWORK"); }));
   });
@@ -158,6 +177,8 @@ describe("OpenAI default-off HTTP enforcement with synthetic service identity", 
     vi.unstubAllGlobals();
     delete process.env["AI_AGENT_RUNTIME_OPENAI_APPROVAL_MODE"];
     delete process.env["AI_AGENT_RUNTIME_OPENAI_APPROVED_SERVICE_IDS"];
+    delete process.env["AI_AGENT_RUNTIME_OPENAI_ROUTINE_MODE"];
+    delete process.env["AI_AGENT_RUNTIME_OPENAI_ROUTINE_SERVICE_ID"];
     if (originalAppEnv === undefined) delete process.env["APP_ENV"];
     else process.env["APP_ENV"] = originalAppEnv;
   });
@@ -191,18 +212,122 @@ describe("OpenAI default-off HTTP enforcement with synthetic service identity", 
     expect(globalThis.fetch).not.toHaveBeenCalled();
   });
 
-  it("keeps non-OpenAI upstreams available for routine services", async () => {
-    mockGetProviderApiKey.mockImplementation((provider: string) =>
-      ["openai", "gemini"].includes(provider) ? "synthetic-key" : null);
-    const response = await request(await app()).get("/ai/agent-runtime/health");
-    expect(response.status).toBe(200);
-    expect(response.body).toMatchObject({ status: "ok", upstreamConfigured: true, upstreamAuthorized: true });
-    expect(response.body.providers).toEqual([
-      expect.objectContaining({ provider: "gemini" }),
-    ]);
+  it("allows only the exact routine OpenClaw DEV service to use OpenAI", async () => {
+    process.env["AI_AGENT_RUNTIME_OPENAI_ROUTINE_MODE"] = "single-service";
+    process.env["AI_AGENT_RUNTIME_OPENAI_ROUTINE_SERVICE_ID"] = "0866d8d1-ee56-4d08-a457-804c0daf73cf";
+    mockService.current = {
+      id: "0866d8d1-ee56-4d08-a457-804c0daf73cf",
+      name: "openclaw-pc-worker-99",
+      scopes: ["model:chat"],
+    };
+    mockGetProviderApiKey.mockImplementation((provider: string) => provider === "openai" ? "synthetic-key" : null);
+    const spy = vi.fn().mockResolvedValueOnce(upstreamResponse());
+    vi.stubGlobal("fetch", spy);
+    const health = await request(await app()).get("/ai/agent-runtime/health");
+    expect(health.body).toMatchObject({ status: "ok", upstreamAuthorized: true });
+    expect(health.body.providers).toEqual([expect.objectContaining({ provider: "openai" })]);
+    const res = await request(await app()).post(endpoint).send(body);
+    expect(res.status).toBe(200);
+    expect(res.headers["x-ai-core-provider"]).toBe("openai");
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(mockRoutineBudgetClaim).toHaveBeenCalledExactlyOnceWith(mockService.current);
+    expect(mockBudgetClaim).not.toHaveBeenCalled();
+    const forwarded = JSON.parse(String(spy.mock.calls[0]?.[1]?.body));
+    expect(forwarded).toMatchObject({ n: 1, max_completion_tokens: 2048 });
+    expect(forwarded.max_tokens).toBeUndefined();
+  });
+
+  it("rejects client identity headers when the authenticated service is not the routine coordinator", async () => {
+    process.env["AI_AGENT_RUNTIME_OPENAI_ROUTINE_MODE"] = "single-service";
+    process.env["AI_AGENT_RUNTIME_OPENAI_ROUTINE_SERVICE_ID"] = "0866d8d1-ee56-4d08-a457-804c0daf73cf";
+    mockService.current = { id: OTHER, name: "routine-automated", scopes: ["model:chat"] };
+    const res = await request(await app()).post(endpoint)
+      .set("x-ai-agent-service-id", "0866d8d1-ee56-4d08-a457-804c0daf73cf")
+      .set("x-ai-core-manual-approval", "true")
+      .send(body);
+    expect(res.status).toBe(403);
+    expect(mockRoutineBudgetClaim).not.toHaveBeenCalled();
     expect(globalThis.fetch).not.toHaveBeenCalled();
   });
 
+  it("fails closed without an atomic routine budget credit", async () => {
+    process.env["AI_AGENT_RUNTIME_OPENAI_ROUTINE_MODE"] = "single-service";
+    process.env["AI_AGENT_RUNTIME_OPENAI_ROUTINE_SERVICE_ID"] = "0866d8d1-ee56-4d08-a457-804c0daf73cf";
+    mockService.current = { id: "0866d8d1-ee56-4d08-a457-804c0daf73cf", name: "openclaw-pc-worker-99", scopes: ["model:chat"] };
+    mockGetProviderApiKey.mockImplementation((provider: string) => ["openai", "gemini"].includes(provider) ? "synthetic-key" : null);
+    mockRoutineBudgetClaim.mockResolvedValue(false);
+    const res = await request(await app()).post(endpoint).send(body);
+    expect(res.status).toBe(429);
+    expect(res.body.error.type).toBe("routine_request_budget_denied");
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
+
+  it("denies the routine grant outside DEV and for reviewer or UJI-10 identities", async () => {
+    process.env["AI_AGENT_RUNTIME_OPENAI_ROUTINE_MODE"] = "single-service";
+    process.env["AI_AGENT_RUNTIME_OPENAI_ROUTINE_SERVICE_ID"] = "0866d8d1-ee56-4d08-a457-804c0daf73cf";
+    mockGetProviderApiKey.mockImplementation((provider: string) => provider === "openai" ? "synthetic-key" : null);
+    const spy = vi.fn().mockResolvedValue(upstreamResponse());
+    vi.stubGlobal("fetch", spy);
+    mockService.current = { id: "0866d8d1-ee56-4d08-a457-804c0daf73cf", name: "openclaw-pc-worker-99", scopes: ["model:chat"] };
+    process.env["APP_ENV"] = "production";
+    let res = await request(await app()).post(endpoint).send(body);
+    expect(res.status).toBe(403);
+    expect(spy).not.toHaveBeenCalled();
+    process.env["APP_ENV"] = "development";
+    mockService.current = service(APPROVED);
+    res = await request(await app()).post(endpoint).send(body);
+    expect(res.status).toBe(403);
+    mockService.current = { id: "db8e6550-a13a-4bbf-a52a-a71ed0348492", name: "openclaw-uji10-coordinator-dev", scopes: ["model:chat"] };
+    res = await request(await app()).post(endpoint).send(body);
+    expect(res.status).toBe(403);
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it("keeps Gemini-only requests available without spending the routine OpenAI budget", async () => {
+    process.env["AI_AGENT_RUNTIME_OPENAI_ROUTINE_MODE"] = "single-service";
+    process.env["AI_AGENT_RUNTIME_OPENAI_ROUTINE_SERVICE_ID"] = "0866d8d1-ee56-4d08-a457-804c0daf73cf";
+    mockService.current = { id: "0866d8d1-ee56-4d08-a457-804c0daf73cf", name: "openclaw-pc-worker-99", scopes: ["model:chat"] };
+    mockGetProviderApiKey.mockImplementation((provider: string) => provider === "gemini" ? "synthetic-key" : null);
+    const spy = vi.fn().mockResolvedValueOnce(upstreamResponse());
+    vi.stubGlobal("fetch", spy);
+    const response = await request(await app()).post(endpoint).send({ ...body, max_tokens: 9000, n: 4 });
+    expect(response.status).toBe(200);
+    expect(response.headers["x-ai-core-provider"]).toBe("gemini");
+    expect(mockRoutineBudgetClaim).not.toHaveBeenCalled();
+    const forwarded = JSON.parse(String(spy.mock.calls[0]?.[1]?.body));
+    expect(forwarded).toMatchObject({ max_tokens: 9000, n: 4 });
+  });
+
+  it("restores caller parameters for Gemini fallback after an OpenAI attempt", async () => {
+    process.env["AI_AGENT_RUNTIME_OPENAI_ROUTINE_MODE"] = "single-service";
+    process.env["AI_AGENT_RUNTIME_OPENAI_ROUTINE_SERVICE_ID"] = "0866d8d1-ee56-4d08-a457-804c0daf73cf";
+    mockService.current = { id: "0866d8d1-ee56-4d08-a457-804c0daf73cf", name: "openclaw-pc-worker-99", scopes: ["model:chat"] };
+    mockGetProviderApiKey.mockImplementation((provider: string) => ["openai", "gemini"].includes(provider) ? "synthetic-key" : null);
+    const spy = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ error: { message: "temporary" } }), { status: 429 }))
+      .mockResolvedValueOnce(upstreamResponse());
+    vi.stubGlobal("fetch", spy);
+    const response = await request(await app()).post(endpoint).send({ ...body, max_tokens: 9000, n: 4 });
+    expect(response.status).toBe(200);
+    expect(response.headers["x-ai-core-provider"]).toBe("gemini");
+    expect(mockRoutineBudgetClaim).toHaveBeenCalledExactlyOnceWith(mockService.current);
+    const openAiBody = JSON.parse(String(spy.mock.calls[0]?.[1]?.body));
+    expect(openAiBody).toMatchObject({ max_completion_tokens: 2048, n: 1 });
+    expect(openAiBody.max_tokens).toBeUndefined();
+    const geminiBody = JSON.parse(String(spy.mock.calls[1]?.[1]?.body));
+    expect(geminiBody).toMatchObject({ max_tokens: 9000, n: 4 });
+    expect(geminiBody.max_completion_tokens).toBeUndefined();
+  });
+
+  it("rejects oversized routine OpenAI input before consuming budget", async () => {
+    process.env["AI_AGENT_RUNTIME_OPENAI_ROUTINE_MODE"] = "single-service";
+    process.env["AI_AGENT_RUNTIME_OPENAI_ROUTINE_SERVICE_ID"] = "0866d8d1-ee56-4d08-a457-804c0daf73cf";
+    mockService.current = { id: "0866d8d1-ee56-4d08-a457-804c0daf73cf", name: "openclaw-pc-worker-99", scopes: ["model:chat"] };
+    const res = await request(await app()).post(endpoint).send({ ...body, padding: "x".repeat(65 * 1024) });
+    expect(res.status).toBe(413);
+    expect(mockRoutineBudgetClaim).not.toHaveBeenCalled();
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
   it("denies routine request even with valid model:chat credential and OpenAI key", async () => {
     const res = await request(await app()).post(endpoint)
       .set("x-ai-core-job-id", "difficult-coding")
