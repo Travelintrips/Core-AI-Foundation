@@ -5,6 +5,9 @@ import request from "supertest";
 const mocks = vi.hoisted(() => ({
   issue: vi.fn(),
   getTarget: vi.fn(),
+  getVersion: vi.fn(),
+  activate: vi.fn(),
+  getReceipt: vi.fn(),
   csrf: vi.fn(),
   verifyCsrf: vi.fn(),
   invalidate: vi.fn(),
@@ -15,6 +18,9 @@ const mocks = vi.hoisted(() => ({
 vi.mock("../../services/ownerReviewDecisionReceiptService.js", () => ({
   issueOwnerReviewOtpChallenge: mocks.issue,
   getOwnerReviewTarget: mocks.getTarget,
+  getOwnerReviewTargetVersion: mocks.getVersion,
+  activateOwnerReviewOtpChallenge: mocks.activate,
+  getOwnerReviewReceiptByChallenge: mocks.getReceipt,
   createOwnerReviewCsrfToken: mocks.csrf,
   verifyOwnerReviewCsrfToken: mocks.verifyCsrf,
   invalidateOwnerReviewOtpChallenge: mocks.invalidate,
@@ -76,6 +82,7 @@ app.use(ownerReviewReceiptsRouter);
 
 const evidence = {
   reviewId: "PR-2055",
+  targetVersion: "e".repeat(64),
   decision: "APPROVED_DESIGN_ONLY",
 };
 
@@ -84,11 +91,13 @@ beforeEach(() => {
   process.env["OWNER_REVIEW_OTP_PEPPER"] =
     "synthetic-disposable-owner-review-pepper-32-bytes-minimum";
   process.env["OWNER_REVIEW_ALLOWED_ORIGIN"] = "https://dev.cstlogistic.co.id";
-  mocks.issue.mockResolvedValue({
+  mocks.issue.mockImplementation(async () => ({
+    target: mocks.getTarget(),
+    recipientEmail: "owner@example.test",
     id: "11111111-1111-4111-8111-111111111111",
     code: "12345678",
     expiresAt: new Date("2026-12-27T10:05:00.000Z"),
-  });
+  }));
   mocks.getTarget.mockReturnValue({
     reviewId: "PR-2055",
     sourceSha: "a".repeat(40),
@@ -99,6 +108,9 @@ beforeEach(() => {
     project: "CST-DEV",
     environment: "development",
   });
+  mocks.getVersion.mockReturnValue(evidence.targetVersion);
+  mocks.activate.mockResolvedValue(true);
+  mocks.getReceipt.mockResolvedValue(null);
   mocks.csrf.mockReturnValue("a".repeat(64));
   mocks.verifyCsrf.mockImplementation(
     (_cookie: string, token: string) => token === "a".repeat(64),
@@ -144,6 +156,10 @@ describe("Owner review decision receipt route", () => {
         action: "owner_review_otp_email",
       }),
     );
+    expect(mocks.send.mock.calls[0][0].text).toContain("b".repeat(64));
+    expect(mocks.send.mock.calls[0][0].text).toContain("c".repeat(64));
+    expect(mocks.activate).toHaveBeenCalledOnce();
+    expect(mocks.activate.mock.invocationCallOrder[0]).toBeGreaterThan(mocks.send.mock.invocationCallOrder[0]);
     expect(response.body.transportAccepted).toBe(true);
     expect(response.body.deliveryProven).toBe(false);
     expect(response.body.purpose).toBe("DESIGN_ONLY");
@@ -157,6 +173,7 @@ describe("Owner review decision receipt route", () => {
       .set("Host", "dev.cstlogistic.co.id");
     expect(response.status).toBe(200);
     expect(response.body.target.sourceSha).toBe("a".repeat(40));
+    expect(response.body.targetVersion).toBe(evidence.targetVersion);
     expect(response.body.purpose).toBe("DESIGN_ONLY");
     expect(response.body.releaseDecision).toBe("NO_GO");
   });
@@ -194,6 +211,7 @@ describe("Owner review decision receipt route", () => {
     expect(mocks.invalidate).toHaveBeenCalledWith(
       "11111111-1111-4111-8111-111111111111",
       7,
+      "owner-session",
     );
   });
 
@@ -204,7 +222,56 @@ describe("Owner review decision receipt route", () => {
     expect(mocks.invalidate).toHaveBeenCalledWith(
       "11111111-1111-4111-8111-111111111111",
       7,
+      "owner-session",
     );
+  });
+
+  it("keeps a failed SMTP challenge ineligible even if invalidation fails", async () => {
+    mocks.send.mockRejectedValue(new Error("smtp failed"));
+    mocks.invalidate.mockRejectedValue(new Error("database unavailable"));
+    expect((await ownerRequest().send(evidence)).status).toBe(503);
+    expect(mocks.activate).not.toHaveBeenCalled();
+  });
+
+  it("does not report success when acceptance cannot be committed", async () => {
+    mocks.activate.mockRejectedValue(new Error("database unavailable"));
+    expect((await ownerRequest().send(evidence)).status).toBe(503);
+  });
+
+  it("does not expose unexpected issue errors", async () => {
+    mocks.issue.mockRejectedValue(new Error("synthetic internal SQL detail"));
+    const response = await ownerRequest().send(evidence);
+    expect(response.status).toBe(503);
+    expect(JSON.stringify(response.body)).not.toContain("synthetic internal SQL detail");
+  });
+
+  it("rejects stale evidence before sending any email", async () => {
+    mocks.getTarget.mockImplementationOnce(() => { throw new Error("OWNER_REVIEW_TARGET_SUPERSEDED"); });
+    expect((await ownerRequest().send(evidence)).status).toBe(409);
+    expect(mocks.send).not.toHaveBeenCalled();
+  });
+
+  it("denies all read endpoints outside development", async () => {
+    process.env["APP_ENV"] = "production";
+    for (const path of ["pending", "csrf", "receipts/11111111-1111-4111-8111-111111111111"]) {
+      const response = await request(app).get("/internal/owner-review/" + path)
+        .set("Cookie", "internal_session=owner-session")
+        .set("Origin", "https://dev.cstlogistic.co.id").set("Host", "dev.cstlogistic.co.id");
+      expect(response.status).toBe(503);
+    }
+  });
+
+  it("reads back a committed receipt only through the bound session", async () => {
+    mocks.getReceipt.mockResolvedValue({
+      ok: true, receiptId: "22222222-2222-4222-8222-222222222222",
+      payloadSha256: "d".repeat(64), payloadCanonical: '{"purpose":"DESIGN_ONLY"}',
+    });
+    const response = await request(app).get("/internal/owner-review/receipts/11111111-1111-4111-8111-111111111111")
+      .set("Cookie", "internal_session=owner-session")
+      .set("Origin", "https://dev.cstlogistic.co.id").set("Host", "dev.cstlogistic.co.id");
+    expect(response.status).toBe(200);
+    expect(response.body.releaseDecision).toBe("NO_GO");
+    expect(mocks.getReceipt).toHaveBeenCalledWith(expect.objectContaining({ sessionCookie: "owner-session" }));
   });
 
   it("requires the exact configured HTTPS origin", async () => {

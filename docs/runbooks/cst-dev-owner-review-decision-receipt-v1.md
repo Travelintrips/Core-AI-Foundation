@@ -1,6 +1,6 @@
 # CST-DEV Owner Review Decision Receipt v1
 
-Status: SOURCE IMPLEMENTED / DISPOSABLE PG17 TESTED / NOT DEPLOYED / NO_GO.
+Status: SOURCE IMPLEMENTED / REGRESSION VERIFICATION REQUIRED / NOT DEPLOYED / NO_GO.
 
 ## Purpose and authority
 
@@ -19,6 +19,7 @@ The Owner receipt is separate from the OpenClaw reviewer receipt. It does not sa
 The browser supplies only:
 
 - the review ID already pinned by the server;
+- the server-derived opaque `targetVersion` returned by the pending endpoint;
 - the Owner's requested decision.
 
 The server reads the exact review evidence from server-owned configuration:
@@ -30,7 +31,7 @@ The server reads the exact review evidence from server-owned configuration:
 - `OWNER_REVIEW_TARGET_REVIEWER_RUN_REF`
 - `OWNER_REVIEW_TARGET_REVIEWER_VERDICT`
 
-The pending-review endpoint displays this pinned target to the authenticated Owner before a challenge is issued. The server rejects a review ID mismatch, malformed hashes, missing evidence or an approval decision when the advisory verdict is not `PASS_SOURCE_ONLY`. Browser-supplied hashes and reviewer metadata are not accepted.
+The pending-review endpoint displays this pinned target to the authenticated Owner before a challenge is issued. The server binds the version to the complete target using a dedicated HMAC domain. It rejects a stale version even when the review ID is unchanged, a review ID mismatch, malformed hashes, missing evidence or an approval decision when the advisory verdict is not `PASS_SOURCE_ONLY`. Browser-supplied hashes and reviewer metadata are not accepted.
 
 The target variables are deliberately not set by this PR and must not be populated until the exact report and evidence have been independently checked. Updating these values is a separate, explicit DEV configuration action.
 
@@ -53,11 +54,13 @@ No secret or target variable is provisioned by this source-only change. If any r
 
 1. Existing internal authentication middleware resolves the current internal user. The route requires active internal role `owner`, password-change completion, the exact configured HTTPS origin and a session-bound CSRF token.
 2. The Owner reads `GET /internal/owner-review/pending` and `GET /internal/owner-review/csrf` in the same-origin session. Both responses are `no-store`.
-3. The Owner requests a challenge with `POST /internal/owner-review/challenges`, sending only `reviewId` and `decision`, plus `x-cst-owner-csrf`.
-4. The server verifies the exact target, locks and re-reads the Owner row, invalidates a previous active challenge for that same revision, generates an eight-digit OTP and a random nonce, and stores only HMAC/fingerprint values. The challenge expires after five minutes according to the PostgreSQL clock and permits at most five attempts.
-5. The existing email transport sends the code to the email address re-read from the current Owner row. A transport `ok=true` means accepted by the transport, not proven delivery. If sending fails, the challenge is invalidated.
+3. The Owner requests a challenge with `POST /internal/owner-review/challenges`, sending only `reviewId`, `targetVersion` and `decision`, plus `x-cst-owner-csrf`.
+4. The server verifies the exact target, locks and re-reads the Owner row, invalidates a previous active challenge for that same revision, generates an eight-digit OTP and a random nonce, and stores only HMAC/fingerprint values for confidential challenge material, initially with no transport acceptance. The challenge expires after five minutes according to the PostgreSQL clock and permits at most five attempts.
+5. The existing email transport sends the code to the email address re-read from the current Owner row. A transport `ok=true` means accepted by the transport, not proven delivery. The email includes the exact manifest/report digests, reviewer run and verdict. The challenge becomes eligible only after transport acceptance has been recorded; if sending fails, invalidation is attempted, but even a cleanup failure leaves the challenge ineligible.
 6. The Owner confirms with `POST /internal/owner-review/challenges/confirm`, sending only the challenge ID and OTP with the same session-bound CSRF header.
-7. The transaction locks the Owner row first and then the challenge row (consistent lock order), revalidates Owner status/role/email/session/source bindings and DB-time expiry, consumes the challenge once, and inserts one immutable receipt. A unique revision index prevents a second receipt for the same source/manifest/reviewer-report digest tuple.
+7. The transaction locks the Owner row first and then the challenge row (consistent lock order), revalidates Owner status/role/email/session/source bindings, the current target, transport acceptance and DB-time expiry. It inserts one immutable receipt and consumes the challenge atomically. A unique revision index prevents a second receipt for the same source/manifest/reviewer-report digest tuple.
+
+8. If a committed confirmation response is lost, retrieve the receipt using `GET /internal/owner-review/receipts/:challengeId` in the same authenticated Owner session; no OTP replay or new receipt is required.
 
 ## Storage and integrity
 
@@ -69,7 +72,7 @@ Tables:
 - `ai_platform.owner_review_otp_challenges`: short-lived challenge state; stores HMAC and fingerprints, never plaintext OTP or raw session cookie.
 - `ai_platform.owner_review_decision_receipts`: append-only Owner decision receipt.
 
-The receipt stores canonical JSON text and SHA-256 over those exact bytes. Database triggers reject UPDATE, DELETE and TRUNCATE on the receipt table. Table RLS is enabled; `service_role` receives only challenge SELECT/INSERT/UPDATE and receipt SELECT/INSERT. Database superusers can still override database protections; do not claim cryptographic non-repudiation.
+The receipt stores canonical JSON text and SHA-256 over those exact bytes. Database triggers reject UPDATE, DELETE and TRUNCATE on the receipt table. Deferred constraints require the matching consumed challenge and receipt in the same transaction, validate the bound digest/payload, and block mutation of terminal challenges. Table RLS is enabled; `service_role` receives only challenge SELECT/INSERT/UPDATE and receipt SELECT/INSERT. Database superusers can still override database protections; do not claim cryptographic non-repudiation.
 
 ## Verification
 
@@ -90,7 +93,7 @@ pnpm --filter @workspace/api-server exec vitest run \
   src/services/__tests__/ownerReviewDecisionReceiptService.pg17.test.ts
 ```
 
-The integration test is skipped unless the explicit disposable test URL is provided. It additionally requires loopback host 127.0.0.1:55497, database/user `qa`, PostgreSQL 17, superuser QA role, and the database comment marker `OWNER_REVIEW_PG17_TEST_RUN:<run-id>`. The operator must set that marker only on the disposable QA database before running tests. Never point it at a live or shared database. The PG17 run verifies Owner revalidation/demotion, HMAC-only storage, one-time consume/replay denial, concurrent consume serialization, five-attempt lockout, session binding, expiry, rollback and replacement of an earlier active challenge.
+The integration test is skipped unless the explicit disposable test URL is provided. It additionally requires loopback host 127.0.0.1:55497, database/user `qa`, PostgreSQL 17, superuser QA role, and the database comment marker `OWNER_REVIEW_PG17_TEST_RUN:<run-id>`. The operator must set that marker only on the disposable QA database before running tests. Never point it at a live or shared database. The PG17 run verifies Owner revalidation/demotion, HMAC-only storage, one-time consume/replay denial, concurrent consume serialization, five-attempt lockout, session binding, expiry, rollback after receipt insertion, replacement of an earlier active challenge, stale evidence, pending transport, cross-Owner isolation, revision race, receipt readback, and direct invalid receipt insertion.
 
 ## Deployment and release boundary
 

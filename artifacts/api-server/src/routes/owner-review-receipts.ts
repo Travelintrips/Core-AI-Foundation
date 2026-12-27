@@ -20,6 +20,9 @@ import {
   invalidateOwnerReviewOtpChallenge,
   issueOwnerReviewOtpChallenge,
   getOwnerReviewTarget,
+  getOwnerReviewTargetVersion,
+  activateOwnerReviewOtpChallenge,
+  getOwnerReviewReceiptByChallenge,
 } from "../services/ownerReviewDecisionReceiptService.js";
 
 const router = Router();
@@ -27,6 +30,7 @@ const router = Router();
 const ReviewDecisionRequest = z
   .object({
     reviewId: z.string().min(1).max(160),
+    targetVersion: z.string().regex(/^[a-f0-9]{64}$/),
     decision: z.enum(["APPROVED_DESIGN_ONLY", "REVISE", "REJECTED"]),
   })
   .strict();
@@ -70,7 +74,26 @@ function requireOwnerReviewOrigin(
   next();
 }
 
+function requireOwnerReviewDev(_req: Request, res: Response, next: NextFunction): void {
+  if (process.env["APP_ENV"] !== "development") {
+    res.status(503).json({ error: "Owner review is available only in DEV." });
+    return;
+  }
+  next();
+}
+
+function sessionCookie(req: Request): string {
+  return (req.cookies as Record<string, string> | undefined)?.[SESSION_COOKIE_NAME] ?? "";
+}
+
+function escapeHtml(text: string): string {
+  return text.replace(/[&<>"']/g, (c) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  })[c]!);
+}
+
 const ownerReadOnly = [
+  requireOwnerReviewDev,
   requireAuth,
   requireInternalRole("owner"),
   requirePasswordChanged,
@@ -100,8 +123,10 @@ router.get(
   (_req, res): void => {
     try {
       res.setHeader("Cache-Control", "no-store");
+      const target = getOwnerReviewTarget();
       res.json({
-        target: getOwnerReviewTarget(),
+        target,
+        targetVersion: getOwnerReviewTargetVersion(target),
         purpose: "DESIGN_ONLY",
         releaseDecision: "NO_GO",
       });
@@ -152,7 +177,7 @@ router.post(
     }
     let target: ReturnType<typeof getOwnerReviewTarget>;
     try {
-      target = getOwnerReviewTarget(parsed.data.reviewId);
+      target = getOwnerReviewTarget(parsed.data.reviewId, parsed.data.targetVersion);
     } catch {
       res.status(409).json({
         error: "Review ID does not match the server-bound evidence target.",
@@ -181,56 +206,81 @@ router.post(
       return;
     }
 
+    const cookie = sessionCookie(req);
     let challenge: Awaited<ReturnType<typeof issueOwnerReviewOtpChallenge>>;
     try {
       challenge = await issueOwnerReviewOtpChallenge(
         owner,
-        (req.cookies as Record<string, string> | undefined)?.[
-          SESSION_COOKIE_NAME
-        ] ?? "",
+        cookie,
         parsed.data,
       );
     } catch (error) {
-      const code =
-        error instanceof Error ? error.message : "OWNER_REVIEW_ISSUE_FAILED";
-      res
-        .status(code === "OWNER_REVIEW_OWNER_REQUIRED" ? 403 : 503)
-        .json({ error: code });
+      const code = error instanceof Error ? error.message : "";
+      if (code === "OWNER_REVIEW_OWNER_REQUIRED") {
+        res.status(403).json({ error: "An active Owner is required." });
+      } else if ([
+        "OWNER_REVIEW_TARGET_SUPERSEDED",
+        "OWNER_REVIEW_TARGET_NOT_CONFIGURED_OR_MISMATCHED",
+        "OWNER_REVIEW_REQUIRES_PASS_ADVISORY",
+        "OWNER_REVIEW_DECISION_ALREADY_RECORDED",
+      ].includes(code)) {
+        res.status(409).json({ error: "Review evidence or decision is no longer eligible." });
+      } else {
+        res.status(503).json({ error: "Owner review challenge could not be issued." });
+      }
       return;
     }
 
-    let sent: Awaited<ReturnType<typeof sendEmail>>;
+    const bound = challenge.target;
+    const lines = [
+      "A design-only Owner decision was requested for CST-DEV.",
+      `Review: ${bound.reviewId}`,
+      `Source SHA: ${bound.sourceSha}`,
+      `Manifest SHA-256: ${bound.manifestSha256}`,
+      `Reviewer report SHA-256: ${bound.reviewerReportSha256}`,
+      `Reviewer run: ${bound.reviewerRunRef}`,
+      `Reviewer verdict: ${bound.reviewerVerdict}`,
+      `Decision: ${parsed.data.decision}`,
+      `One-time code: ${challenge.code}`,
+      "This code expires in 5 minutes and can be used once.",
+      "This approval cannot authorize implementation, merge, deployment, worker dispatch, database mutation or PROD changes.",
+    ];
+    let accepted = false;
     try {
-      sent = await sendEmail({
-        to: owner.email,
+      const sent = await sendEmail({
+        to: challenge.recipientEmail,
         subject: "CST-DEV Owner review confirmation code",
-        text: [
-          "A design-only Owner decision was requested for CST-DEV.",
-          `Review: ${parsed.data.reviewId}`,
-          `Source SHA: ${target.sourceSha}`,
-          `Decision: ${parsed.data.decision}`,
-          `One-time code: ${challenge.code}`,
-          "This code expires in 5 minutes and can be used once.",
-          "This approval cannot authorize implementation, merge, deployment, worker dispatch, database mutation or PROD changes.",
-        ].join("\n"),
-        html: `<p>A design-only Owner decision was requested for CST-DEV.</p><p>Review: ${parsed.data.reviewId}<br>Source SHA: ${target.sourceSha}<br>Decision: ${parsed.data.decision}</p><p><strong>One-time code: ${challenge.code}</strong></p><p>This code expires in 5 minutes and can be used once.</p><p>This approval cannot authorize implementation, merge, deployment, worker dispatch, database mutation or PROD changes.</p>`,
+        text: lines.join("\n"),
+        html: lines.map((line) => `<p>${escapeHtml(line)}</p>`).join(""),
         module: "owner_review_receipt",
         action: "owner_review_otp_email",
         resourceId: challenge.id,
       });
+      accepted = sent.ok;
     } catch {
-      await invalidateOwnerReviewOtpChallenge(challenge.id, owner.id);
-      res.status(503).json({
-        error: "Owner email transport failed; challenge invalidated.",
-      });
+      // No acceptance was reported; the challenge remains ineligible.
+    }
+    if (!accepted) {
+      try {
+        await invalidateOwnerReviewOtpChallenge(challenge.id, owner.id, cookie);
+      } catch {
+        // Pending challenges cannot be consumed even if cleanup fails.
+      }
+      res.status(503).json({ error: "Owner email transport did not report acceptance; challenge is not eligible." });
       return;
     }
-    if (!sent.ok) {
-      await invalidateOwnerReviewOtpChallenge(challenge.id, owner.id);
-      res.status(503).json({
-        error:
-          "Owner email transport did not accept the message; challenge invalidated.",
-      });
+    try {
+      if (!(await activateOwnerReviewOtpChallenge({
+        id: challenge.id,
+        owner,
+        sessionCookie: cookie,
+        targetVersion: parsed.data.targetVersion,
+      }))) {
+        res.status(409).json({ error: "Owner review challenge is no longer eligible." });
+        return;
+      }
+    } catch {
+      res.status(503).json({ error: "Owner review transport acceptance could not be confirmed." });
       return;
     }
 
@@ -294,6 +344,40 @@ router.post(
       res.status(503).json({
         error: "Owner receipt could not be committed. No approval is implied.",
       });
+    }
+  },
+);
+
+router.get(
+  "/internal/owner-review/receipts/:challengeId",
+  ...ownerReadOnly,
+  async (req, res): Promise<void> => {
+    res.setHeader("Cache-Control", "no-store");
+    const id = z.string().uuid().safeParse(req.params.challengeId);
+    if (!id.success) {
+      res.status(400).json({ error: "Invalid challenge ID." });
+      return;
+    }
+    try {
+      const result = await getOwnerReviewReceiptByChallenge({
+        id: id.data,
+        owner: req.internalUser!,
+        sessionCookie: sessionCookie(req),
+      });
+      if (!result) {
+        res.status(404).json({ error: "Owner review receipt not found." });
+        return;
+      }
+      res.json({
+        ok: true,
+        receiptId: result.receiptId,
+        payloadSha256: result.payloadSha256,
+        receipt: JSON.parse(result.payloadCanonical),
+        authority: "OWNER_DESIGN_ONLY",
+        releaseDecision: "NO_GO",
+      });
+    } catch {
+      res.status(503).json({ error: "Owner review receipt could not be read." });
     }
   },
 );

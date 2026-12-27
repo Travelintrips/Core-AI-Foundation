@@ -38,6 +38,7 @@ export const ownerReviewOtpChallengesTable = appSchema.table(
     nonceHash: text("nonce_hash").notNull(),
     attempts: smallint("attempts").notNull().default(0),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    transportAcceptedAt: timestamp("transport_accepted_at", { withTimezone: true }),
     consumedAt: timestamp("consumed_at", { withTimezone: true }),
     invalidatedAt: timestamp("invalidated_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true })

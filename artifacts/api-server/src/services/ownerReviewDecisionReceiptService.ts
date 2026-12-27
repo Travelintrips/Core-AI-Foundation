@@ -29,7 +29,11 @@ const ALLOWED_VERDICTS = new Set([
 const HEX_64 = /^[a-f0-9]{64}$/;
 const SHA_40 = /^[a-f0-9]{40}$/;
 
-export type OwnerReviewDecisionInput = { reviewId: string; decision: string };
+export type OwnerReviewDecisionInput = {
+  reviewId: string;
+  decision: string;
+  targetVersion: string;
+};
 export type OwnerReviewTarget = {
   reviewId: string;
   sourceSha: string;
@@ -45,6 +49,8 @@ export type OwnerReviewChallengeIssue = {
   id: string;
   code: string;
   expiresAt: Date;
+  target: OwnerReviewTarget;
+  recipientEmail: string;
 };
 
 export type OwnerReviewReceiptResult =
@@ -64,7 +70,10 @@ export type OwnerReviewReceiptResult =
         | "wrong_code"
         | "binding_mismatch"
         | "owner_inactive"
-        | "already_consumed";
+        | "already_consumed"
+        | "transport_not_accepted"
+        | "target_superseded"
+        | "decision_already_recorded";
     };
 
 function getPepper(): string {
@@ -178,7 +187,14 @@ export function canonicalOwnerReceiptPayload(
   };
 }
 
-export function getOwnerReviewTarget(reviewId?: string): OwnerReviewTarget {
+export function getOwnerReviewTargetVersion(target: OwnerReviewTarget): string {
+  return hmac("owner-review-target-version-v1", canonicalize(target));
+}
+
+export function getOwnerReviewTarget(
+  reviewId?: string,
+  targetVersion?: string,
+): OwnerReviewTarget {
   const target: OwnerReviewTarget = {
     reviewId: process.env["OWNER_REVIEW_TARGET_REVIEW_ID"] ?? "",
     sourceSha: process.env["OWNER_REVIEW_TARGET_SOURCE_SHA"] ?? "",
@@ -203,7 +219,28 @@ export function getOwnerReviewTarget(reviewId?: string): OwnerReviewTarget {
   ) {
     throw new Error("OWNER_REVIEW_TARGET_NOT_CONFIGURED_OR_MISMATCHED");
   }
+  if (
+    targetVersion !== undefined &&
+    !constantTimeHexEqual(getOwnerReviewTargetVersion(target), targetVersion)
+  ) {
+    throw new Error("OWNER_REVIEW_TARGET_SUPERSEDED");
+  }
   return target;
+}
+
+function matchesCurrentTarget(row: Record<string, unknown>): boolean {
+  try {
+    const target = getOwnerReviewTarget(String(row.review_id));
+    return (
+      row.source_sha === target.sourceSha &&
+      row.manifest_sha256 === target.manifestSha256 &&
+      row.reviewer_report_sha256 === target.reviewerReportSha256 &&
+      row.reviewer_run_ref === target.reviewerRunRef &&
+      row.reviewer_verdict === target.reviewerVerdict
+    );
+  } catch {
+    return false;
+  }
 }
 
 function validateDecision(target: OwnerReviewTarget, decision: string): void {
@@ -224,7 +261,9 @@ export async function issueOwnerReviewOtpChallenge(
 ): Promise<OwnerReviewChallengeIssue> {
   if (process.env["APP_ENV"] !== "development")
     throw new Error("OWNER_REVIEW_DEV_ONLY");
-  const target = getOwnerReviewTarget(input.reviewId);
+  if (!HEX_64.test(input.targetVersion))
+    throw new Error("OWNER_REVIEW_TARGET_SUPERSEDED");
+  const target = getOwnerReviewTarget(input.reviewId, input.targetVersion);
   validateDecision(target, input.decision);
   if (
     owner.role !== "owner" ||
@@ -253,6 +292,7 @@ export async function issueOwnerReviewOtpChallenge(
     code,
   });
   let expiresAt: Date | null = null;
+  let recipientEmail: string | undefined;
 
   await db.transaction(async (tx) => {
     const [currentOwner] = await tx
@@ -271,6 +311,7 @@ export async function issueOwnerReviewOtpChallenge(
     ) {
       throw new Error("OWNER_REVIEW_OWNER_REQUIRED");
     }
+    recipientEmail = currentOwner.email;
     const priorReceipt = await tx
       .select({ id: ownerReviewDecisionReceiptsTable.id })
       .from(ownerReviewDecisionReceiptsTable)
@@ -326,20 +367,54 @@ export async function issueOwnerReviewOtpChallenge(
     }
     expiresAt = parsedExpiry;
   });
-  if (!expiresAt) throw new Error("OWNER_REVIEW_CHALLENGE_EXPIRY_UNAVAILABLE");
-  return { id, code, expiresAt };
+  if (!expiresAt || !recipientEmail)
+    throw new Error("OWNER_REVIEW_CHALLENGE_EXPIRY_UNAVAILABLE");
+  return { id, code, expiresAt, target, recipientEmail };
 }
 
 export async function invalidateOwnerReviewOtpChallenge(
   id: string,
   ownerId: number,
+  sessionCookie: string,
 ): Promise<void> {
-  await db
-    .update(ownerReviewOtpChallengesTable)
-    .set({ invalidatedAt: new Date(), otpHmac: "0".repeat(64) })
-    .where(
-      sql`${ownerReviewOtpChallengesTable.id} = ${id} AND ${ownerReviewOtpChallengesTable.ownerUserId} = ${ownerId} AND ${ownerReviewOtpChallengesTable.consumedAt} IS NULL`,
-    );
+  if (process.env["APP_ENV"] !== "development")
+    throw new Error("OWNER_REVIEW_DEV_ONLY");
+  // Failed transport can invalidate only this Owner's pending challenge.
+  // Even if invalidation fails, it cannot be confirmed without acceptance.
+  await db.execute(sql`UPDATE ai_platform.owner_review_otp_challenges
+    SET invalidated_at = clock_timestamp(), otp_hmac = ${"0".repeat(64)}
+    WHERE id = ${id}::uuid AND owner_user_id = ${ownerId}
+      AND session_fingerprint = ${fingerprintOwnerSession(sessionCookie)}
+      AND transport_accepted_at IS NULL
+      AND consumed_at IS NULL AND invalidated_at IS NULL`);
+}
+
+export async function activateOwnerReviewOtpChallenge(input: {
+  id: string;
+  owner: InternalUser;
+  sessionCookie: string;
+  targetVersion: string;
+}): Promise<boolean> {
+  if (process.env["APP_ENV"] !== "development")
+    throw new Error("OWNER_REVIEW_DEV_ONLY");
+  if (!HEX_64.test(input.targetVersion)) return false;
+  const target = getOwnerReviewTarget(undefined, input.targetVersion);
+  // Do not hold a DB transaction over SMTP. Only record acceptance AFTER the
+  // transport reports success, and only while the same target is current.
+  const result = await db.execute(sql`UPDATE ai_platform.owner_review_otp_challenges
+    SET transport_accepted_at = clock_timestamp()
+    WHERE id = ${input.id}::uuid AND owner_user_id = ${input.owner.id}
+      AND owner_email_fingerprint = ${fingerprintOwnerEmail(input.owner.email)}
+      AND session_fingerprint = ${fingerprintOwnerSession(input.sessionCookie)}
+      AND review_id = ${target.reviewId} AND source_sha = ${target.sourceSha}
+      AND manifest_sha256 = ${target.manifestSha256}
+      AND reviewer_report_sha256 = ${target.reviewerReportSha256}
+      AND reviewer_run_ref = ${target.reviewerRunRef}
+      AND reviewer_verdict = ${target.reviewerVerdict}
+      AND transport_accepted_at IS NULL AND consumed_at IS NULL
+      AND invalidated_at IS NULL AND expires_at > clock_timestamp()
+    RETURNING id`);
+  return result.rows.length === 1;
 }
 
 export async function consumeOwnerReviewOtpChallenge(input: {
@@ -350,7 +425,10 @@ export async function consumeOwnerReviewOtpChallenge(input: {
 }): Promise<OwnerReviewReceiptResult> {
   if (process.env["APP_ENV"] !== "development")
     throw new Error("OWNER_REVIEW_DEV_ONLY");
-  if (!/^[0-9a-f-]{36}$/i.test(input.id) || !/^\d{8}$/.test(input.code)) {
+  if (
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(input.id) ||
+    !/^\d{8}$/.test(input.code)
+  ) {
     return { ok: false, reason: "wrong_code" };
   }
   const emailFingerprint = fingerprintOwnerEmail(input.owner.email);
@@ -371,26 +449,15 @@ export async function consumeOwnerReviewOtpChallenge(input: {
              project, environment, review_id, source_sha, manifest_sha256,
              reviewer_report_sha256, reviewer_run_ref, reviewer_verdict,
              decision, purpose, otp_hmac, nonce_hash, attempts, expires_at,
-             consumed_at, invalidated_at, clock_timestamp() AS db_now
+             transport_accepted_at, consumed_at, invalidated_at,
+             clock_timestamp() AS db_now
       FROM ai_platform.owner_review_otp_challenges
-      WHERE id = ${input.id}::uuid
+      WHERE id = ${input.id}::uuid AND owner_user_id = ${input.owner.id}
+        AND session_fingerprint = ${sessionFingerprint}
       FOR UPDATE
     `);
     const row = (lockedResult.rows as Array<Record<string, unknown>>)[0];
     if (!row) return { ok: false, reason: "not_found" } as const;
-    if (
-      !currentUser ||
-      currentUser.status !== "active" ||
-      currentUser.accountType !== "internal" ||
-      currentUser.role !== "owner" ||
-      currentUser.email.trim().toLowerCase() !==
-        input.owner.email.trim().toLowerCase()
-    ) {
-      await tx.execute(
-        sql`UPDATE ai_platform.owner_review_otp_challenges SET invalidated_at = clock_timestamp() WHERE id = ${input.id}::uuid`,
-      );
-      return { ok: false, reason: "owner_inactive" } as const;
-    }
     if (
       row.owner_user_id !== input.owner.id ||
       row.owner_email_fingerprint !== emailFingerprint ||
@@ -400,24 +467,46 @@ export async function consumeOwnerReviewOtpChallenge(input: {
       row.purpose !== "DESIGN_ONLY"
     )
       return { ok: false, reason: "binding_mismatch" } as const;
+    const invalidate = async () => {
+      await tx.execute(sql`UPDATE ai_platform.owner_review_otp_challenges
+        SET invalidated_at = clock_timestamp(), otp_hmac = ${"0".repeat(64)}
+        WHERE id = ${input.id}::uuid AND owner_user_id = ${input.owner.id}
+          AND session_fingerprint = ${sessionFingerprint}
+          AND consumed_at IS NULL AND invalidated_at IS NULL`);
+    };
+    if (
+      !currentUser ||
+      currentUser.status !== "active" ||
+      currentUser.accountType !== "internal" ||
+      currentUser.role !== "owner" ||
+      currentUser.email.trim().toLowerCase() !==
+        input.owner.email.trim().toLowerCase()
+    ) {
+      if (!row.consumed_at && !row.invalidated_at) await invalidate();
+      return { ok: false, reason: "owner_inactive" } as const;
+    }
     if (row.consumed_at)
       return { ok: false, reason: "already_consumed" } as const;
     if (Number(row.attempts) >= MAX_ATTEMPTS)
       return { ok: false, reason: "attempts_exhausted" } as const;
     if (row.invalidated_at)
       return { ok: false, reason: "invalidated" } as const;
-    const dbNow = new Date(String(row.db_now));
-    const expiresAt = new Date(String(row.expires_at));
+    const dbNow = row.db_now instanceof Date ? row.db_now : new Date(String(row.db_now));
+    const expiresAt = row.expires_at instanceof Date ? row.expires_at : new Date(String(row.expires_at));
     if (
       !Number.isFinite(dbNow.getTime()) ||
       !Number.isFinite(expiresAt.getTime()) ||
       expiresAt.getTime() <= dbNow.getTime()
     ) {
-      await tx.execute(
-        sql`UPDATE ai_platform.owner_review_otp_challenges SET invalidated_at = clock_timestamp() WHERE id = ${input.id}::uuid`,
-      );
+      await invalidate();
       return { ok: false, reason: "expired" } as const;
     }
+    if (!matchesCurrentTarget(row)) {
+      await invalidate();
+      return { ok: false, reason: "target_superseded" } as const;
+    }
+    if (!row.transport_accepted_at)
+      return { ok: false, reason: "transport_not_accepted" } as const;
 
     const nonceHash = String(row.nonce_hash);
     const expected = otpDigest({
@@ -436,8 +525,11 @@ export async function consumeOwnerReviewOtpChallenge(input: {
     if (!constantTimeHexEqual(storedVerify, expected)) {
       await tx.execute(sql`UPDATE ai_platform.owner_review_otp_challenges
         SET attempts = attempts + 1,
-            invalidated_at = CASE WHEN attempts + 1 >= ${MAX_ATTEMPTS} THEN clock_timestamp() ELSE invalidated_at END
-        WHERE id = ${input.id}::uuid`);
+            invalidated_at = CASE WHEN attempts + 1 >= ${MAX_ATTEMPTS} THEN clock_timestamp() ELSE invalidated_at END,
+            otp_hmac = CASE WHEN attempts + 1 >= ${MAX_ATTEMPTS} THEN ${"0".repeat(64)} ELSE otp_hmac END
+        WHERE id = ${input.id}::uuid AND owner_user_id = ${input.owner.id}
+          AND session_fingerprint = ${sessionFingerprint}
+          AND consumed_at IS NULL AND invalidated_at IS NULL`);
       return { ok: false, reason: "wrong_code" } as const;
     }
 
@@ -466,7 +558,7 @@ export async function consumeOwnerReviewOtpChallenge(input: {
       verifier: "owner-review-receipt-v1",
     };
     const receipt = canonicalOwnerReceiptPayload(payload);
-    await tx.insert(ownerReviewDecisionReceiptsTable).values({
+    const inserted = await tx.insert(ownerReviewDecisionReceiptsTable).values({
       id: receiptId,
       challengeId: String(row.id),
       ownerUserId: input.owner.id,
@@ -478,10 +570,29 @@ export async function consumeOwnerReviewOtpChallenge(input: {
       payloadCanonical: receipt.canonical,
       payloadSha256: receipt.sha256,
       issuedAt: dbNow,
-    });
-    await tx.execute(sql`UPDATE ai_platform.owner_review_otp_challenges
+    }).onConflictDoNothing({
+      target: [
+        ownerReviewDecisionReceiptsTable.sourceSha,
+        ownerReviewDecisionReceiptsTable.manifestSha256,
+        ownerReviewDecisionReceiptsTable.reviewerReportSha256,
+      ],
+    }).returning({ id: ownerReviewDecisionReceiptsTable.id });
+    if (!inserted.length) {
+      // Another challenge already recorded this revision. Never return its
+      // receipt to a different owner/session or consume this losing OTP.
+      await invalidate();
+      return { ok: false, reason: "decision_already_recorded" } as const;
+    }
+    const consumed = await tx.execute(sql`UPDATE ai_platform.owner_review_otp_challenges
       SET consumed_at = clock_timestamp(), otp_hmac = ${"0".repeat(64)}
-      WHERE id = ${input.id}::uuid AND consumed_at IS NULL AND invalidated_at IS NULL`);
+      WHERE id = ${input.id}::uuid AND owner_user_id = ${input.owner.id}
+        AND session_fingerprint = ${sessionFingerprint}
+        AND transport_accepted_at IS NOT NULL
+        AND consumed_at IS NULL AND invalidated_at IS NULL
+        AND expires_at > clock_timestamp()
+      RETURNING id`);
+    if (consumed.rows.length !== 1)
+      throw new Error("OWNER_REVIEW_CONSUMPTION_NOT_COMMITTED");
     return {
       ok: true,
       receiptId,
@@ -489,4 +600,37 @@ export async function consumeOwnerReviewOtpChallenge(input: {
       payloadCanonical: receipt.canonical,
     } as const;
   });
+}
+
+/** Read back a committed receipt without replaying the one-time code. */
+export async function getOwnerReviewReceiptByChallenge(input: {
+  id: string;
+  owner: InternalUser;
+  sessionCookie: string;
+}): Promise<Extract<OwnerReviewReceiptResult, { ok: true }> | null> {
+  if (process.env["APP_ENV"] !== "development")
+    throw new Error("OWNER_REVIEW_DEV_ONLY");
+  const result = await db.execute(sql`
+    SELECT r.id AS receipt_id, r.payload_sha256, r.payload_canonical
+    FROM ai_platform.owner_review_decision_receipts r
+    JOIN ai_platform.owner_review_otp_challenges c ON c.id = r.challenge_id
+    JOIN ai_platform.internal_users u ON u.id = c.owner_user_id
+    WHERE c.id = ${input.id}::uuid AND c.owner_user_id = ${input.owner.id}
+      AND r.owner_user_id = c.owner_user_id
+      AND c.owner_email_fingerprint = ${fingerprintOwnerEmail(input.owner.email)}
+      AND c.session_fingerprint = ${fingerprintOwnerSession(input.sessionCookie)}
+      AND u.role = 'owner' AND u.status = 'active' AND u.account_type = 'internal'
+      AND lower(btrim(u.email)) = ${input.owner.email.trim().toLowerCase()}
+      AND c.project = 'CST-DEV' AND c.environment = 'development'
+      AND c.purpose = 'DESIGN_ONLY' AND c.consumed_at IS NOT NULL
+  `);
+  const row = (result.rows as Array<Record<string, unknown>>)[0];
+  return row
+    ? {
+        ok: true,
+        receiptId: String(row.receipt_id),
+        payloadSha256: String(row.payload_sha256),
+        payloadCanonical: String(row.payload_canonical),
+      }
+    : null;
 }

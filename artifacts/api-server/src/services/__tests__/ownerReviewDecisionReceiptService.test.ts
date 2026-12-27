@@ -4,6 +4,7 @@ import {
   fingerprintOwnerEmail,
   fingerprintOwnerSession,
   getOwnerReviewTarget,
+  getOwnerReviewTargetVersion,
   verifyOwnerReviewCsrfToken,
 } from "../ownerReviewDecisionReceiptService.js";
 
@@ -89,6 +90,15 @@ describe("Owner review receipt canonical integrity", () => {
     process.env["OWNER_REVIEW_TARGET_REVIEWER_RUN_REF"] = "native-run-2055";
     process.env["OWNER_REVIEW_TARGET_REVIEWER_VERDICT"] = "PASS_SOURCE_ONLY";
     expect(getOwnerReviewTarget("PR-2055").sourceSha).toBe("a".repeat(40));
+    process.env["OWNER_REVIEW_OTP_PEPPER"] = "synthetic-disposable-owner-review-pepper-32-bytes-minimum";
+    const target = getOwnerReviewTarget();
+    const version = getOwnerReviewTargetVersion(target);
+    expect(getOwnerReviewTarget(target.reviewId, version)).toEqual(target);
+    expect(getOwnerReviewTargetVersion(target)).toBe(version);
+    process.env["OWNER_REVIEW_TARGET_MANIFEST_SHA256"] = "d".repeat(64);
+    expect(getOwnerReviewTargetVersion(getOwnerReviewTarget())).not.toBe(version);
+    expect(() => getOwnerReviewTarget(target.reviewId, version)).toThrow("OWNER_REVIEW_TARGET_SUPERSEDED");
+
     expect(() => getOwnerReviewTarget("PR-2056")).toThrow(
       "OWNER_REVIEW_TARGET_NOT_CONFIGURED_OR_MISMATCHED",
     );
