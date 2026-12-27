@@ -347,6 +347,7 @@ describe.skipIf(!enabled)(
         let membershipGranted = false;
         let dbCreated = false;
         let fixture: any;
+        let client: any;
         try {
           if (actor === "service_role") {
             await shared.pool.query(`CREATE ROLE ${grantedRole} NOLOGIN`);
@@ -391,13 +392,14 @@ describe.skipIf(!enabled)(
               `ALTER DEFAULT PRIVILEGES IN SCHEMA ai_platform GRANT ALL ON TABLES TO ${grantedRole}`,
             );
           }
-          await expect(fixture.query(migration)).rejects.toThrow(
+          client = await fixture.connect();
+          await expect(client.query(migration)).rejects.toThrow(
             admin
               ? /owner review role has unexpected role administration authority/
               : /owner review (runtime|untrusted) role has unexpected effective privileges/,
           );
-          await fixture.query("ROLLBACK");
-          const state = await fixture.query(`SELECT
+          await client.query("ROLLBACK");
+          const state = await client.query(`SELECT
           to_regclass('ai_platform.owner_review_active_target') IS NULL AS no_target,
           to_regclass('ai_platform.owner_review_otp_challenges') IS NULL AS no_challenge,
           to_regclass('ai_platform.owner_review_decision_receipts') IS NULL AS no_receipt,
@@ -409,23 +411,25 @@ describe.skipIf(!enabled)(
             no_reader: true,
           });
         } finally {
-          if (fixture) {
-            try {
-              await fixture.query("ROLLBACK");
-            } finally {
-              await fixture.end();
+          try {
+            if (client) {
+              try { await client.query("ROLLBACK"); }
+              finally { client.release(); }
+            }
+          } finally {
+            try { if (fixture) await fixture.end(); }
+            finally {
+              try { if (dbCreated) await shared.pool.query("DROP DATABASE " + database); }
+              finally {
+                try {
+                  if (membershipGranted) await shared.pool.query("REVOKE " + grantedRole + " FROM " + actor);
+                } finally {
+                  if (roleCreated) await shared.pool.query("DROP ROLE " + grantedRole);
+                }
+              }
             }
           }
-          try {
-            if (dbCreated) await shared.pool.query(`DROP DATABASE ${database}`);
-          } finally {
-            if (membershipGranted)
-              await shared.pool.query(`REVOKE ${grantedRole} FROM ${actor}`);
-            if (roleCreated)
-              await shared.pool.query(`DROP ROLE ${grantedRole}`);
-          }
-        }
-      },
+        }      },
     );
 
     it("rejects an unexpected default-ACL grantee with TRUNCATE and fully rolls back", async () => {
@@ -539,6 +543,11 @@ describe.skipIf(!enabled)(
         denial: "initial install refuses pre-existing protected objects",
       },
       {
+        kind: "function-default-acl",
+        path: "direct",
+        denial: "owner review protected function has unexpected ACL grantee or privilege",
+      },
+      {
         kind: "function-owner",
         path: "direct",
         denial: "initial install refuses pre-existing protected objects",
@@ -554,6 +563,7 @@ describe.skipIf(!enabled)(
         const token = randomUUID().replace(/-/g, "");
         const database = `qa_owner_acl_${token}`;
         const delegated = `qa_owner_role_${token}`;
+        const functionRole = delegated + "_function";
         const adminTarget = `${delegated}_admin`;
         const role = path === "direct" ? "service_role" : delegated;
         const migration = readFileSync(
@@ -564,10 +574,12 @@ describe.skipIf(!enabled)(
           "utf8",
         );
         let delegatedCreated = false;
+        let functionRoleCreated = false;
         let adminCreated = false;
         let parameterGranted = false;
         let dbCreated = false;
         let fixture: any;
+        let client: any;
         const parameterPrivilege =
           kind === "parameter-alter" ? "ALTER SYSTEM" : "SET";
         try {
@@ -632,6 +644,14 @@ describe.skipIf(!enabled)(
           await fixture.query(`CREATE SCHEMA ai_platform;
           CREATE TABLE ai_platform.internal_users(id integer PRIMARY KEY);
           ALTER DEFAULT PRIVILEGES IN SCHEMA ai_platform GRANT ALL ON TABLES TO service_role, anon, authenticated;`);
+          if (kind === "function-default-acl") {
+            await shared.pool.query("CREATE ROLE " + functionRole + " NOLOGIN");
+            functionRoleCreated = true;
+            await fixture.query(
+              "GRANT USAGE ON SCHEMA ai_platform TO " + functionRole + "; " +
+              "ALTER DEFAULT PRIVILEGES IN SCHEMA ai_platform GRANT EXECUTE ON FUNCTIONS TO " + functionRole,
+            );
+          }
           if (kind === "schema")
             await fixture.query(`ALTER SCHEMA ai_platform OWNER TO ${role}`);
           if (kind === "target-owner") {
@@ -669,9 +689,10 @@ describe.skipIf(!enabled)(
               `GRANT SELECT ON ai_platform.owner_review_decision_receipts TO ${role} WITH GRANT OPTION;\n${marker}`,
             );
           }
-          await expect(fixture.query(candidate)).rejects.toThrow(denial);
-          await fixture.query("ROLLBACK");
-          const state = await fixture.query(`SELECT
+          client = await fixture.connect();
+          await expect(client.query(candidate)).rejects.toThrow(denial);
+          await client.query("ROLLBACK");
+          const state = await client.query(`SELECT
           to_regclass('ai_platform.owner_review_active_target') IS NULL AS no_target,
           to_regclass('ai_platform.owner_review_otp_challenges') IS NULL AS no_challenge,
           to_regclass('ai_platform.owner_review_decision_receipts') IS NULL AS no_receipt,
@@ -708,27 +729,31 @@ describe.skipIf(!enabled)(
             });
           }
         } finally {
-          if (fixture) {
-            try {
-              await fixture.query("ROLLBACK");
-            } finally {
-              await fixture.end();
+          try {
+            if (client) {
+              try { await client.query("ROLLBACK"); }
+              finally { client.release(); }
+            }
+          } finally {
+            try { if (fixture) await fixture.end(); }
+            finally {
+              try { if (dbCreated) await shared.pool.query("DROP DATABASE " + database); }
+              finally {
+                try {
+                  if (parameterGranted) await shared.pool.query(
+                    "REVOKE " + parameterPrivilege + " ON PARAMETER session_replication_role FROM " + role,
+                  );
+                } finally {
+                  try { if (adminCreated) await shared.pool.query("DROP ROLE " + adminTarget); }
+                  finally {
+                    try { if (delegatedCreated) await shared.pool.query("DROP ROLE " + delegated); }
+                    finally { if (functionRoleCreated) await shared.pool.query("DROP ROLE " + functionRole); }
+                  }
+                }
+              }
             }
           }
-          try {
-            if (dbCreated) await shared.pool.query(`DROP DATABASE ${database}`);
-          } finally {
-            if (parameterGranted)
-              await shared.pool.query(
-                `REVOKE ${parameterPrivilege} ON PARAMETER session_replication_role FROM ${role}`,
-              );
-            if (adminCreated)
-              await shared.pool.query(`DROP ROLE ${adminTarget}`);
-            if (delegatedCreated)
-              await shared.pool.query(`DROP ROLE ${delegated}`);
-          }
-        }
-      },
+        }      },
     );
 
     it("prevents challenge deletion and truncation even after attempt exhaustion", async () => {
