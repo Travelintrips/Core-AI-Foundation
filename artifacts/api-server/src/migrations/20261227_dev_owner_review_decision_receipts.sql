@@ -475,6 +475,48 @@ BEGIN
       END IF;
     END LOOP;
   END LOOP;
+  -- Fail closed on every direct table/column ACL grantee, not only the
+  -- named runtime/browser roles. RLS does not protect against TRUNCATE.
+  IF EXISTS (
+    SELECT 1
+    FROM pg_class c
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    CROSS JOIN LATERAL aclexplode(COALESCE(c.relacl, acldefault('r', c.relowner))) acl
+    WHERE n.nspname = 'ai_platform'
+      AND c.relname IN ('owner_review_active_target','owner_review_otp_challenges','owner_review_decision_receipts')
+      AND acl.grantee <> c.relowner
+      AND NOT (
+        acl.grantee <> 0
+        AND acl.grantee = (SELECT oid FROM pg_roles WHERE rolname = 'service_role')
+        AND NOT acl.is_grantable
+        AND c.relname IN ('owner_review_otp_challenges','owner_review_decision_receipts')
+        AND acl.privilege_type IN ('SELECT','INSERT')
+      )
+  ) THEN
+    RAISE EXCEPTION 'owner review protected table has unexpected ACL grantee or privilege';
+  END IF;
+  IF EXISTS (
+    SELECT 1
+    FROM pg_class c
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    JOIN pg_attribute a ON a.attrelid = c.oid
+    CROSS JOIN LATERAL aclexplode(a.attacl) acl
+    WHERE n.nspname = 'ai_platform'
+      AND c.relname IN ('owner_review_active_target','owner_review_otp_challenges','owner_review_decision_receipts')
+      AND a.attnum > 0 AND NOT a.attisdropped
+      AND a.attacl IS NOT NULL
+      AND acl.grantee <> c.relowner
+      AND NOT (
+        acl.grantee <> 0
+        AND acl.grantee = (SELECT oid FROM pg_roles WHERE rolname = 'service_role')
+        AND NOT acl.is_grantable
+        AND c.relname = 'owner_review_otp_challenges'
+        AND acl.privilege_type = 'UPDATE'
+        AND a.attname IN ('attempts','invalidated_at','consumed_at','otp_hmac','transport_accepted_at')
+      )
+  ) THEN
+    RAISE EXCEPTION 'owner review protected column has unexpected ACL grantee or privilege';
+  END IF;
 END
 $grants$;
 
