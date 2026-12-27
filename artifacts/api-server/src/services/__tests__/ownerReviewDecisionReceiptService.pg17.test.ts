@@ -153,7 +153,7 @@ beforeAll(async () => {
   if (
     row.db !== "qa" ||
     row.role !== "qa" ||
-    row.port !== 5432 ||
+    row.port !== Number(parsedUrl.port) ||
     row.superuser !== true ||
     row.version < 170000 ||
     row.version >= 180000 ||
