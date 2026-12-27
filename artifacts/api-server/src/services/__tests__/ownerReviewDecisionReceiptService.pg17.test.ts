@@ -136,9 +136,11 @@ beforeAll(async () => {
   const parsedUrl = new URL(process.env["OWNER_REVIEW_PG17_URL"]!);
   if (
     parsedUrl.hostname !== "127.0.0.1" ||
-    // node-postgres lets a `host` query parameter override the URL hostname.
-    // Reject it so the displayed loopback URL is also the effective Pool host.
+    // pg-connection-string query parameters override URL host, port and user.
+    // Reject them so the validated URL fields are the effective Pool identity.
     parsedUrl.searchParams.has("host") ||
+    parsedUrl.searchParams.has("port") ||
+    parsedUrl.searchParams.has("user") ||
     parsedUrl.port !== "55497" ||
     parsedUrl.username !== "qa" ||
     parsedUrl.pathname !== "/qa" ||
