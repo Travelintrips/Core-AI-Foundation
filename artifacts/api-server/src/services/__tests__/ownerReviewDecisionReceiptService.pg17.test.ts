@@ -133,7 +133,13 @@ async function issueActivated(
 
 beforeAll(async () => {
   if (!enabled) return;
-  const parsedUrl = new URL(process.env["OWNER_REVIEW_PG17_URL"]!);
+  const rawUrl = process.env["OWNER_REVIEW_PG17_URL"]!;
+  // URL() trims surrounding ASCII whitespace; the pg driver receives rawUrl.
+  // Reject it so validation and the actual Pool connection string are identical.
+  if (rawUrl !== rawUrl.trim()) {
+    throw new Error("OWNER_REVIEW_PG17_TARGET_NOT_RUN_OWNED");
+  }
+  const parsedUrl = new URL(rawUrl);
   if (
     !["postgres:", "postgresql:"].includes(parsedUrl.protocol) ||
     parsedUrl.hostname !== "127.0.0.1" ||
