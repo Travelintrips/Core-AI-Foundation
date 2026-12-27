@@ -313,6 +313,11 @@ REVOKE ALL ON FUNCTION ai_platform.check_owner_review_receipt_binding() FROM PUB
 REVOKE ALL ON FUNCTION ai_platform.check_owner_review_consumption_binding() FROM PUBLIC;
 REVOKE ALL ON FUNCTION ai_platform.guard_owner_review_challenge_transition() FROM PUBLIC;
 
+-- The runtime needs schema name resolution to call the fixed target reader
+-- and access its two explicitly granted tables. No browser role needs schema usage.
+REVOKE ALL ON SCHEMA ai_platform FROM PUBLIC;
+GRANT USAGE ON SCHEMA ai_platform TO service_role;
+
 -- Remove broad default grants before applying an explicit allowlist. RLS
 -- cannot protect TRUNCATE or a BYPASSRLS role; privilege revocation is required.
 REVOKE ALL ON ai_platform.owner_review_otp_challenges FROM PUBLIC;
@@ -500,6 +505,23 @@ BEGIN
     END LOOP;
   END LOOP;
   -- Fail closed on every direct table/column ACL grantee, not only the
+  -- Fail closed on schema access too. The runtime receives USAGE only;
+  -- browser roles and arbitrary grantees must not resolve protected objects.
+  IF EXISTS (
+    SELECT 1
+    FROM pg_namespace n
+    CROSS JOIN LATERAL aclexplode(COALESCE(n.nspacl, acldefault('n', n.nspowner))) acl
+    WHERE n.nspname = 'ai_platform'
+      AND acl.grantee <> n.nspowner
+      AND NOT (
+        acl.grantee <> 0
+        AND EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role' AND oid = acl.grantee)
+        AND NOT acl.is_grantable
+        AND acl.privilege_type = 'USAGE'
+      )
+  ) THEN
+    RAISE EXCEPTION 'owner review schema has unexpected ACL grantee or privilege';
+  END IF;
   -- named runtime/browser roles. RLS does not protect against TRUNCATE.
   IF EXISTS (
     SELECT 1
