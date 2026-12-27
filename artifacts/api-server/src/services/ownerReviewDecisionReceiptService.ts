@@ -637,7 +637,7 @@ export async function getOwnerReviewReceiptByChallenge(input: {
   if (process.env["APP_ENV"] !== "development")
     throw new Error("OWNER_REVIEW_DEV_ONLY");
   const result = await db.execute(sql`
-    SELECT r.id AS receipt_id, r.payload_sha256, r.payload_canonical
+    SELECT r.id AS receipt_id, r.payload_sha256, r.payload_canonical, u.email AS current_owner_email
     FROM ai_platform.owner_review_decision_receipts r
     JOIN ai_platform.owner_review_otp_challenges c ON c.id = r.challenge_id
     JOIN ai_platform.internal_users u ON u.id = c.owner_user_id
@@ -647,12 +647,15 @@ export async function getOwnerReviewReceiptByChallenge(input: {
       AND c.session_fingerprint = ${fingerprintOwnerSession(input.sessionCookie)}
       AND u.role = 'owner' AND u.status = 'active' AND u.account_type = 'internal'
       AND u.must_change_password = false
-      AND lower(btrim(u.email)) = ${input.owner.email.trim().toLowerCase()}
       AND c.project = 'CST-DEV' AND c.environment = 'development'
       AND c.purpose = 'DESIGN_ONLY' AND c.consumed_at IS NOT NULL
   `);
   const row = (result.rows as Array<Record<string, unknown>>)[0];
-  return row
+  // The SQL snapshot already binds the current active Owner and receipt.
+  // Normalize the database email with exactly the same JS semantics used
+  // at issue, activation, confirmation and fingerprint construction.
+  return row && typeof row.current_owner_email === "string" &&
+    row.current_owner_email.trim().toLowerCase() === input.owner.email.trim().toLowerCase()
     ? {
         ok: true,
         receiptId: String(row.receipt_id),

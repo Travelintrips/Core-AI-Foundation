@@ -316,6 +316,8 @@ describe.skipIf(!enabled)(
       { kind: "admin", path: "set", denial: "role administration authority" },
       { kind: "createrole", path: "set", denial: "role administration authority" },
       { kind: "grant-option", path: "inherit", denial: "runtime role has unexpected effective privileges" },
+      { kind: "target-owner", path: "set", denial: "protected object ownership" },
+      { kind: "function-owner", path: "direct", denial: "protected object ownership" },
     ])("rejects $kind ($path) and fully rolls back the migration", async ({ kind, path, denial }) => {
       const token = randomUUID().replace(/-/g, "");
       const database = `qa_owner_acl_${token}`;
@@ -364,6 +366,19 @@ describe.skipIf(!enabled)(
           CREATE TABLE ai_platform.internal_users(id integer PRIMARY KEY);
           ALTER DEFAULT PRIVILEGES IN SCHEMA ai_platform GRANT ALL ON TABLES TO service_role, anon, authenticated;`);
         if (kind === "schema") await fixture.query(`ALTER SCHEMA ai_platform OWNER TO ${role}`);
+        if (kind === "target-owner") {
+          // A prior table can retain DDL ownership even after ordinary ACL revocation.
+          const createTarget = migration.match(/CREATE TABLE IF NOT EXISTS ai_platform\.owner_review_active_target \([\s\S]+?\n\);/);
+          expect(createTarget).not.toBeNull();
+          await fixture.query(createTarget![0]);
+          await fixture.query(`ALTER TABLE ai_platform.owner_review_active_target OWNER TO ${role};
+            REVOKE ALL ON ai_platform.owner_review_active_target FROM ${role};`);
+        }
+        if (kind === "function-owner") {
+          await fixture.query(`CREATE FUNCTION ai_platform.check_owner_review_consumption_binding()
+            RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NULL; END;';
+            ALTER FUNCTION ai_platform.check_owner_review_consumption_binding() OWNER TO ${role};`);
+        }
         let candidate = migration;
         if (kind === "grant-option") {
           // Seed precisely one otherwise allowed privilege, but with delegation
@@ -382,7 +397,15 @@ describe.skipIf(!enabled)(
           to_regclass('ai_platform.owner_review_otp_challenges') IS NULL AS no_challenge,
           to_regclass('ai_platform.owner_review_decision_receipts') IS NULL AS no_receipt,
           to_regprocedure('ai_platform.lock_owner_review_active_target()') IS NULL AS no_reader`);
-        expect(state.rows[0]).toEqual({ no_target: true, no_challenge: true, no_receipt: true, no_reader: true });
+        expect(state.rows[0]).toEqual({ no_target: kind !== "target-owner", no_challenge: true, no_receipt: true, no_reader: true });
+        if (kind === "target-owner") {
+          const preserved = await fixture.query("SELECT relowner::regrole::text AS owner FROM pg_class WHERE oid='ai_platform.owner_review_active_target'::regclass");
+          expect(preserved.rows[0].owner).toBe(role);
+        }
+        if (kind === "function-owner") {
+          const preserved = await fixture.query("SELECT proowner::regrole::text AS owner,prosrc FROM pg_proc WHERE oid='ai_platform.check_owner_review_consumption_binding()'::regprocedure");
+          expect(preserved.rows[0]).toEqual({ owner: role, prosrc: "BEGIN RETURN NULL; END;" });
+        }
       } finally {
         if (fixture) {
           try { await fixture.query("ROLLBACK"); } finally { await fixture.end(); }
@@ -493,6 +516,19 @@ describe.skipIf(!enabled)(
       const terminal = await shared.pool.query("SELECT consumed_at, invalidated_at FROM ai_platform.owner_review_otp_challenges WHERE id=$1", [challenge.id]);
       expect(terminal.rows[0].consumed_at).not.toBeNull();
       expect(terminal.rows[0].invalidated_at).toBeNull();
+    });
+
+    it("recovers a receipt using identical JavaScript email normalization", async () => {
+      const paddedEmail = `\u00a0${owner.email.toUpperCase()}\u00a0`;
+      await shared.pool.query("UPDATE ai_platform.internal_users SET email=$2 WHERE id=$1", [owner.id, paddedEmail]);
+      const comparison = await shared.pool.query("SELECT lower(btrim(email)) AS sql_normalized FROM ai_platform.internal_users WHERE id=$1", [owner.id]);
+      expect(comparison.rows[0].sql_normalized).not.toBe(owner.email.trim().toLowerCase());
+      const challenge = await issueActivated(owner, ownerSession, await selectTarget("EMAIL_NORMALIZATION"));
+      const result = await consumeOwnerReviewOtpChallenge({ id: challenge.id, code: challenge.code, owner, sessionCookie: ownerSession });
+      expect(result.ok).toBe(true);
+      expect(await getOwnerReviewReceiptByChallenge({ id: challenge.id, owner, sessionCookie: ownerSession })).toEqual(result);
+      await shared.pool.query("UPDATE ai_platform.internal_users SET email=$2 WHERE id=$1", [owner.id, `changed-${runId}@example.test`]);
+      expect(await getOwnerReviewReceiptByChallenge({ id: challenge.id, owner, sessionCookie: ownerSession })).toBeNull();
     });
 
     it("serializes concurrent consumption to exactly one receipt", async () => {
@@ -725,6 +761,31 @@ describe.skipIf(!enabled)(
         client.release();
       }
       expect((await consumeOwnerReviewOtpChallenge({ id: challenge.id, code: challenge.code, owner, sessionCookie: ownerSession })).ok).toBe(true);
+    });
+
+    it("rejects orphan consumption even with a caller-controlled UUID equality operator", async () => {
+      const seed = await issueActivated(owner, ownerSession, await selectTarget("SEARCH_PATH_SEED"));
+      expect((await consumeOwnerReviewOtpChallenge({ id: seed.id, code: seed.code, owner, sessionCookie: ownerSession })).ok).toBe(true);
+      const orphan = await issueActivated(owner, ownerSession, await selectTarget("SEARCH_PATH_ORPHAN"));
+      const schema = `qa_owner_shadow_${randomUUID().replace(/-/g, "")}`;
+      const client = await shared.pool.connect();
+      try {
+        await client.query(`CREATE SCHEMA ${schema};
+          CREATE FUNCTION ${schema}.always_match(uuid,uuid) RETURNS boolean LANGUAGE sql IMMUTABLE AS 'SELECT true';
+          CREATE OPERATOR ${schema}.= (FUNCTION=${schema}.always_match, LEFTARG=uuid, RIGHTARG=uuid);
+          GRANT USAGE ON SCHEMA ${schema} TO service_role;`);
+        await client.query("BEGIN");
+        await client.query("SET LOCAL ROLE service_role");
+        await client.query(`SET LOCAL search_path TO ${schema}, pg_catalog`);
+        const shadow = await client.query("SELECT $1::uuid = $2::uuid AS matched", [seed.id, orphan.id]);
+        expect(shadow.rows[0].matched).toBe(true);
+        await client.query("UPDATE ai_platform.owner_review_otp_challenges SET consumed_at=clock_timestamp(),otp_hmac=repeat('0',64) WHERE id OPERATOR(pg_catalog.=) $1::uuid", [orphan.id]);
+        await expect(client.query("COMMIT")).rejects.toThrow(/consumption requires committed receipt/);
+      } finally {
+        try { await client.query("ROLLBACK"); await client.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`); }
+        finally { client.release(); }
+      }
+      expect(await getOwnerReviewReceiptByChallenge({ id: orphan.id, owner, sessionCookie: ownerSession })).toBeNull();
     });
 
     it("serializes target rotation against confirmation and rejects the old revision even with identical evidence", async () => {

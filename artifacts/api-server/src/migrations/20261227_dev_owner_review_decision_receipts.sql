@@ -102,7 +102,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS owner_review_decision_receipts_revision_uq
   ON ai_platform.owner_review_decision_receipts(source_sha, manifest_sha256, reviewer_report_sha256);
 
 CREATE OR REPLACE FUNCTION ai_platform.reject_owner_review_receipt_mutation()
-RETURNS trigger LANGUAGE plpgsql AS $$
+RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
   RAISE EXCEPTION 'owner review decision receipts are append-only';
 END;
@@ -180,7 +180,7 @@ END;
 $$;
 
 CREATE OR REPLACE FUNCTION ai_platform.check_owner_review_consumption_binding()
-RETURNS trigger LANGUAGE plpgsql AS $$
+RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
   IF NEW.consumed_at IS NOT NULL AND NOT EXISTS (
     SELECT 1 FROM ai_platform.owner_review_decision_receipts WHERE challenge_id = NEW.id
@@ -348,6 +348,23 @@ BEGIN
           AND pg_has_role(reachable.oid, d.datdba, 'USAGE')
       ) THEN
         RAISE EXCEPTION 'owner review role has unexpected container ownership (actor %, reachable %)', actor.rolname, reachable.rolname;
+      END IF;
+      -- CREATE IF NOT EXISTS / CREATE OR REPLACE preserve pre-existing
+      -- object ownership. ACL revocation does not revoke an owner's DDL power.
+      IF EXISTS (
+        SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = 'ai_platform' AND c.relname IN (
+          'owner_review_active_target','owner_review_otp_challenges','owner_review_decision_receipts')
+          AND pg_has_role(reachable.oid, c.relowner, 'USAGE')
+      ) OR EXISTS (
+        SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+        WHERE n.nspname = 'ai_platform' AND p.pronargs = 0 AND p.proname IN (
+          'rotate_owner_review_target_revision','lock_owner_review_active_target',
+          'reject_owner_review_receipt_mutation','check_owner_review_receipt_binding',
+          'check_owner_review_consumption_binding','guard_owner_review_challenge_transition')
+          AND pg_has_role(reachable.oid, p.proowner, 'USAGE')
+      ) THEN
+        RAISE EXCEPTION 'owner review role has unexpected protected object ownership (actor %, reachable %)', actor.rolname, reachable.rolname;
       END IF;
       IF has_parameter_privilege(reachable.oid, 'session_replication_role', 'SET')
         OR has_parameter_privilege(reachable.oid, 'session_replication_role', 'ALTER SYSTEM')
