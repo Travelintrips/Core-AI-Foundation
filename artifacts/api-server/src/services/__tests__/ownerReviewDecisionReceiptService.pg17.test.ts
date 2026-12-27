@@ -135,6 +135,7 @@ beforeAll(async () => {
   if (!enabled) return;
   const parsedUrl = new URL(process.env["OWNER_REVIEW_PG17_URL"]!);
   if (
+    !["postgres:", "postgresql:"].includes(parsedUrl.protocol) ||
     parsedUrl.hostname !== "127.0.0.1" ||
     // pg-connection-string maps arbitrary query parameters into Pool config.
     // Reject the entire query string so no connection option can override the
