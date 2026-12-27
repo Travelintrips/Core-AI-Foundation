@@ -385,6 +385,7 @@ describe.skipIf(!enabled)(
           });
           await fixture.query(`CREATE SCHEMA ai_platform;
           CREATE TABLE ai_platform.internal_users(id integer PRIMARY KEY);
+          GRANT SELECT, UPDATE ON TABLE ai_platform.internal_users TO service_role;
           ALTER DEFAULT PRIVILEGES IN SCHEMA ai_platform GRANT ALL ON TABLES TO service_role, anon, authenticated;`);
           if (actor === "service_role") {
             await fixture.query(
@@ -648,7 +649,6 @@ describe.skipIf(!enabled)(
             await shared.pool.query("CREATE ROLE " + functionRole + " NOLOGIN");
             functionRoleCreated = true;
             await fixture.query(
-              "GRANT USAGE ON SCHEMA ai_platform TO " + functionRole + "; " +
               "ALTER DEFAULT PRIVILEGES IN SCHEMA ai_platform GRANT EXECUTE ON FUNCTIONS TO " + functionRole,
             );
           }
