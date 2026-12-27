@@ -283,6 +283,9 @@ REVOKE ALL ON ai_platform.owner_review_otp_challenges FROM PUBLIC;
 REVOKE ALL ON ai_platform.owner_review_decision_receipts FROM PUBLIC;
 
 DO $grants$
+DECLARE
+  actor record;
+  reachable record;
 BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
     EXECUTE 'REVOKE ALL ON ai_platform.owner_review_active_target, ai_platform.owner_review_otp_challenges, ai_platform.owner_review_decision_receipts FROM service_role';
@@ -311,44 +314,86 @@ BEGIN
     EXECUTE 'REVOKE ALL ON ai_platform.owner_review_active_target, ai_platform.owner_review_otp_challenges, ai_platform.owner_review_decision_receipts FROM authenticated';
     EXECUTE 'REVOKE ALL ON FUNCTION ai_platform.lock_owner_review_active_target() FROM authenticated';
   END IF;
-  -- A deployment with inherited broad privileges must fail closed rather
-  -- than silently accepting a role capable of deleting or resetting a challenge.
-  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
-    IF EXISTS (
-      SELECT 1 FROM (VALUES
-        ('ai_platform.owner_review_active_target', 'SELECT'),
-        ('ai_platform.owner_review_active_target', 'INSERT'),
-        ('ai_platform.owner_review_active_target', 'UPDATE'),
-        ('ai_platform.owner_review_active_target', 'DELETE'),
-        ('ai_platform.owner_review_active_target', 'TRUNCATE'),
-        ('ai_platform.owner_review_active_target', 'REFERENCES'),
-        ('ai_platform.owner_review_active_target', 'TRIGGER'),
-        ('ai_platform.owner_review_otp_challenges', 'UPDATE'),
-        ('ai_platform.owner_review_otp_challenges', 'DELETE'),
-        ('ai_platform.owner_review_otp_challenges', 'TRUNCATE'),
-        ('ai_platform.owner_review_otp_challenges', 'REFERENCES'),
-        ('ai_platform.owner_review_otp_challenges', 'TRIGGER'),
-        ('ai_platform.owner_review_decision_receipts', 'UPDATE'),
-        ('ai_platform.owner_review_decision_receipts', 'DELETE'),
-        ('ai_platform.owner_review_decision_receipts', 'TRUNCATE'),
-        ('ai_platform.owner_review_decision_receipts', 'REFERENCES'),
-        ('ai_platform.owner_review_decision_receipts', 'TRIGGER')
-      ) AS denied(table_name, privilege_name)
-      WHERE has_table_privilege('service_role', table_name, privilege_name)
-    ) OR EXISTS (
-      SELECT 1 FROM pg_attribute
-      WHERE attrelid = 'ai_platform.owner_review_otp_challenges'::regclass
-        AND attnum > 0 AND NOT attisdropped
-        AND attname NOT IN ('attempts','invalidated_at','consumed_at','otp_hmac','transport_accepted_at')
-        AND has_column_privilege('service_role', attrelid, attnum, 'UPDATE')
-    ) OR has_any_column_privilege('service_role','ai_platform.owner_review_active_target','UPDATE')
-       OR has_any_column_privilege('service_role','ai_platform.owner_review_active_target','INSERT')
-       OR has_any_column_privilege('service_role','ai_platform.owner_review_active_target','SELECT')
-       OR has_any_column_privilege('service_role','ai_platform.owner_review_decision_receipts','UPDATE')
-    THEN
-      RAISE EXCEPTION 'owner review runtime role has unexpected effective privileges';
-    END IF;
-  END IF;
+  -- Evaluate immediate effective privileges (including INHERIT membership)
+  -- plus every role reachable via SET ROLE. PostgreSQL 17 distinguishes
+  -- INHERIT and SET membership options; a direct ACL check alone misses the
+  -- latter. Do not modify role memberships: abort the migration instead.
+  FOR actor IN
+    SELECT oid, rolname FROM pg_roles
+    WHERE rolname IN ('service_role','anon','authenticated')
+  LOOP
+    FOR reachable IN
+      SELECT oid, rolname FROM pg_roles
+      WHERE oid = actor.oid OR pg_has_role(actor.oid, oid, 'SET')
+    LOOP
+      IF actor.rolname = 'service_role' THEN
+        IF EXISTS (
+          SELECT 1 FROM (VALUES
+            ('ai_platform.owner_review_active_target', 'SELECT'),
+            ('ai_platform.owner_review_active_target', 'INSERT'),
+            ('ai_platform.owner_review_active_target', 'UPDATE'),
+            ('ai_platform.owner_review_active_target', 'DELETE'),
+            ('ai_platform.owner_review_active_target', 'TRUNCATE'),
+            ('ai_platform.owner_review_active_target', 'REFERENCES'),
+            ('ai_platform.owner_review_active_target', 'TRIGGER'),
+            ('ai_platform.owner_review_active_target', 'MAINTAIN'),
+            ('ai_platform.owner_review_otp_challenges', 'UPDATE'),
+            ('ai_platform.owner_review_otp_challenges', 'DELETE'),
+            ('ai_platform.owner_review_otp_challenges', 'TRUNCATE'),
+            ('ai_platform.owner_review_otp_challenges', 'REFERENCES'),
+            ('ai_platform.owner_review_otp_challenges', 'TRIGGER'),
+            ('ai_platform.owner_review_otp_challenges', 'MAINTAIN'),
+            ('ai_platform.owner_review_decision_receipts', 'UPDATE'),
+            ('ai_platform.owner_review_decision_receipts', 'DELETE'),
+            ('ai_platform.owner_review_decision_receipts', 'TRUNCATE'),
+            ('ai_platform.owner_review_decision_receipts', 'REFERENCES'),
+            ('ai_platform.owner_review_decision_receipts', 'TRIGGER'),
+            ('ai_platform.owner_review_decision_receipts', 'MAINTAIN')
+          ) AS denied(table_name, privilege_name)
+          WHERE has_table_privilege(reachable.oid, table_name, privilege_name)
+        ) OR EXISTS (
+          SELECT 1 FROM pg_attribute
+          WHERE attrelid = 'ai_platform.owner_review_otp_challenges'::regclass
+            AND attnum > 0 AND NOT attisdropped
+            AND attname NOT IN ('attempts','invalidated_at','consumed_at','otp_hmac','transport_accepted_at')
+            AND has_column_privilege(reachable.oid, attrelid, attnum, 'UPDATE')
+        ) OR EXISTS (
+          SELECT 1 FROM (VALUES
+            ('ai_platform.owner_review_active_target','SELECT'),
+            ('ai_platform.owner_review_active_target','INSERT'),
+            ('ai_platform.owner_review_active_target','UPDATE'),
+            ('ai_platform.owner_review_active_target','REFERENCES'),
+            ('ai_platform.owner_review_otp_challenges','REFERENCES'),
+            ('ai_platform.owner_review_decision_receipts','UPDATE'),
+            ('ai_platform.owner_review_decision_receipts','REFERENCES')
+          ) AS denied(table_name, privilege_name)
+          WHERE has_any_column_privilege(reachable.oid, table_name, privilege_name)
+        ) THEN
+          RAISE EXCEPTION 'owner review runtime role has unexpected effective privileges (actor %, reachable %)', actor.rolname, reachable.rolname;
+        END IF;
+      ELSE
+        -- Browser-facing roles must not inherit or assume the runtime role,
+        -- its RLS policies, any table/column privileges, or the target lock.
+        IF EXISTS (
+          SELECT 1 FROM (VALUES ('ai_platform.owner_review_active_target'),
+            ('ai_platform.owner_review_otp_challenges'),
+            ('ai_platform.owner_review_decision_receipts')) t(name)
+          CROSS JOIN (VALUES ('SELECT'),('INSERT'),('UPDATE'),('DELETE'),
+            ('TRUNCATE'),('REFERENCES'),('TRIGGER'),('MAINTAIN')) p(priv)
+          WHERE has_table_privilege(reachable.oid, t.name, p.priv)
+        ) OR EXISTS (
+          SELECT 1 FROM (VALUES ('ai_platform.owner_review_active_target'),
+            ('ai_platform.owner_review_otp_challenges'),
+            ('ai_platform.owner_review_decision_receipts')) t(name)
+          CROSS JOIN (VALUES ('SELECT'),('INSERT'),('UPDATE'),('REFERENCES')) p(priv)
+          WHERE has_any_column_privilege(reachable.oid, t.name, p.priv)
+        ) OR has_function_privilege(reachable.oid,'ai_platform.lock_owner_review_active_target()','EXECUTE')
+        THEN
+          RAISE EXCEPTION 'owner review untrusted role has unexpected effective privileges (actor %, reachable %)', actor.rolname, reachable.rolname;
+        END IF;
+      END IF;
+    END LOOP;
+  END LOOP;
 END
 $grants$;
 

@@ -8,8 +8,9 @@ import {
   vi,
 } from "vitest";
 import { createHash, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 
-const shared = vi.hoisted(() => ({ pool: null as any, runtimePool: null as any }));
+const shared = vi.hoisted(() => ({ pool: null as any, runtimePool: null as any, Pool: null as any }));
 vi.mock("@workspace/db", async () => {
   const [{ createRequire }, { drizzle }, schema] = await Promise.all([
     import("node:module"),
@@ -29,6 +30,7 @@ vi.mock("@workspace/db", async () => {
   const { Pool } = requireForDb("pg") as {
     Pool: new (options: Record<string, unknown>) => any;
   };
+  shared.Pool = Pool;
   shared.pool = new Pool({
     connectionString: url,
     max: 8,
@@ -233,6 +235,66 @@ describe.skipIf(!enabled)(
           WHERE has_table_privilege($1,t.name,p.priv)
         ) AS granted`, [role]);
         expect(access.rows[0].granted).toBe(false);
+      }
+    });
+
+    it.each([
+      { actor: "service_role", inherit: true, set: false, label: "runtime INHERIT-only" },
+      { actor: "service_role", inherit: false, set: true, label: "runtime SET-only" },
+      { actor: "anon", inherit: true, set: false, label: "anon inherits runtime" },
+      { actor: "authenticated", inherit: false, set: true, label: "authenticated assumes runtime" },
+    ])("rejects $label and rolls back the candidate migration", async ({ actor, inherit, set }) => {
+      // beforeAll has already verified the loopback PG17 disposable identity,
+      // marker and QA superuser. Each negative migration uses a fresh, unique
+      // database on that exact instance, never a live database.
+      const token = randomUUID().replace(/-/g, "");
+      const database = `qa_owner_acl_${token}`;
+      const grantedRole = actor === "service_role" ? `qa_owner_role_${token}` : "service_role";
+      const migration = readFileSync(new URL("../../migrations/20261227_dev_owner_review_decision_receipts.sql", import.meta.url), "utf8");
+      let roleCreated = false;
+      let membershipGranted = false;
+      let dbCreated = false;
+      let fixture: any;
+      try {
+        if (actor === "service_role") {
+          await shared.pool.query(`CREATE ROLE ${grantedRole} NOLOGIN`);
+          roleCreated = true;
+        }
+        const baseline = await shared.pool.query("SELECT pg_has_role($1,$2,'MEMBER') AS member", [actor, grantedRole]);
+        expect(baseline.rows[0].member).toBe(false);
+        await shared.pool.query(`GRANT ${grantedRole} TO ${actor} WITH INHERIT ${inherit ? "TRUE" : "FALSE"}, SET ${set ? "TRUE" : "FALSE"}`);
+        membershipGranted = true;
+        const membership = await shared.pool.query("SELECT pg_has_role($1,$2,'USAGE') AS inherited, pg_has_role($1,$2,'SET') AS assumable", [actor, grantedRole]);
+        expect(membership.rows[0]).toEqual({ inherited: inherit, assumable: set });
+        await shared.pool.query(`CREATE DATABASE ${database}`);
+        dbCreated = true;
+        const fixtureUrl = new URL(process.env["OWNER_REVIEW_PG17_URL"]!);
+        fixtureUrl.pathname = "/" + database;
+        fixture = new shared.Pool({ connectionString: fixtureUrl.toString(), max: 1 });
+        await fixture.query(`CREATE SCHEMA ai_platform;
+          CREATE TABLE ai_platform.internal_users(id integer PRIMARY KEY);
+          ALTER DEFAULT PRIVILEGES IN SCHEMA ai_platform GRANT ALL ON TABLES TO service_role, anon, authenticated;`);
+        if (actor === "service_role") {
+          await fixture.query(`ALTER DEFAULT PRIVILEGES IN SCHEMA ai_platform GRANT ALL ON TABLES TO ${grantedRole}`);
+        }
+        await expect(fixture.query(migration)).rejects.toThrow(/owner review (runtime|untrusted) role has unexpected effective privileges/);
+        await fixture.query("ROLLBACK");
+        const state = await fixture.query(`SELECT
+          to_regclass('ai_platform.owner_review_active_target') IS NULL AS no_target,
+          to_regclass('ai_platform.owner_review_otp_challenges') IS NULL AS no_challenge,
+          to_regclass('ai_platform.owner_review_decision_receipts') IS NULL AS no_receipt,
+          to_regprocedure('ai_platform.lock_owner_review_active_target()') IS NULL AS no_reader`);
+        expect(state.rows[0]).toEqual({ no_target: true, no_challenge: true, no_receipt: true, no_reader: true });
+      } finally {
+        if (fixture) {
+          try { await fixture.query("ROLLBACK"); } finally { await fixture.end(); }
+        }
+        try {
+          if (dbCreated) await shared.pool.query(`DROP DATABASE ${database}`);
+        } finally {
+          if (membershipGranted) await shared.pool.query(`REVOKE ${grantedRole} FROM ${actor}`);
+          if (roleCreated) await shared.pool.query(`DROP ROLE ${grantedRole}`);
+        }
       }
     });
 
