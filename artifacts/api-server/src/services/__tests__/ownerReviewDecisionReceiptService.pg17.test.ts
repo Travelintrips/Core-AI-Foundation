@@ -306,6 +306,97 @@ describe.skipIf(!enabled)(
       }
     });
 
+    it.each([
+      { kind: "parameter", path: "direct", denial: "trigger suppression authority" },
+      { kind: "parameter", path: "set", denial: "trigger suppression authority" },
+      { kind: "parameter-alter", path: "set", denial: "trigger suppression authority" },
+      { kind: "schema", path: "direct", denial: "container ownership" },
+      { kind: "schema", path: "set", denial: "container ownership" },
+      { kind: "database", path: "direct", denial: "container ownership" },
+      { kind: "admin", path: "set", denial: "role administration authority" },
+      { kind: "createrole", path: "set", denial: "role administration authority" },
+      { kind: "grant-option", path: "inherit", denial: "runtime role has unexpected effective privileges" },
+    ])("rejects $kind ($path) and fully rolls back the migration", async ({ kind, path, denial }) => {
+      const token = randomUUID().replace(/-/g, "");
+      const database = `qa_owner_acl_${token}`;
+      const delegated = `qa_owner_role_${token}`;
+      const adminTarget = `${delegated}_admin`;
+      const role = path === "direct" ? "service_role" : delegated;
+      const migration = readFileSync(new URL("../../migrations/20261227_dev_owner_review_decision_receipts.sql", import.meta.url), "utf8");
+      let delegatedCreated = false;
+      let adminCreated = false;
+      let parameterGranted = false;
+      let dbCreated = false;
+      let fixture: any;
+      const parameterPrivilege = kind === "parameter-alter" ? "ALTER SYSTEM" : "SET";
+      try {
+        if (path !== "direct") {
+          await shared.pool.query(`CREATE ROLE ${delegated} NOLOGIN`);
+          delegatedCreated = true;
+          await shared.pool.query(`GRANT ${delegated} TO service_role WITH INHERIT ${path === "inherit" ? "TRUE" : "FALSE"}, SET ${path === "set" ? "TRUE" : "FALSE"}, ADMIN FALSE`);
+          const access = await shared.pool.query("SELECT pg_has_role('service_role',$1,'USAGE') AS inherited, pg_has_role('service_role',$1,'SET') AS assumable", [delegated]);
+          expect(access.rows[0]).toEqual({ inherited: path === "inherit", assumable: path === "set" });
+        }
+        if (kind === "admin") {
+          await shared.pool.query(`CREATE ROLE ${adminTarget} NOLOGIN`);
+          adminCreated = true;
+          await shared.pool.query(`GRANT ${adminTarget} TO ${role} WITH INHERIT FALSE, SET FALSE, ADMIN TRUE`);
+          const grant = await shared.pool.query("SELECT admin_option,inherit_option,set_option FROM pg_auth_members WHERE member=$1::regrole AND roleid=$2::regrole", [role, adminTarget]);
+          expect(grant.rows).toEqual([{ admin_option: true, inherit_option: false, set_option: false }]);
+        }
+        if (kind === "createrole") {
+          await shared.pool.query(`ALTER ROLE ${role} CREATEROLE`);
+        }
+        if (kind === "parameter" || kind === "parameter-alter") {
+          const baseline = await shared.pool.query("SELECT has_parameter_privilege($1,'session_replication_role',$2) AS allowed", [role, parameterPrivilege]);
+          expect(baseline.rows[0].allowed).toBe(false);
+          await shared.pool.query(`GRANT ${parameterPrivilege} ON PARAMETER session_replication_role TO ${role}`);
+          parameterGranted = true;
+          const check = await shared.pool.query("SELECT has_parameter_privilege($1,'session_replication_role',$2) AS allowed", [role, parameterPrivilege]);
+          expect(check.rows[0].allowed).toBe(true);
+        }
+        await shared.pool.query(`CREATE DATABASE ${database}${kind === "database" ? ` OWNER ${role}` : ""}`);
+        dbCreated = true;
+        const fixtureUrl = new URL(process.env["OWNER_REVIEW_PG17_URL"]!);
+        fixtureUrl.pathname = "/" + database;
+        fixture = new shared.Pool({ connectionString: fixtureUrl.toString(), max: 1 });
+        await fixture.query(`CREATE SCHEMA ai_platform;
+          CREATE TABLE ai_platform.internal_users(id integer PRIMARY KEY);
+          ALTER DEFAULT PRIVILEGES IN SCHEMA ai_platform GRANT ALL ON TABLES TO service_role, anon, authenticated;`);
+        if (kind === "schema") await fixture.query(`ALTER SCHEMA ai_platform OWNER TO ${role}`);
+        let candidate = migration;
+        if (kind === "grant-option") {
+          // Seed precisely one otherwise allowed privilege, but with delegation
+          // authority, just before the actual ACL gate. This models a residual
+          // object ACL in the migration transaction without pre-creating any
+          // receipt object. Do not modify the gate or the production SQL file.
+          const marker = "DO $grants$";
+          expect(migration.split(marker)).toHaveLength(2);
+          candidate = migration.replace(marker,
+            `GRANT SELECT ON ai_platform.owner_review_decision_receipts TO ${role} WITH GRANT OPTION;\n${marker}`);
+        }
+        await expect(fixture.query(candidate)).rejects.toThrow(denial);
+        await fixture.query("ROLLBACK");
+        const state = await fixture.query(`SELECT
+          to_regclass('ai_platform.owner_review_active_target') IS NULL AS no_target,
+          to_regclass('ai_platform.owner_review_otp_challenges') IS NULL AS no_challenge,
+          to_regclass('ai_platform.owner_review_decision_receipts') IS NULL AS no_receipt,
+          to_regprocedure('ai_platform.lock_owner_review_active_target()') IS NULL AS no_reader`);
+        expect(state.rows[0]).toEqual({ no_target: true, no_challenge: true, no_receipt: true, no_reader: true });
+      } finally {
+        if (fixture) {
+          try { await fixture.query("ROLLBACK"); } finally { await fixture.end(); }
+        }
+        try {
+          if (dbCreated) await shared.pool.query(`DROP DATABASE ${database}`);
+        } finally {
+          if (parameterGranted) await shared.pool.query(`REVOKE ${parameterPrivilege} ON PARAMETER session_replication_role FROM ${role}`);
+          if (adminCreated) await shared.pool.query(`DROP ROLE ${adminTarget}`);
+          if (delegatedCreated) await shared.pool.query(`DROP ROLE ${delegated}`);
+        }
+      }
+    });
+
     it("prevents challenge deletion and truncation even after attempt exhaustion", async () => {
       const input = await selectTarget("NO_RESET");
       const challenge = await issueActivated(owner, ownerSession, input);

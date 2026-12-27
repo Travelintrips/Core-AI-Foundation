@@ -338,6 +338,22 @@ BEGIN
       ) THEN
         RAISE EXCEPTION 'owner review role has unexpected role administration authority (actor %, reachable %)', actor.rolname, reachable.rolname;
       END IF;
+      -- Object ACL checks alone cannot protect against owners dropping the
+      -- containing schema/database or a runtime disabling integrity triggers.
+      IF EXISTS (
+        SELECT 1 FROM pg_namespace n WHERE n.nspname = 'ai_platform'
+          AND pg_has_role(reachable.oid, n.nspowner, 'USAGE')
+      ) OR EXISTS (
+        SELECT 1 FROM pg_database d WHERE d.datname = current_database()
+          AND pg_has_role(reachable.oid, d.datdba, 'USAGE')
+      ) THEN
+        RAISE EXCEPTION 'owner review role has unexpected container ownership (actor %, reachable %)', actor.rolname, reachable.rolname;
+      END IF;
+      IF has_parameter_privilege(reachable.oid, 'session_replication_role', 'SET')
+        OR has_parameter_privilege(reachable.oid, 'session_replication_role', 'ALTER SYSTEM')
+      THEN
+        RAISE EXCEPTION 'owner review role has unexpected trigger suppression authority (actor %, reachable %)', actor.rolname, reachable.rolname;
+      END IF;
       IF actor.rolname = 'service_role' THEN
         IF EXISTS (
           SELECT 1 FROM (VALUES
