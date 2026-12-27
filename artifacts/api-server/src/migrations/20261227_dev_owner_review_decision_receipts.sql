@@ -303,6 +303,15 @@ CREATE TRIGGER owner_review_challenge_transition
 
 ALTER TABLE ai_platform.owner_review_otp_challenges ENABLE ROW LEVEL SECURITY;
 ALTER TABLE ai_platform.owner_review_decision_receipts ENABLE ROW LEVEL SECURITY;
+-- Trigger functions are invoked by their attached triggers; application roles
+-- do not need direct EXECUTE. The sole callable function is the fixed target
+-- reader, granted explicitly to service_role below.
+REVOKE ALL ON FUNCTION ai_platform.rotate_owner_review_target_revision() FROM PUBLIC;
+REVOKE ALL ON FUNCTION ai_platform.lock_owner_review_active_target() FROM PUBLIC;
+REVOKE ALL ON FUNCTION ai_platform.reject_owner_review_receipt_mutation() FROM PUBLIC;
+REVOKE ALL ON FUNCTION ai_platform.check_owner_review_receipt_binding() FROM PUBLIC;
+REVOKE ALL ON FUNCTION ai_platform.check_owner_review_consumption_binding() FROM PUBLIC;
+REVOKE ALL ON FUNCTION ai_platform.guard_owner_review_challenge_transition() FROM PUBLIC;
 
 -- Remove broad default grants before applying an explicit allowlist. RLS
 -- cannot protect TRUNCATE or a BYPASSRLS role; privilege revocation is required.
@@ -316,7 +325,12 @@ DECLARE
 BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
     EXECUTE 'REVOKE ALL ON ai_platform.owner_review_active_target, ai_platform.owner_review_otp_challenges, ai_platform.owner_review_decision_receipts FROM service_role';
+    EXECUTE 'REVOKE ALL ON FUNCTION ai_platform.rotate_owner_review_target_revision() FROM service_role';
     EXECUTE 'REVOKE ALL ON FUNCTION ai_platform.lock_owner_review_active_target() FROM service_role';
+    EXECUTE 'REVOKE ALL ON FUNCTION ai_platform.reject_owner_review_receipt_mutation() FROM service_role';
+    EXECUTE 'REVOKE ALL ON FUNCTION ai_platform.check_owner_review_receipt_binding() FROM service_role';
+    EXECUTE 'REVOKE ALL ON FUNCTION ai_platform.check_owner_review_consumption_binding() FROM service_role';
+    EXECUTE 'REVOKE ALL ON FUNCTION ai_platform.guard_owner_review_challenge_transition() FROM service_role';
     EXECUTE 'GRANT EXECUTE ON FUNCTION ai_platform.lock_owner_review_active_target() TO service_role';
     EXECUTE 'GRANT SELECT, INSERT ON ai_platform.owner_review_otp_challenges TO service_role';
     EXECUTE 'GRANT UPDATE (attempts, invalidated_at, consumed_at, otp_hmac, transport_accepted_at) ON ai_platform.owner_review_otp_challenges TO service_role';
@@ -335,11 +349,21 @@ BEGIN
   END IF;
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
     EXECUTE 'REVOKE ALL ON ai_platform.owner_review_active_target, ai_platform.owner_review_otp_challenges, ai_platform.owner_review_decision_receipts FROM anon';
+    EXECUTE 'REVOKE ALL ON FUNCTION ai_platform.rotate_owner_review_target_revision() FROM anon';
     EXECUTE 'REVOKE ALL ON FUNCTION ai_platform.lock_owner_review_active_target() FROM anon';
+    EXECUTE 'REVOKE ALL ON FUNCTION ai_platform.reject_owner_review_receipt_mutation() FROM anon';
+    EXECUTE 'REVOKE ALL ON FUNCTION ai_platform.check_owner_review_receipt_binding() FROM anon';
+    EXECUTE 'REVOKE ALL ON FUNCTION ai_platform.check_owner_review_consumption_binding() FROM anon';
+    EXECUTE 'REVOKE ALL ON FUNCTION ai_platform.guard_owner_review_challenge_transition() FROM anon';
   END IF;
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
     EXECUTE 'REVOKE ALL ON ai_platform.owner_review_active_target, ai_platform.owner_review_otp_challenges, ai_platform.owner_review_decision_receipts FROM authenticated';
+    EXECUTE 'REVOKE ALL ON FUNCTION ai_platform.rotate_owner_review_target_revision() FROM authenticated';
     EXECUTE 'REVOKE ALL ON FUNCTION ai_platform.lock_owner_review_active_target() FROM authenticated';
+    EXECUTE 'REVOKE ALL ON FUNCTION ai_platform.reject_owner_review_receipt_mutation() FROM authenticated';
+    EXECUTE 'REVOKE ALL ON FUNCTION ai_platform.check_owner_review_receipt_binding() FROM authenticated';
+    EXECUTE 'REVOKE ALL ON FUNCTION ai_platform.check_owner_review_consumption_binding() FROM authenticated';
+    EXECUTE 'REVOKE ALL ON FUNCTION ai_platform.guard_owner_review_challenge_transition() FROM authenticated';
   END IF;
   -- Evaluate immediate effective privileges (including INHERIT membership)
   -- plus every role reachable via SET ROLE. PostgreSQL 17 distinguishes
@@ -494,6 +518,32 @@ BEGIN
       )
   ) THEN
     RAISE EXCEPTION 'owner review protected table has unexpected ACL grantee or privilege';
+  END IF;
+  -- Fail closed on every direct function ACL grantee, including default grants.
+  -- Only service_role may execute the fixed target reader; trigger functions
+  -- are not directly callable by application roles.
+  IF EXISTS (
+    SELECT 1
+    FROM pg_proc p
+    JOIN pg_namespace n ON n.oid = p.pronamespace
+    CROSS JOIN LATERAL aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) acl
+    WHERE n.nspname = 'ai_platform'
+      AND p.proname IN (
+        'rotate_owner_review_target_revision','lock_owner_review_active_target',
+        'reject_owner_review_receipt_mutation','check_owner_review_receipt_binding',
+        'check_owner_review_consumption_binding','guard_owner_review_challenge_transition'
+      )
+      AND p.pronargs = 0
+      AND acl.grantee <> p.proowner
+      AND NOT (
+        acl.grantee <> 0
+        AND EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role' AND oid = acl.grantee)
+        AND NOT acl.is_grantable
+        AND p.proname = 'lock_owner_review_active_target'
+        AND acl.privilege_type = 'EXECUTE'
+      )
+  ) THEN
+    RAISE EXCEPTION 'owner review protected function has unexpected ACL grantee or privilege';
   END IF;
   IF EXISTS (
     SELECT 1
