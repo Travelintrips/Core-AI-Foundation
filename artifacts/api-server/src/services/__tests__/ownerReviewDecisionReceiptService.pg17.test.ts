@@ -174,11 +174,24 @@ afterAll(async () => {
 describe.skipIf(!enabled)(
   "Owner review decision receipt on disposable PostgreSQL 17",
   () => {
-    it("grants the runtime role only the challenge state columns and no receipt mutation privileges", async () => {
+    it("removes broad default grants and gives the runtime role only the intended privileges", async () => {
+      // The disposable fixture deliberately grants all table privileges by
+      // default before applying the migration. Prove that the test exercises
+      // that deployment condition rather than an already-restricted schema.
+      const defaults = await shared.pool.query(`SELECT count(*)::int AS count
+        FROM pg_default_acl d CROSS JOIN LATERAL aclexplode(d.defaclacl) a
+        JOIN pg_roles r ON r.oid=a.grantee
+        WHERE d.defaclnamespace='ai_platform'::regnamespace AND d.defaclobjtype='r'
+          AND r.rolname='service_role' AND a.privilege_type IN ('DELETE','TRUNCATE')`);
+      expect(defaults.rows[0].count).toBe(2);
       const result = await shared.pool.query(`SELECT
       has_table_privilege('service_role','ai_platform.owner_review_otp_challenges','SELECT') AS challenge_select,
       has_table_privilege('service_role','ai_platform.owner_review_otp_challenges','INSERT') AS challenge_insert,
       has_table_privilege('service_role','ai_platform.owner_review_otp_challenges','UPDATE') AS challenge_table_update,
+      has_table_privilege('service_role','ai_platform.owner_review_otp_challenges','DELETE') AS challenge_delete,
+      has_table_privilege('service_role','ai_platform.owner_review_otp_challenges','TRUNCATE') AS challenge_truncate,
+      has_table_privilege('service_role','ai_platform.owner_review_otp_challenges','TRIGGER') AS challenge_trigger,
+      has_table_privilege('service_role','ai_platform.owner_review_otp_challenges','REFERENCES') AS challenge_references,
       has_column_privilege('service_role','ai_platform.owner_review_otp_challenges','attempts','UPDATE') AS attempts_update,
       has_column_privilege('service_role','ai_platform.owner_review_otp_challenges','consumed_at','UPDATE') AS consumed_update,
       has_column_privilege('service_role','ai_platform.owner_review_otp_challenges','source_sha','UPDATE') AS source_update,
@@ -193,6 +206,10 @@ describe.skipIf(!enabled)(
         challenge_select: true,
         challenge_insert: true,
         challenge_table_update: false,
+        challenge_delete: false,
+        challenge_truncate: false,
+        challenge_trigger: false,
+        challenge_references: false,
         attempts_update: true,
         consumed_update: true,
         source_update: false,
@@ -204,6 +221,40 @@ describe.skipIf(!enabled)(
         target_delete: false,
         target_lock: true,
       });
+      const policies = await shared.pool.query(`SELECT cmd FROM pg_policies
+        WHERE schemaname='ai_platform' AND tablename='owner_review_otp_challenges'
+        AND 'service_role'=ANY(roles) ORDER BY cmd`);
+      expect(policies.rows.map((row: { cmd: string }) => row.cmd)).toEqual(["INSERT","SELECT","UPDATE"]);
+      for (const role of ["anon", "authenticated"]) {
+        const access = await shared.pool.query(`SELECT EXISTS (
+          SELECT 1 FROM (VALUES ('ai_platform.owner_review_active_target'),
+          ('ai_platform.owner_review_otp_challenges'),('ai_platform.owner_review_decision_receipts')) t(name)
+          CROSS JOIN (VALUES ('SELECT'),('INSERT'),('UPDATE'),('DELETE'),('TRUNCATE'),('REFERENCES'),('TRIGGER')) p(priv)
+          WHERE has_table_privilege($1,t.name,p.priv)
+        ) AS granted`, [role]);
+        expect(access.rows[0].granted).toBe(false);
+      }
+    });
+
+    it("prevents challenge deletion and truncation even after attempt exhaustion", async () => {
+      const input = await selectTarget("NO_RESET");
+      const challenge = await issueActivated(owner, ownerSession, input);
+      // Set the genuine exhausted terminal state via the restricted role.
+      await shared.runtimePool.query("UPDATE ai_platform.owner_review_otp_challenges SET attempts=5,invalidated_at=clock_timestamp(),otp_hmac=repeat('0',64) WHERE id=$1", [challenge.id]);
+      await expect(shared.runtimePool.query("DELETE FROM ai_platform.owner_review_otp_challenges WHERE id=$1", [challenge.id])).rejects.toThrow(/permission denied/);
+      const client = await shared.runtimePool.connect();
+      try {
+        await client.query("BEGIN");
+        await expect(client.query("TRUNCATE ai_platform.owner_review_otp_challenges CASCADE")).rejects.toThrow(/permission denied/);
+      } finally {
+        await client.query("ROLLBACK");
+        client.release();
+      }
+      const state = await shared.pool.query("SELECT attempts,invalidated_at,consumed_at FROM ai_platform.owner_review_otp_challenges WHERE id=$1", [challenge.id]);
+      expect(state.rows[0].attempts).toBe(5);
+      expect(state.rows[0].invalidated_at).not.toBeNull();
+      expect(state.rows[0].consumed_at).toBeNull();
+      expect(await consumeOwnerReviewOtpChallenge({ id: challenge.id, code: challenge.code, owner, sessionCookie: ownerSession })).toEqual({ ok:false, reason:"attempts_exhausted" });
     });
 
     it("stores only HMAC/fingerprints and appends one canonical DESIGN_ONLY receipt", async () => {
