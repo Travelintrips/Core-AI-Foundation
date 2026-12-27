@@ -8,34 +8,31 @@ import {
   verifyOwnerReviewCsrfToken,
 } from "../ownerReviewDecisionReceiptService.js";
 
-vi.mock("@workspace/db", () => ({ db: {}, internalUsersTable: { id: {} } }));
+const mocks = vi.hoisted(() => ({ execute: vi.fn() }));
+vi.mock("@workspace/db", () => ({ db: { execute: mocks.execute }, internalUsersTable: { id: {} } }));
 vi.mock("@workspace/db/schema", () => ({
   ownerReviewOtpChallengesTable: {},
   ownerReviewDecisionReceiptsTable: {},
 }));
 
 const originalPepper = process.env["OWNER_REVIEW_OTP_PEPPER"];
-const targetKeys = [
-  "OWNER_REVIEW_TARGET_REVIEW_ID",
-  "OWNER_REVIEW_TARGET_SOURCE_SHA",
-  "OWNER_REVIEW_TARGET_MANIFEST_SHA256",
-  "OWNER_REVIEW_TARGET_REVIEWER_REPORT_SHA256",
-  "OWNER_REVIEW_TARGET_REVIEWER_RUN_REF",
-  "OWNER_REVIEW_TARGET_REVIEWER_VERDICT",
-] as const;
-const originalTarget = Object.fromEntries(
-  targetKeys.map((key) => [key, process.env[key]]),
-);
+const originalAppEnv = process.env["APP_ENV"];
+const targetRow = {
+  revision: "12345678-1234-4234-8234-123456789abc",
+  review_id: "PR-2056",
+  source_sha: "a".repeat(40),
+  manifest_sha256: "b".repeat(64),
+  reviewer_report_sha256: "c".repeat(64),
+  reviewer_run_ref: "native-run-2056",
+  reviewer_verdict: "PASS_SOURCE_ONLY",
+};
 
 afterEach(() => {
-  if (originalPepper === undefined)
-    delete process.env["OWNER_REVIEW_OTP_PEPPER"];
+  if (originalPepper === undefined) delete process.env["OWNER_REVIEW_OTP_PEPPER"];
   else process.env["OWNER_REVIEW_OTP_PEPPER"] = originalPepper;
-  for (const key of targetKeys) {
-    const value = originalTarget[key];
-    if (value === undefined) delete process.env[key];
-    else process.env[key] = value;
-  }
+  if (originalAppEnv === undefined) delete process.env["APP_ENV"];
+  else process.env["APP_ENV"] = originalAppEnv;
+  mocks.execute.mockReset();
 });
 
 describe("Owner review receipt canonical integrity", () => {
@@ -78,30 +75,21 @@ describe("Owner review receipt canonical integrity", () => {
     expect(session).not.toContain("synthetic-session-cookie");
   });
 
-  it("requires a complete server-owned review target and rejects browser review-ID mismatch", () => {
-    for (const key of targetKeys) delete process.env[key];
-    expect(() => getOwnerReviewTarget()).toThrow(
-      "OWNER_REVIEW_TARGET_NOT_CONFIGURED_OR_MISMATCHED",
-    );
-    process.env["OWNER_REVIEW_TARGET_REVIEW_ID"] = "PR-2055";
-    process.env["OWNER_REVIEW_TARGET_SOURCE_SHA"] = "a".repeat(40);
-    process.env["OWNER_REVIEW_TARGET_MANIFEST_SHA256"] = "b".repeat(64);
-    process.env["OWNER_REVIEW_TARGET_REVIEWER_REPORT_SHA256"] = "c".repeat(64);
-    process.env["OWNER_REVIEW_TARGET_REVIEWER_RUN_REF"] = "native-run-2055";
-    process.env["OWNER_REVIEW_TARGET_REVIEWER_VERDICT"] = "PASS_SOURCE_ONLY";
-    expect(getOwnerReviewTarget("PR-2055").sourceSha).toBe("a".repeat(40));
+  it("requires the shared target and rejects stale version or mismatched review ID", async () => {
+    process.env["APP_ENV"] = "development";
     process.env["OWNER_REVIEW_OTP_PEPPER"] = "synthetic-disposable-owner-review-pepper-32-bytes-minimum";
-    const target = getOwnerReviewTarget();
+    mocks.execute.mockResolvedValue({ rows: [] });
+    await expect(getOwnerReviewTarget()).rejects.toThrow("OWNER_REVIEW_TARGET_NOT_CONFIGURED_OR_MISMATCHED");
+    mocks.execute.mockResolvedValue({ rows: [targetRow] });
+    const target = await getOwnerReviewTarget("PR-2056");
+    expect(target.sourceSha).toBe("a".repeat(40));
     const version = getOwnerReviewTargetVersion(target);
-    expect(getOwnerReviewTarget(target.reviewId, version)).toEqual(target);
+    expect(await getOwnerReviewTarget(target.reviewId, version)).toEqual(target);
     expect(getOwnerReviewTargetVersion(target)).toBe(version);
-    process.env["OWNER_REVIEW_TARGET_MANIFEST_SHA256"] = "d".repeat(64);
-    expect(getOwnerReviewTargetVersion(getOwnerReviewTarget())).not.toBe(version);
-    expect(() => getOwnerReviewTarget(target.reviewId, version)).toThrow("OWNER_REVIEW_TARGET_SUPERSEDED");
-
-    expect(() => getOwnerReviewTarget("PR-2056")).toThrow(
-      "OWNER_REVIEW_TARGET_NOT_CONFIGURED_OR_MISMATCHED",
-    );
+    mocks.execute.mockResolvedValue({ rows: [{ ...targetRow, revision: "abcdefab-abcd-4abc-8abc-abcdefabcdef" }] });
+    expect(getOwnerReviewTargetVersion(await getOwnerReviewTarget())).not.toBe(version);
+    await expect(getOwnerReviewTarget(target.reviewId, version)).rejects.toThrow("OWNER_REVIEW_TARGET_SUPERSEDED");
+    await expect(getOwnerReviewTarget("PR-2055")).rejects.toThrow("OWNER_REVIEW_TARGET_NOT_CONFIGURED_OR_MISMATCHED");
   });
 
   it("fails closed when the dedicated OTP pepper is absent or too short", () => {

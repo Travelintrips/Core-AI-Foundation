@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import express from "express";
+import { createHash } from "node:crypto";
 import request from "supertest";
 
 const mocks = vi.hoisted(() => ({
@@ -80,6 +81,9 @@ app.use(express.json());
 app.use(require("cookie-parser")());
 app.use(ownerReviewReceiptsRouter);
 
+const payloadCanonical = '{"purpose":"DESIGN_ONLY"}';
+const payloadSha256 = createHash("sha256").update(payloadCanonical).digest("hex");
+
 const evidence = {
   reviewId: "PR-2055",
   targetVersion: "e".repeat(64),
@@ -92,13 +96,14 @@ beforeEach(() => {
     "synthetic-disposable-owner-review-pepper-32-bytes-minimum";
   process.env["OWNER_REVIEW_ALLOWED_ORIGIN"] = "https://dev.cstlogistic.co.id";
   mocks.issue.mockImplementation(async () => ({
-    target: mocks.getTarget(),
+    target: await mocks.getTarget(),
     recipientEmail: "owner@example.test",
     id: "11111111-1111-4111-8111-111111111111",
     code: "12345678",
     expiresAt: new Date("2026-12-27T10:05:00.000Z"),
   }));
-  mocks.getTarget.mockReturnValue({
+  mocks.getTarget.mockResolvedValue({
+    targetRevision: "12345678-1234-4234-8234-123456789abc",
     reviewId: "PR-2055",
     sourceSha: "a".repeat(40),
     manifestSha256: "b".repeat(64),
@@ -119,8 +124,8 @@ beforeEach(() => {
   mocks.consume.mockResolvedValue({
     ok: true,
     receiptId: "22222222-2222-4222-8222-222222222222",
-    payloadSha256: "d".repeat(64),
-    payloadCanonical: JSON.stringify({ purpose: "DESIGN_ONLY" }),
+    payloadSha256,
+    payloadCanonical,
   });
   mocks.verify.mockResolvedValue({ ok: true });
   mocks.send.mockResolvedValue({ ok: true });
@@ -179,7 +184,7 @@ describe("Owner review decision receipt route", () => {
   });
 
   it("rejects a design approval when the server-bound reviewer verdict is not PASS_SOURCE_ONLY", async () => {
-    mocks.getTarget.mockReturnValue({
+    mocks.getTarget.mockResolvedValue({
       reviewId: "PR-2055",
       sourceSha: "a".repeat(40),
       manifestSha256: "b".repeat(64),
@@ -264,13 +269,16 @@ describe("Owner review decision receipt route", () => {
   it("reads back a committed receipt only through the bound session", async () => {
     mocks.getReceipt.mockResolvedValue({
       ok: true, receiptId: "22222222-2222-4222-8222-222222222222",
-      payloadSha256: "d".repeat(64), payloadCanonical: '{"purpose":"DESIGN_ONLY"}',
+      payloadSha256, payloadCanonical,
     });
     const response = await request(app).get("/internal/owner-review/receipts/11111111-1111-4111-8111-111111111111")
       .set("Cookie", "internal_session=owner-session")
       .set("Origin", "https://dev.cstlogistic.co.id").set("Host", "dev.cstlogistic.co.id");
     expect(response.status).toBe(200);
     expect(response.body.releaseDecision).toBe("NO_GO");
+    expect(response.body.payloadCanonical).toBe(payloadCanonical);
+    expect(createHash("sha256").update(response.body.payloadCanonical).digest("hex")).toBe(response.body.payloadSha256);
+    expect(JSON.parse(response.body.payloadCanonical)).toEqual(response.body.receipt);
     expect(mocks.getReceipt).toHaveBeenCalledWith(expect.objectContaining({ sessionCookie: "owner-session" }));
   });
 
@@ -322,6 +330,9 @@ describe("Owner review decision receipt route", () => {
         sessionCookie: "owner-session",
       }),
     );
+    expect(response.body.payloadCanonical).toBe(payloadCanonical);
+    expect(createHash("sha256").update(response.body.payloadCanonical).digest("hex")).toBe(response.body.payloadSha256);
+    expect(JSON.parse(response.body.payloadCanonical)).toEqual(response.body.receipt);
     expect(response.body.authority).toBe("OWNER_DESIGN_ONLY");
     expect(response.body.releaseDecision).toBe("NO_GO");
   });

@@ -120,10 +120,10 @@ const ownerMutation = [
 router.get(
   "/internal/owner-review/pending",
   ...ownerReadOnly,
-  (_req, res): void => {
+  async (_req, res): Promise<void> => {
     try {
       res.setHeader("Cache-Control", "no-store");
-      const target = getOwnerReviewTarget();
+      const target = await getOwnerReviewTarget();
       res.json({
         target,
         targetVersion: getOwnerReviewTargetVersion(target),
@@ -175,9 +175,9 @@ router.post(
         .json({ error: "Owner review step-up is not configured for DEV." });
       return;
     }
-    let target: ReturnType<typeof getOwnerReviewTarget>;
+    let target: Awaited<ReturnType<typeof getOwnerReviewTarget>>;
     try {
-      target = getOwnerReviewTarget(parsed.data.reviewId, parsed.data.targetVersion);
+      target = await getOwnerReviewTarget(parsed.data.reviewId, parsed.data.targetVersion);
     } catch {
       res.status(409).json({
         error: "Review ID does not match the server-bound evidence target.",
@@ -235,6 +235,7 @@ router.post(
     const lines = [
       "A design-only Owner decision was requested for CST-DEV.",
       `Review: ${bound.reviewId}`,
+      `Target revision: ${bound.targetRevision}`,
       `Source SHA: ${bound.sourceSha}`,
       `Manifest SHA-256: ${bound.manifestSha256}`,
       `Reviewer report SHA-256: ${bound.reviewerReportSha256}`,
@@ -336,6 +337,7 @@ router.post(
         ok: true,
         receiptId: result.receiptId,
         payloadSha256: result.payloadSha256,
+        payloadCanonical: result.payloadCanonical,
         receipt: JSON.parse(result.payloadCanonical),
         authority: "OWNER_DESIGN_ONLY",
         releaseDecision: "NO_GO",
@@ -372,6 +374,7 @@ router.get(
         ok: true,
         receiptId: result.receiptId,
         payloadSha256: result.payloadSha256,
+        payloadCanonical: result.payloadCanonical,
         receipt: JSON.parse(result.payloadCanonical),
         authority: "OWNER_DESIGN_ONLY",
         releaseDecision: "NO_GO",

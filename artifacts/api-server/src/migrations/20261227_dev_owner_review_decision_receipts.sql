@@ -2,6 +2,45 @@
 -- Source-only PR migration. Do not run against an active database until separately approved.
 BEGIN;
 
+-- Empty by default. Only a separately authorized database administrator
+-- may pin/rotate the shared DEV target. The runtime role cannot write it.
+CREATE TABLE IF NOT EXISTS ai_platform.owner_review_active_target (
+  singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+  revision uuid NOT NULL DEFAULT gen_random_uuid(),
+  review_id text NOT NULL CHECK (char_length(review_id) BETWEEN 1 AND 160),
+  source_sha text NOT NULL CHECK (source_sha ~ '^[a-f0-9]{40}$'),
+  manifest_sha256 text NOT NULL CHECK (manifest_sha256 ~ '^[a-f0-9]{64}$'),
+  reviewer_report_sha256 text NOT NULL CHECK (reviewer_report_sha256 ~ '^[a-f0-9]{64}$'),
+  reviewer_run_ref text NOT NULL CHECK (char_length(reviewer_run_ref) BETWEEN 1 AND 200),
+  reviewer_verdict text NOT NULL CHECK (reviewer_verdict IN ('PASS_SOURCE_ONLY','REVISE','REJECTED','REVIEW_INCOMPLETE'))
+);
+ALTER TABLE ai_platform.owner_review_active_target ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON ai_platform.owner_review_active_target FROM PUBLIC;
+
+-- Even re-pinning identical evidence gets a fresh revision; no stale
+-- challenge can become current again after a target rotation (ABA).
+CREATE OR REPLACE FUNCTION ai_platform.rotate_owner_review_target_revision()
+RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  NEW.revision := gen_random_uuid();
+  RETURN NEW;
+END;
+$$;
+DROP TRIGGER IF EXISTS owner_review_target_revision_rotation ON ai_platform.owner_review_active_target;
+CREATE TRIGGER owner_review_target_revision_rotation
+  BEFORE INSERT OR UPDATE ON ai_platform.owner_review_active_target
+  FOR EACH ROW EXECUTE FUNCTION ai_platform.rotate_owner_review_target_revision();
+
+-- FOR SHARE requires UPDATE privileges on a table. This narrow fixed-query
+-- definer function permits a transaction-held row lock without granting the
+-- service role target UPDATE/INSERT/DELETE or any arbitrary SQL.
+CREATE OR REPLACE FUNCTION ai_platform.lock_owner_review_active_target()
+RETURNS SETOF ai_platform.owner_review_active_target
+LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT * FROM ai_platform.owner_review_active_target WHERE singleton FOR SHARE
+$$;
+REVOKE ALL ON FUNCTION ai_platform.lock_owner_review_active_target() FROM PUBLIC;
+
 CREATE TABLE IF NOT EXISTS ai_platform.owner_review_otp_challenges (
   id uuid PRIMARY KEY,
   owner_user_id integer NOT NULL REFERENCES ai_platform.internal_users(id),
@@ -9,6 +48,7 @@ CREATE TABLE IF NOT EXISTS ai_platform.owner_review_otp_challenges (
   session_fingerprint text NOT NULL CHECK (session_fingerprint ~ '^[a-f0-9]{64}$'),
   project text NOT NULL CHECK (project = 'CST-DEV'),
   environment text NOT NULL CHECK (environment = 'development'),
+  target_revision uuid NOT NULL,
   review_id text NOT NULL CHECK (char_length(review_id) BETWEEN 1 AND 160),
   source_sha text NOT NULL CHECK (source_sha ~ '^[a-f0-9]{40}$'),
   manifest_sha256 text NOT NULL CHECK (manifest_sha256 ~ '^[a-f0-9]{64}$'),
@@ -26,12 +66,14 @@ CREATE TABLE IF NOT EXISTS ai_platform.owner_review_otp_challenges (
   invalidated_at timestamptz,
   created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   CHECK (decision <> 'APPROVED_DESIGN_ONLY' OR reviewer_verdict = 'PASS_SOURCE_ONLY'),
-  CHECK (transport_accepted_at IS NULL OR transport_accepted_at >= created_at),
+  CHECK (transport_accepted_at IS NULL OR (transport_accepted_at >= created_at AND transport_accepted_at < expires_at)),
   CHECK (consumed_at IS NULL OR (
     transport_accepted_at IS NOT NULL AND consumed_at >= transport_accepted_at
+    AND consumed_at < expires_at AND attempts < 5
     AND invalidated_at IS NULL AND otp_hmac = repeat('0', 64)
   )),
-  CHECK (invalidated_at IS NULL OR otp_hmac = repeat('0', 64))
+  CHECK (invalidated_at IS NULL OR otp_hmac = repeat('0', 64)),
+  CHECK (attempts < 5 OR invalidated_at IS NOT NULL)
 );
 
 CREATE INDEX IF NOT EXISTS owner_review_otp_challenges_owner_review_idx
@@ -79,10 +121,11 @@ CREATE TRIGGER owner_review_receipt_no_truncate
 -- Both sides of consumption must exist in the same committed transaction.
 -- Service-role inserts cannot bypass the receipt/challenge tuple binding.
 CREATE OR REPLACE FUNCTION ai_platform.check_owner_review_receipt_binding()
-RETURNS trigger LANGUAGE plpgsql AS $$
+RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   c ai_platform.owner_review_otp_challenges%ROWTYPE;
-  p jsonb;
+  expected jsonb;
+  expected_canonical text;
 BEGIN
   SELECT * INTO c FROM ai_platform.owner_review_otp_challenges
     WHERE id = NEW.challenge_id;
@@ -93,34 +136,44 @@ BEGIN
   THEN
     RAISE EXCEPTION 'owner review receipt challenge binding mismatch';
   END IF;
-  p := NEW.payload_canonical::jsonb;
-  IF jsonb_typeof(p) IS DISTINCT FROM 'object'
-    OR (SELECT count(*) FROM jsonb_object_keys(p)) <> 20
-    OR jsonb_typeof(p->'ownerUserId') IS DISTINCT FROM 'number'
-    OR jsonb_typeof(p->'schemaVersion') IS DISTINCT FROM 'number'
-    OR NEW.payload_sha256 IS DISTINCT FROM encode(sha256(convert_to(NEW.payload_canonical, 'UTF8')), 'hex')
-    OR p->>'challengeId' IS DISTINCT FROM c.id::text
-    OR p->>'receiptId' IS DISTINCT FROM NEW.id::text
-    OR p->>'ownerUserId' IS DISTINCT FROM c.owner_user_id::text
-    OR p->>'decision' IS DISTINCT FROM c.decision
-    OR p->>'purpose' IS DISTINCT FROM c.purpose
-    OR p->>'sourceSha' IS DISTINCT FROM c.source_sha
-    OR p->>'manifestSha256' IS DISTINCT FROM c.manifest_sha256
-    OR p->>'reviewerReportSha256' IS DISTINCT FROM c.reviewer_report_sha256
-    OR p->>'reviewId' IS DISTINCT FROM c.review_id
-    OR p->>'reviewerRunRef' IS DISTINCT FROM c.reviewer_run_ref
-    OR p->>'reviewerVerdict' IS DISTINCT FROM c.reviewer_verdict
-    OR p->>'project' IS DISTINCT FROM c.project
-    OR p->>'environment' IS DISTINCT FROM c.environment
-    OR p->>'nonceHash' IS DISTINCT FROM c.nonce_hash
-    OR p->>'ownerEmailFingerprint' IS DISTINCT FROM c.owner_email_fingerprint
-    OR p->>'sessionFingerprint' IS DISTINCT FROM c.session_fingerprint
-    OR p->>'authMethod' IS DISTINCT FROM 'email_otp_step_up'
-    OR p->>'verifier' IS DISTINCT FROM 'owner-review-receipt-v1'
-    OR p->>'schemaVersion' IS DISTINCT FROM '1'
-    OR (p->>'issuedAt')::timestamptz IS DISTINCT FROM NEW.issued_at
+  -- Build the only allowed payload from typed immutable row values, then
+  -- serialize scalar fields in ASCII key order, without whitespace. Comparing
+  -- exact text (not a jsonb projection) rejects duplicate keys, extra keys,
+  -- noncanonical numbers/escapes/formatting, and mismatched digest bytes.
+  IF NEW.issued_at <> date_trunc('milliseconds', NEW.issued_at)
+     OR NEW.issued_at < date_trunc('milliseconds', c.transport_accepted_at)
+     OR NEW.issued_at > c.consumed_at OR NEW.issued_at >= c.expires_at THEN
+    RAISE EXCEPTION 'owner review receipt timestamp binding mismatch';
+  END IF;
+  expected := jsonb_build_object(
+    'authMethod', 'email_otp_step_up',
+    'challengeId', c.id::text,
+    'decision', c.decision,
+    'environment', c.environment,
+    'issuedAt', to_char(NEW.issued_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+    'manifestSha256', c.manifest_sha256,
+    'nonceHash', c.nonce_hash,
+    'ownerEmailFingerprint', c.owner_email_fingerprint,
+    'ownerUserId', c.owner_user_id,
+    'project', c.project,
+    'purpose', c.purpose,
+    'receiptId', NEW.id::text,
+    'reviewId', c.review_id,
+    'reviewerReportSha256', c.reviewer_report_sha256,
+    'reviewerRunRef', c.reviewer_run_ref,
+    'reviewerVerdict', c.reviewer_verdict,
+    'schemaVersion', 1,
+    'sessionFingerprint', c.session_fingerprint,
+    'sourceSha', c.source_sha,
+    'targetRevision', c.target_revision::text,
+    'verifier', 'owner-review-receipt-v1'
+  );
+  SELECT '{' || string_agg(to_json(key)::text || ':' || value::text, ',' ORDER BY key COLLATE "C") || '}'
+    INTO expected_canonical FROM jsonb_each(expected);
+  IF NEW.payload_canonical IS DISTINCT FROM expected_canonical
+    OR NEW.payload_sha256 IS DISTINCT FROM encode(sha256(convert_to(expected_canonical, 'UTF8')), 'hex')
   THEN
-    RAISE EXCEPTION 'owner review receipt payload binding mismatch';
+    RAISE EXCEPTION 'owner review receipt canonical payload binding mismatch';
   END IF;
   RETURN NULL;
 END;
@@ -139,16 +192,27 @@ END;
 $$;
 
 CREATE OR REPLACE FUNCTION ai_platform.guard_owner_review_challenge_transition()
-RETURNS trigger LANGUAGE plpgsql AS $$
+RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  active ai_platform.owner_review_active_target%ROWTYPE;
+  eligibility_required boolean := false;
+  transition_now timestamptz;
 BEGIN
   IF TG_OP = 'INSERT' THEN
     IF NEW.transport_accepted_at IS NOT NULL OR NEW.consumed_at IS NOT NULL
-      OR NEW.invalidated_at IS NOT NULL OR NEW.attempts <> 0 THEN
-      RAISE EXCEPTION 'owner review challenge must start pending';
+      OR NEW.invalidated_at IS NOT NULL OR NEW.attempts <> 0
+      OR NEW.expires_at <= clock_timestamp()
+      OR NEW.expires_at > clock_timestamp() + interval '5 minutes' THEN
+      RAISE EXCEPTION 'owner review challenge must start pending with bounded expiry';
     END IF;
+    NEW.created_at := clock_timestamp();
+    eligibility_required := true;
   ELSE
     IF OLD.consumed_at IS NOT NULL OR OLD.invalidated_at IS NOT NULL THEN
       RAISE EXCEPTION 'owner review terminal challenge is immutable';
+    END IF;
+    IF NEW.target_revision IS DISTINCT FROM OLD.target_revision THEN
+      RAISE EXCEPTION 'owner review target binding is immutable';
     END IF;
     IF OLD.transport_accepted_at IS NOT NULL
        AND NEW.transport_accepted_at IS DISTINCT FROM OLD.transport_accepted_at THEN
@@ -156,6 +220,39 @@ BEGIN
     END IF;
     IF NEW.attempts < OLD.attempts THEN
       RAISE EXCEPTION 'owner review challenge attempts cannot decrease';
+    END IF;
+    IF NEW.attempts >= 5 AND NEW.invalidated_at IS NULL THEN
+      RAISE EXCEPTION 'owner review exhausted challenge must be invalidated';
+    END IF;
+    IF (OLD.transport_accepted_at IS NULL AND NEW.transport_accepted_at IS NOT NULL)
+       OR NEW.consumed_at IS NOT NULL THEN
+      eligibility_required := true;
+      transition_now := clock_timestamp();
+      IF OLD.attempts >= 5 OR NEW.attempts >= 5 OR NEW.invalidated_at IS NOT NULL
+        OR transition_now >= OLD.expires_at OR transition_now >= NEW.expires_at
+        OR NEW.transport_accepted_at IS NULL
+        OR NEW.transport_accepted_at >= NEW.expires_at
+        OR NEW.transport_accepted_at > transition_now
+        OR (NEW.consumed_at IS NOT NULL AND
+          (OLD.transport_accepted_at IS NULL OR NEW.consumed_at >= NEW.expires_at
+           OR NEW.consumed_at > transition_now)) THEN
+        RAISE EXCEPTION 'owner review challenge transition not eligible';
+      END IF;
+    END IF;
+  END IF;
+  IF eligibility_required THEN
+    -- Independently enforce the shared target even for service-role SQL
+    -- writes. The lock is retained through receipt commit.
+    SELECT * INTO active FROM ai_platform.lock_owner_review_active_target();
+    IF NOT FOUND OR ROW(NEW.target_revision, NEW.review_id, NEW.source_sha,
+      NEW.manifest_sha256, NEW.reviewer_report_sha256, NEW.reviewer_run_ref, NEW.reviewer_verdict)
+      IS DISTINCT FROM ROW(active.revision, active.review_id, active.source_sha,
+      active.manifest_sha256, active.reviewer_report_sha256, active.reviewer_run_ref, active.reviewer_verdict) THEN
+      RAISE EXCEPTION 'owner review active target mismatch';
+    END IF;
+    -- Check actual clock again after any target-lock wait.
+    IF clock_timestamp() >= NEW.expires_at THEN
+      RAISE EXCEPTION 'owner review challenge transition not eligible';
     END IF;
   END IF;
   RETURN NEW;
@@ -183,6 +280,8 @@ ALTER TABLE ai_platform.owner_review_decision_receipts ENABLE ROW LEVEL SECURITY
 DO $grants$
 BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
+    EXECUTE 'REVOKE ALL ON ai_platform.owner_review_active_target FROM service_role';
+    EXECUTE 'GRANT EXECUTE ON FUNCTION ai_platform.lock_owner_review_active_target() TO service_role';
     EXECUTE 'GRANT SELECT, INSERT ON ai_platform.owner_review_otp_challenges TO service_role';
     EXECUTE 'REVOKE UPDATE ON ai_platform.owner_review_otp_challenges FROM service_role';
     EXECUTE 'GRANT UPDATE (attempts, invalidated_at, consumed_at, otp_hmac, transport_accepted_at) ON ai_platform.owner_review_otp_challenges TO service_role';
@@ -194,6 +293,14 @@ BEGIN
     EXECUTE 'CREATE POLICY owner_review_receipt_service_role ON ai_platform.owner_review_decision_receipts FOR SELECT TO service_role USING (true)';
     EXECUTE 'DROP POLICY IF EXISTS owner_review_receipt_insert_service_role ON ai_platform.owner_review_decision_receipts';
     EXECUTE 'CREATE POLICY owner_review_receipt_insert_service_role ON ai_platform.owner_review_decision_receipts FOR INSERT TO service_role WITH CHECK (true)';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+    EXECUTE 'REVOKE ALL ON ai_platform.owner_review_active_target FROM anon';
+    EXECUTE 'REVOKE ALL ON FUNCTION ai_platform.lock_owner_review_active_target() FROM anon';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
+    EXECUTE 'REVOKE ALL ON ai_platform.owner_review_active_target FROM authenticated';
+    EXECUTE 'REVOKE ALL ON FUNCTION ai_platform.lock_owner_review_active_target() FROM authenticated';
   END IF;
 END
 $grants$;

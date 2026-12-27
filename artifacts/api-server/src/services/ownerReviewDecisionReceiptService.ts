@@ -35,6 +35,7 @@ export type OwnerReviewDecisionInput = {
   targetVersion: string;
 };
 export type OwnerReviewTarget = {
+  targetRevision: string;
   reviewId: string;
   sourceSha: string;
   manifestSha256: string;
@@ -128,6 +129,7 @@ function otpDigest(input: {
   sourceSha: string;
   manifestSha256: string;
   reportSha256: string;
+  targetRevision: string;
   decision: string;
   nonce: string;
   code: string;
@@ -140,6 +142,7 @@ function otpDigest(input: {
     input.sourceSha,
     input.manifestSha256,
     input.reportSha256,
+    input.targetRevision,
     input.decision,
     input.nonce,
     input.code,
@@ -191,56 +194,86 @@ export function getOwnerReviewTargetVersion(target: OwnerReviewTarget): string {
   return hmac("owner-review-target-version-v1", canonicalize(target));
 }
 
-export function getOwnerReviewTarget(
-  reviewId?: string,
-  targetVersion?: string,
-): OwnerReviewTarget {
+// The single DEV target lives in PostgreSQL, not per-replica environment.
+// This function takes a transaction-held SHARE lock on the active row through
+// the restricted DB function. Rotation/deletion cannot interleave with commit.
+async function readLockedTarget(
+  reader: Pick<typeof db, "execute">,
+): Promise<OwnerReviewTarget | null> {
+  const result = await reader.execute(sql`
+    SELECT revision, review_id, source_sha, manifest_sha256,
+           reviewer_report_sha256, reviewer_run_ref, reviewer_verdict
+    FROM ai_platform.lock_owner_review_active_target()
+  `);
+  const row = (result.rows as Record<string, unknown>[])[0];
+  if (!row) return null;
   const target: OwnerReviewTarget = {
-    reviewId: process.env["OWNER_REVIEW_TARGET_REVIEW_ID"] ?? "",
-    sourceSha: process.env["OWNER_REVIEW_TARGET_SOURCE_SHA"] ?? "",
-    manifestSha256: process.env["OWNER_REVIEW_TARGET_MANIFEST_SHA256"] ?? "",
-    reviewerReportSha256:
-      process.env["OWNER_REVIEW_TARGET_REVIEWER_REPORT_SHA256"] ?? "",
-    reviewerRunRef: process.env["OWNER_REVIEW_TARGET_REVIEWER_RUN_REF"] ?? "",
-    reviewerVerdict: process.env["OWNER_REVIEW_TARGET_REVIEWER_VERDICT"] ?? "",
+    targetRevision: String(row.revision),
+    reviewId: String(row.review_id),
+    sourceSha: String(row.source_sha),
+    manifestSha256: String(row.manifest_sha256),
+    reviewerReportSha256: String(row.reviewer_report_sha256),
+    reviewerRunRef: String(row.reviewer_run_ref),
+    reviewerVerdict: String(row.reviewer_verdict),
     project: "CST-DEV",
     environment: "development",
   };
   if (
-    !target.reviewId ||
-    target.reviewId.length > 160 ||
-    (reviewId !== undefined && reviewId !== target.reviewId) ||
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(target.targetRevision) ||
+    !target.reviewId || target.reviewId.length > 160 ||
     !SHA_40.test(target.sourceSha) ||
     !HEX_64.test(target.manifestSha256) ||
     !HEX_64.test(target.reviewerReportSha256) ||
-    !target.reviewerRunRef ||
-    target.reviewerRunRef.length > 200 ||
+    !target.reviewerRunRef || target.reviewerRunRef.length > 200 ||
     !ALLOWED_VERDICTS.has(target.reviewerVerdict)
   ) {
     throw new Error("OWNER_REVIEW_TARGET_NOT_CONFIGURED_OR_MISMATCHED");
   }
-  if (
-    targetVersion !== undefined &&
-    !constantTimeHexEqual(getOwnerReviewTargetVersion(target), targetVersion)
-  ) {
+  return target;
+}
+
+function assertTarget(
+  target: OwnerReviewTarget | null,
+  reviewId?: string,
+  targetVersion?: string,
+): OwnerReviewTarget {
+  if (!target || (reviewId !== undefined && target.reviewId !== reviewId)) {
+    throw new Error("OWNER_REVIEW_TARGET_NOT_CONFIGURED_OR_MISMATCHED");
+  }
+  if (targetVersion !== undefined &&
+    !constantTimeHexEqual(getOwnerReviewTargetVersion(target), targetVersion)) {
     throw new Error("OWNER_REVIEW_TARGET_SUPERSEDED");
   }
   return target;
 }
 
-function matchesCurrentTarget(row: Record<string, unknown>): boolean {
-  try {
-    const target = getOwnerReviewTarget(String(row.review_id));
-    return (
-      row.source_sha === target.sourceSha &&
-      row.manifest_sha256 === target.manifestSha256 &&
-      row.reviewer_report_sha256 === target.reviewerReportSha256 &&
-      row.reviewer_run_ref === target.reviewerRunRef &&
-      row.reviewer_verdict === target.reviewerVerdict
-    );
-  } catch {
-    return false;
+export async function getOwnerReviewTarget(
+  reviewId?: string,
+  targetVersion?: string,
+): Promise<OwnerReviewTarget> {
+  if (process.env["APP_ENV"] !== "development") {
+    throw new Error("OWNER_REVIEW_DEV_ONLY");
   }
+  return assertTarget(await readLockedTarget(db), reviewId, targetVersion);
+}
+
+function matchesCurrentTarget(
+  row: Record<string, unknown>,
+  target: OwnerReviewTarget | null,
+): boolean {
+  return !!target &&
+    row.target_revision === target.targetRevision &&
+    row.review_id === target.reviewId &&
+    row.source_sha === target.sourceSha &&
+    row.manifest_sha256 === target.manifestSha256 &&
+    row.reviewer_report_sha256 === target.reviewerReportSha256 &&
+    row.reviewer_run_ref === target.reviewerRunRef &&
+    row.reviewer_verdict === target.reviewerVerdict;
+}
+
+function eligibleOwner(owner: InternalUser | undefined): owner is InternalUser {
+  return !!owner && owner.role === "owner" && owner.status === "active" &&
+    owner.accountType === "internal" && owner.mustChangePassword === false;
 }
 
 function validateDecision(target: OwnerReviewTarget, decision: string): void {
@@ -263,13 +296,7 @@ export async function issueOwnerReviewOtpChallenge(
     throw new Error("OWNER_REVIEW_DEV_ONLY");
   if (!HEX_64.test(input.targetVersion))
     throw new Error("OWNER_REVIEW_TARGET_SUPERSEDED");
-  const target = getOwnerReviewTarget(input.reviewId, input.targetVersion);
-  validateDecision(target, input.decision);
-  if (
-    owner.role !== "owner" ||
-    owner.status !== "active" ||
-    owner.accountType !== "internal"
-  ) {
+  if (!eligibleOwner(owner)) {
     throw new Error("OWNER_REVIEW_OWNER_REQUIRED");
   }
 
@@ -279,22 +306,18 @@ export async function issueOwnerReviewOtpChallenge(
   const nonceHash = createHash("sha256").update(nonce).digest("hex");
   const emailFingerprint = fingerprintOwnerEmail(owner.email);
   const sessionFingerprint = fingerprintOwnerSession(sessionCookie);
-  const otpHmac = otpDigest({
-    id,
-    ownerId: owner.id,
-    emailFingerprint,
-    sessionFingerprint,
-    sourceSha: target.sourceSha,
-    manifestSha256: target.manifestSha256,
-    reportSha256: target.reviewerReportSha256,
-    decision: input.decision,
-    nonce: nonceHash,
-    code,
-  });
-  let expiresAt: Date | null = null;
-  let recipientEmail: string | undefined;
-
-  await db.transaction(async (tx) => {
+  return db.transaction(async (tx) => {
+    // Global order: shared target, Owner, challenge. The target remains locked
+    // until this transaction finishes; the email itself is sent afterwards.
+    const target = assertTarget(await readLockedTarget(tx), input.reviewId, input.targetVersion);
+    validateDecision(target, input.decision);
+    const otpHmac = otpDigest({
+      id, ownerId: owner.id, emailFingerprint, sessionFingerprint,
+      sourceSha: target.sourceSha, manifestSha256: target.manifestSha256,
+      reportSha256: target.reviewerReportSha256,
+      targetRevision: target.targetRevision,
+      decision: input.decision, nonce: nonceHash, code,
+    });
     const [currentOwner] = await tx
       .select()
       .from(internalUsersTable)
@@ -302,16 +325,12 @@ export async function issueOwnerReviewOtpChallenge(
       .for("update")
       .limit(1);
     if (
-      !currentOwner ||
-      currentOwner.status !== "active" ||
-      currentOwner.accountType !== "internal" ||
-      currentOwner.role !== "owner" ||
+      !eligibleOwner(currentOwner) ||
       currentOwner.email.trim().toLowerCase() !==
         owner.email.trim().toLowerCase()
     ) {
       throw new Error("OWNER_REVIEW_OWNER_REQUIRED");
     }
-    recipientEmail = currentOwner.email;
     const priorReceipt = await tx
       .select({ id: ownerReviewDecisionReceiptsTable.id })
       .from(ownerReviewDecisionReceiptsTable)
@@ -346,12 +365,12 @@ export async function issueOwnerReviewOtpChallenge(
     const inserted = await tx.execute(sql`
       INSERT INTO ai_platform.owner_review_otp_challenges (
         id, owner_user_id, owner_email_fingerprint, session_fingerprint,
-        project, environment, review_id, source_sha, manifest_sha256,
+        project, environment, target_revision, review_id, source_sha, manifest_sha256,
         reviewer_report_sha256, reviewer_run_ref, reviewer_verdict,
         decision, purpose, otp_hmac, nonce_hash, attempts, expires_at
       ) VALUES (
         ${id}::uuid, ${owner.id}, ${emailFingerprint}, ${sessionFingerprint},
-        'CST-DEV', 'development', ${input.reviewId}, ${target.sourceSha},
+        'CST-DEV', 'development', ${target.targetRevision}::uuid, ${input.reviewId}, ${target.sourceSha},
         ${target.manifestSha256}, ${target.reviewerReportSha256}, ${target.reviewerRunRef},
         ${target.reviewerVerdict}, ${input.decision}, 'DESIGN_ONLY', ${otpHmac},
         ${nonceHash}, 0, clock_timestamp() + make_interval(secs => ${OTP_TTL_MS / 1000})
@@ -365,11 +384,8 @@ export async function issueOwnerReviewOtpChallenge(
     if (!Number.isFinite(parsedExpiry.getTime())) {
       throw new Error("OWNER_REVIEW_CHALLENGE_EXPIRY_UNAVAILABLE");
     }
-    expiresAt = parsedExpiry;
+    return { id, code, expiresAt: parsedExpiry, target, recipientEmail: currentOwner.email };
   });
-  if (!expiresAt || !recipientEmail)
-    throw new Error("OWNER_REVIEW_CHALLENGE_EXPIRY_UNAVAILABLE");
-  return { id, code, expiresAt, target, recipientEmail };
 }
 
 export async function invalidateOwnerReviewOtpChallenge(
@@ -398,23 +414,33 @@ export async function activateOwnerReviewOtpChallenge(input: {
   if (process.env["APP_ENV"] !== "development")
     throw new Error("OWNER_REVIEW_DEV_ONLY");
   if (!HEX_64.test(input.targetVersion)) return false;
-  const target = getOwnerReviewTarget(undefined, input.targetVersion);
-  // Do not hold a DB transaction over SMTP. Only record acceptance AFTER the
-  // transport reports success, and only while the same target is current.
-  const result = await db.execute(sql`UPDATE ai_platform.owner_review_otp_challenges
-    SET transport_accepted_at = clock_timestamp()
-    WHERE id = ${input.id}::uuid AND owner_user_id = ${input.owner.id}
-      AND owner_email_fingerprint = ${fingerprintOwnerEmail(input.owner.email)}
-      AND session_fingerprint = ${fingerprintOwnerSession(input.sessionCookie)}
-      AND review_id = ${target.reviewId} AND source_sha = ${target.sourceSha}
-      AND manifest_sha256 = ${target.manifestSha256}
-      AND reviewer_report_sha256 = ${target.reviewerReportSha256}
-      AND reviewer_run_ref = ${target.reviewerRunRef}
-      AND reviewer_verdict = ${target.reviewerVerdict}
-      AND transport_accepted_at IS NULL AND consumed_at IS NULL
-      AND invalidated_at IS NULL AND expires_at > clock_timestamp()
-    RETURNING id`);
-  return result.rows.length === 1;
+  if (!eligibleOwner(input.owner)) return false;
+  // Never hold a database transaction over SMTP. Recheck the shared target
+  // and Owner under lock in a new transaction after acceptance.
+  return db.transaction(async (tx) => {
+    const target = await readLockedTarget(tx);
+    if (!target || !constantTimeHexEqual(getOwnerReviewTargetVersion(target), input.targetVersion)) return false;
+    const [currentOwner] = await tx.select().from(internalUsersTable)
+      .where(eq(internalUsersTable.id, input.owner.id)).for("update").limit(1);
+    if (!eligibleOwner(currentOwner) ||
+      currentOwner.email.trim().toLowerCase() !== input.owner.email.trim().toLowerCase()) return false;
+    const result = await tx.execute(sql`UPDATE ai_platform.owner_review_otp_challenges
+      SET transport_accepted_at = clock_timestamp()
+      WHERE id = ${input.id}::uuid AND owner_user_id = ${input.owner.id}
+        AND owner_email_fingerprint = ${fingerprintOwnerEmail(input.owner.email)}
+        AND session_fingerprint = ${fingerprintOwnerSession(input.sessionCookie)}
+        AND target_revision = ${target.targetRevision}::uuid
+        AND review_id = ${target.reviewId} AND source_sha = ${target.sourceSha}
+        AND manifest_sha256 = ${target.manifestSha256}
+        AND reviewer_report_sha256 = ${target.reviewerReportSha256}
+        AND reviewer_run_ref = ${target.reviewerRunRef}
+        AND reviewer_verdict = ${target.reviewerVerdict}
+        AND transport_accepted_at IS NULL AND consumed_at IS NULL
+        AND invalidated_at IS NULL AND attempts < ${MAX_ATTEMPTS}
+        AND expires_at > clock_timestamp()
+      RETURNING id`);
+    return result.rows.length === 1;
+  });
 }
 
 export async function consumeOwnerReviewOtpChallenge(input: {
@@ -435,8 +461,9 @@ export async function consumeOwnerReviewOtpChallenge(input: {
   const sessionFingerprint = fingerprintOwnerSession(input.sessionCookie);
 
   return db.transaction(async (tx) => {
-    // Global lock order: Owner row first, then challenge row. Challenge issuance
-    // uses the same order, avoiding an Owner/challenge lock inversion deadlock.
+    // Lock order is shared target, Owner, then challenge. A target rotation
+    // must finish before this read or wait for the receipt transaction.
+    const target = await readLockedTarget(tx);
     const currentUserResult = await tx
       .select()
       .from(internalUsersTable)
@@ -446,7 +473,7 @@ export async function consumeOwnerReviewOtpChallenge(input: {
     const currentUser = currentUserResult[0];
     const lockedResult = await tx.execute(sql`
       SELECT id, owner_user_id, owner_email_fingerprint, session_fingerprint,
-             project, environment, review_id, source_sha, manifest_sha256,
+             project, environment, target_revision, review_id, source_sha, manifest_sha256,
              reviewer_report_sha256, reviewer_run_ref, reviewer_verdict,
              decision, purpose, otp_hmac, nonce_hash, attempts, expires_at,
              transport_accepted_at, consumed_at, invalidated_at,
@@ -475,10 +502,7 @@ export async function consumeOwnerReviewOtpChallenge(input: {
           AND consumed_at IS NULL AND invalidated_at IS NULL`);
     };
     if (
-      !currentUser ||
-      currentUser.status !== "active" ||
-      currentUser.accountType !== "internal" ||
-      currentUser.role !== "owner" ||
+      !eligibleOwner(currentUser) ||
       currentUser.email.trim().toLowerCase() !==
         input.owner.email.trim().toLowerCase()
     ) {
@@ -501,7 +525,7 @@ export async function consumeOwnerReviewOtpChallenge(input: {
       await invalidate();
       return { ok: false, reason: "expired" } as const;
     }
-    if (!matchesCurrentTarget(row)) {
+    if (!matchesCurrentTarget(row, target)) {
       await invalidate();
       return { ok: false, reason: "target_superseded" } as const;
     }
@@ -517,6 +541,7 @@ export async function consumeOwnerReviewOtpChallenge(input: {
       sourceSha: String(row.source_sha),
       manifestSha256: String(row.manifest_sha256),
       reportSha256: String(row.reviewer_report_sha256),
+      targetRevision: String(row.target_revision),
       decision: String(row.decision),
       nonce: nonceHash,
       code: input.code,
@@ -555,6 +580,7 @@ export async function consumeOwnerReviewOtpChallenge(input: {
       schemaVersion: 1,
       sessionFingerprint,
       sourceSha: String(row.source_sha),
+      targetRevision: String(row.target_revision),
       verifier: "owner-review-receipt-v1",
     };
     const receipt = canonicalOwnerReceiptPayload(payload);
@@ -620,6 +646,7 @@ export async function getOwnerReviewReceiptByChallenge(input: {
       AND c.owner_email_fingerprint = ${fingerprintOwnerEmail(input.owner.email)}
       AND c.session_fingerprint = ${fingerprintOwnerSession(input.sessionCookie)}
       AND u.role = 'owner' AND u.status = 'active' AND u.account_type = 'internal'
+      AND u.must_change_password = false
       AND lower(btrim(u.email)) = ${input.owner.email.trim().toLowerCase()}
       AND c.project = 'CST-DEV' AND c.environment = 'development'
       AND c.purpose = 'DESIGN_ONLY' AND c.consumed_at IS NOT NULL

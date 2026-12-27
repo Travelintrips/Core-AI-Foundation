@@ -1,5 +1,6 @@
 import {
   check,
+  boolean,
   integer,
   smallint,
   text,
@@ -10,6 +11,27 @@ import {
 import { sql } from "drizzle-orm";
 import { appSchema } from "./_pg-schema";
 import { internalUsersTable } from "./internal-users";
+
+/** Shared DEV target; write access is reserved for separately authorized administration.
+ * The migration rotates revision on every INSERT/UPDATE and grants only a locked read function
+ * to the runtime role. No target is provisioned by this schema.
+ */
+export const ownerReviewActiveTargetTable = appSchema.table(
+  "owner_review_active_target",
+  {
+    singleton: boolean("singleton").primaryKey().default(true),
+    revision: uuid("revision").notNull().defaultRandom(),
+    reviewId: text("review_id").notNull(),
+    sourceSha: text("source_sha").notNull(),
+    manifestSha256: text("manifest_sha256").notNull(),
+    reviewerReportSha256: text("reviewer_report_sha256").notNull(),
+    reviewerRunRef: text("reviewer_run_ref").notNull(),
+    reviewerVerdict: text("reviewer_verdict").notNull(),
+  },
+  (table) => ({
+    singletonCheck: check("owner_review_active_target_singleton_ck", sql`${table.singleton}`),
+  }),
+);
 
 /**
  * DEV-only Owner step-up challenges. OTP material is stored only as an HMAC;
@@ -26,6 +48,7 @@ export const ownerReviewOtpChallengesTable = appSchema.table(
     sessionFingerprint: text("session_fingerprint").notNull(),
     project: text("project").notNull(),
     environment: text("environment").notNull(),
+    targetRevision: uuid("target_revision").notNull(),
     reviewId: text("review_id").notNull(),
     sourceSha: text("source_sha").notNull(),
     manifestSha256: text("manifest_sha256").notNull(),

@@ -9,7 +9,7 @@ import {
 } from "vitest";
 import { createHash, randomUUID } from "node:crypto";
 
-const shared = vi.hoisted(() => ({ pool: null as any }));
+const shared = vi.hoisted(() => ({ pool: null as any, runtimePool: null as any }));
 vi.mock("@workspace/db", async () => {
   const [{ createRequire }, { drizzle }, schema] = await Promise.all([
     import("node:module"),
@@ -34,8 +34,16 @@ vi.mock("@workspace/db", async () => {
     max: 8,
     application_name: "owner-review-pg17-disposable-test",
   });
+  // The app runs with the actual restricted DB role; the separate QA
+  // superuser pool is reserved for identity checks and test-only fixtures.
+  shared.runtimePool = new Pool({
+    connectionString: url,
+    max: 8,
+    options: "-c role=service_role",
+    application_name: "owner-review-pg17-disposable-test-runtime",
+  });
   return {
-    db: drizzle(shared.pool, { schema }),
+    db: drizzle(shared.runtimePool, { schema }),
     internalUsersTable: schema.internalUsersTable,
   };
 });
@@ -47,6 +55,7 @@ import {
   getOwnerReviewTargetVersion,
   getOwnerReviewTarget,
   getOwnerReviewReceiptByChallenge,
+  canonicalOwnerReceiptPayload,
 } from "../ownerReviewDecisionReceiptService.js";
 
 const enabled = Boolean(process.env["OWNER_REVIEW_PG17_URL"]);
@@ -66,21 +75,24 @@ const reviewInput = (suffix: string) => ({
   decision: "APPROVED_DESIGN_ONLY",
 });
 
-function selectTarget(suffix: string) {
+async function selectTarget(suffix: string) {
   const target = reviewInput(suffix);
-  process.env["OWNER_REVIEW_TARGET_REVIEW_ID"] = target.reviewId;
-  process.env["OWNER_REVIEW_TARGET_SOURCE_SHA"] = target.sourceSha;
-  process.env["OWNER_REVIEW_TARGET_MANIFEST_SHA256"] = target.manifestSha256;
-  process.env["OWNER_REVIEW_TARGET_REVIEWER_REPORT_SHA256"] =
-    target.reviewerReportSha256;
-  process.env["OWNER_REVIEW_TARGET_REVIEWER_RUN_REF"] = target.reviewerRunRef;
-  process.env["OWNER_REVIEW_TARGET_REVIEWER_VERDICT"] = target.reviewerVerdict;
-  return { reviewId: target.reviewId, decision: target.decision, targetVersion: getOwnerReviewTargetVersion(getOwnerReviewTarget()) };
+  // Only this verified disposable database fixture is provisioned.
+  await shared.pool.query(`INSERT INTO ai_platform.owner_review_active_target
+    (review_id,source_sha,manifest_sha256,reviewer_report_sha256,reviewer_run_ref,reviewer_verdict)
+    VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (singleton) DO UPDATE SET
+    review_id=EXCLUDED.review_id,source_sha=EXCLUDED.source_sha,
+    manifest_sha256=EXCLUDED.manifest_sha256,
+    reviewer_report_sha256=EXCLUDED.reviewer_report_sha256,
+    reviewer_run_ref=EXCLUDED.reviewer_run_ref,reviewer_verdict=EXCLUDED.reviewer_verdict`,
+    [target.reviewId,target.sourceSha,target.manifestSha256,target.reviewerReportSha256,
+      target.reviewerRunRef,target.reviewerVerdict]);
+  return { reviewId: target.reviewId, decision: target.decision, targetVersion: getOwnerReviewTargetVersion(await getOwnerReviewTarget()) };
 }
 
 let owner: any;
 let otherOwner: any;
-async function issueActivated(owner: any, sessionCookie: string, input: ReturnType<typeof selectTarget>) {
+async function issueActivated(owner: any, sessionCookie: string, input: Awaited<ReturnType<typeof selectTarget>>) {
   const challenge = await issueOwnerReviewOtpChallenge(owner, sessionCookie, input);
   expect(await activateOwnerReviewOtpChallenge({
     id: challenge.id, owner, sessionCookie, targetVersion: input.targetVersion,
@@ -118,6 +130,10 @@ beforeAll(async () => {
   ) {
     throw new Error("OWNER_REVIEW_PG17_TARGET_NOT_RUN_OWNED");
   }
+  const runtime = await shared.runtimePool.query("SELECT current_user AS role, current_database() AS db");
+  if (runtime.rows[0].role !== "service_role" || runtime.rows[0].db !== "qa") {
+    throw new Error("OWNER_REVIEW_PG17_RUNTIME_ROLE_NOT_RESTRICTED");
+  }
   const inserted = await shared.pool.query(
     "INSERT INTO ai_platform.internal_users(email,password_hash,role,account_type,status,must_change_password) VALUES ($1,'synthetic','owner','internal','active',false) RETURNING *",
     [ownerEmail],
@@ -143,7 +159,7 @@ beforeAll(async () => {
 beforeEach(async () => {
   if (!enabled) return;
   await shared.pool.query(
-    "UPDATE ai_platform.internal_users SET role='owner',status='active',account_type='internal',email=$2 WHERE id=$1",
+    "UPDATE ai_platform.internal_users SET role='owner',status='active',account_type='internal',must_change_password=false,email=$2 WHERE id=$1",
     [owner.id, ownerEmail],
   );
 });
@@ -151,6 +167,7 @@ beforeEach(async () => {
 afterAll(async () => {
   if (!enabled) return;
   // Receipts are intentionally immutable; the disposable PG17 database is dropped by the QA runner.
+  await shared.runtimePool.end();
   await shared.pool.end();
 });
 
@@ -167,7 +184,11 @@ describe.skipIf(!enabled)(
       has_column_privilege('service_role','ai_platform.owner_review_otp_challenges','source_sha','UPDATE') AS source_update,
       has_table_privilege('service_role','ai_platform.owner_review_decision_receipts','INSERT') AS receipt_insert,
       has_table_privilege('service_role','ai_platform.owner_review_decision_receipts','UPDATE') AS receipt_update,
-      has_table_privilege('service_role','ai_platform.owner_review_decision_receipts','DELETE') AS receipt_delete`);
+      has_table_privilege('service_role','ai_platform.owner_review_decision_receipts','DELETE') AS receipt_delete,
+      has_table_privilege('service_role','ai_platform.owner_review_active_target','INSERT') AS target_insert,
+      has_table_privilege('service_role','ai_platform.owner_review_active_target','UPDATE') AS target_update,
+      has_table_privilege('service_role','ai_platform.owner_review_active_target','DELETE') AS target_delete,
+      has_function_privilege('service_role','ai_platform.lock_owner_review_active_target()','EXECUTE') AS target_lock`);
       expect(result.rows[0]).toEqual({
         challenge_select: true,
         challenge_insert: true,
@@ -178,11 +199,15 @@ describe.skipIf(!enabled)(
         receipt_insert: true,
         receipt_update: false,
         receipt_delete: false,
+        target_insert: false,
+        target_update: false,
+        target_delete: false,
+        target_lock: true,
       });
     });
 
     it("stores only HMAC/fingerprints and appends one canonical DESIGN_ONLY receipt", async () => {
-      const input = selectTarget("ONE");
+      const input = await selectTarget("ONE");
       const challenge = await issueActivated(
         owner,
         ownerSession,
@@ -215,9 +240,10 @@ describe.skipIf(!enabled)(
       expect(rows.rows[0].decision).toBe("APPROVED_DESIGN_ONLY");
       expect(rows.rows[0].purpose).toBe("DESIGN_ONLY");
       expect(rows.rows[0].payload_sha256).toBe(result.payloadSha256);
-      expect(
-        JSON.parse(rows.rows[0].payload_canonical).releaseDecision,
-      ).toBeUndefined();
+      const parsedPayload = JSON.parse(rows.rows[0].payload_canonical);
+      expect(parsedPayload.releaseDecision).toBeUndefined();
+      expect(parsedPayload.targetRevision).toBe(challenge.target.targetRevision);
+      expect(canonicalOwnerReceiptPayload(parsedPayload).canonical).toBe(result.payloadCanonical);
       await expect(
         shared.pool.query(
           "UPDATE ai_platform.owner_review_decision_receipts SET decision='REJECTED' WHERE challenge_id=$1",
@@ -261,7 +287,7 @@ describe.skipIf(!enabled)(
       const challenge = await issueActivated(
         owner,
         ownerSession,
-        selectTarget("RACE"),
+        await selectTarget("RACE"),
       );
       const outcomes = await Promise.all([
         consumeOwnerReviewOtpChallenge({
@@ -292,7 +318,7 @@ describe.skipIf(!enabled)(
       const challenge = await issueActivated(
         owner,
         ownerSession,
-        selectTarget("WRONG"),
+        await selectTarget("WRONG"),
       );
       for (let attempt = 0; attempt < 5; attempt += 1) {
         const result = await consumeOwnerReviewOtpChallenge({
@@ -321,7 +347,7 @@ describe.skipIf(!enabled)(
       const challenge = await issueActivated(
         owner,
         ownerSession,
-        selectTarget("DEMOTE"),
+        await selectTarget("DEMOTE"),
       );
       await shared.pool.query(
         "UPDATE ai_platform.internal_users SET role='admin' WHERE id=$1",
@@ -345,7 +371,7 @@ describe.skipIf(!enabled)(
       const challenge = await issueActivated(
         owner,
         ownerSession,
-        selectTarget("SESSION"),
+        await selectTarget("SESSION"),
       );
       const result = await consumeOwnerReviewOtpChallenge({
         id: challenge.id,
@@ -360,12 +386,13 @@ describe.skipIf(!enabled)(
       const challenge = await issueActivated(
         owner,
         ownerSession,
-        selectTarget("EXPIRED"),
+        await selectTarget("EXPIRED"),
       );
       await shared.pool.query(
-        "UPDATE ai_platform.owner_review_otp_challenges SET expires_at=clock_timestamp()-interval '1 second' WHERE id=$1",
+        "UPDATE ai_platform.owner_review_otp_challenges SET expires_at=clock_timestamp()+interval '150 milliseconds' WHERE id=$1",
         [challenge.id],
       );
+      await shared.pool.query("SELECT pg_sleep(0.2)");
       const result = await consumeOwnerReviewOtpChallenge({
         id: challenge.id,
         code: challenge.code,
@@ -376,7 +403,7 @@ describe.skipIf(!enabled)(
     });
 
     it("rolls back a receipt inserted before challenge consumption fails", async () => {
-      const challenge = await issueActivated(owner, ownerSession, selectTarget("ROLLBACK"));
+      const challenge = await issueActivated(owner, ownerSession, await selectTarget("ROLLBACK"));
       await shared.pool.query(`CREATE FUNCTION ai_platform.qa_fail_consume() RETURNS trigger LANGUAGE plpgsql AS $$
         BEGIN
           IF NEW.consumed_at IS NOT NULL THEN
@@ -409,7 +436,7 @@ describe.skipIf(!enabled)(
     });
 
     it("does not consume pending transport or a superseded target", async () => {
-      const input = selectTarget("PENDING");
+      const input = await selectTarget("PENDING");
       const challenge = await issueOwnerReviewOtpChallenge(owner, ownerSession, input);
       const confirm = () => consumeOwnerReviewOtpChallenge({
         id: challenge.id, code: challenge.code, owner, sessionCookie: ownerSession,
@@ -418,13 +445,13 @@ describe.skipIf(!enabled)(
       expect(await activateOwnerReviewOtpChallenge({
         id: challenge.id, owner, sessionCookie: ownerSession, targetVersion: input.targetVersion,
       })).toBe(true);
-      process.env["OWNER_REVIEW_TARGET_MANIFEST_SHA256"] = "7".repeat(64);
+      await shared.pool.query("UPDATE ai_platform.owner_review_active_target SET manifest_sha256=$1", ["7".repeat(64)]);
       await expect(issueOwnerReviewOtpChallenge(owner, ownerSession, input)).rejects.toThrow(/SUPERSEDED/);
       expect(await confirm()).toEqual({ ok: false, reason: "target_superseded" });
     });
 
     it("does not mutate another Owner challenge when caller is demoted", async () => {
-      const challenge = await issueActivated(otherOwner, "other-session", selectTarget("OTHER"));
+      const challenge = await issueActivated(otherOwner, "other-session", await selectTarget("OTHER"));
       await shared.pool.query("UPDATE ai_platform.internal_users SET role='admin' WHERE id=$1", [owner.id]);
       expect(await consumeOwnerReviewOtpChallenge({
         id: challenge.id, code: challenge.code, owner, sessionCookie: ownerSession,
@@ -434,7 +461,7 @@ describe.skipIf(!enabled)(
     });
 
     it("resolves a cross-Owner revision race without leaking the other receipt", async () => {
-      const input = selectTarget("CROSS_RACE");
+      const input = await selectTarget("CROSS_RACE");
       const first = await issueActivated(owner, ownerSession, input);
       const second = await issueActivated(otherOwner, "other-session", input);
       const outcomes = await Promise.all([
@@ -447,7 +474,7 @@ describe.skipIf(!enabled)(
     });
 
     it("rejects an unconsumed receipt direct insert by service_role", async () => {
-      const challenge = await issueActivated(owner, ownerSession, selectTarget("DB_GUARD"));
+      const challenge = await issueActivated(owner, ownerSession, await selectTarget("DB_GUARD"));
       const client = await shared.pool.connect();
       try {
         await client.query("BEGIN");
@@ -465,7 +492,7 @@ describe.skipIf(!enabled)(
     });
 
     it("rejects mismatched receipt and orphan consumption by service_role", async () => {
-      const challenge = await issueActivated(owner, ownerSession, selectTarget("DB_MISMATCH"));
+      const challenge = await issueActivated(owner, ownerSession, await selectTarget("DB_MISMATCH"));
       const client = await shared.pool.connect();
       try {
         await client.query("BEGIN");
@@ -488,8 +515,154 @@ describe.skipIf(!enabled)(
       expect((await consumeOwnerReviewOtpChallenge({ id: challenge.id, code: challenge.code, owner, sessionCookie: ownerSession })).ok).toBe(true);
     });
 
+    it("serializes target rotation against confirmation and rejects the old revision even with identical evidence", async () => {
+      const input = await selectTarget("TARGET_LOCK");
+      const challenge = await issueActivated(owner, ownerSession, input);
+      const admin = await shared.pool.connect();
+      let confirm: ReturnType<typeof consumeOwnerReviewOtpChallenge> | undefined;
+      try {
+        await admin.query("BEGIN");
+        const rotated = await admin.query("UPDATE ai_platform.owner_review_active_target SET review_id=review_id RETURNING revision");
+        expect(rotated.rows[0].revision).not.toBe(challenge.target.targetRevision);
+        confirm = consumeOwnerReviewOtpChallenge({ id: challenge.id, code: challenge.code, owner, sessionCookie: ownerSession });
+        // The old target must not be usable while an administrator owns the
+        // exclusive row lock. Observe a real PostgreSQL lock wait.
+        let blocked = false;
+        for (let attempt = 0; attempt < 60; attempt++) {
+          const wait = await shared.pool.query(`SELECT EXISTS (
+            SELECT 1 FROM pg_stat_activity WHERE pid<>pg_backend_pid()
+            AND application_name='owner-review-pg17-disposable-test-runtime'
+            AND wait_event_type='Lock' AND query LIKE '%lock_owner_review_active_target%'
+          ) AS blocked`);
+          if (wait.rows[0].blocked) { blocked = true; break; }
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+        expect(blocked).toBe(true);
+        await admin.query("COMMIT");
+        expect(await confirm).toEqual({ ok: false, reason: "target_superseded" });
+        await expect(issueOwnerReviewOtpChallenge(owner, ownerSession, input)).rejects.toThrow(/SUPERSEDED/);
+      } finally {
+        await admin.query("ROLLBACK");
+        admin.release();
+        if (confirm) await confirm.catch(() => {});
+      }
+    });
+
+    it("prevents runtime target writes and direct activation of a superseded revision", async () => {
+      const input = await selectTarget("DIRECT_STALE");
+      const challenge = await issueOwnerReviewOtpChallenge(owner, ownerSession, input);
+      await selectTarget("DIRECT_STALE"); // identical tuple, new revision
+      const client = await shared.pool.connect();
+      try {
+        await client.query("BEGIN");
+        await client.query("SET LOCAL ROLE service_role");
+        await expect(client.query("UPDATE ai_platform.owner_review_active_target SET review_id=review_id")).rejects.toThrow(/permission denied/);
+        await client.query("ROLLBACK");
+        await client.query("BEGIN");
+        await client.query("SET LOCAL ROLE service_role");
+        await expect(client.query("UPDATE ai_platform.owner_review_otp_challenges SET transport_accepted_at=clock_timestamp() WHERE id=$1", [challenge.id])).rejects.toThrow(/active target mismatch/);
+      } finally {
+        await client.query("ROLLBACK");
+        client.release();
+      }
+      expect(await activateOwnerReviewOtpChallenge({ id: challenge.id, owner, sessionCookie: ownerSession, targetVersion: input.targetVersion })).toBe(false);
+    });
+
+    it("rejects direct expired and exhausted transitions through service_role", async () => {
+      const client = await shared.pool.connect();
+      try {
+        const attemptsInput = await selectTarget("EXHAUSTED");
+        const attemptsChallenge = await issueOwnerReviewOtpChallenge(owner, ownerSession, attemptsInput);
+        await client.query("BEGIN");
+        await client.query("SET LOCAL ROLE service_role");
+        await expect(client.query("UPDATE ai_platform.owner_review_otp_challenges SET attempts=5,transport_accepted_at=clock_timestamp() WHERE id=$1", [attemptsChallenge.id])).rejects.toThrow(/exhausted|not eligible/);
+        await client.query("ROLLBACK");
+        await client.query("BEGIN");
+        await client.query("SET LOCAL ROLE service_role");
+        await client.query("UPDATE ai_platform.owner_review_otp_challenges SET attempts=5,invalidated_at=clock_timestamp(),otp_hmac=repeat('0',64) WHERE id=$1", [attemptsChallenge.id]);
+        await client.query("COMMIT");
+        await client.query("BEGIN");
+        await client.query("SET LOCAL ROLE service_role");
+        await expect(client.query("UPDATE ai_platform.owner_review_otp_challenges SET transport_accepted_at=clock_timestamp() WHERE id=$1", [attemptsChallenge.id])).rejects.toThrow(/terminal challenge/);
+        await client.query("ROLLBACK");
+        const expiryInput = await selectTarget("EXPIRED_DIRECT");
+        const expPending = await issueOwnerReviewOtpChallenge(owner, ownerSession, expiryInput);
+        const expAccepted = await issueActivated(otherOwner, "other-session", expiryInput);
+        await shared.pool.query("UPDATE ai_platform.owner_review_otp_challenges SET expires_at=clock_timestamp()+interval '150 milliseconds' WHERE id=ANY($1::uuid[])", [[expPending.id, expAccepted.id]]);
+        await shared.pool.query("SELECT pg_sleep(0.2)");
+        await client.query("BEGIN");
+        await client.query("SET LOCAL ROLE service_role");
+        await expect(client.query("UPDATE ai_platform.owner_review_otp_challenges SET transport_accepted_at=clock_timestamp() WHERE id=$1", [expPending.id])).rejects.toThrow(/transition not eligible/);
+        await client.query("ROLLBACK");
+        await client.query("BEGIN");
+        await client.query("SET LOCAL ROLE service_role");
+        await expect(client.query("UPDATE ai_platform.owner_review_otp_challenges SET consumed_at=clock_timestamp(),otp_hmac=repeat('0',64) WHERE id=$1", [expAccepted.id])).rejects.toThrow(/transition not eligible/);
+      } finally {
+        await client.query("ROLLBACK");
+        client.release();
+      }
+    });
+
+    it("rejects duplicate JSON keys and whitespace even with a matching digest through service_role", async () => {
+      await selectTarget("CANONICAL");
+      await shared.pool.query("UPDATE ai_platform.owner_review_active_target SET reviewer_run_ref=$1", ['review-漢字-"quote"-tab\t-newline\n']);
+      const target = await getOwnerReviewTarget();
+      const input = { reviewId: target.reviewId, decision: "APPROVED_DESIGN_ONLY", targetVersion: getOwnerReviewTargetVersion(target) };
+      const challenge = await issueActivated(owner, ownerSession, input);
+      const c = (await shared.pool.query("SELECT *,date_trunc('milliseconds',clock_timestamp()) AS issued FROM ai_platform.owner_review_otp_challenges WHERE id=$1", [challenge.id])).rows[0];
+      const receiptId = randomUUID();
+      const payload = canonicalOwnerReceiptPayload({
+        authMethod: "email_otp_step_up", challengeId: c.id, decision: c.decision,
+        environment: c.environment, issuedAt: c.issued.toISOString(), manifestSha256: c.manifest_sha256,
+        nonceHash: c.nonce_hash, ownerEmailFingerprint: c.owner_email_fingerprint,
+        ownerUserId: c.owner_user_id, project: c.project, purpose: c.purpose,
+        receiptId, reviewId: c.review_id, reviewerReportSha256: c.reviewer_report_sha256,
+        reviewerRunRef: c.reviewer_run_ref, reviewerVerdict: c.reviewer_verdict,
+        schemaVersion: 1, sessionFingerprint: c.session_fingerprint, sourceSha: c.source_sha,
+        targetRevision: c.target_revision, verifier: "owner-review-receipt-v1",
+      });
+      const client = await shared.pool.connect();
+      try {
+        for (const noncanonical of [payload.canonical + " ", '{"schemaVersion":1,' + payload.canonical.slice(1)]) {
+          expect(JSON.parse(noncanonical)).toEqual(JSON.parse(payload.canonical));
+          await client.query("BEGIN");
+          await client.query("SET LOCAL ROLE service_role");
+          await client.query(`INSERT INTO ai_platform.owner_review_decision_receipts
+            (id,challenge_id,owner_user_id,decision,purpose,source_sha,manifest_sha256,reviewer_report_sha256,payload_canonical,payload_sha256,issued_at)
+            SELECT $2,id,owner_user_id,decision,purpose,source_sha,manifest_sha256,reviewer_report_sha256,$3,$4,$5
+            FROM ai_platform.owner_review_otp_challenges WHERE id=$1`, [challenge.id, receiptId, noncanonical, sha256(noncanonical), c.issued]);
+          await client.query("UPDATE ai_platform.owner_review_otp_challenges SET consumed_at=clock_timestamp(),otp_hmac=repeat('0',64) WHERE id=$1", [challenge.id]);
+          await expect(client.query("COMMIT")).rejects.toThrow(/canonical payload binding mismatch/);
+          await client.query("ROLLBACK");
+        }
+      } finally {
+        await client.query("ROLLBACK");
+        client.release();
+      }
+      const result = await consumeOwnerReviewOtpChallenge({ id: challenge.id, code: challenge.code, owner, sessionCookie: ownerSession });
+      expect(result.ok).toBe(true);
+      if (result.ok) {
+        expect(canonicalOwnerReceiptPayload(JSON.parse(result.payloadCanonical)).sha256).toBe(result.payloadSha256);
+      }
+    });
+
+    it("rechecks password-change requirement under Owner lock at issue, activate and confirm", async () => {
+      const input = await selectTarget("PASSWORD");
+      await shared.pool.query("UPDATE ai_platform.internal_users SET must_change_password=true WHERE id=$1", [owner.id]);
+      await expect(issueOwnerReviewOtpChallenge(owner, ownerSession, input)).rejects.toThrow(/OWNER_REVIEW_OWNER_REQUIRED/);
+      await shared.pool.query("UPDATE ai_platform.internal_users SET must_change_password=false WHERE id=$1", [owner.id]);
+      const pending = await issueOwnerReviewOtpChallenge(owner, ownerSession, input);
+      await shared.pool.query("UPDATE ai_platform.internal_users SET must_change_password=true WHERE id=$1", [owner.id]);
+      expect(await activateOwnerReviewOtpChallenge({ id: pending.id, owner, sessionCookie: ownerSession, targetVersion: input.targetVersion })).toBe(false);
+      await shared.pool.query("UPDATE ai_platform.internal_users SET must_change_password=false WHERE id=$1", [owner.id]);
+      const challenge = await issueActivated(owner, ownerSession, input);
+      await shared.pool.query("UPDATE ai_platform.internal_users SET must_change_password=true WHERE id=$1", [owner.id]);
+      expect(await consumeOwnerReviewOtpChallenge({ id: challenge.id, code: challenge.code, owner, sessionCookie: ownerSession })).toEqual({ ok:false, reason:"owner_inactive" });
+      expect(await getOwnerReviewReceiptByChallenge({ id: challenge.id, owner, sessionCookie: ownerSession })).toBeNull();
+    });
+
     it("invalidates a prior active challenge for the same exact review revision", async () => {
-      const input = selectTarget("REPLACE");
+      const input = await selectTarget("REPLACE");
       const first = await issueActivated(
         owner,
         ownerSession,
