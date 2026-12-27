@@ -487,7 +487,7 @@ BEGIN
       AND acl.grantee <> c.relowner
       AND NOT (
         acl.grantee <> 0
-        AND acl.grantee = (SELECT oid FROM pg_roles WHERE rolname = 'service_role')
+        AND EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role' AND oid = acl.grantee)
         AND NOT acl.is_grantable
         AND c.relname IN ('owner_review_otp_challenges','owner_review_decision_receipts')
         AND acl.privilege_type IN ('SELECT','INSERT')
@@ -508,7 +508,7 @@ BEGIN
       AND acl.grantee <> c.relowner
       AND NOT (
         acl.grantee <> 0
-        AND acl.grantee = (SELECT oid FROM pg_roles WHERE rolname = 'service_role')
+        AND EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role' AND oid = acl.grantee)
         AND NOT acl.is_grantable
         AND c.relname = 'owner_review_otp_challenges'
         AND acl.privilege_type = 'UPDATE'
