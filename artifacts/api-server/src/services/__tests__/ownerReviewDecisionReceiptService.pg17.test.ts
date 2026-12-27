@@ -200,8 +200,7 @@ beforeEach(async () => {
 afterAll(async () => {
   if (!enabled) return;
   // Receipts are intentionally immutable; the disposable PG17 database is dropped by the QA runner.
-  await shared.runtimePool.end();
-  await shared.pool.end();
+  try { await shared.runtimePool.end(); } finally { await shared.pool.end(); }
 });
 
 describe.skipIf(!enabled)(
@@ -781,8 +780,7 @@ describe.skipIf(!enabled)(
           ),
         ).rejects.toThrow(/permission denied/);
       } finally {
-        await client.query("ROLLBACK");
-        client.release();
+        try { await client.query("ROLLBACK"); } finally { client.release(); }
       }
       const state = await shared.pool.query(
         "SELECT attempts,invalidated_at,consumed_at FROM ai_platform.owner_review_otp_challenges WHERE id=$1",
@@ -1235,8 +1233,7 @@ describe.skipIf(!enabled)(
           /challenge binding mismatch/,
         );
       } finally {
-        await client.query("ROLLBACK");
-        client.release();
+        try { await client.query("ROLLBACK"); } finally { client.release(); }
       }
       expect(
         await getOwnerReviewReceiptByChallenge({
@@ -1282,8 +1279,7 @@ describe.skipIf(!enabled)(
           /consumption requires committed receipt/,
         );
       } finally {
-        await client.query("ROLLBACK");
-        client.release();
+        try { await client.query("ROLLBACK"); } finally { client.release(); }
       }
       expect(
         (
@@ -1403,9 +1399,11 @@ describe.skipIf(!enabled)(
           issueOwnerReviewOtpChallenge(owner, ownerSession, input),
         ).rejects.toThrow(/SUPERSEDED/);
       } finally {
-        await admin.query("ROLLBACK");
-        admin.release();
-        if (confirm) await confirm.catch(() => {});
+        try { await admin.query("ROLLBACK"); } finally {
+          try { admin.release(); } finally {
+            if (confirm) await confirm.catch(() => {});
+          }
+        }
       }
     });
 
@@ -1436,8 +1434,7 @@ describe.skipIf(!enabled)(
           ),
         ).rejects.toThrow(/active target mismatch/);
       } finally {
-        await client.query("ROLLBACK");
-        client.release();
+        try { await client.query("ROLLBACK"); } finally { client.release(); }
       }
       expect(
         await activateOwnerReviewOtpChallenge({
@@ -1517,8 +1514,7 @@ describe.skipIf(!enabled)(
           ),
         ).rejects.toThrow(/transition not eligible/);
       } finally {
-        await client.query("ROLLBACK");
-        client.release();
+        try { await client.query("ROLLBACK"); } finally { client.release(); }
       }
     });
 
@@ -1599,8 +1595,7 @@ describe.skipIf(!enabled)(
           await client.query("ROLLBACK");
         }
       } finally {
-        await client.query("ROLLBACK");
-        client.release();
+        try { await client.query("ROLLBACK"); } finally { client.release(); }
       }
       const result = await consumeOwnerReviewOtpChallenge({
         id: challenge.id,
