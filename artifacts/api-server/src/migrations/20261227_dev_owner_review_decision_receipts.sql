@@ -317,15 +317,27 @@ BEGIN
   -- Evaluate immediate effective privileges (including INHERIT membership)
   -- plus every role reachable via SET ROLE. PostgreSQL 17 distinguishes
   -- INHERIT and SET membership options; a direct ACL check alone misses the
-  -- latter. Do not modify role memberships: abort the migration instead.
+  -- latter. Also reject role administration authority: even ADMIN-only
+  -- membership (INHERIT FALSE, SET FALSE) can be used to grant access.
+  -- Do not modify role memberships: abort the migration instead.
   FOR actor IN
     SELECT oid, rolname FROM pg_roles
     WHERE rolname IN ('service_role','anon','authenticated')
   LOOP
     FOR reachable IN
-      SELECT oid, rolname FROM pg_roles
+      SELECT oid, rolname, rolcreaterole, rolsuper FROM pg_roles
       WHERE oid = actor.oid OR pg_has_role(actor.oid, oid, 'SET')
     LOOP
+      -- Least-privilege runtime and browser roles must not administer roles
+      -- or delegate privileges, even when their present object ACLs are safe.
+      -- Reject any ADMIN membership held by the actor or an assumable role.
+      IF reachable.rolsuper OR reachable.rolcreaterole OR EXISTS (
+        SELECT 1 FROM pg_auth_members m
+        WHERE m.admin_option AND (m.member = reachable.oid
+          OR pg_has_role(reachable.oid, m.member, 'USAGE'))
+      ) THEN
+        RAISE EXCEPTION 'owner review role has unexpected role administration authority (actor %, reachable %)', actor.rolname, reachable.rolname;
+      END IF;
       IF actor.rolname = 'service_role' THEN
         IF EXISTS (
           SELECT 1 FROM (VALUES
@@ -368,7 +380,16 @@ BEGIN
             ('ai_platform.owner_review_decision_receipts','REFERENCES')
           ) AS denied(table_name, privilege_name)
           WHERE has_any_column_privilege(reachable.oid, table_name, privilege_name)
-        ) THEN
+        ) OR EXISTS (
+          SELECT 1 FROM (VALUES ('ai_platform.owner_review_otp_challenges'),
+            ('ai_platform.owner_review_decision_receipts')) t(name)
+          CROSS JOIN (VALUES ('SELECT WITH GRANT OPTION'),('INSERT WITH GRANT OPTION'),
+            ('UPDATE WITH GRANT OPTION')) p(priv)
+          WHERE has_table_privilege(reachable.oid,t.name,p.priv)
+            OR has_any_column_privilege(reachable.oid,t.name,p.priv)
+        ) OR has_function_privilege(reachable.oid,
+          'ai_platform.lock_owner_review_active_target()', 'EXECUTE WITH GRANT OPTION')
+        THEN
           RAISE EXCEPTION 'owner review runtime role has unexpected effective privileges (actor %, reachable %)', actor.rolname, reachable.rolname;
         END IF;
       ELSE

@@ -239,11 +239,14 @@ describe.skipIf(!enabled)(
     });
 
     it.each([
-      { actor: "service_role", inherit: true, set: false, label: "runtime INHERIT-only" },
-      { actor: "service_role", inherit: false, set: true, label: "runtime SET-only" },
-      { actor: "anon", inherit: true, set: false, label: "anon inherits runtime" },
-      { actor: "authenticated", inherit: false, set: true, label: "authenticated assumes runtime" },
-    ])("rejects $label and rolls back the candidate migration", async ({ actor, inherit, set }) => {
+      { actor: "service_role", inherit: true, set: false, admin: false, label: "runtime INHERIT-only" },
+      { actor: "service_role", inherit: false, set: true, admin: false, label: "runtime SET-only" },
+      { actor: "anon", inherit: true, set: false, admin: false, label: "anon inherits runtime" },
+      { actor: "authenticated", inherit: false, set: true, admin: false, label: "authenticated assumes runtime" },
+      { actor: "service_role", inherit: false, set: false, admin: true, label: "runtime ADMIN-only" },
+      { actor: "anon", inherit: false, set: false, admin: true, label: "anon ADMIN-only over runtime" },
+      { actor: "authenticated", inherit: false, set: false, admin: true, label: "authenticated ADMIN-only over runtime" },
+    ])("rejects $label and rolls back the candidate migration", async ({ actor, inherit, set, admin }) => {
       // beforeAll has already verified the loopback PG17 disposable identity,
       // marker and QA superuser. Each negative migration uses a fresh, unique
       // database on that exact instance, never a live database.
@@ -262,10 +265,13 @@ describe.skipIf(!enabled)(
         }
         const baseline = await shared.pool.query("SELECT pg_has_role($1,$2,'MEMBER') AS member", [actor, grantedRole]);
         expect(baseline.rows[0].member).toBe(false);
-        await shared.pool.query(`GRANT ${grantedRole} TO ${actor} WITH INHERIT ${inherit ? "TRUE" : "FALSE"}, SET ${set ? "TRUE" : "FALSE"}`);
+        await shared.pool.query(`GRANT ${grantedRole} TO ${actor} WITH INHERIT ${inherit ? "TRUE" : "FALSE"}, SET ${set ? "TRUE" : "FALSE"}, ADMIN ${admin ? "TRUE" : "FALSE"}`);
         membershipGranted = true;
         const membership = await shared.pool.query("SELECT pg_has_role($1,$2,'USAGE') AS inherited, pg_has_role($1,$2,'SET') AS assumable", [actor, grantedRole]);
         expect(membership.rows[0]).toEqual({ inherited: inherit, assumable: set });
+        const administration = await shared.pool.query(`SELECT admin_option FROM pg_auth_members
+          WHERE member = $1::regrole AND roleid = $2::regrole`, [actor, grantedRole]);
+        expect(administration.rows).toEqual([{ admin_option: admin }]);
         await shared.pool.query(`CREATE DATABASE ${database}`);
         dbCreated = true;
         const fixtureUrl = new URL(process.env["OWNER_REVIEW_PG17_URL"]!);
@@ -277,7 +283,9 @@ describe.skipIf(!enabled)(
         if (actor === "service_role") {
           await fixture.query(`ALTER DEFAULT PRIVILEGES IN SCHEMA ai_platform GRANT ALL ON TABLES TO ${grantedRole}`);
         }
-        await expect(fixture.query(migration)).rejects.toThrow(/owner review (runtime|untrusted) role has unexpected effective privileges/);
+        await expect(fixture.query(migration)).rejects.toThrow(admin
+          ? /owner review role has unexpected role administration authority/
+          : /owner review (runtime|untrusted) role has unexpected effective privileges/);
         await fixture.query("ROLLBACK");
         const state = await fixture.query(`SELECT
           to_regclass('ai_platform.owner_review_active_target') IS NULL AS no_target,
