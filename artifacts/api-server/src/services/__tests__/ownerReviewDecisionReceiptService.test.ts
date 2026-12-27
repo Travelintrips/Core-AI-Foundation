@@ -106,5 +106,3 @@ describe("Owner review receipt canonical integrity", () => {
     expect(verifyOwnerReviewCsrfToken("session", "a".repeat(64))).toBe(false);
   });
 });
-
-[executed on device: srv1792369 (0891e23a-6a6b-4f8c-a16a-962e888e2014)]

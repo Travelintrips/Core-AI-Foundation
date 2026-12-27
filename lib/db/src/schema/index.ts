@@ -112,5 +112,3 @@ export * from "./furniture-library";
 export * from "./placement-engine";
 
 export * from "./owner-review-receipts";
-
-[executed on device: srv1792369 (0891e23a-6a6b-4f8c-a16a-962e888e2014)]

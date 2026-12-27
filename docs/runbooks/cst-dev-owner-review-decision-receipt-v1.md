@@ -105,5 +105,3 @@ Before any DEV deployment, obtain separate approval for:
 5. running the full disposable PG17 suite and the application CI.
 
 Even after a valid Owner design receipt is created, the decision remains design-only and the release gate remains NO_GO until all independent OpenClaw and release-governance gates are satisfied.
-
-[executed on device: srv1792369 (0891e23a-6a6b-4f8c-a16a-962e888e2014)]

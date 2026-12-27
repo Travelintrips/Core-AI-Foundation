@@ -259,5 +259,3 @@ describe("Owner review decision receipt route", () => {
     expect(response.body.releaseDecision).toBe("NO_GO");
   });
 });
-
-[executed on device: srv1792369 (0891e23a-6a6b-4f8c-a16a-962e888e2014)]
