@@ -60,6 +60,7 @@ import commercialAnalyticsRouter from "./commercialAnalytics";
 import storageRouter from "./storage";
 import observabilityRouter from "./observability";
 import internalAuthRouter from "./internal-auth";
+import ownerReviewReceiptsRouter from "./owner-review-receipts.js";
 import cstTeamOneJobOwnerConsentRouter from "./cst-team-onejob-owner-consent";
 import job08DevOneJobRouter from "./job08-dev-onejob";
 import internalCatalogRouter from "./internal-catalog";
@@ -215,6 +216,7 @@ router.use(aicodingDashboardRouter);
 router.use(localMediaRouter);
 router.use(local3dRouter);
 router.use(internalAuthRouter);
+router.use(ownerReviewReceiptsRouter);
 router.use(cstTeamOneJobOwnerConsentRouter);
 router.use(job08DevOneJobRouter);
 router.use(internalCatalogRouter);
@@ -405,3 +407,5 @@ if (process.env["NODE_ENV"] !== "production") {
 
 export default router;
 
+
+[executed on device: srv1792369 (0891e23a-6a6b-4f8c-a16a-962e888e2014)]

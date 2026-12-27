@@ -1,0 +1,109 @@
+# CST-DEV Owner Review Decision Receipt v1
+
+Status: SOURCE IMPLEMENTED / DISPOSABLE PG17 TESTED / NOT DEPLOYED / NO_GO.
+
+## Purpose and authority
+
+This implementation adds the existing Owner email-OTP step-up decision flow for CST-DEV. It records only one of:
+
+- `APPROVED_DESIGN_ONLY`
+- `REVISE`
+- `REJECTED`
+
+Every receipt has purpose `DESIGN_ONLY`. The API response always reports `releaseDecision=NO_GO`. This receipt cannot authorize implementation, merge, deployment, production promotion, worker dispatch, receiver activation or database mutation.
+
+The Owner receipt is separate from the OpenClaw reviewer receipt. It does not satisfy, replace, fabricate or change the OpenClaw advisory verifier contract. Reviewer identity/run references and report digests are advisory evidence; they are not cryptographic signatures or proof of provider identity. The receipt payload digest is an integrity check, not a digital signature or non-repudiation.
+
+## Server-owned target binding
+
+The browser supplies only:
+
+- the review ID already pinned by the server;
+- the Owner's requested decision.
+
+The server reads the exact review evidence from server-owned configuration:
+
+- `OWNER_REVIEW_TARGET_REVIEW_ID`
+- `OWNER_REVIEW_TARGET_SOURCE_SHA`
+- `OWNER_REVIEW_TARGET_MANIFEST_SHA256`
+- `OWNER_REVIEW_TARGET_REVIEWER_REPORT_SHA256`
+- `OWNER_REVIEW_TARGET_REVIEWER_RUN_REF`
+- `OWNER_REVIEW_TARGET_REVIEWER_VERDICT`
+
+The pending-review endpoint displays this pinned target to the authenticated Owner before a challenge is issued. The server rejects a review ID mismatch, malformed hashes, missing evidence or an approval decision when the advisory verdict is not `PASS_SOURCE_ONLY`. Browser-supplied hashes and reviewer metadata are not accepted.
+
+The target variables are deliberately not set by this PR and must not be populated until the exact report and evidence have been independently checked. Updating these values is a separate, explicit DEV configuration action.
+
+## Owner interface boundary
+
+This PR implements the authenticated DEV API and persistence layer only; it does not add a new Owner-facing page. The existing internal frontend must call the pending-target and CSRF endpoints, display the pinned evidence and decision scope, then call the challenge and confirmation endpoints. Until that UI integration and a separate DEV deployment are approved, no real Owner OTP can be requested through the product UI.
+
+## Required DEV configuration
+
+All are fail-closed requirements:
+
+- `APP_ENV=development`
+- `OWNER_REVIEW_ALLOWED_ORIGIN`: exact HTTPS origin, including port if the public DEV origin uses a non-default port.
+- `OWNER_REVIEW_OTP_PEPPER`: dedicated random secret with at least 32 UTF-8 bytes. Do not reuse `SESSION_SECRET`, API keys, SMTP credentials or any other secret.
+- the six server-owned target variables above.
+
+No secret or target variable is provisioned by this source-only change. If any required value is absent or invalid, no challenge is issued.
+
+## Flow
+
+1. Existing internal authentication middleware resolves the current internal user. The route requires active internal role `owner`, password-change completion, the exact configured HTTPS origin and a session-bound CSRF token.
+2. The Owner reads `GET /internal/owner-review/pending` and `GET /internal/owner-review/csrf` in the same-origin session. Both responses are `no-store`.
+3. The Owner requests a challenge with `POST /internal/owner-review/challenges`, sending only `reviewId` and `decision`, plus `x-cst-owner-csrf`.
+4. The server verifies the exact target, locks and re-reads the Owner row, invalidates a previous active challenge for that same revision, generates an eight-digit OTP and a random nonce, and stores only HMAC/fingerprint values. The challenge expires after five minutes according to the PostgreSQL clock and permits at most five attempts.
+5. The existing email transport sends the code to the email address re-read from the current Owner row. A transport `ok=true` means accepted by the transport, not proven delivery. If sending fails, the challenge is invalidated.
+6. The Owner confirms with `POST /internal/owner-review/challenges/confirm`, sending only the challenge ID and OTP with the same session-bound CSRF header.
+7. The transaction locks the Owner row first and then the challenge row (consistent lock order), revalidates Owner status/role/email/session/source bindings and DB-time expiry, consumes the challenge once, and inserts one immutable receipt. A unique revision index prevents a second receipt for the same source/manifest/reviewer-report digest tuple.
+
+## Storage and integrity
+
+Migration:
+`artifacts/api-server/src/migrations/20261227_dev_owner_review_decision_receipts.sql`
+
+Tables:
+
+- `ai_platform.owner_review_otp_challenges`: short-lived challenge state; stores HMAC and fingerprints, never plaintext OTP or raw session cookie.
+- `ai_platform.owner_review_decision_receipts`: append-only Owner decision receipt.
+
+The receipt stores canonical JSON text and SHA-256 over those exact bytes. Database triggers reject UPDATE, DELETE and TRUNCATE on the receipt table. Table RLS is enabled; `service_role` receives only challenge SELECT/INSERT/UPDATE and receipt SELECT/INSERT. Database superusers can still override database protections; do not claim cryptographic non-repudiation.
+
+## Verification
+
+Fast tests:
+
+```sh
+pnpm --filter @workspace/api-server exec vitest run \
+  src/routes/__tests__/owner-review-receipts.test.ts \
+  src/services/__tests__/ownerReviewDecisionReceiptService.test.ts
+```
+
+Disposable PostgreSQL 17 integration:
+
+```sh
+OWNER_REVIEW_PG17_URL='<disposable-local-PG17-only>' \
+OWNER_REVIEW_PG17_RUN_ID='<unique-run-id>' \
+pnpm --filter @workspace/api-server exec vitest run \
+  src/services/__tests__/ownerReviewDecisionReceiptService.pg17.test.ts
+```
+
+The integration test is skipped unless the explicit disposable test URL is provided. It additionally requires loopback host 127.0.0.1:55497, database/user `qa`, PostgreSQL 17, superuser QA role, and the database comment marker `OWNER_REVIEW_PG17_TEST_RUN:<run-id>`. The operator must set that marker only on the disposable QA database before running tests. Never point it at a live or shared database. The PG17 run verifies Owner revalidation/demotion, HMAC-only storage, one-time consume/replay denial, concurrent consume serialization, five-attempt lockout, session binding, expiry, rollback and replacement of an earlier active challenge.
+
+## Deployment and release boundary
+
+This PR does not run the migration, set environment variables, send an OTP, create a real receipt, alter a live database, activate a worker, modify a receiver, change a gateway, merge, deploy or touch PROD.
+
+Before any DEV deployment, obtain separate approval for:
+
+1. the DEV-only migration;
+2. provisioning the dedicated OTP pepper and exact origin;
+3. pinning the reviewed target evidence values;
+4. verifying the existing Owner email and email transport configuration;
+5. running the full disposable PG17 suite and the application CI.
+
+Even after a valid Owner design receipt is created, the decision remains design-only and the release gate remains NO_GO until all independent OpenClaw and release-governance gates are satisfied.
+
+[executed on device: srv1792369 (0891e23a-6a6b-4f8c-a16a-962e888e2014)]
