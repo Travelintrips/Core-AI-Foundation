@@ -136,11 +136,10 @@ beforeAll(async () => {
   const parsedUrl = new URL(process.env["OWNER_REVIEW_PG17_URL"]!);
   if (
     parsedUrl.hostname !== "127.0.0.1" ||
-    // pg-connection-string query parameters override URL host, port and user.
-    // Reject them so the validated URL fields are the effective Pool identity.
-    parsedUrl.searchParams.has("host") ||
-    parsedUrl.searchParams.has("port") ||
-    parsedUrl.searchParams.has("user") ||
+    // pg-connection-string maps arbitrary query parameters into Pool config.
+    // Reject the entire query string so no connection option can override the
+    // URL identity or startup role/options used by this disposable fixture.
+    parsedUrl.search !== "" ||
     parsedUrl.port !== "55497" ||
     parsedUrl.username !== "qa" ||
     parsedUrl.pathname !== "/qa" ||
