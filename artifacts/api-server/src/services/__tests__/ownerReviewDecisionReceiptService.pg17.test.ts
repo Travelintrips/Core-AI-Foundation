@@ -306,6 +306,46 @@ describe.skipIf(!enabled)(
       }
     });
 
+    it("rejects an unexpected default-ACL grantee with TRUNCATE and fully rolls back", async () => {
+      const token = randomUUID().replace(/-/g, "");
+      const database = "qa_owner_acl_" + token;
+      const unexpectedRole = "qa_owner_unexpected_" + token;
+      const migration = readFileSync(new URL("../../migrations/20261227_dev_owner_review_decision_receipts.sql", import.meta.url), "utf8");
+      let roleCreated = false;
+      let dbCreated = false;
+      let fixture: any;
+      try {
+        await shared.pool.query("CREATE ROLE " + unexpectedRole + " NOLOGIN");
+        roleCreated = true;
+        await shared.pool.query("CREATE DATABASE " + database);
+        dbCreated = true;
+        const fixtureUrl = new URL(process.env["OWNER_REVIEW_PG17_URL"]!);
+        fixtureUrl.pathname = "/" + database;
+        fixture = new shared.Pool({ connectionString: fixtureUrl.toString(), max: 1 });
+        await fixture.query("CREATE SCHEMA ai_platform; " +
+          "CREATE TABLE ai_platform.internal_users(id integer PRIMARY KEY); " +
+          "ALTER DEFAULT PRIVILEGES IN SCHEMA ai_platform GRANT ALL ON TABLES TO service_role, anon, authenticated; " +
+          "ALTER DEFAULT PRIVILEGES IN SCHEMA ai_platform GRANT TRUNCATE ON TABLES TO " + unexpectedRole);
+        await expect(fixture.query(migration)).rejects.toThrow(/owner review protected table has unexpected ACL grantee or privilege/);
+        await fixture.query("ROLLBACK");
+        const state = await fixture.query("SELECT " +
+          "to_regclass('ai_platform.owner_review_active_target') IS NULL AS no_target, " +
+          "to_regclass('ai_platform.owner_review_otp_challenges') IS NULL AS no_challenge, " +
+          "to_regclass('ai_platform.owner_review_decision_receipts') IS NULL AS no_receipt, " +
+          "to_regprocedure('ai_platform.lock_owner_review_active_target()') IS NULL AS no_reader");
+        expect(state.rows[0]).toEqual({ no_target: true, no_challenge: true, no_receipt: true, no_reader: true });
+      } finally {
+        if (fixture) {
+          try { await fixture.query("ROLLBACK"); } finally { await fixture.end(); }
+        }
+        try {
+          if (dbCreated) await shared.pool.query("DROP DATABASE " + database);
+        } finally {
+          if (roleCreated) await shared.pool.query("DROP ROLE " + unexpectedRole);
+        }
+      }
+    });
+
     it.each([
       { kind: "parameter", path: "direct", denial: "trigger suppression authority" },
       { kind: "parameter", path: "set", denial: "trigger suppression authority" },
