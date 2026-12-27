@@ -237,6 +237,49 @@ describe("OpenAI default-off HTTP enforcement with synthetic service identity", 
     expect(forwarded.max_tokens).toBeUndefined();
   });
 
+  it("preserves the stricter caller token ceiling including tool-free requests", async () => {
+    process.env["AI_AGENT_RUNTIME_OPENAI_ROUTINE_MODE"] = "single-service";
+    process.env["AI_AGENT_RUNTIME_OPENAI_ROUTINE_SERVICE_ID"] = "0866d8d1-ee56-4d08-a457-804c0daf73cf";
+    mockService.current = { id: "0866d8d1-ee56-4d08-a457-804c0daf73cf", name: "openclaw-pc-worker-99", scopes: ["model:chat"] };
+    const spy = vi.fn().mockImplementation(() => Promise.resolve(upstreamResponse()));
+    vi.stubGlobal("fetch", spy);
+    for (const payload of [
+      { ...body, max_tokens: 128 }, { ...body, max_completion_tokens: 128 },
+      { ...body, model: "ai-core-agent-chat", max_tokens: 128 },
+      { ...body, max_tokens: 128, max_completion_tokens: 400 },
+      { ...body, max_tokens: 400, max_completion_tokens: 128 },
+    ]) {
+      expect((await request(await app()).post(endpoint).send(payload)).status).toBe(200);
+      const forwarded = JSON.parse(String(spy.mock.calls.at(-1)?.[1]?.body));
+      expect(forwarded).toMatchObject({ n: 1, max_completion_tokens: 128 });
+      expect(forwarded.max_tokens).toBeUndefined();
+    }
+  });
+
+  it("rejects malformed output limits before budget debit or provider access", async () => {
+    process.env["AI_AGENT_RUNTIME_OPENAI_ROUTINE_MODE"] = "single-service";
+    process.env["AI_AGENT_RUNTIME_OPENAI_ROUTINE_SERVICE_ID"] = "0866d8d1-ee56-4d08-a457-804c0daf73cf";
+    mockService.current = { id: "0866d8d1-ee56-4d08-a457-804c0daf73cf", name: "openclaw-pc-worker-99", scopes: ["model:chat"] };
+    for (const invalid of [0, -1, 0.5, "128", null]) {
+      for (const key of ["max_tokens", "max_completion_tokens"]) {
+        expect((await request(await app()).post(endpoint).send({ ...body, [key]: invalid })).status).toBe(400);
+      }
+    }
+    expect(mockRoutineBudgetClaim).not.toHaveBeenCalled();
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
+
+  it("does not advertise OpenAI to unauthorized identities in mixed-provider health", async () => {
+    process.env["AI_AGENT_RUNTIME_OPENAI_ROUTINE_MODE"] = "single-service";
+    process.env["AI_AGENT_RUNTIME_OPENAI_ROUTINE_SERVICE_ID"] = "0866d8d1-ee56-4d08-a457-804c0daf73cf";
+    mockGetProviderApiKey.mockImplementation((provider: string) => ["openai", "gemini"].includes(provider) ? "synthetic-key" : null);
+    const response = await request(await app()).get("/ai/agent-runtime/health");
+    expect(response.status).toBe(200);
+    expect(response.body.providers).toEqual([expect.objectContaining({ provider: "gemini" })]);
+    expect(mockRoutineBudgetClaim).not.toHaveBeenCalled();
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
+
   it("rejects client identity headers when the authenticated service is not the routine coordinator", async () => {
     process.env["AI_AGENT_RUNTIME_OPENAI_ROUTINE_MODE"] = "single-service";
     process.env["AI_AGENT_RUNTIME_OPENAI_ROUTINE_SERVICE_ID"] = "0866d8d1-ee56-4d08-a457-804c0daf73cf";

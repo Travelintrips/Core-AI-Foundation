@@ -1834,6 +1834,20 @@ router.post(
       return;
     }
 
+    // Keep the caller's stricter ceiling, even for tool-free requests.
+    // Reject malformed explicit limits before debiting any budget.
+    let routineOutputLimit = 2048;
+    if (routineOpenAiAttempt) {
+      for (const key of ["max_tokens", "max_completion_tokens"] as const) {
+        if (!Object.prototype.hasOwnProperty.call(req.body, key)) continue;
+        const value: unknown = req.body[key];
+        if (typeof value !== "number" || !Number.isSafeInteger(value) || value <= 0) {
+          res.status(400).json({ error: { message: "Invalid routine OpenAI output-token limit.", type: "invalid_request_error" } });
+          return;
+        }
+        routineOutputLimit = Math.min(routineOutputLimit, value);
+      }
+    }
     if (upstreams.length === 0) {
       const deniedByPolicy =
         ((reviewerOnly || qaOnly) && !openAiAuthorized) ||
@@ -1952,7 +1966,7 @@ router.post(
           // A later Gemini/Mistral fallback must receive the caller's normalized
           // request semantics rather than OpenAI-only parameter rewriting.
           delete providerRequestBody["max_tokens"];
-          providerRequestBody["max_completion_tokens"] = 2048;
+          providerRequestBody["max_completion_tokens"] = routineOutputLimit;
           providerRequestBody["n"] = 1;
         }
         const upstream = await proxyUpstream(

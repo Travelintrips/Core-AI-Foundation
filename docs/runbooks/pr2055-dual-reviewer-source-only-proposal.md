@@ -74,3 +74,7 @@ The repository contains `engineeringReviewOwnerHttpPg17Integrated.QA.md`, which 
 This is useful existing evidence that the draft-intent transport and disposable store adapter can be exercised. It is **not** evidence that the actual Owner email-OTP step-up protocol has been implemented or tested, that an email was sent/delivered, that a real Owner identity was verified, or that a durable Owner decision receipt exists. The report also records an earlier broad ad hoc harness with 5 PASS / 18 FAIL and says the exact failure cause was not conclusively established; do not silently discard or reinterpret that historical result. The corrected 10/10 run is narrower and is not a committed reproducible CI test.
 
 No additional Owner OTP or receipt test was run as part of this PR update. A future authorized implementation must separately test the full OTP/challenge/append-only decision-receipt contract against a disposable database and real mail transport test double, while never sending an actual OTP or touching active databases in this source-only phase.
+
+## 8. Local candidate identity is not a receipt
+
+An uncommitted source diff may be identified by SHA-256 for reproduction and advisory review. That digest is neither a formal OpenClaw receipt nor approval; the exact-head gate and separately authorized Owner decision remain unchanged. A reconstructed candidate requires fresh testing and review.

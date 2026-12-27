@@ -268,6 +268,60 @@ describe.skipIf(!enabled)("routine OpenAI budget on disposable PostgreSQL 17", (
     expect(await currentMetadata()).toEqual({});
   });
 
+  it("denies a token that expires while waiting for the row lock", async () => {
+    await seed({ retained: true });
+    await pool.query("UPDATE ai_platform.ai_agent_service_tokens SET expires_at=clock_timestamp()+interval '4 seconds' WHERE id=$1", [ID]);
+    const locker = await pool.connect();
+    let pending: Promise<boolean> | undefined;
+    try {
+      await locker.query("BEGIN");
+      await locker.query("SELECT id FROM ai_platform.ai_agent_service_tokens WHERE id=$1 FOR UPDATE", [ID]);
+      pending = consumeOpenClawRoutineDevRequest(service, database!);
+      let blocked = false;
+      for (let attempt = 0; attempt < 200; attempt += 1) {
+        const wait = await pool.query("SELECT 1 FROM pg_stat_activity WHERE application_name=$1 AND state='active' AND wait_event_type='Lock'", ["openclaw-budget-runtime-" + RUN_ID]);
+        if (wait.rowCount === 1) { blocked = true; break; }
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      expect(blocked).toBe(true);
+      expect((await locker.query("SELECT expires_at > clock_timestamp() AS valid FROM ai_platform.ai_agent_service_tokens WHERE id=$1", [ID])).rows[0].valid).toBe(true);
+      await locker.query("SELECT pg_sleep(4.1)");
+      await locker.query("COMMIT");
+      expect(await pending).toBe(false);
+      expect(await currentMetadata()).toEqual({ retained: true });
+    } finally {
+      await locker.query("ROLLBACK").catch(() => undefined);
+      locker.release();
+      await pending?.catch(() => undefined);
+    }
+  }, 15000);
+
+  it("denies a token whose scope changes while waiting for the row lock", async () => {
+    await seed({ retained: true });
+    const locker = await pool.connect();
+    let pending: Promise<boolean> | undefined;
+    try {
+      await locker.query("BEGIN");
+      await locker.query("SELECT id FROM ai_platform.ai_agent_service_tokens WHERE id=$1 FOR UPDATE", [ID]);
+      pending = consumeOpenClawRoutineDevRequest(service, database!);
+      let blocked = false;
+      for (let attempt = 0; attempt < 200; attempt += 1) {
+        const wait = await pool.query("SELECT 1 FROM pg_stat_activity WHERE application_name=$1 AND state='active' AND wait_event_type='Lock'", ["openclaw-budget-runtime-" + RUN_ID]);
+        if (wait.rowCount === 1) { blocked = true; break; }
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      expect(blocked).toBe(true);
+      await locker.query("UPDATE ai_platform.ai_agent_service_tokens SET scopes=ARRAY['model:chat','agent:work'] WHERE id=$1", [ID]);
+      await locker.query("COMMIT");
+      expect(await pending).toBe(false);
+      expect(await currentMetadata()).toEqual({ retained: true });
+    } finally {
+      await locker.query("ROLLBACK").catch(() => undefined);
+      locker.release();
+      await pending?.catch(() => undefined);
+    }
+  }, 15000);
+
   it("rolls back failed counter updates and leaves no partial budget debit", async () => {
     await seed();
     // Single multi-statement query: PostgreSQL rolls back both DDL statements if either fails.

@@ -76,6 +76,14 @@ describe("routine OpenAI daily budget state validation", () => {
       expect(fake.updated()).toBeNull();
     }
   });
+  it("denies a token at exact expiration without a debit", async () => {
+    process.env["APP_ENV"] = "development";
+    const instant = new Date("2026-12-26T00:00:01Z");
+    const fake = fakeDatabase({}, SERVICE.id, instant, instant);
+    expect(await consumeOpenClawRoutineDevRequest(SERVICE, fake.database)).toBe(false);
+    expect(fake.updated()).toBeNull();
+  });
+
   it("uses the DB clock and rejects an invalid DB timestamp", async () => {
     process.env["APP_ENV"] = "development";
     const databaseTime = new Date("2026-12-26T00:00:01Z");
