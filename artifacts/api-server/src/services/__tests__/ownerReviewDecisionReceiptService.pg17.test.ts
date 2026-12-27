@@ -429,7 +429,8 @@ describe.skipIf(!enabled)(
               }
             }
           }
-        }      },
+        }
+      },
     );
 
     it("rejects an unexpected default-ACL grantee with TRUNCATE and fully rolls back", async () => {
@@ -704,23 +705,23 @@ describe.skipIf(!enabled)(
             no_reader: true,
           });
           if (kind === "incomplete-admin-table") {
-            const columns = await fixture.query(
+            const columns = await client.query(
               "SELECT attname FROM pg_attribute WHERE attrelid='ai_platform.owner_review_otp_challenges'::regclass AND attnum>0 AND NOT attisdropped ORDER BY attnum",
             );
             expect(columns.rows).toEqual([{ attname: "id" }]);
-            const constraints = await fixture.query(
+            const constraints = await client.query(
               "SELECT contype FROM pg_constraint WHERE conrelid='ai_platform.owner_review_otp_challenges'::regclass ORDER BY contype",
             );
             expect(constraints.rows).toEqual([{ contype: "p" }]);
           }
           if (kind === "target-owner") {
-            const preserved = await fixture.query(
+            const preserved = await client.query(
               "SELECT relowner::regrole::text AS owner FROM pg_class WHERE oid='ai_platform.owner_review_active_target'::regclass",
             );
             expect(preserved.rows[0].owner).toBe(role);
           }
           if (kind === "function-owner") {
-            const preserved = await fixture.query(
+            const preserved = await client.query(
               "SELECT proowner::regrole::text AS owner,prosrc FROM pg_proc WHERE oid='ai_platform.check_owner_review_consumption_binding()'::regprocedure",
             );
             expect(preserved.rows[0]).toEqual({
@@ -753,7 +754,8 @@ describe.skipIf(!enabled)(
               }
             }
           }
-        }      },
+        }
+      },
     );
 
     it("prevents challenge deletion and truncation even after attempt exhaustion", async () => {
