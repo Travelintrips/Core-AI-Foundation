@@ -48,7 +48,12 @@ export function issueSessionToken(userId: number): string {
 export function verifySessionToken(token: string): SessionPayload | null {
   try {
     const decoded = jwt.verify(token, getSecret());
-    if (typeof decoded !== "object" || decoded === null || typeof (decoded as { sub?: unknown }).sub !== "number") {
+    if (
+      typeof decoded !== "object" ||
+      decoded === null ||
+      typeof (decoded as { sub?: unknown }).sub !== "number" ||
+      ("purpose" in decoded && (decoded as { purpose?: unknown }).purpose !== undefined)
+    ) {
       return null;
     }
     return { sub: (decoded as unknown as { sub: number }).sub };
