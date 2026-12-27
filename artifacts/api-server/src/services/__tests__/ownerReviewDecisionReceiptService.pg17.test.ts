@@ -136,7 +136,7 @@ beforeAll(async () => {
   const rawUrl = process.env["OWNER_REVIEW_PG17_URL"]!;
   // URL() trims surrounding ASCII whitespace; the pg driver receives rawUrl.
   // Reject it so validation and the actual Pool connection string are identical.
-  if (rawUrl !== rawUrl.trim()) {
+  if (rawUrl !== rawUrl.trim() || /[\u0000-\u0020\u007f]/.test(rawUrl)) {
     throw new Error("OWNER_REVIEW_PG17_TARGET_NOT_RUN_OWNED");
   }
   const parsedUrl = new URL(rawUrl);
