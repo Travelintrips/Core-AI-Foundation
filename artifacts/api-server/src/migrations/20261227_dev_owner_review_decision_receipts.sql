@@ -1,10 +1,37 @@
 -- CST-DEV only: Owner email-OTP step-up and immutable DESIGN_ONLY decision receipts.
 -- Source-only PR migration. Do not run against an active database until separately approved.
 BEGIN;
+SET LOCAL search_path = pg_catalog, pg_temp;
+
+-- Initial-install migration only. Reusing a table created by another schema
+-- tool could silently skip inline constraints, even under a trusted owner.
+-- Never reconcile or replace existing receipt objects implicitly. Migration
+-- history must prevent replay; partial/legacy objects require a separately
+-- authorized reconciliation migration.
+DO $fresh_install$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'ai_platform' AND c.relname IN (
+      'owner_review_active_target', 'owner_review_otp_challenges',
+      'owner_review_decision_receipts', 'owner_review_otp_challenges_owner_review_idx',
+      'owner_review_otp_challenges_expiry_idx', 'owner_review_otp_challenges_active_key_uq',
+      'owner_review_decision_receipts_revision_uq')
+  ) OR EXISTS (
+    SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = 'ai_platform' AND p.proname IN (
+      'rotate_owner_review_target_revision','lock_owner_review_active_target',
+      'reject_owner_review_receipt_mutation','check_owner_review_receipt_binding',
+      'check_owner_review_consumption_binding','guard_owner_review_challenge_transition')
+  ) THEN
+    RAISE EXCEPTION 'owner review initial install refuses pre-existing protected objects';
+  END IF;
+END
+$fresh_install$;
 
 -- Empty by default. Only a separately authorized database administrator
 -- may pin/rotate the shared DEV target. The runtime role cannot write it.
-CREATE TABLE IF NOT EXISTS ai_platform.owner_review_active_target (
+CREATE TABLE ai_platform.owner_review_active_target (
   singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
   revision uuid NOT NULL DEFAULT gen_random_uuid(),
   review_id text NOT NULL CHECK (char_length(review_id) BETWEEN 1 AND 160),
@@ -19,7 +46,7 @@ REVOKE ALL ON ai_platform.owner_review_active_target FROM PUBLIC;
 
 -- Even re-pinning identical evidence gets a fresh revision; no stale
 -- challenge can become current again after a target rotation (ABA).
-CREATE OR REPLACE FUNCTION ai_platform.rotate_owner_review_target_revision()
+CREATE FUNCTION ai_platform.rotate_owner_review_target_revision()
 RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
   NEW.revision := gen_random_uuid();
@@ -34,14 +61,14 @@ CREATE TRIGGER owner_review_target_revision_rotation
 -- FOR SHARE requires UPDATE privileges on a table. This narrow fixed-query
 -- definer function permits a transaction-held row lock without granting the
 -- service role target UPDATE/INSERT/DELETE or any arbitrary SQL.
-CREATE OR REPLACE FUNCTION ai_platform.lock_owner_review_active_target()
+CREATE FUNCTION ai_platform.lock_owner_review_active_target()
 RETURNS SETOF ai_platform.owner_review_active_target
 LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   SELECT * FROM ai_platform.owner_review_active_target WHERE singleton FOR SHARE
 $$;
 REVOKE ALL ON FUNCTION ai_platform.lock_owner_review_active_target() FROM PUBLIC;
 
-CREATE TABLE IF NOT EXISTS ai_platform.owner_review_otp_challenges (
+CREATE TABLE ai_platform.owner_review_otp_challenges (
   id uuid PRIMARY KEY,
   owner_user_id integer NOT NULL REFERENCES ai_platform.internal_users(id),
   owner_email_fingerprint text NOT NULL CHECK (owner_email_fingerprint ~ '^[a-f0-9]{64}$'),
@@ -76,16 +103,16 @@ CREATE TABLE IF NOT EXISTS ai_platform.owner_review_otp_challenges (
   CHECK (attempts < 5 OR invalidated_at IS NOT NULL)
 );
 
-CREATE INDEX IF NOT EXISTS owner_review_otp_challenges_owner_review_idx
+CREATE INDEX owner_review_otp_challenges_owner_review_idx
   ON ai_platform.owner_review_otp_challenges(owner_user_id, review_id, created_at DESC);
-CREATE INDEX IF NOT EXISTS owner_review_otp_challenges_expiry_idx
+CREATE INDEX owner_review_otp_challenges_expiry_idx
   ON ai_platform.owner_review_otp_challenges(expires_at)
   WHERE consumed_at IS NULL AND invalidated_at IS NULL;
-CREATE UNIQUE INDEX IF NOT EXISTS owner_review_otp_challenges_active_key_uq
+CREATE UNIQUE INDEX owner_review_otp_challenges_active_key_uq
   ON ai_platform.owner_review_otp_challenges(owner_user_id, review_id, source_sha)
   WHERE consumed_at IS NULL AND invalidated_at IS NULL;
 
-CREATE TABLE IF NOT EXISTS ai_platform.owner_review_decision_receipts (
+CREATE TABLE ai_platform.owner_review_decision_receipts (
   id uuid PRIMARY KEY,
   challenge_id uuid NOT NULL UNIQUE REFERENCES ai_platform.owner_review_otp_challenges(id),
   owner_user_id integer NOT NULL REFERENCES ai_platform.internal_users(id),
@@ -98,10 +125,10 @@ CREATE TABLE IF NOT EXISTS ai_platform.owner_review_decision_receipts (
   payload_sha256 text NOT NULL CHECK (payload_sha256 ~ '^[a-f0-9]{64}$'),
   issued_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
-CREATE UNIQUE INDEX IF NOT EXISTS owner_review_decision_receipts_revision_uq
+CREATE UNIQUE INDEX owner_review_decision_receipts_revision_uq
   ON ai_platform.owner_review_decision_receipts(source_sha, manifest_sha256, reviewer_report_sha256);
 
-CREATE OR REPLACE FUNCTION ai_platform.reject_owner_review_receipt_mutation()
+CREATE FUNCTION ai_platform.reject_owner_review_receipt_mutation()
 RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
   RAISE EXCEPTION 'owner review decision receipts are append-only';
@@ -120,7 +147,7 @@ CREATE TRIGGER owner_review_receipt_no_truncate
 
 -- Both sides of consumption must exist in the same committed transaction.
 -- Service-role inserts cannot bypass the receipt/challenge tuple binding.
-CREATE OR REPLACE FUNCTION ai_platform.check_owner_review_receipt_binding()
+CREATE FUNCTION ai_platform.check_owner_review_receipt_binding()
 RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   c ai_platform.owner_review_otp_challenges%ROWTYPE;
@@ -179,7 +206,7 @@ BEGIN
 END;
 $$;
 
-CREATE OR REPLACE FUNCTION ai_platform.check_owner_review_consumption_binding()
+CREATE FUNCTION ai_platform.check_owner_review_consumption_binding()
 RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
   IF NEW.consumed_at IS NOT NULL AND NOT EXISTS (
@@ -191,7 +218,7 @@ BEGIN
 END;
 $$;
 
-CREATE OR REPLACE FUNCTION ai_platform.guard_owner_review_challenge_transition()
+CREATE FUNCTION ai_platform.guard_owner_review_challenge_transition()
 RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   active ai_platform.owner_review_active_target%ROWTYPE;
@@ -349,8 +376,8 @@ BEGIN
       ) THEN
         RAISE EXCEPTION 'owner review role has unexpected container ownership (actor %, reachable %)', actor.rolname, reachable.rolname;
       END IF;
-      -- CREATE IF NOT EXISTS / CREATE OR REPLACE preserve pre-existing
-      -- object ownership. ACL revocation does not revoke an owner's DDL power.
+      -- Audit the owners of the newly created protected objects too.
+      -- ACL revocation does not revoke an owner's DDL power.
       IF EXISTS (
         SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
         WHERE n.nspname = 'ai_platform' AND c.relname IN (

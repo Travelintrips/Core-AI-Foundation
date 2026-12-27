@@ -316,8 +316,9 @@ describe.skipIf(!enabled)(
       { kind: "admin", path: "set", denial: "role administration authority" },
       { kind: "createrole", path: "set", denial: "role administration authority" },
       { kind: "grant-option", path: "inherit", denial: "runtime role has unexpected effective privileges" },
-      { kind: "target-owner", path: "set", denial: "protected object ownership" },
-      { kind: "function-owner", path: "direct", denial: "protected object ownership" },
+      { kind: "target-owner", path: "set", denial: "initial install refuses pre-existing protected objects" },
+      { kind: "function-owner", path: "direct", denial: "initial install refuses pre-existing protected objects" },
+      { kind: "incomplete-admin-table", path: "direct", denial: "initial install refuses pre-existing protected objects" },
     ])("rejects $kind ($path) and fully rolls back the migration", async ({ kind, path, denial }) => {
       const token = randomUUID().replace(/-/g, "");
       const database = `qa_owner_acl_${token}`;
@@ -368,7 +369,7 @@ describe.skipIf(!enabled)(
         if (kind === "schema") await fixture.query(`ALTER SCHEMA ai_platform OWNER TO ${role}`);
         if (kind === "target-owner") {
           // A prior table can retain DDL ownership even after ordinary ACL revocation.
-          const createTarget = migration.match(/CREATE TABLE IF NOT EXISTS ai_platform\.owner_review_active_target \([\s\S]+?\n\);/);
+          const createTarget = migration.match(/CREATE TABLE ai_platform\.owner_review_active_target \([\s\S]+?\n\);/);
           expect(createTarget).not.toBeNull();
           await fixture.query(createTarget![0]);
           await fixture.query(`ALTER TABLE ai_platform.owner_review_active_target OWNER TO ${role};
@@ -378,6 +379,11 @@ describe.skipIf(!enabled)(
           await fixture.query(`CREATE FUNCTION ai_platform.check_owner_review_consumption_binding()
             RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NULL; END;';
             ALTER FUNCTION ai_platform.check_owner_review_consumption_binding() OWNER TO ${role};`);
+        }
+        if (kind === "incomplete-admin-table") {
+          // An authorized owner does not make an incompatible schema safe.
+          // Deliberately omit all approval, expiry and binding checks.
+          await fixture.query("CREATE TABLE ai_platform.owner_review_otp_challenges(id uuid PRIMARY KEY)");
         }
         let candidate = migration;
         if (kind === "grant-option") {
@@ -397,7 +403,13 @@ describe.skipIf(!enabled)(
           to_regclass('ai_platform.owner_review_otp_challenges') IS NULL AS no_challenge,
           to_regclass('ai_platform.owner_review_decision_receipts') IS NULL AS no_receipt,
           to_regprocedure('ai_platform.lock_owner_review_active_target()') IS NULL AS no_reader`);
-        expect(state.rows[0]).toEqual({ no_target: kind !== "target-owner", no_challenge: true, no_receipt: true, no_reader: true });
+        expect(state.rows[0]).toEqual({ no_target: kind !== "target-owner", no_challenge: kind !== "incomplete-admin-table", no_receipt: true, no_reader: true });
+        if (kind === "incomplete-admin-table") {
+          const columns = await fixture.query("SELECT attname FROM pg_attribute WHERE attrelid='ai_platform.owner_review_otp_challenges'::regclass AND attnum>0 AND NOT attisdropped ORDER BY attnum");
+          expect(columns.rows).toEqual([{ attname: "id" }]);
+          const constraints = await fixture.query("SELECT contype FROM pg_constraint WHERE conrelid='ai_platform.owner_review_otp_challenges'::regclass ORDER BY contype");
+          expect(constraints.rows).toEqual([{ contype: "p" }]);
+        }
         if (kind === "target-owner") {
           const preserved = await fixture.query("SELECT relowner::regrole::text AS owner FROM pg_class WHERE oid='ai_platform.owner_review_active_target'::regclass");
           expect(preserved.rows[0].owner).toBe(role);
