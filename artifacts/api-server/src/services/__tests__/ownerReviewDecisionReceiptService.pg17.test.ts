@@ -16,14 +16,19 @@ vi.mock("@workspace/db", async () => {
     import("drizzle-orm/node-postgres"),
     import("@workspace/db/schema"),
   ]);
+  const url = process.env["OWNER_REVIEW_PG17_URL"];
+  if (!url) {
+    // The integration suite is explicitly skipped in ordinary CI. Do not fail
+    // module evaluation merely because no disposable PG17 URL was provided.
+    shared.pool = null;
+    return { db: null, internalUsersTable: schema.internalUsersTable };
+  }
   const requireForDb = createRequire(
     new URL("../../../../../lib/db/package.json", import.meta.url),
   );
   const { Pool } = requireForDb("pg") as {
     Pool: new (options: Record<string, unknown>) => any;
   };
-  const url = process.env["OWNER_REVIEW_PG17_URL"];
-  if (!url) throw new Error("OWNER_REVIEW_PG17_URL_REQUIRED");
   shared.pool = new Pool({
     connectionString: url,
     max: 8,
