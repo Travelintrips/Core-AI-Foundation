@@ -1374,6 +1374,8 @@ describe.skipIf(!enabled)(
           owner,
           sessionCookie: ownerSession,
         });
+        // Attach a rejection handler immediately while preserving the original promise for the assertion below.
+        void confirm.catch(() => {});
         // The old target must not be usable while an administrator owns the
         // exclusive row lock. Observe a real PostgreSQL lock wait.
         let blocked = false;
