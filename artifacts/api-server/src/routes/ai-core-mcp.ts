@@ -989,7 +989,7 @@ router.post(["/ai/core-chat/mcp", "/ai/core-chat/mcp-v2"], async (req, res): Pro
 
   if (body.method === "tools/list") {
     setDiscoveryHeaders(res);
-    res.status(200).json(rpcResult(body.id ?? null, { tools }));
+    res.status(200).json(rpcResult(body.id ?? null, { resultType: "complete", tools, nextCursor: null }));
     return;
   }
 
@@ -999,6 +999,7 @@ router.post(["/ai/core-chat/mcp", "/ai/core-chat/mcp-v2"], async (req, res): Pro
   if (body.method === "events/list") {
     setDiscoveryHeaders(res);
     res.status(200).json(rpcResult(body.id ?? null, {
+      resultType: "complete",
       events: nativeEvents,
       nextCursor: null,
     }));
@@ -1146,17 +1147,17 @@ router.post(["/ai/core-chat/mcp", "/ai/core-chat/mcp-v2"], async (req, res): Pro
   // instead of -32601 so the host keeps the MCP connection healthy and
   // continues through tool discovery.
   if (body.method === "resources/list") {
-    res.status(200).json(rpcResult(body.id ?? null, { resources: [] }));
+    res.status(200).json(rpcResult(body.id ?? null, { resultType: "complete", resources: [], nextCursor: null }));
     return;
   }
 
   if (body.method === "resources/templates/list") {
-    res.status(200).json(rpcResult(body.id ?? null, { resourceTemplates: [] }));
+    res.status(200).json(rpcResult(body.id ?? null, { resultType: "complete", resourceTemplates: [], nextCursor: null }));
     return;
   }
 
   if (body.method === "prompts/list") {
-    res.status(200).json(rpcResult(body.id ?? null, { prompts: [] }));
+    res.status(200).json(rpcResult(body.id ?? null, { resultType: "complete", prompts: [], nextCursor: null }));
     return;
   }
 
