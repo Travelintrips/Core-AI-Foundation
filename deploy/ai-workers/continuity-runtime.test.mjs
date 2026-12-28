@@ -8,7 +8,7 @@ test('blocker SOP receipt is not an ACK',async()=>{const {r}=runtime();const x=a
 test('terminal requires verified evidence, callback and lease',()=>{const {r,inbox}=runtime();const ev={environment:'DEV',jobId:'job1',eventId:'ev1',status:'COMPLETED'};assert.equal(r.terminal({...job,criteria:[]},ev).accepted,false);const good={...job,criteria:[{id:'criterion1',pass:true,evidenceId:'e1',verifier:'trusted'}],callbackVerified:true,leaseFinalized:true};assert.equal(r.terminal(good,ev).accepted,true);assert.equal(inbox.pending().length,1);});
 test('does not forge conversation ACK',()=>{const {r,inbox}=runtime();const ev={environment:'DEV',jobId:'job1',eventId:'ev1',status:'FAILED'};const key=r.terminal(job,ev).key;assert.equal(r.acknowledge(key,{verified:true,attestationVerified:false,environment:'DEV',conversationId:'c1'}),false);assert.equal(inbox.pending().length,1);});
 
-import {createHash} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -93,5 +93,87 @@ test('J04 rejects reuse of one native digest under a second valid command bindin
   f.ports.findCommand=async id=>id===second.commandId?second:null;
   const event={...f.event,...correlation,callbackId:'other'};
   assert.equal((await f.r.acceptJ04Callback(event,f.authorized)).reason,'native_result_already_claimed');
+ }finally{f.receipts.close();}
+});
+
+function j04DeliveryFixture(path) {
+ const f=j04Fixture(path);
+ // Synthetic QA IDs, never a historical execution or production receipt.
+ const sessionId=randomUUID(),executionRunId=randomUUID(),ackRunId=randomUUID();
+ f.native.runId=ackRunId;f.native.result.meta.agentMeta.sessionId=sessionId;
+ f.native.result.meta.agentMeta.terminalReceipt.runId=ackRunId;
+ f.native.result.meta.agentMeta.terminalReceipt.sessionId=sessionId;
+ const bytes=Buffer.from(JSON.stringify(f.native)),sha256=createHash('sha256').update(bytes).digest('hex');
+ f.command.nativeEvidence={sessionId,executionRunId,ackRunId,sha256};
+ Object.assign(f.event,{sessionId,executionRunId,ackRunId,resultId:sha256,callbackId:randomUUID()});
+ f.ports.readNativeReceipt=async()=>bytes;
+ const b={purpose:'J04_RECEIPT_CONVERSATION_V1',environment:'DEV',workerId:'openclaw-pchp-dev',
+  commandId:f.command.commandId,callbackId:f.event.callbackId,resultId:sha256,nativeEvidence:f.command.nativeEvidence,
+  ownerChannel:'ai-engine-oauth:'+'a'.repeat(64),conversationId:randomUUID(),responseId:randomUUID(),expiresAt:Date.now()+60000};
+ const pairing={environment:'DEV',active:true,ownerChannel:b.ownerChannel,workerId:b.workerId,conversationId:b.conversationId,
+  trustedIssuerVerified:true,browserOwnershipVerified:true,chatSessionIdVerified:true};
+ const ack={source:'chatgpt-conversation-callback',receiverAuthenticated:true,attestationVerified:true,ownerChannel:b.ownerChannel,
+  commandId:b.commandId,callbackId:b.callbackId,resultId:b.resultId,conversationId:b.conversationId,responseId:b.responseId};
+ const receiver={};
+ const ports={readDeliveryBinding:async()=>b,readNativeReceipt:async()=>bytes,
+  verifyPairing:async t=>t===receiver?pairing:null,verifyReceiver:async t=>t===receiver?ack:null,receipts:f.receipts};
+ const r=new DevContinuityRuntime({j04Conversation:ports});
+ return {...f,workerRuntime:f.r,r,deliveryPorts:ports,b,pairing,ack,receiver};
+}
+test('J04 delivery requires existing exact receipt, then separate receipt-bound receiver proof and durable one-time ACK',async()=>{
+ const dir=mkdtempSync(join(tmpdir(),'j04-delivery-')),path=join(dir,'receipts.sqlite');const f=j04DeliveryFixture(path);
+ try{
+  assert.equal((await f.r.offerJ04ConversationReceipt(f.b.commandId,f.receiver)).offered,false);
+  assert.equal((await f.workerRuntime.acceptJ04Callback(f.event,f.authorized)).accepted,true);
+  assert.equal((await f.r.acknowledgeJ04ConversationReceipt(f.b.commandId,f.receiver)).acknowledged,false);
+  const offer=await f.r.offerJ04ConversationReceipt(f.b.commandId,f.receiver);
+  assert.equal(offer.offered,true);assert.equal(offer.conversationAckVerified,false);assert.equal(offer.e2eCode,'UNKNOWN_UNVERIFIED');
+  // A restart must not lose the exact binding or let the same receipt change owners.
+  f.receipts.close();f.receipts=new DurableCallbackReceipts(path);f.deliveryPorts.receipts=f.receipts;
+  const original=f.b.responseId;f.b.responseId=randomUUID();f.ack.responseId=f.b.responseId;
+  assert.equal((await f.r.offerJ04ConversationReceipt(f.b.commandId,f.receiver)).offered,false);
+  assert.equal((await f.r.acknowledgeJ04ConversationReceipt(f.b.commandId,f.receiver)).acknowledged,false);
+  f.b.responseId=original;f.ack.responseId=original;
+  const result=await f.r.acknowledgeJ04ConversationReceipt(f.b.commandId,f.receiver);
+  assert.equal(result.acknowledged,true);assert.equal(result.conversationAckVerified,true);
+  assert.equal(result.historicalDispatchVerified,false);assert.equal(result.e2eCode,'UNKNOWN_UNVERIFIED');
+  assert.equal((await f.r.acknowledgeJ04ConversationReceipt(f.b.commandId,f.receiver)).acknowledged,false);
+  assert.equal((await f.r.offerJ04ConversationReceipt(f.b.commandId,f.receiver)).offered,false);
+ }finally{f.receipts.close();rmSync(dir,{recursive:true,force:true});}
+});
+test('J04 conversation rejects revoked pairing, cross-owner, wrong conversation and caller flags',async()=>{
+ const f=j04DeliveryFixture(':memory:');
+ try {
+  assert.equal((await f.workerRuntime.acceptJ04Callback(f.event,f.authorized)).accepted,true);
+  assert.equal((await f.r.offerJ04ConversationReceipt(f.b.commandId,{authenticated:true,attestationVerified:true})).offered,false);
+  for(const variant of [{active:false},{ownerChannel:'different'},{conversationId:randomUUID()},
+    {workerId:'other'},{trustedIssuerVerified:false},{trustedIssuerVerified:'true'},{browserOwnershipVerified:false},{chatSessionIdVerified:false}]){
+   f.deliveryPorts.verifyPairing=async()=>({...f.pairing,...variant});
+   assert.equal((await f.r.offerJ04ConversationReceipt(f.b.commandId,f.receiver)).offered,false);
+  }
+  f.deliveryPorts.verifyPairing=async()=>f.pairing;
+  assert.equal((await f.r.offerJ04ConversationReceipt(f.b.commandId,f.receiver)).offered,true);
+  for(const variant of [{receiverAuthenticated:false},{receiverAuthenticated:'true'},{attestationVerified:false},{source:'prior-handshake'},
+   {ownerChannel:'wrong'},{commandId:randomUUID()},{callbackId:randomUUID()},{resultId:'0'.repeat(64)},
+   {conversationId:randomUUID()},{responseId:randomUUID()}]){
+   f.deliveryPorts.verifyReceiver=async()=>({...f.ack,...variant});
+   assert.equal((await f.r.acknowledgeJ04ConversationReceipt(f.b.commandId,f.receiver)).acknowledged,false);
+  }
+  f.deliveryPorts.verifyReceiver=async()=>f.ack;
+  f.pairing.active=false;
+  assert.equal((await f.r.acknowledgeJ04ConversationReceipt(f.b.commandId,f.receiver)).acknowledged,false);
+  f.pairing.active=true;
+  assert.equal((await f.r.acknowledgeJ04ConversationReceipt(f.b.commandId,f.receiver)).acknowledged,true);
+ }finally{f.receipts.close();}
+});
+test('J04 conversation fails closed for absent ports, expired or PROD binding and tampered native bytes',async()=>{
+ const f=j04DeliveryFixture(':memory:');
+ try{
+  assert.equal((await f.workerRuntime.acceptJ04Callback(f.event,f.authorized)).accepted,true);
+  assert.equal((await new DevContinuityRuntime({}).offerJ04ConversationReceipt(f.b.commandId,f.receiver)).offered,false);
+  f.b.expiresAt=Date.now()-1;assert.equal((await f.r.offerJ04ConversationReceipt(f.b.commandId,f.receiver)).offered,false);
+  f.b.expiresAt=Date.now()+60000;f.b.environment='PROD';assert.equal((await f.r.offerJ04ConversationReceipt(f.b.commandId,f.receiver)).offered,false);
+  f.b.environment='DEV';f.deliveryPorts.readNativeReceipt=async()=>Buffer.from('tampered');
+  assert.equal((await f.r.offerJ04ConversationReceipt(f.b.commandId,f.receiver)).offered,false);
  }finally{f.receipts.close();}
 });

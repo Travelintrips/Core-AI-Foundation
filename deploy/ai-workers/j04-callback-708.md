@@ -108,3 +108,35 @@ TypeScript check in a resource-capped disposable container stopped with
 V8 heap exhaustion (exit 134); no successful typecheck is asserted.
 Use official CI exact SHA for full typecheck/build/regression; no increased
 runtime resource allocation. DEV and PROD gateway observed healthy.
+
+## Separate conversation delivery candidate — source-only checkpoint
+
+Issue #708 continuation from a51def77b5fe1b05552fa720ccf5e3ea6757efcf;
+SOP_READ record #8162117460, prior live isolated receipt-only PASS #8161968186,
+conversation blocker #8162052560. No shared DEV or central binding activation.
+
+The existing DevContinuityRuntime adds optional trusted j04Conversation
+ports. Delivery requires an operator-governed binding purpose
+J04_RECEIPT_CONVERSATION_V1 with DEV, exact PCHP worker, command/callback/result,
+native evidence tuple and digest, exact OAuth owner channel, conversation UUID,
+response UUID and expiry. readDeliveryBinding and readNativeReceipt are trusted
+server ports, not client arguments. verifyPairing must independently authenticate
+the owner and validate the active configured binding and browser issuer evidence.
+verifyReceiver must independently verify the receipt-specific receiver
+attestation for that exact owner/conversation/command/callback/result/response.
+No previous handshake is a substitute for this new receipt-specific proof.
+A normal OAuth principal alone does not prove the actual ChatGPT conversation.
+
+Both operations revalidate native evidence; the existing SQLite ledger atomically
+requires a matching worker receipt before recording the offer. Its additional
+delivery record is created lazily and is immutable by command/response tuple.
+A separate authenticated receiver ACK can mark that exact offer once only.
+No bridge work command is created, no historical dispatch is inferred, and
+even a successful component ACK retains UNKNOWN_UNVERIFIED for full E2E.
+
+This is a source-only component contract, not a live MCP route. No production
+caller or trusted per-receipt receiver verifier currently exists. The central
+PCHP account binding remains explicitly disabled. Do not connect this adapter
+to a generic OAuth ACK, a synthetic attestation or another owner channel.
+Next review must identify an authorized receipt-specific receiver verifier and
+only then wire the existing delivery route. No activation or release requested.

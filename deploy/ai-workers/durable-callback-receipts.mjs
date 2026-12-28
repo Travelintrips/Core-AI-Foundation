@@ -7,6 +7,14 @@ export class DurableCallbackReceipts {
   this.db=new DatabaseSync(path);
   this.db.exec('CREATE TABLE IF NOT EXISTS dev_callback_receipts (command_id TEXT PRIMARY KEY, callback_id TEXT NOT NULL, result_id TEXT NOT NULL, created_at INTEGER NOT NULL)');
  }
+ // Same isolated ledger; initialized only by the receipt-delivery path.
+ ensureConversationReceipts(){
+  this.db.exec(`CREATE TABLE IF NOT EXISTS j04_conversation_receipts (
+    command_id TEXT PRIMARY KEY, callback_id TEXT NOT NULL, result_id TEXT NOT NULL,
+    owner_channel TEXT NOT NULL, conversation_id TEXT NOT NULL, response_id TEXT NOT NULL UNIQUE,
+    offered_at INTEGER NOT NULL, acked_at INTEGER
+  )`);
+ }
  claim({environment,commandId,callbackId,resultId,authenticated,correlationVerified,uniqueResult=false}) {
   if(environment!=='DEV'||authenticated!==true||correlationVerified!==true||
      !commandId||!callbackId||!resultId) return {accepted:false,reason:'invalid_or_unverified'};
@@ -23,6 +31,26 @@ export class DurableCallbackReceipts {
   const prior=this.db.prepare('SELECT callback_id,result_id FROM dev_callback_receipts WHERE command_id=?').get(commandId);
   if(prior) return {accepted:false,reason:prior.callback_id===callbackId&&prior.result_id===resultId?'duplicate_callback':'conflicting_callback'};
   return {accepted:false,reason:uniqueResult===true?'native_result_already_claimed':'conflicting_callback'};
+ }
+ // These ports are called only after the runtime validates trusted owner pairing.
+ offerConversation({commandId,callbackId,resultId,ownerChannel,conversationId,responseId}) {
+  this.ensureConversationReceipts();
+  const args=[commandId,callbackId,resultId,ownerChannel,conversationId,responseId];
+  this.db.prepare(`INSERT OR IGNORE INTO j04_conversation_receipts
+    (command_id,callback_id,result_id,owner_channel,conversation_id,response_id,offered_at)
+    SELECT ?,?,?,?,?,?,? WHERE EXISTS
+    (SELECT 1 FROM dev_callback_receipts WHERE command_id=? AND callback_id=? AND result_id=?)`)
+    .run(...args,Date.now(),commandId,callbackId,resultId);
+  const row=this.db.prepare(`SELECT acked_at FROM j04_conversation_receipts
+   WHERE command_id=? AND callback_id=? AND result_id=? AND owner_channel=? AND conversation_id=? AND response_id=?`).get(...args);
+  return row ? {offered:row.acked_at===null,acknowledged:row.acked_at!==null} : {offered:false,acknowledged:false};
+ }
+ acknowledgeConversation({commandId,callbackId,resultId,ownerChannel,conversationId,responseId}) {
+  this.ensureConversationReceipts();
+  const outcome=this.db.prepare(`UPDATE j04_conversation_receipts SET acked_at=?
+    WHERE command_id=? AND callback_id=? AND result_id=? AND owner_channel=? AND conversation_id=? AND response_id=? AND acked_at IS NULL`)
+    .run(Date.now(),commandId,callbackId,resultId,ownerChannel,conversationId,responseId);
+  return outcome.changes===1;
  }
  close(){this.db.close();}
 }
