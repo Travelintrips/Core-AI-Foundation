@@ -8,6 +8,7 @@ import {
 } from "../aiCoreMcpOAuthService.js";
 
 const gateway = "http://127.0.0.1:18789/oauth/provider/callback";
+const gatewayMcpLink = "http://127.0.0.1:18789/oauth/mcp/callback";
 const oldCli = "http://127.0.0.1:8989/oauth/callback";
 
 describe("OpenClaw DELL OAuth redirect boundary", () => {
@@ -23,6 +24,12 @@ describe("OpenClaw DELL OAuth redirect boundary", () => {
     expect(isAllowedChatGptRedirect(clientId, oldCli)).toBe(false);
   });
 
+  it("allows the native Gateway MCP callback on loopback with exact-match only", () => {
+    const clientId = issueDynamicClientId([gatewayMcpLink]);
+    expect(isAllowedChatGptRedirect(clientId, gatewayMcpLink)).toBe(true);
+    expect(isAllowedChatGptRedirect(clientId, gateway)).toBe(false);
+  });
+
   it("rejects the stale CLI registration for Gateway callback", () => {
     const clientId = issueDynamicClientId([oldCli]);
     expect(isAllowedChatGptRedirect(clientId, gateway)).toBe(false);
@@ -31,6 +38,7 @@ describe("OpenClaw DELL OAuth redirect boundary", () => {
 
   it.each([
     "http://example.com:18789/oauth/provider/callback",
+    "http://example.com:18789/oauth/mcp/callback",
     "https://127.0.0.1:18789/oauth/provider/callback",
     "http://127.0.0.1:18789/oauth/provider/callback?code=bad",
     "http://127.0.0.1:18789/oauth/provider/callback#bad",
