@@ -501,7 +501,7 @@ BEGIN
           SELECT 1 FROM pg_attribute
           WHERE attrelid = 'ai_platform.owner_review_otp_challenges'::regclass
             AND attnum > 0 AND NOT attisdropped
-            AND attname NOT IN ('attempts','invalidated_at','consumed_at','otp_hmac','transport_accepted_at')
+            AND attname NOT IN ('attempts','failed_attempts_at','invalidated_at','consumed_at','otp_hmac','transport_accepted_at')
             AND has_column_privilege(reachable.oid, attrelid, attnum, 'UPDATE')
         ) OR EXISTS (
           SELECT 1 FROM (VALUES
