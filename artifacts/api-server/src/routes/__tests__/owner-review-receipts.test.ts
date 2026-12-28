@@ -297,6 +297,19 @@ describe("Owner review decision receipt route", () => {
     expect(mocks.issue).not.toHaveBeenCalled();
   });
 
+  it.each([
+    "https://user@dev.cstlogistic.co.id",
+    "https://dev.cstlogistic.co.id/extra",
+    "https://dev.cstlogistic.co.id?x=1",
+    "https://dev.cstlogistic.co.id#fragment",
+  ])("fails closed when configured Owner origin is not an exact origin: %s", async (configured) => {
+    vi.stubEnv("OWNER_REVIEW_ALLOWED_ORIGIN", configured);
+    const response = await ownerRequest().send(evidence);
+    expect(response.status).toBe(503);
+    expect(mocks.issue).not.toHaveBeenCalled();
+    expect(mocks.send).not.toHaveBeenCalled();
+  });
+
   it("rejects a same-origin mutation without the session-bound CSRF token", async () => {
     const response = await request(app)
       .post("/internal/owner-review/challenges")
