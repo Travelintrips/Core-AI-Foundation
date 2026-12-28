@@ -60,6 +60,7 @@ export const ownerReviewOtpChallengesTable = appSchema.table(
     otpHmac: text("otp_hmac").notNull(),
     nonceHash: text("nonce_hash").notNull(),
     attempts: smallint("attempts").notNull().default(0),
+    failedAttemptsAt: timestamp("failed_attempts_at", { withTimezone: true }).array().notNull().default(sql.raw("'{}'::timestamptz[]")),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
     transportAcceptedAt: timestamp("transport_accepted_at", { withTimezone: true }),
     consumedAt: timestamp("consumed_at", { withTimezone: true }),
