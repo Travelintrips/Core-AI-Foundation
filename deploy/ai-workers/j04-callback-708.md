@@ -63,3 +63,48 @@ and no live authenticated J04 delivery route was observed. A future receipt-only
 binding must be explicitly authorized as a new transport receipt, not retroactively
 pretend to be historical command dispatch. Keep worker OFF and review the
 exact candidate before any deployment.
+
+## Receipt-only transport wiring candidate (follow-up)
+
+The shared agent-runtime router now exposes POST
+`/api/ai/agent-runtime/j04/native-receipt` behind the existing
+`requireAgentServiceScope("agent:work")` middleware. The new adapter checks
+APP_ENV=development, exact DEV host, explicit default-off
+AI_CORE_J04_RECEIPT_TRANSPORT_ENABLED, named PCHP service principal, explicit
+agent:work scope, matching service UUID, unexpired trusted binding, strict
+event shape and nonce, and the native receipt digest. No request may select a
+path or provision a command. The sole persistence is the existing SQLite
+DurableCallbackReceipts ledger. No generic work queue, dispatcher, worker
+activation, model call, production path, or conversation ACK is involved.
+
+Activation is NOT performed by this change. It requires a separate reviewed
+DEV receipt-only custody record and actual authorized PCHP service delivery.
+Operator-provisioned inputs: AI_CORE_J04_RECEIPT_BINDING_PATH and
+AI_CORE_J04_RECEIPT_LEDGER_PATH must be absolute, in protected directories
+with restricted files, and ledger must already exist. Binding schema:
+purpose J04_RECEIPT_ONLY_V1, kind J04_NATIVE_ACK, DEV environment, state
+DISPATCHED (new receipt transport only, not historical work dispatch),
+exact PCHP service UUID / worker name, newly issued command UUID and nonce,
+job ID, expiry epoch ms, trusted nativeEvidence (sessionId, executionRunId,
+ackRunId, sha256) and server-controlled receiptPath. Creation is not an
+authenticated historical execution proof. Never derive binding from
+request payload or copy the historical execution run ID into a new command ID.
+A new governed receipt-only binding must be recorded before transport;
+do not enable dispatcher or inject fake rows into the coding bridge.
+
+QA: 51/51 Node component checks passed. An isolated test of a restricted
+temporary copy of the actual preserved native receipt through the adapter,
+using a synthetic principal and synthetic transport-only binding, returned
+HTTP-style 200, nativeAckVerified=true, historicalDispatchVerified=false,
+conversationAckVerified=false, e2eCode=UNKNOWN_UNVERIFIED. Actual native
+receipt SHA256 unchanged. QA ledger and copy removed; no live receipt binding
+or callback authenticated. Original native PASS retained. Further approval
+at the new exact candidate SHA is mandatory before activation.
+
+API route regression: one focused Vitest HTTP test passed in disposable
+network-none container with synthetic principal and CI-only database
+identity; 26 unrelated tests skipped. No provider fetch. Full local
+TypeScript check in a resource-capped disposable container stopped with
+V8 heap exhaustion (exit 134); no successful typecheck is asserted.
+Use official CI exact SHA for full typecheck/build/regression; no increased
+runtime resource allocation. DEV and PROD gateway observed healthy.

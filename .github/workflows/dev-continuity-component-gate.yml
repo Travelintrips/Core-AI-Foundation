@@ -7,6 +7,8 @@ on:
       - 'deploy/ai-workers/continuity-*.mjs'
       - 'deploy/ai-workers/callback-correlation-gate*.mjs'
       - 'deploy/ai-workers/durable-callback-receipts*.mjs'
+      - 'deploy/ai-workers/j04-receipt-transport*'
+      - 'artifacts/api-server/src/routes/agent-runtime.ts'
       - 'deploy/ai-workers/session-binding-coordinator*.mjs'
       - 'deploy/ai-workers/connection-watchdog*.mjs'
   workflow_dispatch:
@@ -31,6 +33,7 @@ jobs:
             deploy/ai-workers/continuity-runtime.test.mjs \
             deploy/ai-workers/callback-correlation-gate.test.mjs \
             deploy/ai-workers/durable-callback-receipts.test.mjs \
+            deploy/ai-workers/j04-receipt-transport.test.mjs \
             deploy/ai-workers/session-binding-coordinator.test.mjs \
             deploy/ai-workers/connection-watchdog.test.mjs
       - name: Declare verified scope
