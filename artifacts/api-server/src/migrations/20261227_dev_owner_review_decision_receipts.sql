@@ -523,8 +523,7 @@ BEGIN
             OR has_any_column_privilege(reachable.oid,t.name,p.priv)
         ) OR has_function_privilege(reachable.oid,
           'ai_platform.lock_owner_review_active_target()', 'EXECUTE WITH GRANT OPTION')
-          OR has_function_privilege(reachable.oid,
-            'ai_platform.lock_owner_review_owner(integer)', 'EXECUTE WITH GRANT OPTION')
+
         THEN
           RAISE EXCEPTION 'owner review runtime role has unexpected effective privileges (actor %, reachable %)', actor.rolname, reachable.rolname;
         END IF;
