@@ -20,7 +20,7 @@ BEGIN
   ) OR EXISTS (
     SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
     WHERE n.nspname = 'ai_platform' AND p.proname IN (
-      'rotate_owner_review_target_revision','lock_owner_review_active_target',
+      'rotate_owner_review_target_revision','lock_owner_review_active_target','lock_owner_review_owner',
       'reject_owner_review_receipt_mutation','check_owner_review_receipt_binding',
       'check_owner_review_consumption_binding','guard_owner_review_challenge_transition')
   ) THEN
@@ -67,6 +67,24 @@ LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS 
   SELECT * FROM ai_platform.owner_review_active_target WHERE singleton FOR SHARE
 $$;
 REVOKE ALL ON FUNCTION ai_platform.lock_owner_review_active_target() FROM PUBLIC;
+
+CREATE FUNCTION ai_platform.lock_owner_review_owner(p_owner_id integer)
+RETURNS TABLE (
+  id integer,
+  email text,
+  role text,
+  account_type text,
+  status text,
+  must_change_password boolean
+)
+LANGUAGE sql VOLATILE SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp AS $
+  SELECT u.id, u.email, u.role, u.account_type, u.status, u.must_change_password
+  FROM ai_platform.internal_users AS u
+  WHERE u.id = p_owner_id
+  FOR UPDATE OF u
+$;
+REVOKE ALL ON FUNCTION ai_platform.lock_owner_review_owner(integer) FROM PUBLIC;
 
 CREATE TABLE ai_platform.owner_review_otp_challenges (
   id uuid PRIMARY KEY,
@@ -315,10 +333,11 @@ CREATE TRIGGER owner_review_challenge_transition
 ALTER TABLE ai_platform.owner_review_otp_challenges ENABLE ROW LEVEL SECURITY;
 ALTER TABLE ai_platform.owner_review_decision_receipts ENABLE ROW LEVEL SECURITY;
 -- Trigger functions are invoked by their attached triggers; application roles
--- do not need direct EXECUTE. The sole callable function is the fixed target
--- reader, granted explicitly to service_role below.
+-- do not need direct EXECUTE. Only the fixed target and Owner row-lock
+-- readers are callable, and both are granted explicitly to service_role below.
 REVOKE ALL ON FUNCTION ai_platform.rotate_owner_review_target_revision() FROM PUBLIC;
 REVOKE ALL ON FUNCTION ai_platform.lock_owner_review_active_target() FROM PUBLIC;
+REVOKE ALL ON FUNCTION ai_platform.lock_owner_review_owner(integer) FROM PUBLIC;
 REVOKE ALL ON FUNCTION ai_platform.reject_owner_review_receipt_mutation() FROM PUBLIC;
 REVOKE ALL ON FUNCTION ai_platform.check_owner_review_receipt_binding() FROM PUBLIC;
 REVOKE ALL ON FUNCTION ai_platform.check_owner_review_consumption_binding() FROM PUBLIC;
@@ -354,11 +373,13 @@ BEGIN
     EXECUTE 'REVOKE ALL ON ai_platform.owner_review_active_target, ai_platform.owner_review_otp_challenges, ai_platform.owner_review_decision_receipts FROM service_role';
     EXECUTE 'REVOKE ALL ON FUNCTION ai_platform.rotate_owner_review_target_revision() FROM service_role';
     EXECUTE 'REVOKE ALL ON FUNCTION ai_platform.lock_owner_review_active_target() FROM service_role';
+    EXECUTE 'REVOKE ALL ON FUNCTION ai_platform.lock_owner_review_owner(integer) FROM service_role';
     EXECUTE 'REVOKE ALL ON FUNCTION ai_platform.reject_owner_review_receipt_mutation() FROM service_role';
     EXECUTE 'REVOKE ALL ON FUNCTION ai_platform.check_owner_review_receipt_binding() FROM service_role';
     EXECUTE 'REVOKE ALL ON FUNCTION ai_platform.check_owner_review_consumption_binding() FROM service_role';
     EXECUTE 'REVOKE ALL ON FUNCTION ai_platform.guard_owner_review_challenge_transition() FROM service_role';
     EXECUTE 'GRANT EXECUTE ON FUNCTION ai_platform.lock_owner_review_active_target() TO service_role';
+    EXECUTE 'GRANT EXECUTE ON FUNCTION ai_platform.lock_owner_review_owner(integer) TO service_role';
     EXECUTE 'GRANT SELECT, INSERT ON ai_platform.owner_review_otp_challenges TO service_role';
     EXECUTE 'GRANT UPDATE (attempts, failed_attempts_at, invalidated_at, consumed_at, otp_hmac, transport_accepted_at) ON ai_platform.owner_review_otp_challenges TO service_role';
     EXECUTE 'GRANT SELECT, INSERT ON ai_platform.owner_review_decision_receipts TO service_role';
@@ -378,6 +399,7 @@ BEGIN
     EXECUTE 'REVOKE ALL ON ai_platform.owner_review_active_target, ai_platform.owner_review_otp_challenges, ai_platform.owner_review_decision_receipts FROM anon';
     EXECUTE 'REVOKE ALL ON FUNCTION ai_platform.rotate_owner_review_target_revision() FROM anon';
     EXECUTE 'REVOKE ALL ON FUNCTION ai_platform.lock_owner_review_active_target() FROM anon';
+    EXECUTE 'REVOKE ALL ON FUNCTION ai_platform.lock_owner_review_owner(integer) FROM anon';
     EXECUTE 'REVOKE ALL ON FUNCTION ai_platform.reject_owner_review_receipt_mutation() FROM anon';
     EXECUTE 'REVOKE ALL ON FUNCTION ai_platform.check_owner_review_receipt_binding() FROM anon';
     EXECUTE 'REVOKE ALL ON FUNCTION ai_platform.check_owner_review_consumption_binding() FROM anon';
@@ -387,6 +409,7 @@ BEGIN
     EXECUTE 'REVOKE ALL ON ai_platform.owner_review_active_target, ai_platform.owner_review_otp_challenges, ai_platform.owner_review_decision_receipts FROM authenticated';
     EXECUTE 'REVOKE ALL ON FUNCTION ai_platform.rotate_owner_review_target_revision() FROM authenticated';
     EXECUTE 'REVOKE ALL ON FUNCTION ai_platform.lock_owner_review_active_target() FROM authenticated';
+    EXECUTE 'REVOKE ALL ON FUNCTION ai_platform.lock_owner_review_owner(integer) FROM authenticated';
     EXECUTE 'REVOKE ALL ON FUNCTION ai_platform.reject_owner_review_receipt_mutation() FROM authenticated';
     EXECUTE 'REVOKE ALL ON FUNCTION ai_platform.check_owner_review_receipt_binding() FROM authenticated';
     EXECUTE 'REVOKE ALL ON FUNCTION ai_platform.check_owner_review_consumption_binding() FROM authenticated';
@@ -436,8 +459,8 @@ BEGIN
           AND pg_has_role(reachable.oid, c.relowner, 'USAGE')
       ) OR EXISTS (
         SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-        WHERE n.nspname = 'ai_platform' AND p.pronargs = 0 AND p.proname IN (
-          'rotate_owner_review_target_revision','lock_owner_review_active_target',
+        WHERE n.nspname = 'ai_platform' AND p.proname IN (
+          'rotate_owner_review_target_revision','lock_owner_review_active_target','lock_owner_review_owner',
           'reject_owner_review_receipt_mutation','check_owner_review_receipt_binding',
           'check_owner_review_consumption_binding','guard_owner_review_challenge_transition')
           AND pg_has_role(reachable.oid, p.proowner, 'USAGE')
@@ -500,6 +523,8 @@ BEGIN
             OR has_any_column_privilege(reachable.oid,t.name,p.priv)
         ) OR has_function_privilege(reachable.oid,
           'ai_platform.lock_owner_review_active_target()', 'EXECUTE WITH GRANT OPTION')
+          OR has_function_privilege(reachable.oid,
+            'ai_platform.lock_owner_review_owner(integer)', 'EXECUTE WITH GRANT OPTION')
         THEN
           RAISE EXCEPTION 'owner review runtime role has unexpected effective privileges (actor %, reachable %)', actor.rolname, reachable.rolname;
         END IF;
@@ -520,6 +545,7 @@ BEGIN
           CROSS JOIN (VALUES ('SELECT'),('INSERT'),('UPDATE'),('REFERENCES')) p(priv)
           WHERE has_any_column_privilege(reachable.oid, t.name, p.priv)
         ) OR has_function_privilege(reachable.oid,'ai_platform.lock_owner_review_active_target()','EXECUTE')
+          OR has_function_privilege(reachable.oid,'ai_platform.lock_owner_review_owner(integer)','EXECUTE')
         THEN
           RAISE EXCEPTION 'owner review untrusted role has unexpected effective privileges (actor %, reachable %)', actor.rolname, reachable.rolname;
         END IF;
@@ -556,17 +582,16 @@ BEGIN
     CROSS JOIN LATERAL aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) acl
     WHERE n.nspname = 'ai_platform'
       AND p.proname IN (
-        'rotate_owner_review_target_revision','lock_owner_review_active_target',
+        'rotate_owner_review_target_revision','lock_owner_review_active_target','lock_owner_review_owner',
         'reject_owner_review_receipt_mutation','check_owner_review_receipt_binding',
         'check_owner_review_consumption_binding','guard_owner_review_challenge_transition'
       )
-      AND p.pronargs = 0
       AND acl.grantee <> p.proowner
       AND NOT (
         acl.grantee <> 0
         AND EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role' AND oid = acl.grantee)
         AND NOT acl.is_grantable
-        AND p.proname = 'lock_owner_review_active_target'
+        AND p.proname IN ('lock_owner_review_active_target','lock_owner_review_owner')
         AND acl.privilege_type = 'EXECUTE'
       )
   ) THEN
