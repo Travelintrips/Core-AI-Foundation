@@ -132,6 +132,7 @@ export function verifyJ04ConversationAssistantReceipt(input: {
     return { source: "chatgpt-conversation-callback" as const, receiverAuthenticated: true,
       attestationVerified: true, ownerChannel: offer.ownerChannel, conversationId: offer.conversationId,
       commandId: offer.commandId, callbackId: offer.callbackId, resultId: offer.resultId,
-      responseId: offer.responseId, signatureFingerprint: verified.evidence.signatureFingerprint };
+      responseId: offer.responseId, signatureFingerprint: verified.evidence.signatureFingerprint,
+      signedObservation: { ...verified.evidence, signature: proof["signature"] } };
   } catch { return null; }
 }

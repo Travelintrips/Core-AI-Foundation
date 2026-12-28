@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
+import {createHash} from 'node:crypto';
 
 // DEV-only atomic callback receipt claiming. Must be called after worker authentication
 // and correlation verification and before processing callback side effects.
@@ -12,7 +13,7 @@ export class DurableCallbackReceipts {
   this.db.exec(`CREATE TABLE IF NOT EXISTS j04_conversation_receipts (
     command_id TEXT PRIMARY KEY, callback_id TEXT NOT NULL, result_id TEXT NOT NULL,
     owner_channel TEXT NOT NULL, conversation_id TEXT NOT NULL, response_id TEXT NOT NULL UNIQUE,
-    offered_at INTEGER NOT NULL, acked_at INTEGER, signature_fingerprint TEXT
+    offered_at INTEGER NOT NULL, acked_at INTEGER, signature_fingerprint TEXT, signed_observation TEXT
   )`);
  }
  claim({environment,commandId,callbackId,resultId,authenticated,correlationVerified,uniqueResult=false}) {
@@ -53,12 +54,18 @@ export class DurableCallbackReceipts {
     .get(commandId,callbackId,resultId,ownerChannel,conversationId,responseId);
   return row?{offeredAt:row.offered_at,acknowledged:row.acked_at!==null,signatureFingerprint:row.signature_fingerprint}:null;
  }
- acknowledgeConversation({commandId,callbackId,resultId,ownerChannel,conversationId,responseId,signatureFingerprint}) {
-  if(typeof signatureFingerprint!=='string'||!/^[a-f0-9]{64}$/.test(signatureFingerprint)) return false;
+ acknowledgeConversation({commandId,callbackId,resultId,ownerChannel,conversationId,responseId,signatureFingerprint,signedObservation}) {
+  if(typeof signatureFingerprint!=='string'||!/^[a-f0-9]{64}$/.test(signatureFingerprint)||
+     !signedObservation||typeof signedObservation.signature!=='string') return false;
+  const encoded=Buffer.from(signedObservation.signature,'base64');
+  if(encoded.length!==64||encoded.toString('base64')!==signedObservation.signature||
+     createHash('sha256').update(encoded).digest('hex')!==signatureFingerprint) return false;
+  const observation=JSON.stringify(signedObservation);
+  if(Buffer.byteLength(observation)>8192) return false;
   if(!this.readConversationOffer({commandId,callbackId,resultId,ownerChannel,conversationId,responseId})) return false;
-  const outcome=this.db.prepare(`UPDATE j04_conversation_receipts SET acked_at=?,signature_fingerprint=?
+  const outcome=this.db.prepare(`UPDATE j04_conversation_receipts SET acked_at=?,signature_fingerprint=?,signed_observation=?
     WHERE command_id=? AND callback_id=? AND result_id=? AND owner_channel=? AND conversation_id=? AND response_id=? AND acked_at IS NULL`)
-    .run(Date.now(),signatureFingerprint,commandId,callbackId,resultId,ownerChannel,conversationId,responseId);
+    .run(Date.now(),signatureFingerprint,observation,commandId,callbackId,resultId,ownerChannel,conversationId,responseId);
   return outcome.changes===1;
  }
  close(){this.db.close();}

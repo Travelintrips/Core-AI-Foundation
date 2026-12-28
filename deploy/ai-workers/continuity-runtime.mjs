@@ -81,7 +81,7 @@ export class DevContinuityRuntime {
     return {acknowledged:false,reason:'receipt_receiver_unverified'};
    if(!pairedJ04(b,await ports.verifyPairing(transport,b))||!validJ04DeliveryBinding(b,commandId))
     return {acknowledged:false,reason:'trusted_browser_pairing_required'};
-   if(!ports.receipts.acknowledgeConversation({...b,signatureFingerprint:ack.signatureFingerprint})) return {acknowledged:false,reason:'not_offered_or_duplicate'};
+   if(!ports.receipts.acknowledgeConversation({...b,signatureFingerprint:ack.signatureFingerprint,signedObservation:ack.signedObservation})) return {acknowledged:false,reason:'not_offered_or_duplicate'};
    return {acknowledged:true,conversationAckVerified:true,statusCode:'DELIVERY_CONFIRMED',
     historicalDispatchVerified:false,e2eCode:'UNKNOWN_UNVERIFIED',responseId:b.responseId};
   }catch{return {acknowledged:false,reason:'receiver_verification_unavailable'};}

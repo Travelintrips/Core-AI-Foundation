@@ -1,3 +1,4 @@
+import { handleJ04ReceiptConversation } from "../services/j04ReceiptConversationService.js";
 import { readHandshakeSopSettings } from "../services/handshakeSopSettingsService.js";
 import {
 } from "../services/aiCoreCodingPolicyGuardService.js";
@@ -133,6 +134,7 @@ const EventTypes = z.enum(["COMPLETED", "FAILED", "BLOCKED", "MERGED", "DEPLOYED
 const SubscribeEventsArgs = z.object({
   conversationId: z.string().trim().min(1).max(200),
   eventTypes: z.array(EventTypes).min(1).max(6).default([...DEFAULT_TERMINAL_EVENT_TYPES]),
+  j04ReceiptCommandId: z.string().uuid().optional(),
   leaseSeconds: z.number().int().min(30).max(MAX_CONVERSATION_EVENT_LEASE_SECONDS)
     .default(DEFAULT_CONVERSATION_EVENT_LEASE_SECONDS),
 }).strict();
@@ -140,10 +142,20 @@ const ReadEventsArgs = z.object({
   conversationId: z.string().trim().min(1).max(200),
   limit: z.number().int().min(1).max(100).default(50),
 }).strict();
+const J04ReceiptAttestationArgs = z.object({
+  version: z.literal(2), algorithm: z.literal("Ed25519"), keyId: z.literal("openclaw-pchp-dev-ed25519-v1"),
+  workerId: z.literal("openclaw-pchp-dev"), conversationId: z.string().uuid(),
+  eventId: z.string().regex(/^[a-f0-9]{64}$/), challenge: z.string().regex(/^[a-f0-9]{64}$/),
+  assistantMessageId: z.string().uuid(), assistantResponseHash: z.string().regex(/^[a-f0-9]{64}$/),
+  observedAt: z.string().max(30), signature: z.string().max(128),
+  bindingFingerprint: z.string().regex(/^[a-f0-9]{64}$/), browserProfile: z.string().max(64),
+}).strict();
 const AckEventArgs = z.object({
   responseId: z.string().uuid(),
   conversationId: z.string().trim().min(1).max(200),
-}).strict();
+  j04ReceiptCommandId: z.string().uuid().optional(),
+  j04Attestation: J04ReceiptAttestationArgs.optional(),
+}).strict().refine(v => Boolean(v.j04ReceiptCommandId) === Boolean(v.j04Attestation), "J04 ACK requires both receipt command and signed observation");
 const AuthorizeHistoricalAckDelegationArgs = z.object({
   responseIds: z.array(z.string().uuid()).min(1).max(3),
   reason: z.string().trim().max(200).optional(),
@@ -537,6 +549,7 @@ const tools = [
           maxItems: 6,
           default: ["COMPLETED", "FAILED", "BLOCKED", "MERGED", "DEPLOYED"],
         },
+        j04ReceiptCommandId: { type: "string", format: "uuid", description: "Optional explicit DEV-only J04 receipt offer; direct owner OAuth required; does not subscribe to work or dispatch." },
         leaseSeconds: {
           type: "integer",
           minimum: 30,
@@ -609,6 +622,18 @@ const tools = [
       properties: {
         responseId: { type: "string", format: "uuid" },
         conversationId: { type: "string", description: "Exact conversation ID used for event subscription." },
+        j04ReceiptCommandId: { type: "string", format: "uuid", description: "Optional exact J04 receipt-only command; requires signed receipt-specific observation, direct DEV owner OAuth." },
+        j04Attestation: { type: "object", additionalProperties: false,
+          required: ["version","algorithm","keyId","workerId","conversationId","eventId","challenge","assistantMessageId","assistantResponseHash","observedAt","signature","bindingFingerprint","browserProfile"],
+          properties: {
+            version: { type: "integer", enum: [2] }, algorithm: { type: "string", enum: ["Ed25519"] },
+            keyId: { type: "string", enum: ["openclaw-pchp-dev-ed25519-v1"] }, workerId: { type: "string", enum: ["openclaw-pchp-dev"] },
+            conversationId: { type: "string", format: "uuid" }, eventId: { type: "string", maxLength: 64 },
+            challenge: { type: "string", maxLength: 64 }, assistantMessageId: { type: "string", format: "uuid" },
+            assistantResponseHash: { type: "string", maxLength: 64 }, observedAt: { type: "string", maxLength: 30 },
+            signature: { type: "string", maxLength: 128 }, bindingFingerprint: { type: "string", maxLength: 64 },
+            browserProfile: { type: "string", maxLength: 64 },
+          } },
       },
     },
     securitySchemes: [{ type: "oauth2", scopes: ["ai_core.events"] }],
@@ -1745,6 +1770,17 @@ router.post(["/ai/core-chat/mcp", "/ai/core-chat/mcp-v2"], async (req, res): Pro
       }
     } else if (params.name === "subscribe_ai_core_events") {
       const parsed = eventChannelArgs(identity, SubscribeEventsArgs.parse(params.arguments ?? {}));
+      if (parsed.j04ReceiptCommandId) {
+        const ownerChannel = oauthEventChannel(identity);
+        const eligible = identity.kind === "oauth" && identity.user?.status === "active" &&
+          identity.user.accountType === "internal" && identity.user.role === "owner" && ownerChannel;
+        const result = eligible && ownerChannel
+          ? await handleJ04ReceiptConversation({ host: req.hostname, ownerChannel, commandId: parsed.j04ReceiptCommandId, operation: "offer" })
+          : { blocked: true, reason: "J04_DIRECT_OWNER_OAUTH_REQUIRED" };
+        res.status(200).json(rpcResult(body.id ?? null, { content: [{ type: "text", text: JSON.stringify(result) }],
+          structuredContent: result, isError: result.offered !== true }));
+        return;
+      }
       const subscription = await subscribeCodingBridgeConversation(parsed);
       payload = {
         subscribed: true,
@@ -1836,6 +1872,18 @@ router.post(["/ai/core-chat/mcp", "/ai/core-chat/mcp-v2"], async (req, res): Pro
     } else if (params.name === "ack_ai_core_event") {
       const requested = AckEventArgs.parse(params.arguments ?? {});
       const parsed = eventChannelArgs(identity, requested);
+      if (parsed.j04ReceiptCommandId) {
+        const ownerChannel = oauthEventChannel(identity);
+        const eligible = identity.kind === "oauth" && identity.user?.status === "active" &&
+          identity.user.accountType === "internal" && identity.user.role === "owner" && ownerChannel;
+        const result = eligible && ownerChannel
+          ? await handleJ04ReceiptConversation({ host: req.hostname, ownerChannel, commandId: parsed.j04ReceiptCommandId,
+            operation: "ack", responseId: parsed.responseId, attestation: parsed.j04Attestation })
+          : { blocked: true, reason: "J04_DIRECT_OWNER_OAUTH_REQUIRED" };
+        res.status(200).json(rpcResult(body.id ?? null, { content: [{ type: "text", text: JSON.stringify(result) }],
+          structuredContent: result, isError: result.acknowledged !== true }));
+        return;
+      }
       let acknowledged = false;
       if (identity.kind === "oauth" && devRelayEnabled()) {
         try {

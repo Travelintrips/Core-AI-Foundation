@@ -112,7 +112,7 @@ function j04DeliveryFixture(path) {
   ownerChannel:'ai-engine-oauth:'+'a'.repeat(64),conversationId:randomUUID(),responseId:randomUUID(),expiresAt:Date.now()+60000};
  const pairing={environment:'DEV',active:true,ownerChannel:b.ownerChannel,workerId:b.workerId,conversationId:b.conversationId,
   trustedIssuerVerified:true,browserOwnershipVerified:true,chatSessionIdVerified:true};
- const ack={source:'chatgpt-conversation-callback',receiverAuthenticated:true,attestationVerified:true,signatureFingerprint:'c'.repeat(64),ownerChannel:b.ownerChannel,
+ const ack={source:'chatgpt-conversation-callback',receiverAuthenticated:true,attestationVerified:true,signatureFingerprint:createHash('sha256').update(Buffer.alloc(64)).digest('hex'),signedObservation:{signature:Buffer.alloc(64).toString('base64')},ownerChannel:b.ownerChannel,
   commandId:b.commandId,callbackId:b.callbackId,resultId:b.resultId,conversationId:b.conversationId,responseId:b.responseId};
  const receiver={};
  const ports={readDeliveryBinding:async()=>b,readNativeReceipt:async()=>bytes,

@@ -168,3 +168,37 @@ forward an unverified owner identity or change read-only event reads into
 delivery mutations. Wiring requires an explicit owner-authorized offer and
 receipt-specific browser observation with the current OAuth receiver, and a
 registered active pairing. Central activation endpoint is known but not invoked.
+
+### Direct OAuth MCP offer/ACK wiring candidate (source-only)
+
+Existing subscribe_ai_core_events accepts explicit j04ReceiptCommandId for a
+receipt-only offer, separate from generic subscription. Existing ack_ai_core_event
+requires the same explicit receipt command and exact signed v2 observation.
+No extra tool, work command, dispatch or read mutation. Both branches require
+direct authenticated active internal owner OAuth and return without generic
+relay/bridge fallback. Ordinary tool requests are unchanged. The DEV-only relay
+credential is deliberately denied (no receiver-identity expansion).
+
+Default-off AI_CORE_J04_CONVERSATION_ENABLED may only be enabled in specifically
+approved DEV receipt custody. AI_CORE_J04_CONVERSATION_BINDING_PATH must be a
+protected, governed delivery binding with exact source command/callback/result,
+owner, target conversation, response, expiry, sourceLedgerSha256. Existing receipt
+binding and sealed original ledger remain read-only; a distinct protected
+AI_CORE_J04_CONVERSATION_LEDGER_PATH must already contain the exact copied sole
+receipt row (including original created_at). Path/inode collision, original
+ledger sidecars, digest mismatch, absent receipt or wrong owner fail closed.
+The original transport expiry does not grant new execution. A new offer can be
+created only after current active PCHP configured pairing and independently
+revalidated prior owner/browser proof. Prior handshake is pairing proof only;
+the actual receipt ACK requires a different receipt/offer-bound Ed25519 v2
+observation and exact response hash. Persist signed observation and fingerprint
+atomically once on the working ledger. Full historical dispatch/E2E is not inferred.
+
+QA: existing Node component suite 54/54 pass; four focused Vitest suites 80/80
+pass, including HTTP route + real SQLite/Ed25519 with synthetic OAuth, pairing,
+keys and archived receipt. Default-off, legacy/relay, wrong owner/host, disabled
+pairing, wrong response, bad signature and duplicate rejected; generic queue
+untouched and source ledger digest unchanged. Disposable network-none container;
+no operational DB/provider calls. Direct MCP receiver must be legitimately
+available in actual DEV and the exact pairing must be authorized before testing.
+No shared DEV deployment, central PCHP activation, browser wake or live ACK yet.
