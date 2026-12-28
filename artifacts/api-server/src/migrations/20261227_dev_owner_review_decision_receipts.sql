@@ -267,6 +267,9 @@ BEGIN
     IF NEW.attempts < OLD.attempts THEN
       RAISE EXCEPTION 'owner review challenge attempts cannot decrease';
     END IF;
+    IF NEW.attempts >= 5 AND NEW.invalidated_at IS NULL THEN
+      RAISE EXCEPTION 'owner review exhausted challenge must be invalidated';
+    END IF;
     IF cardinality(NEW.failed_attempts_at) <> NEW.attempts
        OR (NEW.attempts = OLD.attempts AND NEW.failed_attempts_at IS DISTINCT FROM OLD.failed_attempts_at)
        OR NEW.attempts > OLD.attempts + 1
@@ -276,9 +279,6 @@ BEGIN
          OR NEW.failed_attempts_at[cardinality(NEW.failed_attempts_at)] > clock_timestamp()
        )) THEN
       RAISE EXCEPTION 'owner review failed-attempt timestamps must append one database-time event';
-    END IF;
-    IF NEW.attempts >= 5 AND NEW.invalidated_at IS NULL THEN
-      RAISE EXCEPTION 'owner review exhausted challenge must be invalidated';
     END IF;
     IF (OLD.transport_accepted_at IS NULL AND NEW.transport_accepted_at IS NOT NULL)
        OR NEW.consumed_at IS NOT NULL THEN
