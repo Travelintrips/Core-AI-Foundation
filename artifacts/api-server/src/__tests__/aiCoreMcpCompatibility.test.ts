@@ -57,9 +57,9 @@ describe("AI Core MCP discovery compatibility", () => {
   });
 
   it.each([
-    ["resources/list", { resources: [] }],
-    ["resources/templates/list", { resourceTemplates: [] }],
-    ["prompts/list", { prompts: [] }],
+    ["resources/list", { resultType: "complete", resources: [], nextCursor: null }],
+    ["resources/templates/list", { resultType: "complete", resourceTemplates: [], nextCursor: null }],
+    ["prompts/list", { resultType: "complete", prompts: [], nextCursor: null }],
   ])("returns an empty successful result for %s", async (method, expected) => {
     const response = await request(app())
       .post("/api/ai/core-chat/mcp")
@@ -123,6 +123,19 @@ describe("AI Core MCP discovery compatibility", () => {
     }
   });
 
+  it("returns a complete event catalog for native MCP discovery", async () => {
+    const response = await request(app())
+      .post("/api/ai/core-chat/mcp")
+      .send({ jsonrpc: "2.0", id: 34, method: "events/list" });
+
+    expect(response.status).toBe(200);
+    expect(response.body.result).toMatchObject({
+      resultType: "complete",
+      nextCursor: null,
+    });
+    expect(response.body.result.events).toEqual(expect.any(Array));
+  });
+
   it("requires ai_core.events for fallback lifecycle tool calls", async () => {
     const response = await request(app())
       .post("/api/ai/core-chat/mcp")
@@ -173,6 +186,7 @@ describe("AI Core MCP discovery compatibility", () => {
     expect(response.status).toBe(200);
     expect(response.headers["cache-control"]).toContain("no-store");
     expect(response.headers["x-mcp-server-version"]).toBe("1.7.0");
+    expect(response.body.result).toMatchObject({ resultType: "complete", nextCursor: null });
     const toolNames = response.body.result.tools.map((tool: { name: string }) => tool.name);
     expect(toolNames).toEqual(
       expect.arrayContaining([
@@ -225,6 +239,7 @@ it("exposes the same live tool registry on the fresh v2 endpoint", async () => {
   expect(response.status).toBe(200);
   expect(response.headers["cache-control"]).toContain("no-store");
   expect(response.headers["x-mcp-server-version"]).toBe("1.7.0");
+  expect(response.body.result).toMatchObject({ resultType: "complete", nextCursor: null });
   expect(response.body.result.tools.map((tool: { name: string }) => tool.name)).toEqual(
     expect.arrayContaining([
       "query_ai_core",
