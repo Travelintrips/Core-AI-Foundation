@@ -613,7 +613,7 @@ BEGIN
         AND NOT acl.is_grantable
         AND c.relname = 'owner_review_otp_challenges'
         AND acl.privilege_type = 'UPDATE'
-        AND a.attname IN ('attempts','invalidated_at','consumed_at','otp_hmac','transport_accepted_at')
+        AND a.attname IN ('attempts','failed_attempts_at','invalidated_at','consumed_at','otp_hmac','transport_accepted_at')
       )
   ) THEN
     RAISE EXCEPTION 'owner review protected column has unexpected ACL grantee or privilege';
