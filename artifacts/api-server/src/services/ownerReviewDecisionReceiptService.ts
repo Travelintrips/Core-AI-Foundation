@@ -335,13 +335,14 @@ export async function issueOwnerReviewOtpChallenge(
     // replicas. Preserve a rolling per-Owner/per-revision budget across
     // replacement challenges so issuing a new OTP cannot reset guesses.
     const budget = await tx.execute(sql`
-      SELECT count(*)::int AS issued,
-             COALESCE(sum(attempts), 0)::int AS failed
-      FROM ai_platform.owner_review_otp_challenges
+      SELECT count(*) FILTER (WHERE created_at >= clock_timestamp() - interval '15 minutes')::int AS issued,
+             COALESCE(sum((SELECT count(*) FROM unnest(c.failed_attempts_at) AS f(failed_at)
+               WHERE f.failed_at >= clock_timestamp() - interval '15 minutes')), 0)::int AS failed
+      FROM ai_platform.owner_review_otp_challenges c
       WHERE owner_user_id = ${owner.id}
         AND review_id = ${target.reviewId}
         AND source_sha = ${target.sourceSha}
-        AND created_at >= clock_timestamp() - interval '15 minutes'
+        AND created_at >= clock_timestamp() - interval '20 minutes'
     `);
     const budgetRow = (budget.rows as Array<{ issued: number; failed: number }>)[0];
     if (Number(budgetRow?.issued ?? 0) >= 8 || Number(budgetRow?.failed ?? 0) >= MAX_ATTEMPTS) {
@@ -492,7 +493,7 @@ export async function consumeOwnerReviewOtpChallenge(input: {
              project, environment, target_revision, review_id, source_sha, manifest_sha256,
              reviewer_report_sha256, reviewer_run_ref, reviewer_verdict,
              decision, purpose, otp_hmac, nonce_hash, attempts, expires_at,
-             transport_accepted_at, consumed_at, invalidated_at,
+             transport_accepted_at, consumed_at, invalidated_at, failed_attempts_at,
              clock_timestamp() AS db_now
       FROM ai_platform.owner_review_otp_challenges
       WHERE id = ${input.id}::uuid AND owner_user_id = ${input.owner.id}
@@ -533,12 +534,13 @@ export async function consumeOwnerReviewOtpChallenge(input: {
     // revision. The Owner row lock above serializes this check with issue and
     // confirm requests, preventing challenge replacement from resetting guesses.
     const budget = await tx.execute(sql`
-      SELECT COALESCE(sum(attempts), 0)::int AS failed
-      FROM ai_platform.owner_review_otp_challenges
+      SELECT COALESCE(sum((SELECT count(*) FROM unnest(c.failed_attempts_at) AS f(failed_at)
+        WHERE f.failed_at >= clock_timestamp() - interval '15 minutes')), 0)::int AS failed
+      FROM ai_platform.owner_review_otp_challenges c
       WHERE owner_user_id = ${input.owner.id}
         AND review_id = ${String(row.review_id)}
         AND source_sha = ${String(row.source_sha)}
-        AND created_at >= clock_timestamp() - interval '15 minutes'
+        AND created_at >= clock_timestamp() - interval '20 minutes'
     `);
     const failed = Number((budget.rows as Array<{ failed: number }>)[0]?.failed ?? 0);
     if (failed >= MAX_ATTEMPTS) {
@@ -582,6 +584,7 @@ export async function consumeOwnerReviewOtpChallenge(input: {
     if (!constantTimeHexEqual(storedVerify, expected)) {
       await tx.execute(sql`UPDATE ai_platform.owner_review_otp_challenges
         SET attempts = attempts + 1,
+            failed_attempts_at = array_append(failed_attempts_at, clock_timestamp()),
             invalidated_at = CASE WHEN attempts + 1 >= ${MAX_ATTEMPTS} THEN clock_timestamp() ELSE invalidated_at END,
             otp_hmac = CASE WHEN attempts + 1 >= ${MAX_ATTEMPTS} THEN ${"0".repeat(64)} ELSE otp_hmac END
         WHERE id = ${input.id}::uuid AND owner_user_id = ${input.owner.id}
