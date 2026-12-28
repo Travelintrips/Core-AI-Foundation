@@ -180,6 +180,11 @@ beforeAll(async () => {
   if (runtime.rows[0].role !== "service_role" || runtime.rows[0].db !== "qa") {
     throw new Error("OWNER_REVIEW_PG17_RUNTIME_ROLE_NOT_RESTRICTED");
   }
+  // Verify the actual restricted role can perform the Owner identity read/row
+  // lock used by issue, activation and confirmation before inserting fixtures.
+  await shared.runtimePool.query(
+    "SELECT id FROM ai_platform.internal_users WHERE false FOR UPDATE",
+  );
   const inserted = await shared.pool.query(
     "INSERT INTO ai_platform.internal_users(email,password_hash,role,account_type,status,must_change_password) VALUES ($1,'synthetic','owner','internal','active',false) RETURNING *",
     [ownerEmail],
