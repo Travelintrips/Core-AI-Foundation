@@ -56,7 +56,7 @@ export class DevContinuityRuntime {
    const stored=ports.receipts.offerConversation(b);
    if(!stored.offered) return {offered:false,reason:stored.acknowledged?'already_acknowledged':'receipt_or_delivery_conflict'};
    return {offered:true,purpose:b.purpose,commandId:b.commandId,callbackId:b.callbackId,resultId:b.resultId,
-    responseId:b.responseId,statusCode:'UNKNOWN_UNVERIFIED',conversationAckVerified:false,
+    responseId:b.responseId,offeredAt:stored.offeredAt,statusCode:'UNKNOWN_UNVERIFIED',conversationAckVerified:false,
     historicalDispatchVerified:false,e2eCode:'UNKNOWN_UNVERIFIED'};
   }catch{return {offered:false,reason:'delivery_verification_unavailable'};}
  }
@@ -73,13 +73,15 @@ export class DevContinuityRuntime {
    const delivery=conversationDeliveryGate({accepted:true,commandId:b.commandId},pairing);
    // Never derive this proof from a prior handshake, payload flags, a browser URL,
    // or the service token used to ingest the worker receipt.
-   const ack=await ports.verifyReceiver(transport,b);
+   const stored=ports.receipts.readConversationOffer(b);
+   if(!stored||stored.acknowledged) return {acknowledged:false,reason:'not_offered_or_duplicate'};
+   const ack=await ports.verifyReceiver(transport,b,{offeredAt:stored.offeredAt});
    if(!validJ04DeliveryBinding(b,commandId)||!ack||ack.receiverAuthenticated!==true||ack.attestationVerified!==true||ack.ownerChannel!==b.ownerChannel||ack.callbackId!==b.callbackId||ack.resultId!==b.resultId||
       !verifiedConversationAck({...delivery,responseId:b.responseId},ack))
     return {acknowledged:false,reason:'receipt_receiver_unverified'};
    if(!pairedJ04(b,await ports.verifyPairing(transport,b))||!validJ04DeliveryBinding(b,commandId))
     return {acknowledged:false,reason:'trusted_browser_pairing_required'};
-   if(!ports.receipts.acknowledgeConversation(b)) return {acknowledged:false,reason:'not_offered_or_duplicate'};
+   if(!ports.receipts.acknowledgeConversation({...b,signatureFingerprint:ack.signatureFingerprint})) return {acknowledged:false,reason:'not_offered_or_duplicate'};
    return {acknowledged:true,conversationAckVerified:true,statusCode:'DELIVERY_CONFIRMED',
     historicalDispatchVerified:false,e2eCode:'UNKNOWN_UNVERIFIED',responseId:b.responseId};
   }catch{return {acknowledged:false,reason:'receiver_verification_unavailable'};}

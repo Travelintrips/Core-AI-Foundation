@@ -140,3 +140,31 @@ PCHP account binding remains explicitly disabled. Do not connect this adapter
 to a generic OAuth ACK, a synthetic attestation or another owner channel.
 Next review must identify an authorized receipt-specific receiver verifier and
 only then wire the existing delivery route. No activation or release requested.
+
+### Receipt-specific Ed25519 verification checkpoint
+
+Reuse devChatGptWakeEvidenceService and devAssistantAttestation v2 for PCHP,
+verified public key fingerprints match between existing runtime and PCHP.
+Derive a distinct receipt event ID from owner, target conversation, command,
+callback, native digest, response, persisted offer time and expiry. Reuse the
+existing v2 challenge and signed visible response hash; require exact deterministic
+assistant response text hash, observed after the actual offer, before expiry,
+with current active PCHP binding and server-authenticated exact OAuth owner
+channel. A historical wake attestation or a generic OAuth ACK is rejected.
+The existing ledger returns its persisted offer time and atomically stores the
+verified signature fingerprint on ACK; it does not mint an attestation. This
+fingerprint is not a substitute for separately retaining the actual signed
+observation in authorized custody.
+
+QA: existing two Vitest evidence/attestation suites 11/11 pass in disposable
+network-none container with ephemeral synthetic Ed25519 keys; existing Node
+component suite 54/54 pass. Initial container startup failed because Vite
+needed a writable disposable overlay; rerun used a disposable container with
+read-only source bind and no networking. No tests reached shared DEV DB.
+No actual signature produced, no native browser wake, no activation, no PROD
+change. Existing dev-only gateway authenticates owner OAuth then uses a scoped
+server relay; the relay token alone is not receiver authentication. Do not
+forward an unverified owner identity or change read-only event reads into
+delivery mutations. Wiring requires an explicit owner-authorized offer and
+receipt-specific browser observation with the current OAuth receiver, and a
+registered active pairing. Central activation endpoint is known but not invoked.

@@ -112,7 +112,7 @@ function j04DeliveryFixture(path) {
   ownerChannel:'ai-engine-oauth:'+'a'.repeat(64),conversationId:randomUUID(),responseId:randomUUID(),expiresAt:Date.now()+60000};
  const pairing={environment:'DEV',active:true,ownerChannel:b.ownerChannel,workerId:b.workerId,conversationId:b.conversationId,
   trustedIssuerVerified:true,browserOwnershipVerified:true,chatSessionIdVerified:true};
- const ack={source:'chatgpt-conversation-callback',receiverAuthenticated:true,attestationVerified:true,ownerChannel:b.ownerChannel,
+ const ack={source:'chatgpt-conversation-callback',receiverAuthenticated:true,attestationVerified:true,signatureFingerprint:'c'.repeat(64),ownerChannel:b.ownerChannel,
   commandId:b.commandId,callbackId:b.callbackId,resultId:b.resultId,conversationId:b.conversationId,responseId:b.responseId};
  const receiver={};
  const ports={readDeliveryBinding:async()=>b,readNativeReceipt:async()=>bytes,
@@ -137,6 +137,7 @@ test('J04 delivery requires existing exact receipt, then separate receipt-bound 
   const result=await f.r.acknowledgeJ04ConversationReceipt(f.b.commandId,f.receiver);
   assert.equal(result.acknowledged,true);assert.equal(result.conversationAckVerified,true);
   assert.equal(result.historicalDispatchVerified,false);assert.equal(result.e2eCode,'UNKNOWN_UNVERIFIED');
+  assert.equal(f.receipts.readConversationOffer(f.b).signatureFingerprint,f.ack.signatureFingerprint);
   assert.equal((await f.r.acknowledgeJ04ConversationReceipt(f.b.commandId,f.receiver)).acknowledged,false);
   assert.equal((await f.r.offerJ04ConversationReceipt(f.b.commandId,f.receiver)).offered,false);
  }finally{f.receipts.close();rmSync(dir,{recursive:true,force:true});}

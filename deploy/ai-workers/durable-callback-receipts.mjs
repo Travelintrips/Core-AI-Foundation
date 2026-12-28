@@ -12,7 +12,7 @@ export class DurableCallbackReceipts {
   this.db.exec(`CREATE TABLE IF NOT EXISTS j04_conversation_receipts (
     command_id TEXT PRIMARY KEY, callback_id TEXT NOT NULL, result_id TEXT NOT NULL,
     owner_channel TEXT NOT NULL, conversation_id TEXT NOT NULL, response_id TEXT NOT NULL UNIQUE,
-    offered_at INTEGER NOT NULL, acked_at INTEGER
+    offered_at INTEGER NOT NULL, acked_at INTEGER, signature_fingerprint TEXT
   )`);
  }
  claim({environment,commandId,callbackId,resultId,authenticated,correlationVerified,uniqueResult=false}) {
@@ -41,15 +41,24 @@ export class DurableCallbackReceipts {
     SELECT ?,?,?,?,?,?,? WHERE EXISTS
     (SELECT 1 FROM dev_callback_receipts WHERE command_id=? AND callback_id=? AND result_id=?)`)
     .run(...args,Date.now(),commandId,callbackId,resultId);
-  const row=this.db.prepare(`SELECT acked_at FROM j04_conversation_receipts
+  const row=this.db.prepare(`SELECT offered_at,acked_at FROM j04_conversation_receipts
    WHERE command_id=? AND callback_id=? AND result_id=? AND owner_channel=? AND conversation_id=? AND response_id=?`).get(...args);
-  return row ? {offered:row.acked_at===null,acknowledged:row.acked_at!==null} : {offered:false,acknowledged:false};
+  return row ? {offered:row.acked_at===null,acknowledged:row.acked_at!==null,offeredAt:row.offered_at} : {offered:false,acknowledged:false};
  }
- acknowledgeConversation({commandId,callbackId,resultId,ownerChannel,conversationId,responseId}) {
-  this.ensureConversationReceipts();
-  const outcome=this.db.prepare(`UPDATE j04_conversation_receipts SET acked_at=?
+ readConversationOffer({commandId,callbackId,resultId,ownerChannel,conversationId,responseId}) {
+  // No lazy creation by a read or by an unoffered ACK.
+  if(!this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='j04_conversation_receipts'").get()) return null;
+  const row=this.db.prepare(`SELECT offered_at,acked_at,signature_fingerprint FROM j04_conversation_receipts
+    WHERE command_id=? AND callback_id=? AND result_id=? AND owner_channel=? AND conversation_id=? AND response_id=?`)
+    .get(commandId,callbackId,resultId,ownerChannel,conversationId,responseId);
+  return row?{offeredAt:row.offered_at,acknowledged:row.acked_at!==null,signatureFingerprint:row.signature_fingerprint}:null;
+ }
+ acknowledgeConversation({commandId,callbackId,resultId,ownerChannel,conversationId,responseId,signatureFingerprint}) {
+  if(typeof signatureFingerprint!=='string'||!/^[a-f0-9]{64}$/.test(signatureFingerprint)) return false;
+  if(!this.readConversationOffer({commandId,callbackId,resultId,ownerChannel,conversationId,responseId})) return false;
+  const outcome=this.db.prepare(`UPDATE j04_conversation_receipts SET acked_at=?,signature_fingerprint=?
     WHERE command_id=? AND callback_id=? AND result_id=? AND owner_channel=? AND conversation_id=? AND response_id=? AND acked_at IS NULL`)
-    .run(Date.now(),commandId,callbackId,resultId,ownerChannel,conversationId,responseId);
+    .run(Date.now(),signatureFingerprint,commandId,callbackId,resultId,ownerChannel,conversationId,responseId);
   return outcome.changes===1;
  }
  close(){this.db.close();}
