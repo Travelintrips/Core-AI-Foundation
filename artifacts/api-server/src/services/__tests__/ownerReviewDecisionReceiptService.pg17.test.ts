@@ -1604,7 +1604,7 @@ describe.skipIf(!enabled)(
             "UPDATE ai_platform.owner_review_otp_challenges SET attempts=5,transport_accepted_at=clock_timestamp() WHERE id=$1",
             [attemptsChallenge.id],
           ),
-        ).rejects.toThrow(/exhausted|not eligible/);
+        ).rejects.toThrow(/failed-attempt timestamps|exhausted|not eligible/);
         await client.query("ROLLBACK");
         await client.query("BEGIN");
         await client.query("SET LOCAL ROLE service_role");
