@@ -55,6 +55,21 @@ function requireOwnerReviewOrigin(
     res.status(503).json({ error: "Owner review origin is not configured." });
     return;
   }
+  // Accept an origin only, not an arbitrary URL whose origin happens to match.
+  // URL.origin discards credentials, path, query and fragment, so compare the
+  // original configuration byte-for-byte with the canonical HTTPS origin.
+  if (
+    expected.protocol !== "https:" ||
+    expected.username !== "" ||
+    expected.password !== "" ||
+    expected.pathname !== "/" ||
+    expected.search !== "" ||
+    expected.hash !== "" ||
+    configured !== expected.origin
+  ) {
+    res.status(503).json({ error: "Owner review origin must be an exact HTTPS origin." });
+    return;
+  }
   const origin = req.get("origin") ?? "";
   const host = req.get("host") ?? "";
   const sameOriginReadWithoutOrigin =
@@ -218,6 +233,8 @@ router.post(
       const code = error instanceof Error ? error.message : "";
       if (code === "OWNER_REVIEW_OWNER_REQUIRED") {
         res.status(403).json({ error: "An active Owner is required." });
+      } else if (code === "OWNER_REVIEW_RATE_LIMITED") {
+        res.status(429).json({ error: "Owner review challenge limit reached. Try again later." });
       } else if ([
         "OWNER_REVIEW_TARGET_SUPERSEDED",
         "OWNER_REVIEW_TARGET_NOT_CONFIGURED_OR_MISMATCHED",

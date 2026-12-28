@@ -180,6 +180,11 @@ beforeAll(async () => {
   if (runtime.rows[0].role !== "service_role" || runtime.rows[0].db !== "qa") {
     throw new Error("OWNER_REVIEW_PG17_RUNTIME_ROLE_NOT_RESTRICTED");
   }
+  // Verify the actual restricted role can perform the Owner identity read/row
+  // lock used by issue, activation and confirmation before inserting fixtures.
+  await shared.runtimePool.query(
+    "SELECT id FROM ai_platform.internal_users WHERE false FOR UPDATE",
+  );
   const inserted = await shared.pool.query(
     "INSERT INTO ai_platform.internal_users(email,password_hash,role,account_type,status,must_change_password) VALUES ($1,'synthetic','owner','internal','active',false) RETURNING *",
     [ownerEmail],
@@ -1079,6 +1084,35 @@ describe.skipIf(!enabled)(
         [challenge.id],
       );
       expect(count.rows[0].count).toBe(0);
+    });
+
+    it("preserves the failed-OTP budget when a challenge is replaced", async () => {
+      const input = await selectTarget("CUMULATIVE_BUDGET");
+      const first = await issueActivated(owner, ownerSession, input);
+      const wrong = first.code === "00000000" ? "00000001" : "00000000";
+      expect(await consumeOwnerReviewOtpChallenge({
+        id: first.id, code: wrong, owner, sessionCookie: ownerSession,
+      })).toEqual({ ok: false, reason: "wrong_code" });
+
+      // Reissuing invalidates the first challenge but must not reset its
+      // failed attempt from the shared 15-minute Owner/revision budget.
+      const second = await issueActivated(owner, ownerSession, input);
+      for (let attempt = 0; attempt < 4; attempt += 1) {
+        expect(await consumeOwnerReviewOtpChallenge({
+          id: second.id,
+          code: second.code === "00000000" ? "00000001" : "00000000",
+          owner,
+          sessionCookie: ownerSession,
+        })).toEqual({ ok: false, reason: "wrong_code" });
+      }
+      expect(await consumeOwnerReviewOtpChallenge({
+        id: second.id, code: second.code, owner, sessionCookie: ownerSession,
+      })).toEqual({ ok: false, reason: "attempts_exhausted" });
+      const receipts = await shared.pool.query(
+        "SELECT count(*)::int AS count FROM ai_platform.owner_review_decision_receipts WHERE source_sha=$1",
+        [second.target.sourceSha],
+      );
+      expect(receipts.rows[0].count).toBe(0);
     });
 
     it("denies after Owner role is demoted between issue and consume", async () => {

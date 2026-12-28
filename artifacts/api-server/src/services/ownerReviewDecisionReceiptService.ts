@@ -331,6 +331,22 @@ export async function issueOwnerReviewOtpChallenge(
     ) {
       throw new Error("OWNER_REVIEW_OWNER_REQUIRED");
     }
+    // The Owner row lock serializes issue/confirm across sessions and
+    // replicas. Preserve a rolling per-Owner/per-revision budget across
+    // replacement challenges so issuing a new OTP cannot reset guesses.
+    const budget = await tx.execute(sql`
+      SELECT count(*)::int AS issued,
+             COALESCE(sum(attempts), 0)::int AS failed
+      FROM ai_platform.owner_review_otp_challenges
+      WHERE owner_user_id = ${owner.id}
+        AND review_id = ${target.reviewId}
+        AND source_sha = ${target.sourceSha}
+        AND created_at >= clock_timestamp() - interval '15 minutes'
+    `);
+    const budgetRow = (budget.rows as Array<{ issued: number; failed: number }>)[0];
+    if (Number(budgetRow?.issued ?? 0) >= 8 || Number(budgetRow?.failed ?? 0) >= MAX_ATTEMPTS) {
+      throw new Error("OWNER_REVIEW_RATE_LIMITED");
+    }
     const priorReceipt = await tx
       .select({ id: ownerReviewDecisionReceiptsTable.id })
       .from(ownerReviewDecisionReceiptsTable)
@@ -513,6 +529,22 @@ export async function consumeOwnerReviewOtpChallenge(input: {
       return { ok: false, reason: "already_consumed" } as const;
     if (Number(row.attempts) >= MAX_ATTEMPTS)
       return { ok: false, reason: "attempts_exhausted" } as const;
+    // Count failures from every challenge for this Owner and exact evidence
+    // revision. The Owner row lock above serializes this check with issue and
+    // confirm requests, preventing challenge replacement from resetting guesses.
+    const budget = await tx.execute(sql`
+      SELECT COALESCE(sum(attempts), 0)::int AS failed
+      FROM ai_platform.owner_review_otp_challenges
+      WHERE owner_user_id = ${input.owner.id}
+        AND review_id = ${String(row.review_id)}
+        AND source_sha = ${String(row.source_sha)}
+        AND created_at >= clock_timestamp() - interval '15 minutes'
+    `);
+    const failed = Number((budget.rows as Array<{ failed: number }>)[0]?.failed ?? 0);
+    if (failed >= MAX_ATTEMPTS) {
+      await invalidate();
+      return { ok: false, reason: "attempts_exhausted" } as const;
+    }
     if (row.invalidated_at)
       return { ok: false, reason: "invalidated" } as const;
     const dbNow = row.db_now instanceof Date ? row.db_now : new Date(String(row.db_now));
