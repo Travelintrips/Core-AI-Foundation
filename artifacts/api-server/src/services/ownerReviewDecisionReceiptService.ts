@@ -7,7 +7,7 @@ import {
   timingSafeEqual,
 } from "node:crypto";
 import { and, eq, isNull, sql } from "drizzle-orm";
-import { db, internalUsersTable, type InternalUser } from "@workspace/db";
+import { db, type InternalUser } from "@workspace/db";
 import {
   ownerReviewOtpChallengesTable,
   ownerReviewDecisionReceiptsTable,
@@ -276,6 +276,27 @@ function eligibleOwner(owner: InternalUser | undefined): owner is InternalUser {
     owner.accountType === "internal" && owner.mustChangePassword === false;
 }
 
+// Re-read and lock the Owner through a fixed SECURITY DEFINER function.
+// service_role receives EXECUTE on this function, not UPDATE on internal_users.
+async function lockOwnerForUpdate(
+  reader: Pick<typeof db, "execute">,
+  ownerId: number,
+): Promise<InternalUser | undefined> {
+  const result = await reader.execute(sql`
+    SELECT * FROM ai_platform.lock_owner_review_owner(${ownerId})
+  `);
+  const row = (result.rows as Array<Record<string, unknown>>)[0];
+  if (!row) return undefined;
+  return {
+    id: Number(row.id),
+    email: String(row.email),
+    role: String(row.role),
+    accountType: String(row.account_type),
+    status: String(row.status),
+    mustChangePassword: Boolean(row.must_change_password),
+  } as InternalUser;
+}
+
 function validateDecision(target: OwnerReviewTarget, decision: string): void {
   if (!ALLOWED_DECISIONS.has(decision))
     throw new Error("OWNER_REVIEW_DECISION_INVALID");
@@ -318,12 +339,7 @@ export async function issueOwnerReviewOtpChallenge(
       targetRevision: target.targetRevision,
       decision: input.decision, nonce: nonceHash, code,
     });
-    const [currentOwner] = await tx
-      .select()
-      .from(internalUsersTable)
-      .where(eq(internalUsersTable.id, owner.id))
-      .for("update")
-      .limit(1);
+    const currentOwner = await lockOwnerForUpdate(tx, owner.id);
     if (
       !eligibleOwner(currentOwner) ||
       currentOwner.email.trim().toLowerCase() !==
@@ -437,8 +453,7 @@ export async function activateOwnerReviewOtpChallenge(input: {
   return db.transaction(async (tx) => {
     const target = await readLockedTarget(tx);
     if (!target || !constantTimeHexEqual(getOwnerReviewTargetVersion(target), input.targetVersion)) return false;
-    const [currentOwner] = await tx.select().from(internalUsersTable)
-      .where(eq(internalUsersTable.id, input.owner.id)).for("update").limit(1);
+    const currentOwner = await lockOwnerForUpdate(tx, input.owner.id);
     if (!eligibleOwner(currentOwner) ||
       currentOwner.email.trim().toLowerCase() !== input.owner.email.trim().toLowerCase()) return false;
     const result = await tx.execute(sql`UPDATE ai_platform.owner_review_otp_challenges
@@ -481,13 +496,7 @@ export async function consumeOwnerReviewOtpChallenge(input: {
     // Lock order is shared target, Owner, then challenge. A target rotation
     // must finish before this read or wait for the receipt transaction.
     const target = await readLockedTarget(tx);
-    const currentUserResult = await tx
-      .select()
-      .from(internalUsersTable)
-      .where(eq(internalUsersTable.id, input.owner.id))
-      .for("update")
-      .limit(1);
-    const currentUser = currentUserResult[0];
+    const currentUser = await lockOwnerForUpdate(tx, input.owner.id);
     const lockedResult = await tx.execute(sql`
       SELECT id, owner_user_id, owner_email_fingerprint, session_fingerprint,
              project, environment, target_revision, review_id, source_sha, manifest_sha256,
