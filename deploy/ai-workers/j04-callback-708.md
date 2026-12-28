@@ -40,3 +40,26 @@ command/nonce/assigned-worker binding was established by the audit. These
 are mandatory before wiring an authenticated transport or claiming live
 CALLBACK_RECEIVED. Integration/release remains HOLD; native isolated PASS
 remains valid. Security review and exact SHA CI required before activation.
+
+## Follow-up read-only runtime audit and replay hardening
+
+On the existing DEV container, a single connection with verified matching
+DEV Supabase project and BEGIN READ ONLY returned zero bridge command rows
+matching the three historical native IDs, zero J04_NATIVE_ACK command rows,
+and zero bridge responses matching those IDs. The named openclaw-pchp-dev
+credential has one active, unexpired agent:work authorization. No credentials,
+token hashes, database rows or unrelated content were disclosed or changed.
+On PCHP through Desktop Commander: consumer script exists but does not handle
+J04_NATIVE_ACK; consumer process count zero; AI-Core-PCHP-DEV-Watchdog Disabled.
+CST-J04-Ollama-Relay Running. No activation was attempted.
+
+The native result is now single-claim across different commands through the
+existing durable receipt store, using a single conditional SQLite INSERT.
+Generic receipt callers preserve existing per-command behavior. Added
+regressions for cross-command replay, two handles, restart and legacy behavior.
+48/48 component tests passed. Historical native evidence remains valid,
+but callback integration remains HOLD: no original AI Core command exists,
+and no live authenticated J04 delivery route was observed. A future receipt-only
+binding must be explicitly authorized as a new transport receipt, not retroactively
+pretend to be historical command dispatch. Keep worker OFF and review the
+exact candidate before any deployment.

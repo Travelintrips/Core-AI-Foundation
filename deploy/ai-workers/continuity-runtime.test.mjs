@@ -84,3 +84,14 @@ test('native ACK validation rejects even a correctly hashed receipt with fallbac
   }
  } finally {f.receipts.close();}
 });
+test('J04 rejects reuse of one native digest under a second valid command binding',async()=>{
+ const f=j04Fixture(':memory:');
+ try{
+  assert.equal((await f.r.acceptJ04Callback(f.event,f.authorized)).accepted,true);
+  const correlation=newCorrelation({jobId:'qa-j04-other'});
+  const second={...f.command,...correlation};
+  f.ports.findCommand=async id=>id===second.commandId?second:null;
+  const event={...f.event,...correlation,callbackId:'other'};
+  assert.equal((await f.r.acceptJ04Callback(event,f.authorized)).reason,'native_result_already_claimed');
+ }finally{f.receipts.close();}
+});

@@ -30,7 +30,7 @@ export class DevContinuityRuntime {
    const bytes=await ports.readNativeReceipt(command);
    if(!verifyJ04NativeAck(bytes,binding)) return {accepted:false,reason:'native_evidence_invalid'};
    const persisted=ports.receipts.claim({environment:'DEV',commandId:receipt.commandId,
-    callbackId:receipt.callbackId,resultId:receipt.resultId,authenticated:true,correlationVerified:true});
+    callbackId:receipt.callbackId,resultId:receipt.resultId,authenticated:true,correlationVerified:true,uniqueResult:true});
    if(!persisted.accepted) return persisted;
    return {...receipt,nativeAckVerified:true,statusCode:'CALLBACK_RECEIVED',
     e2eCode:'UNKNOWN_UNVERIFIED',conversationAckVerified:false};
