@@ -82,6 +82,10 @@ SET search_path = pg_catalog, pg_temp AS $owner_lock$
   SELECT u.id, u.email, u.role, u.account_type, u.status, u.must_change_password
   FROM ai_platform.internal_users AS u
   WHERE u.id = p_owner_id
+    AND u.role = 'owner'
+    AND u.account_type = 'internal'
+    AND u.status = 'active'
+    AND u.must_change_password IS FALSE
   FOR UPDATE OF u
 $owner_lock$;
 REVOKE ALL ON FUNCTION ai_platform.lock_owner_review_owner(integer) FROM PUBLIC;
