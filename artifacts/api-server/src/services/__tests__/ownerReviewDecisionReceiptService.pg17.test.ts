@@ -1115,6 +1115,19 @@ describe.skipIf(!enabled)(
       expect(receipts.rows[0].count).toBe(0);
     });
 
+    it("keeps recent failed attempts in the rolling window after the challenge ages", async () => {
+      const input = await selectTarget("AGED_CHALLENGE_BUDGET");
+      const first = await issueActivated(owner, ownerSession, input);
+      const wrong = first.code === "00000000" ? "00000001" : "00000000";
+      expect(await consumeOwnerReviewOtpChallenge({ id: first.id, code: wrong, owner, sessionCookie: ownerSession })).toEqual({ ok: false, reason: "wrong_code" });
+      await shared.pool.query("UPDATE ai_platform.owner_review_otp_challenges SET created_at=clock_timestamp()-interval '14 minutes' WHERE id=$1", [first.id]);
+      const second = await issueActivated(owner, ownerSession, input);
+      for (let attempt = 0; attempt < 4; attempt += 1) {
+        expect(await consumeOwnerReviewOtpChallenge({ id: second.id, code: second.code === "00000000" ? "00000001" : "00000000", owner, sessionCookie: ownerSession })).toEqual({ ok: false, reason: "wrong_code" });
+      }
+      expect(await consumeOwnerReviewOtpChallenge({ id: second.id, code: second.code, owner, sessionCookie: ownerSession })).toEqual({ ok: false, reason: "attempts_exhausted" });
+    });
+
     it("denies after Owner role is demoted between issue and consume", async () => {
       const challenge = await issueActivated(
         owner,
