@@ -1608,10 +1608,18 @@ describe.skipIf(!enabled)(
         await client.query("ROLLBACK");
         await client.query("BEGIN");
         await client.query("SET LOCAL ROLE service_role");
-        await client.query(
-          "UPDATE ai_platform.owner_review_otp_challenges SET attempts=5,invalidated_at=clock_timestamp(),otp_hmac=repeat('0',64) WHERE id=$1",
-          [attemptsChallenge.id],
-        );
+        // Reach exhaustion only through five valid append-only attempts.
+        for (let attempt = 0; attempt < 5; attempt += 1) {
+          await client.query(
+            `UPDATE ai_platform.owner_review_otp_challenges
+             SET attempts=attempts+1,
+                 failed_attempts_at=array_append(failed_attempts_at,clock_timestamp()),
+                 invalidated_at=CASE WHEN attempts+1>=5 THEN clock_timestamp() ELSE invalidated_at END,
+                 otp_hmac=CASE WHEN attempts+1>=5 THEN repeat('0',64) ELSE otp_hmac END
+             WHERE id=$1`,
+            [attemptsChallenge.id],
+          );
+        }
         await client.query("COMMIT");
         await client.query("BEGIN");
         await client.query("SET LOCAL ROLE service_role");
