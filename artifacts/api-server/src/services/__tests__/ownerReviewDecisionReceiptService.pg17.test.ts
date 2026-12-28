@@ -851,11 +851,18 @@ describe.skipIf(!enabled)(
     it("prevents challenge deletion and truncation even after attempt exhaustion", async () => {
       const input = await selectTarget("NO_RESET");
       const challenge = await issueActivated(owner, ownerSession, input);
-      // Set the genuine exhausted terminal state via the restricted role.
-      await shared.runtimePool.query(
-        "UPDATE ai_platform.owner_review_otp_challenges SET attempts=5,invalidated_at=clock_timestamp(),otp_hmac=repeat('0',64) WHERE id=$1",
-        [challenge.id],
-      );
+      // Reach exhaustion through five valid one-at-a-time database-time failures.
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        await shared.runtimePool.query(
+          `UPDATE ai_platform.owner_review_otp_challenges
+           SET attempts=attempts+1,
+               failed_attempts_at=array_append(failed_attempts_at,clock_timestamp()),
+               invalidated_at=CASE WHEN attempts+1>=5 THEN clock_timestamp() ELSE invalidated_at END,
+               otp_hmac=CASE WHEN attempts+1>=5 THEN repeat('0',64) ELSE otp_hmac END
+           WHERE id=$1`,
+          [challenge.id],
+        );
+      }
       await expect(
         shared.runtimePool.query(
           "DELETE FROM ai_platform.owner_review_otp_challenges WHERE id=$1",
