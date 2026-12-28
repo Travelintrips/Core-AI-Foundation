@@ -1150,6 +1150,11 @@ describe.skipIf(!enabled)(
         "UPDATE ai_platform.internal_users SET role='admin' WHERE id=$1",
         [owner.id],
       );
+      const lockedOwner = await shared.runtimePool.query(
+        "SELECT * FROM ai_platform.lock_owner_review_owner($1)",
+        [owner.id],
+      );
+      expect(lockedOwner.rows).toEqual([]);
       const result = await consumeOwnerReviewOtpChallenge({
         id: challenge.id,
         code: challenge.code,
