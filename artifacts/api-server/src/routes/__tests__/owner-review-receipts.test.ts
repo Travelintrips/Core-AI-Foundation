@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import express from "express";
 import { createHash } from "node:crypto";
 import request from "supertest";
@@ -91,10 +91,10 @@ const evidence = {
 };
 
 beforeEach(() => {
-  process.env["APP_ENV"] = "development";
-  process.env["OWNER_REVIEW_OTP_PEPPER"] =
-    "synthetic-disposable-owner-review-pepper-32-bytes-minimum";
-  process.env["OWNER_REVIEW_ALLOWED_ORIGIN"] = "https://dev.cstlogistic.co.id";
+  vi.stubEnv("APP_ENV", "development");
+  vi.stubEnv("OWNER_REVIEW_OTP_PEPPER",
+    "synthetic-disposable-owner-review-pepper-32-bytes-minimum");
+  vi.stubEnv("OWNER_REVIEW_ALLOWED_ORIGIN", "https://dev.cstlogistic.co.id");
   mocks.issue.mockImplementation(async () => ({
     target: await mocks.getTarget(),
     recipientEmail: "owner@example.test",
@@ -130,6 +130,10 @@ beforeEach(() => {
   mocks.verify.mockResolvedValue({ ok: true });
   mocks.send.mockResolvedValue({ ok: true });
   vi.clearAllMocks();
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
 });
 
 function ownerRequest(path = "/internal/owner-review/challenges") {
@@ -257,7 +261,7 @@ describe("Owner review decision receipt route", () => {
   });
 
   it("denies all read endpoints outside development", async () => {
-    process.env["APP_ENV"] = "production";
+    vi.stubEnv("APP_ENV", "production");
     for (const path of ["pending", "csrf", "receipts/11111111-1111-4111-8111-111111111111"]) {
       const response = await request(app).get("/internal/owner-review/" + path)
         .set("Cookie", "internal_session=owner-session")

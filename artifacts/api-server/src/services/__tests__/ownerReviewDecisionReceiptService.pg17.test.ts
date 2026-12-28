@@ -140,14 +140,16 @@ beforeAll(async () => {
     throw new Error("OWNER_REVIEW_PG17_TARGET_NOT_RUN_OWNED");
   }
   const parsedUrl = new URL(rawUrl);
+  const expectedPort = process.env["OWNER_REVIEW_PG17_PORT"] ?? "55497";
   if (
+    !/^[0-9]{1,5}$/.test(expectedPort) || Number(expectedPort) < 1024 || Number(expectedPort) > 65535 ||
     !["postgres:", "postgresql:"].includes(parsedUrl.protocol) ||
     parsedUrl.hostname !== "127.0.0.1" ||
     // pg-connection-string maps arbitrary query parameters into Pool config.
     // Reject the entire query string so no connection option can override the
     // URL identity or startup role/options used by this disposable fixture.
     parsedUrl.search !== "" ||
-    parsedUrl.port !== "55497" ||
+    parsedUrl.port !== expectedPort ||
     parsedUrl.username !== "qa" ||
     parsedUrl.pathname !== "/qa" ||
     !runId
@@ -195,9 +197,9 @@ beforeAll(async () => {
     [`other-${runId}@example.test`],
   );
   otherOwner = { ...owner, id: other.rows[0].id, email: other.rows[0].email };
-  process.env["APP_ENV"] = "development";
-  process.env["OWNER_REVIEW_OTP_PEPPER"] =
-    "disposable-pg17-owner-review-pepper-with-32-byte-minimum";
+  vi.stubEnv("APP_ENV", "development");
+  vi.stubEnv("OWNER_REVIEW_OTP_PEPPER",
+    "disposable-pg17-owner-review-pepper-with-32-byte-minimum");
 });
 
 beforeEach(async () => {
@@ -209,9 +211,13 @@ beforeEach(async () => {
 });
 
 afterAll(async () => {
-  if (!enabled) return;
-  // Receipts are intentionally immutable; the disposable PG17 database is dropped by the QA runner.
-  try { await shared.runtimePool.end(); } finally { await shared.pool.end(); }
+  try {
+    if (!enabled) return;
+    // Receipts are intentionally immutable; the disposable PG17 database is dropped by the QA runner.
+    try { await shared.runtimePool.end(); } finally { await shared.pool.end(); }
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });
 
 describe.skipIf(!enabled)(
@@ -283,6 +289,61 @@ describe.skipIf(!enabled)(
           [role],
         );
         expect(access.rows[0].granted).toBe(false);
+      }
+    });
+
+    it("preserves shared schema ACL and unrelated access while restricting review objects", async () => {
+      const token = randomUUID().replace(/-/g, "");
+      const database = `qa_owner_acl_${token}`;
+      const unrelated = `qa_owner_unrelated_${token}`;
+      const migration = readFileSync(new URL("../../migrations/20261227_dev_owner_review_decision_receipts.sql", import.meta.url), "utf8");
+      let roleCreated = false;
+      let dbCreated = false;
+      let fixture: any;
+      let client: any;
+      try {
+        await shared.pool.query(`CREATE ROLE ${unrelated} NOLOGIN`);
+        roleCreated = true;
+        await shared.pool.query(`CREATE DATABASE ${database}`);
+        dbCreated = true;
+        const fixtureUrl = new URL(process.env["OWNER_REVIEW_PG17_URL"]!);
+        fixtureUrl.pathname = "/" + database;
+        fixture = new shared.Pool({ connectionString: fixtureUrl.toString(), max: 1 });
+        client = await fixture.connect();
+        await client.query(`CREATE SCHEMA ai_platform;
+          CREATE TABLE ai_platform.internal_users(id integer PRIMARY KEY);
+          CREATE TABLE ai_platform.unrelated_fixture(value text);
+          INSERT INTO ai_platform.unrelated_fixture VALUES ('existing-access');
+          GRANT USAGE ON SCHEMA ai_platform TO PUBLIC, service_role, ${unrelated};
+          GRANT SELECT ON ai_platform.unrelated_fixture TO anon, ${unrelated};
+          ALTER DEFAULT PRIVILEGES IN SCHEMA ai_platform GRANT ALL ON TABLES TO service_role, anon, authenticated;`);
+        const aclBefore = await client.query("SELECT nspacl::text AS acl FROM pg_namespace WHERE nspname='ai_platform'");
+        await client.query(migration);
+        const aclAfter = await client.query("SELECT nspacl::text AS acl FROM pg_namespace WHERE nspname='ai_platform'");
+        expect(aclAfter.rows).toEqual(aclBefore.rows);
+        for (const actor of ["anon", unrelated]) {
+          await client.query("BEGIN");
+          try {
+            await client.query(`SET LOCAL ROLE ${actor}`);
+            const unrelatedAccess = await client.query("SELECT value FROM ai_platform.unrelated_fixture");
+            expect(unrelatedAccess.rows).toEqual([{ value: "existing-access" }]);
+            await expect(client.query("SELECT * FROM ai_platform.owner_review_active_target")).rejects.toThrow(/permission denied/);
+          } finally {
+            await client.query("ROLLBACK");
+          }
+        }
+      } finally {
+        try {
+          if (client) {
+            try { await client.query("ROLLBACK"); } finally { client.release(); }
+          }
+        } finally {
+          try { if (fixture) await fixture.end(); }
+          finally {
+            try { if (dbCreated) await shared.pool.query(`DROP DATABASE ${database}`); }
+            finally { if (roleCreated) await shared.pool.query(`DROP ROLE ${unrelated}`); }
+          }
+        }
       }
     });
 
@@ -395,6 +456,7 @@ describe.skipIf(!enabled)(
             max: 1,
           });
           await fixture.query(`CREATE SCHEMA ai_platform;
+          GRANT USAGE ON SCHEMA ai_platform TO service_role;
           CREATE TABLE ai_platform.internal_users(id integer PRIMARY KEY);
           GRANT SELECT, UPDATE ON TABLE ai_platform.internal_users TO service_role;
           ALTER DEFAULT PRIVILEGES IN SCHEMA ai_platform GRANT ALL ON TABLES TO service_role, anon, authenticated;`);
@@ -472,6 +534,7 @@ describe.skipIf(!enabled)(
         });
         await fixture.query(
           "CREATE SCHEMA ai_platform; " +
+            "GRANT USAGE ON SCHEMA ai_platform TO service_role; " +
             "CREATE TABLE ai_platform.internal_users(id integer PRIMARY KEY); " +
             "ALTER DEFAULT PRIVILEGES IN SCHEMA ai_platform GRANT ALL ON TABLES TO service_role, anon, authenticated; " +
             "ALTER DEFAULT PRIVILEGES IN SCHEMA ai_platform GRANT TRUNCATE ON TABLES TO " +
@@ -535,6 +598,7 @@ describe.skipIf(!enabled)(
         path: "set",
         denial: "trigger suppression authority",
       },
+      { kind: "missing-schema-usage", path: "direct", denial: "requires existing ai_platform schema usage" },
       { kind: "schema", path: "direct", denial: "container ownership" },
       { kind: "schema", path: "set", denial: "container ownership" },
       { kind: "database", path: "direct", denial: "container ownership" },
@@ -654,8 +718,14 @@ describe.skipIf(!enabled)(
             max: 1,
           });
           await fixture.query(`CREATE SCHEMA ai_platform;
+          GRANT USAGE ON SCHEMA ai_platform TO service_role;
           CREATE TABLE ai_platform.internal_users(id integer PRIMARY KEY);
           ALTER DEFAULT PRIVILEGES IN SCHEMA ai_platform GRANT ALL ON TABLES TO service_role, anon, authenticated;`);
+          if (kind === "missing-schema-usage") {
+            await fixture.query("REVOKE USAGE ON SCHEMA ai_platform FROM service_role");
+            const usage = await fixture.query("SELECT has_schema_privilege('service_role','ai_platform','USAGE') AS allowed");
+            expect(usage.rows[0].allowed).toBe(false);
+          }
           if (kind === "function-default-acl") {
             await shared.pool.query("CREATE ROLE " + functionRole + " NOLOGIN");
             functionRoleCreated = true;
