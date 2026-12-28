@@ -87,6 +87,7 @@ CREATE TABLE ai_platform.owner_review_otp_challenges (
   otp_hmac text NOT NULL CHECK (otp_hmac ~ '^[a-f0-9]{64}$'),
   nonce_hash text NOT NULL UNIQUE CHECK (nonce_hash ~ '^[a-f0-9]{64}$'),
   attempts smallint NOT NULL DEFAULT 0 CHECK (attempts BETWEEN 0 AND 5),
+  failed_attempts_at timestamptz[] NOT NULL DEFAULT '{}'::timestamptz[] CHECK (cardinality(failed_attempts_at) = attempts),
   expires_at timestamptz NOT NULL,
   transport_accepted_at timestamptz,
   consumed_at timestamptz,
@@ -248,6 +249,16 @@ BEGIN
     IF NEW.attempts < OLD.attempts THEN
       RAISE EXCEPTION 'owner review challenge attempts cannot decrease';
     END IF;
+    IF cardinality(NEW.failed_attempts_at) <> NEW.attempts
+       OR (NEW.attempts = OLD.attempts AND NEW.failed_attempts_at IS DISTINCT FROM OLD.failed_attempts_at)
+       OR NEW.attempts > OLD.attempts + 1
+       OR (NEW.attempts = OLD.attempts + 1 AND (
+         NEW.failed_attempts_at[1:cardinality(OLD.failed_attempts_at)] IS DISTINCT FROM OLD.failed_attempts_at
+         OR NEW.failed_attempts_at[cardinality(NEW.failed_attempts_at)] < clock_timestamp() - interval '2 seconds'
+         OR NEW.failed_attempts_at[cardinality(NEW.failed_attempts_at)] > clock_timestamp()
+       )) THEN
+      RAISE EXCEPTION 'owner review failed-attempt timestamps must append one database-time event';
+    END IF;
     IF NEW.attempts >= 5 AND NEW.invalidated_at IS NULL THEN
       RAISE EXCEPTION 'owner review exhausted challenge must be invalidated';
     END IF;
@@ -349,7 +360,7 @@ BEGIN
     EXECUTE 'REVOKE ALL ON FUNCTION ai_platform.guard_owner_review_challenge_transition() FROM service_role';
     EXECUTE 'GRANT EXECUTE ON FUNCTION ai_platform.lock_owner_review_active_target() TO service_role';
     EXECUTE 'GRANT SELECT, INSERT ON ai_platform.owner_review_otp_challenges TO service_role';
-    EXECUTE 'GRANT UPDATE (attempts, invalidated_at, consumed_at, otp_hmac, transport_accepted_at) ON ai_platform.owner_review_otp_challenges TO service_role';
+    EXECUTE 'GRANT UPDATE (attempts, failed_attempts_at, invalidated_at, consumed_at, otp_hmac, transport_accepted_at) ON ai_platform.owner_review_otp_challenges TO service_role';
     EXECUTE 'GRANT SELECT, INSERT ON ai_platform.owner_review_decision_receipts TO service_role';
     EXECUTE 'DROP POLICY IF EXISTS owner_review_challenge_service_role ON ai_platform.owner_review_otp_challenges';
     EXECUTE 'DROP POLICY IF EXISTS owner_review_challenge_select_service_role ON ai_platform.owner_review_otp_challenges';
