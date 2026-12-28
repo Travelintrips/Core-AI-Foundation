@@ -180,10 +180,11 @@ beforeAll(async () => {
   if (runtime.rows[0].role !== "service_role" || runtime.rows[0].db !== "qa") {
     throw new Error("OWNER_REVIEW_PG17_RUNTIME_ROLE_NOT_RESTRICTED");
   }
-  // Verify the actual restricted role can perform the Owner identity read/row
-  // lock used by issue, activation and confirmation before inserting fixtures.
+  // Verify the restricted runtime role can invoke the narrow Owner row-lock
+  // function without receiving UPDATE privileges on internal_users.
   await shared.runtimePool.query(
-    "SELECT id FROM ai_platform.internal_users WHERE false FOR UPDATE",
+    "SELECT * FROM ai_platform.lock_owner_review_owner($1)",
+    [-1],
   );
   const inserted = await shared.pool.query(
     "INSERT INTO ai_platform.internal_users(email,password_hash,role,account_type,status,must_change_password) VALUES ($1,'synthetic','owner','internal','active',false) RETURNING *",
@@ -255,7 +256,9 @@ describe.skipIf(!enabled)(
       has_table_privilege('service_role','ai_platform.owner_review_active_target','INSERT') AS target_insert,
       has_table_privilege('service_role','ai_platform.owner_review_active_target','UPDATE') AS target_update,
       has_table_privilege('service_role','ai_platform.owner_review_active_target','DELETE') AS target_delete,
-      has_function_privilege('service_role','ai_platform.lock_owner_review_active_target()','EXECUTE') AS target_lock`);
+      has_function_privilege('service_role','ai_platform.lock_owner_review_active_target()','EXECUTE') AS target_lock,
+      has_table_privilege('service_role','ai_platform.internal_users','UPDATE') AS owner_table_update,
+      has_function_privilege('service_role','ai_platform.lock_owner_review_owner(integer)','EXECUTE') AS owner_lock`);
       expect(result.rows[0]).toEqual({
         challenge_select: true,
         challenge_insert: true,
@@ -274,6 +277,8 @@ describe.skipIf(!enabled)(
         target_update: false,
         target_delete: false,
         target_lock: true,
+        owner_table_update: false,
+        owner_lock: true,
       });
       const policies = await shared.pool.query(`SELECT cmd FROM pg_policies
         WHERE schemaname='ai_platform' AND tablename='owner_review_otp_challenges'
@@ -316,7 +321,7 @@ describe.skipIf(!enabled)(
         fixture = new shared.Pool({ connectionString: fixtureUrl.toString(), max: 1 });
         client = await fixture.connect();
         await client.query(`CREATE SCHEMA ai_platform;
-          CREATE TABLE ai_platform.internal_users(id integer PRIMARY KEY);
+          CREATE TABLE ai_platform.internal_users(id integer PRIMARY KEY, email text, role text, account_type text, status text, must_change_password boolean);
           CREATE TABLE ai_platform.unrelated_fixture(value text);
           INSERT INTO ai_platform.unrelated_fixture VALUES ('existing-access');
           GRANT USAGE ON SCHEMA ai_platform TO PUBLIC, service_role, ${unrelated};
@@ -462,7 +467,7 @@ describe.skipIf(!enabled)(
           });
           await fixture.query(`CREATE SCHEMA ai_platform;
           GRANT USAGE ON SCHEMA ai_platform TO service_role;
-          CREATE TABLE ai_platform.internal_users(id integer PRIMARY KEY);
+          CREATE TABLE ai_platform.internal_users(id integer PRIMARY KEY, email text, role text, account_type text, status text, must_change_password boolean);
           GRANT SELECT, UPDATE ON TABLE ai_platform.internal_users TO service_role;
           ALTER DEFAULT PRIVILEGES IN SCHEMA ai_platform GRANT ALL ON TABLES TO service_role, anon, authenticated;`);
           if (actor === "service_role") {
@@ -540,7 +545,7 @@ describe.skipIf(!enabled)(
         await fixture.query(
           "CREATE SCHEMA ai_platform; " +
             "GRANT USAGE ON SCHEMA ai_platform TO service_role; " +
-            "CREATE TABLE ai_platform.internal_users(id integer PRIMARY KEY); " +
+            "CREATE TABLE ai_platform.internal_users(id integer PRIMARY KEY, email text, role text, account_type text, status text, must_change_password boolean); " +
             "ALTER DEFAULT PRIVILEGES IN SCHEMA ai_platform GRANT ALL ON TABLES TO service_role, anon, authenticated; " +
             "ALTER DEFAULT PRIVILEGES IN SCHEMA ai_platform GRANT TRUNCATE ON TABLES TO " +
             unexpectedRole,
@@ -724,7 +729,7 @@ describe.skipIf(!enabled)(
           });
           await fixture.query(`CREATE SCHEMA ai_platform;
           GRANT USAGE ON SCHEMA ai_platform TO service_role;
-          CREATE TABLE ai_platform.internal_users(id integer PRIMARY KEY);
+          CREATE TABLE ai_platform.internal_users(id integer PRIMARY KEY, email text, role text, account_type text, status text, must_change_password boolean);
           ALTER DEFAULT PRIVILEGES IN SCHEMA ai_platform GRANT ALL ON TABLES TO service_role, anon, authenticated;`);
           if (kind === "missing-schema-usage") {
             await fixture.query("REVOKE USAGE ON SCHEMA ai_platform FROM service_role");
