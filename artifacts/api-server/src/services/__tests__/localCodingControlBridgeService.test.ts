@@ -375,7 +375,7 @@ describe("DeepSeek one-shot claim isolation", () => {
       "noTools' = 'true'",
       "noApi' = 'true'",
       "metadata_json ->> 'taskId' = task_id::text",
-      "external_command_id = 'deepseek-review:' || task_id::text || ':1'",
+      "external_command_id ~ ('^deepseek-review:' || task_id::text || ':[1-2]$')",
     ]) expect(claim).toContain(fragment);
   });
 });
