@@ -21,7 +21,7 @@ export function createOpenClawWorkLeaseHeartbeat(input) {
     : DEFAULT_LEASE_SECONDS;
   const enabled = Boolean(commandId && claimToken && clientId) &&
     work.commandType !== 'DEV_CONTINUITY_WATCH';
-  const now = input.now ?? Date.now;
+  const now = input.now ?? (() => globalThis.performance.now());
   const setIntervalFn = input.setIntervalFn ?? setInterval;
   const clearIntervalFn = input.clearIntervalFn ?? clearInterval;
   const setTimeoutFn = input.setTimeoutFn ?? setTimeout;
