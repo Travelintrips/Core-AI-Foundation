@@ -723,6 +723,7 @@ export async function acknowledgeCodingBridgeResponseForConversation(input: {
         updated_at = NOW()
       FROM acknowledged
       WHERE command.id = acknowledged.command_id
+        AND acknowledged.kind = 'COMPLETED'
       RETURNING command.id
     ),
     finalized AS (
