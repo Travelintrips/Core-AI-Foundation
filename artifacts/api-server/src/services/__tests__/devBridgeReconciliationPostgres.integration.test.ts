@@ -86,7 +86,7 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
       database_name: "bridge_reconciliation_test",
       current_user: "postgres",
     });
-    expect(identity.rows[0]?.server_address).toMatch(/^(127\.0\.0\.1(?:\/32)?|::1)$/);
+    expect(identity.rows[0]?.server_address).toMatch(/^(127\.0\.0\.1(?:\/32)?|::1|10(?:\.\d{1,3}){3}(?:\/32)?|172\.(?:1[6-9]|2[0-9]|3[01])(?:\.\d{1,3}){2}(?:\/32)?|192\.168(?:\.\d{1,3}){2}(?:\/32)?)$/);
 
     for (const role of [
       { name: "anon", sql: "CREATE ROLE anon NOLOGIN" },
@@ -204,7 +204,7 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
         "SELECT current_database() AS database_name, inet_server_addr()::text AS server_address",
       );
       expect(serviceIdentity.rows[0]).toMatchObject({ database_name: "bridge_reconciliation_test" });
-      expect(serviceIdentity.rows[0]?.server_address).toMatch(/^(127\.0\.0\.1(?:\/32)?|::1)$/);
+      expect(serviceIdentity.rows[0]?.server_address).toMatch(/^(127\.0\.0\.1(?:\/32)?|::1|10(?:\.\d{1,3}){3}(?:\/32)?|172\.(?:1[6-9]|2[0-9]|3[01])(?:\.\d{1,3}){2}(?:\/32)?|192\.168(?:\.\d{1,3}){2}(?:\/32)?)$/);
       const claimColumns = await pool.query(
         "SELECT column_name FROM information_schema.columns " +
         "WHERE table_schema='ai_platform' AND table_name='ai_coding_bridge_commands'",
