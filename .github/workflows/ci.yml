@@ -198,6 +198,20 @@ jobs:
     name: DEV bridge reconciliation PostgreSQL integration
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: bridge_reconciliation_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d bridge_reconciliation_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -209,15 +223,6 @@ jobs:
           cache: pnpm
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
-      - name: Start disposable loopback PostgreSQL 16
-        shell: bash
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y postgresql-16
-          sudo systemctl start postgresql
-          sudo -u postgres psql -v ON_ERROR_STOP=1 -c "ALTER ROLE postgres WITH PASSWORD 'postgres';"
-          sudo -u postgres createdb bridge_reconciliation_test
-          pg_isready -h 127.0.0.1 -p 5432 -U postgres
       - name: Run DEV bridge reconciliation database and claim-fence integration
         env:
           APP_ENV: development
