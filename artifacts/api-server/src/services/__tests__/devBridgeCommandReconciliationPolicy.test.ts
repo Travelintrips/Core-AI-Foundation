@@ -141,7 +141,8 @@ describe("DEV bridge command administrative reconciliation policy", () => {
     const first = fingerprintDevBridgeReconciliationSnapshot(value);
     value.responses[0]!.id = "6de26213-b847-4a67-951a-8b0cb8910579";
     expect(fingerprintDevBridgeReconciliationSnapshot(value)).not.toBe(first);
-  });  it("produces a stable fingerprint and binds it to response evidence", () => {
+  });
+  it("produces a stable fingerprint and binds it to response evidence", () => {
     const value = command();
     const first = fingerprintDevBridgeReconciliationSnapshot(value);
     expect(fingerprintDevBridgeReconciliationSnapshot(value)).toBe(first);

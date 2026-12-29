@@ -115,8 +115,9 @@ describe("DEV bridge reconciliation service", () => {
       outcome: "CANCELLED_NOT_EXECUTED",
       fingerprint: preview.fingerprint,
     });
-    const responseSelect = mocks.execute.mock.calls[1]?.[0] as { values?: unknown[] } | undefined;
+    const responseSelect = mocks.execute.mock.calls[1]?.[0] as { values?: unknown[]; strings?: string[] } | undefined;
     expect(JSON.stringify(responseSelect?.values)).toContain("FOR UPDATE");
+    expect(responseSelect?.strings?.join(" ")).toContain("ORDER BY created_at ASC, id ASC");
     const insert = mocks.execute.mock.calls.at(-1)?.[0] as { strings?: string[] } | undefined;
     expect(insert?.strings?.join(" ")).toContain("INSERT INTO ai_platform.ai_coding_bridge_reconciliation_ledger");
     const allSql = mocks.execute.mock.calls.map(call => (call[0] as { strings?: string[] }).strings?.join(" ") ?? "").join(" ");
@@ -139,22 +140,9 @@ describe("DEV bridge reconciliation service", () => {
       actor: { id: 7, email: "owner@example.test", role: "owner" },
     });
     expect(result).toMatchObject({ recorded: true, alreadyRecorded: true, ledgerEntryId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" });
-  });  it("returns the existing row after a concurrent same-fingerprint insert wins", async () => {
-    setQueue();
-    const preview = await previewDevBridgeCommandReconciliation(commandId);
-    if (!preview.found) throw new Error("expected command preview");
-    setQueue();
-    mocks.execute
-      .mockResolvedValueOnce({ rows: [] })
-      .mockResolvedValueOnce({ rows: [{ id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", snapshot_fingerprint: preview.fingerprint, outcome: "CANCELLED_NOT_EXECUTED" }] });
-    const result = await recordDevBridgeCommandReconciliation({
-      commandId,
-      expectedFingerprint: preview.fingerprint,
-      reason: "Owner authorized administrative reconciliation of stale unclaimed DEV wake.",
-      actor: { id: 7, email: "owner@example.test", role: "owner" },
-    });
-    expect(result).toMatchObject({ recorded: true, alreadyRecorded: true, ledgerEntryId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" });
-  });  it("rejects a stale preview fingerprint before attempting an insert", async () => {
+  });
+
+  it("rejects a stale preview fingerprint before attempting an insert", async () => {
     setQueue();
     const result = await recordDevBridgeCommandReconciliation({
       commandId,
