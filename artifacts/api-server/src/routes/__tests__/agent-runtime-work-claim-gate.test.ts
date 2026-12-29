@@ -66,7 +66,7 @@ describe("DEV external-agent work-claim dispatch gate", () => {
       .send({ clientId: "openclaw-vps-main", leaseSeconds: 120 });
     expect(res.status).toBe(204);
     expect(mockClaim).toHaveBeenCalledTimes(1);
-    expect(mockClaim).toHaveBeenCalledWith({ clientId: "openclaw-vps-main", leaseSeconds: 120 });
+    expect(mockClaim).toHaveBeenCalledWith({ clientId: "openclaw-vps-main", leaseSeconds: 120, deepSeekReviewOneShot: false });
   });
 
   it("keeps the DEV-only claim gate out of non-DEV runtimes", async () => {
