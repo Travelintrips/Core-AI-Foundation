@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { mkdtempSync, rmSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { executeDeepSeekChatReview } from "./deepseek-chat-review.mjs";
 
 const taskId = "66666666-6666-4666-8666-666666666666";
@@ -44,6 +47,8 @@ function makeCdpMocks(pageUrl = "https://chat.deepseek.com/a/chat/mock-conversat
       const expr = msg.params?.expression || "";
       if (expr.includes("document.title") && expr.includes("composer:")) {
         value = JSON.stringify({ url: target.url, title: "DeepSeek", composer: true });
+      } else if (expr.includes("search_state_changed_or_unknown")) {
+        value = { clicked: true, searchOffVerified: true };
       } else if (expr.includes("state:b.getAttribute('aria-pressed')")) {
         value = { state: "false" };
       } else if (expr.includes("searchDisabled")) {
@@ -60,6 +65,7 @@ function makeCdpMocks(pageUrl = "https://chat.deepseek.com/a/chat/mock-conversat
         value = JSON.stringify({
           bodyHasMarker: true,
           userHasMarker: true,
+          replyBoundToMarkedTurn: true,
           composerLength: 0,
           answer: reply,
           answerCount: 1,
@@ -86,8 +92,14 @@ function makeCdpMocks(pageUrl = "https://chat.deepseek.com/a/chat/mock-conversat
 
 test("full DeepSeek browser adapter completes isolated CDP send, stable reply, and receipt evidence", async () => {
   const mocks = makeCdpMocks();
-  const result = await executeDeepSeekChatReview(makeWork(), mocks);
+  const attemptStorePath = mkdtempSync(join(tmpdir(), "deepseek-attempt-pass-"));
+  const result = await executeDeepSeekChatReview(makeWork(), { ...mocks, attemptStorePath });
   assert.equal(result.ok, true, result.message);
+  const attemptFiles = (await import("node:fs")).readdirSync(attemptStorePath);
+  assert.equal(attemptFiles.length, 1);
+  const attempt = JSON.parse(readFileSync(join(attemptStorePath, attemptFiles[0]), "utf8"));
+  assert.equal(attempt.state, "SUBMISSION_RESERVED_NO_AUTOMATIC_RETRY");
+  rmSync(attemptStorePath, { recursive: true, force: true });
   assert.match(result.message, /decision=REVISE/);
   assert.equal(result.details.runtime, "deepseek-chat-browser-cdp");
   assert.equal(result.details.apiUsed, false);
@@ -112,8 +124,26 @@ test("full DeepSeek browser adapter refuses a login page in isolated CDP mode", 
     }
     return response;
   };
-  const result = await executeDeepSeekChatReview(makeWork(), { ...mocks, fetchImpl });
+  const attemptStorePath = mkdtempSync(join(tmpdir(), "deepseek-attempt-login-"));
+  const result = await executeDeepSeekChatReview(makeWork(), { ...mocks, fetchImpl, attemptStorePath });
+  rmSync(attemptStorePath, { recursive: true, force: true });
   assert.equal(result.ok, false);
   assert.match(result.message, /DEEPSEEK_BROWSER_LOGIN_REQUIRED/);
   assert.equal(result.details.verified, false);
+});
+
+test("durable submission reservation prevents a retry after an ambiguous prior attempt", async () => {
+  const mocks = makeCdpMocks();
+  const attemptStorePath = mkdtempSync(join(tmpdir(), "deepseek-attempt-retry-"));
+  try {
+    const first = await executeDeepSeekChatReview(makeWork(), { ...mocks, attemptStorePath });
+    assert.equal(first.ok, true, first.message);
+    const before = mocks.sent.length;
+    const second = await executeDeepSeekChatReview(makeWork(), { ...mocks, attemptStorePath });
+    assert.equal(second.ok, false);
+    assert.match(second.message, /DEEPSEEK_PRIOR_SUBMISSION_REQUIRES_MANUAL_RECONCILIATION/);
+    assert.equal(mocks.sent.length, before);
+  } finally {
+    rmSync(attemptStorePath, { recursive: true, force: true });
+  }
 });

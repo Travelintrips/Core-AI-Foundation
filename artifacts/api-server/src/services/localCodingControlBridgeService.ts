@@ -554,8 +554,17 @@ async function publishPersistedCodingBridgeResponse(response: typeof aiCodingBri
     .from(aiCodingBridgeCommandsTable)
     .where(eq(aiCodingBridgeCommandsTable.id, input.commandId))
     .limit(1);
-  const persistedMetadata = persistedCommand?.metadataJson;
-  const isPersistedDeepSeekReview = persistedCommand?.source === "ai-core" &&
+  if (!persistedCommand) {
+    // Missing command provenance must never fall through to external fan-out.
+    throw new Error("BRIDGE_RESPONSE_COMMAND_PROVENANCE_MISSING");
+  }
+  const persistedMetadata = persistedCommand.metadataJson;
+  const responseHintsDeepSeekReview =
+    input.metadata?.["capability"] === "deepseek:review" ||
+    input.metadata?.["reviewType"] === "ADVISORY_READ_ONLY" ||
+    input.metadata?.["browserProfile"] === "deepseek-dev" ||
+    input.metadata?.["workerId"] === "openclaw-pc-worker-dev";
+  const isPersistedDeepSeekReview = persistedCommand.source === "ai-core" &&
     persistedCommand.commandType === "EXTERNAL_AGENT_WORK" &&
     typeof persistedMetadata === "object" && persistedMetadata !== null &&
     !Array.isArray(persistedMetadata) &&
@@ -566,9 +575,9 @@ async function publishPersistedCodingBridgeResponse(response: typeof aiCodingBri
     (persistedMetadata as Record<string, unknown>)["browserProfile"] === "deepseek-dev" &&
     (persistedMetadata as Record<string, unknown>)["noTools"] === true &&
     (persistedMetadata as Record<string, unknown>)["noApi"] === true;
-  if (isPersistedDeepSeekReview) {
-    // The persisted command identity, not worker-supplied response metadata,
-    // confines both successful and failed reviewer responses to the DEV bridge.
+  if (isPersistedDeepSeekReview || responseHintsDeepSeekReview) {
+    // The persisted command identity confines valid reviewer responses. Any
+    // response claiming reviewer identity but lacking that provenance is quarantined.
     return response;
   }
 

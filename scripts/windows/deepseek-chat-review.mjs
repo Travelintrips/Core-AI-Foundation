@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { closeSync, mkdirSync, openSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 
 export const DEEPSEEK_CDP_ORIGIN = "http://127.0.0.1:18805";
 export const DEEPSEEK_REVIEW_CAPABILITY = "deepseek:review";
@@ -31,6 +33,36 @@ export function isDeepSeekChatReviewWork(work, expectedWorkerId = "openclaw-pc-w
     typeof work.taskId === "string" && UUID.test(work.taskId) &&
     work.externalCommandId.split(":")[1].toLowerCase() === work.taskId.toLowerCase() &&
     metadata.taskId === work.taskId;
+}
+
+function reserveSubmissionAttempt(work, marker, storePath) {
+  const root = storePath || join(
+    process.env.LOCALAPPDATA || process.env.TEMP || process.cwd(),
+    "CST",
+    "OpenClaw",
+    "deepseek-review-attempts",
+  );
+  mkdirSync(root, { recursive: true });
+  const key = createHash("sha256").update(String(work.externalCommandId)).digest("hex");
+  const path = join(root, key + ".json");
+  let fd;
+  try {
+    fd = openSync(path, "wx");
+    writeFileSync(fd, JSON.stringify({
+      commandId: work.commandId,
+      taskId: work.taskId,
+      externalCommandId: work.externalCommandId,
+      marker,
+      reservedAt: new Date().toISOString(),
+      state: "SUBMISSION_RESERVED_NO_AUTOMATIC_RETRY",
+    }) + "\n", { encoding: "utf8" });
+    return path;
+  } catch (error) {
+    if (error?.code === "EEXIST") throw new Error("DEEPSEEK_PRIOR_SUBMISSION_REQUIRES_MANUAL_RECONCILIATION");
+    throw error;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
 }
 
 function sleep(ms, signal) {
@@ -178,6 +210,7 @@ export async function executeDeepSeekChatReview(work, options = {}) {
       existing.page.close();
       throw new Error("DEEPSEEK_EXISTING_REVIEW_REQUIRES_MANUAL_RECONCILIATION");
     } else {
+      const submissionAttemptPath = reserveSubmissionAttempt(work, marker, options.attemptStorePath);
       const target = await createDeepSeekTarget(fetchImpl);
       page = new CdpPage(WebSocketImpl, target.webSocketDebuggerUrl, 12_000);
       await page.connect();
@@ -203,7 +236,7 @@ export async function executeDeepSeekChatReview(work, options = {}) {
       if (!fill?.marker || fill.length !== prompt.length) throw new Error("DEEPSEEK_PROMPT_FILL_NOT_VERIFIED");
       if (signal?.aborted) throw new Error("DEEPSEEK_REVIEW_LEASE_LOST");
 
-      const submitted = await page.evaluate(`(()=>{const t=document.querySelector('textarea[placeholder="Message DeepSeek"]');const b=[...document.querySelectorAll('[role="button"].ds-button--primary')].pop();if(!t||!t.value.includes(${JSON.stringify(marker)}))throw new Error('prompt_missing');if(!b||b.getAttribute('aria-disabled')==='true')throw new Error('send_button_unavailable');b.click();return {clicked:true}})()`);
+      const submitted = await page.evaluate(`(()=>{const search=[...document.querySelectorAll('[role="button"]')].find(x=>(x.innerText||'').trim()==='Search');if(!search||search.getAttribute('aria-pressed')!=='false')throw new Error('search_state_changed_or_unknown');const t=document.querySelector('textarea[placeholder="Message DeepSeek"]');const b=[...document.querySelectorAll('[role="button"].ds-button--primary')].pop();if(!t||!t.value.includes(${JSON.stringify(marker)}))throw new Error('prompt_missing');if(!b||b.getAttribute('aria-disabled')==='true')throw new Error('send_button_unavailable');b.click();return {clicked:true,searchOffVerified:true}})()`);
       if (!submitted?.clicked) throw new Error("DEEPSEEK_SEND_NOT_CONFIRMED");
     }
 
@@ -212,9 +245,9 @@ export async function executeDeepSeekChatReview(work, options = {}) {
     let reply = "";
     for (let attempt = 0; attempt < 120; attempt += 1) {
       if (signal?.aborted) throw new Error("DEEPSEEK_REVIEW_LEASE_LOST");
-      const snapshot = await page.evaluate(`(()=>{const body=document.body.innerText||'';const users=[...document.querySelectorAll('.ds-message')].map(x=>x.innerText||'');const answers=[...document.querySelectorAll('.ds-markdown.ds-assistant-message-main-content')].map(x=>x.innerText||'').filter(Boolean);const t=document.querySelector('textarea[placeholder="Message DeepSeek"]');return JSON.stringify({bodyHasMarker:body.includes(${JSON.stringify(marker)}),userHasMarker:users.some(x=>x.includes(${JSON.stringify(marker)})),composerLength:t?.value.length??-1,answer:answers.at(-1)||'',answerCount:answers.length})})()`);
+      const snapshot = await page.evaluate(`(()=>{const body=document.body.innerText||'';const user=[...document.querySelectorAll('.ds-message')].find(x=>(x.innerText||'').includes(${JSON.stringify(marker)}));const answers=[...document.querySelectorAll('.ds-markdown.ds-assistant-message-main-content')];const answerNode=user?answers.find(x=>Boolean(user.compareDocumentPosition(x)&Node.DOCUMENT_POSITION_FOLLOWING)):null;const t=document.querySelector('textarea[placeholder="Message DeepSeek"]');return JSON.stringify({bodyHasMarker:body.includes(${JSON.stringify(marker)}),userHasMarker:!!user,replyBoundToMarkedTurn:!!answerNode,composerLength:t?.value.length??-1,answer:answerNode?.innerText||'',answerCount:answers.length})})()`);
       const state = JSON.parse(snapshot || "{}");
-      if (state.bodyHasMarker && state.userHasMarker && state.composerLength === 0 &&
+      if (state.bodyHasMarker && state.userHasMarker && state.replyBoundToMarkedTurn === true && state.composerLength === 0 &&
           typeof state.answer === "string" && state.answer.trim().length >= 30) {
         if (state.answer === previous) stable += 1;
         else stable = 0;

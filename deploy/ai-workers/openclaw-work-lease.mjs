@@ -24,12 +24,15 @@ export function createOpenClawWorkLeaseHeartbeat(input) {
   const now = input.now ?? Date.now;
   const setIntervalFn = input.setIntervalFn ?? setInterval;
   const clearIntervalFn = input.clearIntervalFn ?? clearInterval;
+  const setTimeoutFn = input.setTimeoutFn ?? setTimeout;
+  const clearTimeoutFn = input.clearTimeoutFn ?? clearTimeout;
   const intervalMs = input.intervalMs ?? openClawWorkHeartbeatIntervalMs(leaseSeconds);
   const request = input.request;
   const onLeaseLost = input.onLeaseLost ?? (() => undefined);
   const onError = input.onError ?? (() => undefined);
 
   let timer = null;
+  let deadlineTimer = null;
   let started = false;
   let stopped = false;
   let inFlight = false;
@@ -39,12 +42,25 @@ export function createOpenClawWorkLeaseHeartbeat(input) {
   let startedAt = 0;
   let lastRenewalAt = 0;
 
+  function armLeaseDeadline() {
+    if (deadlineTimer !== null) clearTimeoutFn(deadlineTimer);
+    const remaining = Math.max(0, Math.floor(leaseSeconds * 1_000 * 0.75 - (now() - lastRenewalAt)));
+    deadlineTimer = setTimeoutFn(() => {
+      if (now() - lastRenewalAt >= leaseSeconds * 1_000 * 0.75) {
+        loseLease('LEASE_RENEWAL_DEADLINE');
+      }
+    }, remaining);
+    deadlineTimer?.unref?.();
+  }
+
   function loseLease(reason) {
     if (lost) return;
     lost = true;
     stopped = true;
     if (timer !== null) clearIntervalFn(timer);
+    if (deadlineTimer !== null) clearTimeoutFn(deadlineTimer);
     timer = null;
+    deadlineTimer = null;
     try { onLeaseLost(reason); } catch { /* callback failures must not revive a lost claim */ }
   }
 
@@ -70,6 +86,7 @@ export function createOpenClawWorkLeaseHeartbeat(input) {
         return { status: 'lost' };
       }
       lastRenewalAt = now();
+      armLeaseDeadline();
 
       if (!progressUnavailable) {
         sequence += 1;
@@ -113,6 +130,7 @@ export function createOpenClawWorkLeaseHeartbeat(input) {
     started = true;
     startedAt = now();
     lastRenewalAt = startedAt;
+    armLeaseDeadline();
     const initial = await heartbeatNow();
     if (!stopped && !lost) {
       timer = setIntervalFn(() => { void heartbeatNow(); }, intervalMs);
@@ -124,7 +142,9 @@ export function createOpenClawWorkLeaseHeartbeat(input) {
   function stop() {
     stopped = true;
     if (timer !== null) clearIntervalFn(timer);
+    if (deadlineTimer !== null) clearTimeoutFn(deadlineTimer);
     timer = null;
+    deadlineTimer = null;
   }
 
   return {

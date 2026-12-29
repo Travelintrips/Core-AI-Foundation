@@ -191,3 +191,26 @@ test('does not execute supervisor work when the initial lease renewal is not con
   assert.match(source, /leaseStart\.status !== "renewed" && !leaseExempt/);
   assert.match(source, /claim renewal not positively confirmed; suppressing execution/);
 });
+
+test('fences the lease at its independent deadline while a renewal request remains in flight', async () => {
+  let now = 0;
+  let deadlineCallback = null;
+  let lostReason = null;
+  const monitor = createOpenClawWorkLeaseHeartbeat({
+    work: work({ leaseSeconds: 60 }),
+    clientId: 'gcp-openclaw-main',
+    now: () => now,
+    ...noTimer,
+    setTimeoutFn: (fn) => { deadlineCallback = fn; return { unref() {} }; },
+    clearTimeoutFn: () => { deadlineCallback = null; },
+    request: async () => await new Promise(() => undefined),
+    onLeaseLost: (reason) => { lostReason = reason; },
+  });
+  void monitor.start();
+  assert.equal(typeof deadlineCallback, 'function');
+  now = 45_000;
+  deadlineCallback();
+  assert.equal(monitor.leaseLost, true);
+  assert.equal(lostReason, 'LEASE_RENEWAL_DEADLINE');
+  monitor.stop();
+});
