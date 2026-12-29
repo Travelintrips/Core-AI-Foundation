@@ -1585,12 +1585,18 @@ router.post(
       res.status(400).json({ error: parsed.error.message });
       return;
     }
-    // A live consumer may keep polling while DEV dispatch is intentionally OFF.
-    // Do not let it claim new work; existing claims may still report their result.
+    // DEV dispatch remains globally OFF. Permit only the single explicitly pinned,
+    // typed DeepSeek advisory command; the service query revalidates every field.
+    const deepSeekOneShotClaim =
+      process.env["APP_ENV"] === "development" &&
+      parsed.data.clientId === "openclaw-pc-worker-dev" &&
+      typeof parsed.data.targetCommandId === "string" &&
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(parsed.data.targetCommandId) &&
+      parsed.data.targetCommandId === process.env["AI_DEV_DEEPSEEK_ONE_SHOT_COMMAND_ID"]?.trim();
     if (process.env["APP_ENV"] === "development" && (
       process.env["AI_DEV_SAFE_WORKERS_ENABLED"] !== "true" ||
       process.env["AI_DISPATCHER_ENABLED"] !== "true"
-    )) {
+    ) && !deepSeekOneShotClaim) {
       res.status(204).end();
       return;
     }
@@ -1612,7 +1618,7 @@ router.post(
         return;
       }
     }
-    const work = await claimCodingBridgeCommand(parsed.data);
+    const work = await claimCodingBridgeCommand({ ...parsed.data, deepSeekReviewOneShot: deepSeekOneShotClaim });
     if (!work) {
       res.status(204).end();
       return;
