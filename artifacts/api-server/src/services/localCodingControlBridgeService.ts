@@ -1232,6 +1232,7 @@ export async function renewCodingBridgeCommandClaim(input: {
       AND command_type <> 'DEV_CONTINUITY_WATCH'
       AND metadata_json ->> 'assignedClientId' = ${input.clientId}::text
       AND metadata_json ->> 'claimToken' = ${input.claimToken}::text
+      AND (metadata_json ->> 'claimLeaseExpiresAt')::timestamptz > NOW()
     RETURNING id
   `);
 
@@ -1358,6 +1359,7 @@ export async function completeCodingBridgeCommand(input: {
       AND command_type <> 'DEV_CONTINUITY_WATCH'
       AND metadata_json ->> 'assignedClientId' = ${input.clientId}::text
       AND metadata_json ->> 'claimToken' = ${input.claimToken}::text
+      AND (metadata_json ->> 'claimLeaseExpiresAt')::timestamptz > NOW()
     RETURNING id, task_id, source, command_type, metadata_json, received_at
   `);
     const row = result.rows?.[0] as Record<string, unknown> | undefined;
