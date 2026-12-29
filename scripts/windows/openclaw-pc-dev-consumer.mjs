@@ -245,7 +245,7 @@ while (true) {
       answer = {ok:false,message:'DEEPSEEK_REVIEW_LEASE_RENEWAL_NOT_CONFIRMED',details:{reason:'initial_claim_renewal_failed'}};
      }
     }
-    if (!answer) answer = await execute(work, { signal:reviewAbortController?.signal, isLeaseValid:() => !workHeartbeat?.leaseLost });
+    if (!answer) answer = await execute(work, { signal:reviewAbortController?.signal, isLeaseValid:() => workHeartbeat?.leaseValid === true });
     if (workHeartbeat?.leaseLost) {
      console.log('DeepSeek review result suppressed after lease loss '+work.commandId);
      if (oneShotTarget) break;

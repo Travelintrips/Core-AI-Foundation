@@ -5,6 +5,11 @@ import { join } from "node:path";
 export const DEEPSEEK_CDP_ORIGIN = "http://127.0.0.1:18805";
 export const DEEPSEEK_REVIEW_CAPABILITY = "deepseek:review";
 export const DEEPSEEK_REVIEW_PROFILE = "deepseek-dev";
+
+export function isDeepSeekUserTurnRole(roleAttributes = {}) {
+  const role = String(roleAttributes.dataMessageRole || roleAttributes.dataRole || "").toLowerCase();
+  return role === "user" || /user/i.test(String(roleAttributes.className || ""));
+}
 const MAX_PROMPT_CHARS = 20_000;
 const MAX_REPLY_CHARS = 16_000;
 const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
@@ -247,7 +252,7 @@ export async function executeDeepSeekChatReview(work, options = {}) {
     let reply = "";
     for (let attempt = 0; attempt < 120; attempt += 1) {
       if (!isLeaseValid()) throw new Error("DEEPSEEK_REVIEW_LEASE_LOST");
-      const snapshot = await page.evaluate(`(()=>{const body=document.body.innerText||'';const messages=[...document.querySelectorAll('.ds-message')];const isUserTurn=x=>{const role=(x.getAttribute('data-message-role')||x.getAttribute('data-role')||'').toLowerCase();return role==='user'||/user/i.test(String(x.className||''))};const marked=messages.filter(x=>(x.innerText||'').includes(${JSON.stringify(marker)}));const user=marked.length===1&&isUserTurn(marked[0])?marked[0]:null;const followingUsers=user?messages.filter(x=>isUserTurn(x)&&Boolean(user.compareDocumentPosition(x)&Node.DOCUMENT_POSITION_FOLLOWING)):[];const nextUser=followingUsers.length?followingUsers[0]:null;const answers=[...document.querySelectorAll('.ds-markdown.ds-assistant-message-main-content')];const following=user?answers.filter(x=>Boolean(user.compareDocumentPosition(x)&Node.DOCUMENT_POSITION_FOLLOWING)):[];const beforeNext=following.filter(x=>!nextUser||Boolean(x.compareDocumentPosition(nextUser)&Node.DOCUMENT_POSITION_FOLLOWING));const answerNode=beforeNext.length===1?beforeNext[0]:null;const t=document.querySelector('textarea[placeholder="Message DeepSeek"]');return JSON.stringify({bodyHasMarker:body.includes(${JSON.stringify(marker)}),userHasMarker:!!user,replyBoundToMarkedTurn:!!answerNode,composerLength:t?.value.length??-1,answer:answerNode?.innerText||'',answerCount:answers.length})})()`);
+      const snapshot = await page.evaluate(`(()=>{const body=document.body.innerText||'';const messages=[...document.querySelectorAll('.ds-message')];const isUserTurn=x=>(function isDeepSeekUserTurnRole(roleAttributes = {}) { const role = String(roleAttributes.dataMessageRole || roleAttributes.dataRole || '').toLowerCase(); return role === 'user' || /user/i.test(String(roleAttributes.className || '')); })({dataMessageRole:x.getAttribute('data-message-role'),dataRole:x.getAttribute('data-role'),className:x.className});const marked=messages.filter(x=>(x.innerText||'').includes(${JSON.stringify(marker)}));const user=marked.length===1&&isUserTurn(marked[0])?marked[0]:null;const followingUsers=user?messages.filter(x=>isUserTurn(x)&&Boolean(user.compareDocumentPosition(x)&Node.DOCUMENT_POSITION_FOLLOWING)):[];const nextUser=followingUsers.length?followingUsers[0]:null;const answers=[...document.querySelectorAll('.ds-markdown.ds-assistant-message-main-content')];const following=user?answers.filter(x=>Boolean(user.compareDocumentPosition(x)&Node.DOCUMENT_POSITION_FOLLOWING)):[];const beforeNext=following.filter(x=>!nextUser||Boolean(x.compareDocumentPosition(nextUser)&Node.DOCUMENT_POSITION_FOLLOWING));const answerNode=beforeNext.length===1?beforeNext[0]:null;const t=document.querySelector('textarea[placeholder="Message DeepSeek"]');return JSON.stringify({bodyHasMarker:body.includes(${JSON.stringify(marker)}),userHasMarker:!!user,replyBoundToMarkedTurn:!!answerNode,composerLength:t?.value.length??-1,answer:answerNode?.innerText||'',answerCount:answers.length})})()`);
       const state = JSON.parse(snapshot || "{}");
       if (state.bodyHasMarker && state.userHasMarker && state.replyBoundToMarkedTurn === true && state.composerLength === 0 &&
           typeof state.answer === "string" && state.answer.trim().length >= 30) {

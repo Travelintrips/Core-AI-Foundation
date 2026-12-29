@@ -3,7 +3,7 @@ import test from "node:test";
 import { mkdtempSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { executeDeepSeekChatReview } from "./deepseek-chat-review.mjs";
+import { executeDeepSeekChatReview, isDeepSeekUserTurnRole } from "./deepseek-chat-review.mjs";
 
 const taskId = "66666666-6666-4666-8666-666666666666";
 const reply = "decision=REVISE finding=UNCONDITIONAL_ALLOW. The function permits deletion by every caller; require authenticated owner authorization and deny by default.";
@@ -146,4 +146,32 @@ test("durable submission reservation prevents a retry after an ambiguous prior a
   } finally {
     rmSync(attemptStorePath, { recursive: true, force: true });
   }
+});
+
+test("does not click DeepSeek Send when the live lease expires immediately before submission", async () => {
+  const mocks = makeCdpMocks();
+  const attemptStorePath = mkdtempSync(join(tmpdir(), "deepseek-attempt-lease-expired-"));
+  let checks = 0;
+  try {
+    const result = await executeDeepSeekChatReview(makeWork(), {
+      ...mocks,
+      attemptStorePath,
+      isLeaseValid: () => ++checks < 6,
+    });
+    assert.equal(result.ok, false);
+    assert.match(result.message, /DEEPSEEK_REVIEW_LEASE_LOST/);
+    assert.equal(checks, 6);
+    assert.equal(mocks.sent.some(item => String(item.params?.expression || "").includes("search_state_changed_or_unknown")), false);
+  } finally {
+    rmSync(attemptStorePath, { recursive: true, force: true });
+  }
+});
+
+test("uses one role predicate for marked and subsequent user turns", () => {
+  assert.equal(isDeepSeekUserTurnRole({ dataMessageRole: "user" }), true);
+  assert.equal(isDeepSeekUserTurnRole({ dataRole: "user" }), true);
+  assert.equal(isDeepSeekUserTurnRole({ className: "ds-message ds-user-message" }), true);
+  assert.equal(isDeepSeekUserTurnRole({ dataMessageRole: "assistant" }), false);
+  assert.equal(isDeepSeekUserTurnRole({ dataRole: "assistant" }), false);
+  assert.equal(isDeepSeekUserTurnRole({ className: "ds-message ds-assistant-message" }), false);
 });

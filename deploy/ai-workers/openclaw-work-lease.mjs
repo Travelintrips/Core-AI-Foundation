@@ -166,6 +166,7 @@ export function createOpenClawWorkLeaseHeartbeat(input) {
     heartbeatNow,
     get enabled() { return enabled; },
     get leaseLost() { return lost; },
+    get leaseValid() { return enabled && started && !stopped && !lost && now() - lastRenewalAt < leaseSeconds * 1_000 * 0.75; },
     get progressUnavailable() { return progressUnavailable; },
     get sequence() { return sequence; },
     intervalMs,

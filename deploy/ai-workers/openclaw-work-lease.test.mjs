@@ -271,3 +271,23 @@ test('rejects a renewal whose response body resolves after the lease deadline', 
   assert.equal(progressCalls, 0);
   monitor.stop();
 });
+
+test('leaseValid is deadline-aware even before the deadline timer callback executes', async () => {
+  let now = 0;
+  const monitor = createOpenClawWorkLeaseHeartbeat({
+    work: work({ leaseSeconds: 60 }),
+    clientId: 'gcp-openclaw-main',
+    now: () => now,
+    ...noTimer,
+    setTimeoutFn: () => ({ unref() {} }),
+    clearTimeoutFn: () => undefined,
+    request: async () => response(200, { renewed: true }),
+  });
+  assert.equal(monitor.leaseValid, false);
+  assert.deepEqual(await monitor.start(), { status: 'renewed' });
+  assert.equal(monitor.leaseValid, true);
+  now = 45_000;
+  assert.equal(monitor.leaseLost, false);
+  assert.equal(monitor.leaseValid, false);
+  monitor.stop();
+});
