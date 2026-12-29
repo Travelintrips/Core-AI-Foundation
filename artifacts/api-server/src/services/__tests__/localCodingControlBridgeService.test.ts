@@ -319,3 +319,63 @@ describe("coding bridge transaction owner context", () => {
     expect(block).toContain('productionDeploy: false');
   });
 });
+
+
+describe("bridge lease expiry enforcement", () => {
+  it("rejects renewal and terminal callbacks after the claim lease expires", async () => {
+    const { readFileSync } = await import("node:fs");
+    const source = readFileSync(
+      new URL("../localCodingControlBridgeService.ts", import.meta.url),
+      "utf8",
+    );
+    const renewStart = source.indexOf("export async function renewCodingBridgeCommandClaim");
+    const renewEnd = source.indexOf("export function hasUnverifiedExternalBrowserCompletion", renewStart);
+    const renew = source.slice(renewStart, renewEnd);
+    expect(renew).toContain("(metadata_json ->> 'claimLeaseExpiresAt')::timestamptz > NOW()");
+    const completeStart = source.indexOf("export async function completeCodingBridgeCommand");
+    const completeEnd = source.indexOf("export async function getExternalAgentDiagnostic", completeStart);
+    const complete = source.slice(completeStart, completeEnd);
+    expect(complete).toContain("(metadata_json ->> 'claimLeaseExpiresAt')::timestamptz > NOW()");
+  });
+});
+
+describe("DeepSeek one-shot claim isolation", () => {
+  it("requires the explicit DEV one-shot flag and exact configured command id", async () => {
+    const { readFileSync } = await import("node:fs");
+    const source = readFileSync(
+      new URL("../../routes/agent-runtime.ts", import.meta.url),
+      "utf8",
+    );
+    expect(source).toContain('process.env["AI_DEV_DEEPSEEK_ONE_SHOT_COMMAND_ID"]?.trim()');
+    expect(source).toContain('parsed.data.clientId === "openclaw-pc-worker-dev"');
+    expect(source).toContain("deepSeekReviewOneShot: deepSeekOneShotClaim");
+    expect(source).toContain('process.env["AI_DEV_SAFE_WORKERS_ENABLED"] !== "true"');
+    expect(source).toContain('process.env["AI_DISPATCHER_ENABLED"] !== "true"');
+  });
+
+  it("pins the claim query to the typed, task-bound, read-only DeepSeek contract", async () => {
+    const { readFileSync } = await import("node:fs");
+    const source = readFileSync(
+      new URL("../localCodingControlBridgeService.ts", import.meta.url),
+      "utf8",
+    );
+    const start = source.indexOf("export async function claimCodingBridgeCommand");
+    const end = source.indexOf("// Only a worker holding the active command claim", start);
+    const claim = source.slice(start, end);
+    expect(claim).toContain("deepSeekReviewOneShot?: boolean");
+    for (const fragment of [
+      "source = 'ai-core-chat'",
+      "command_type = 'EXTERNAL_AGENT_WORK'",
+      "task_id IS NOT NULL",
+      "assignedClientId' = 'openclaw-pc-worker-dev'",
+      "capability' = 'deepseek:review'",
+      "devOnly' = 'true'",
+      "reviewType' = 'ADVISORY_READ_ONLY'",
+      "browserProfile' = 'deepseek-dev'",
+      "noTools' = 'true'",
+      "noApi' = 'true'",
+      "metadata_json ->> 'taskId' = task_id::text",
+      "external_command_id = 'deepseek-review:' || task_id::text || ':1'",
+    ]) expect(claim).toContain(fragment);
+  });
+});
