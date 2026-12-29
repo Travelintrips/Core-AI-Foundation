@@ -3,6 +3,14 @@ import { createHash } from "node:crypto";
 export const DEV_BRIDGE_RECONCILIATION_WORKER = "openclaw-dell-chatgpt-wake-dev";
 export const DEV_BRIDGE_RECONCILIATION_MIN_AGE_MS = 24 * 60 * 60 * 1000;
 
+const EXPECTED_CAPABILITIES = ["chatgpt:wake", "device:hostname", "tools:bounded"] as const;
+const EXPECTED_PERMISSION_KEYS = [
+  "codingWorkspaceWrite",
+  "gitCommit",
+  "gitPush",
+  "productionDeploy",
+] as const;
+
 export type BridgeReconciliationResponse = {
   id?: string;
   kind: string;
@@ -40,6 +48,12 @@ function validTimestamp(value: string | Date): number | null {
   return Number.isFinite(time) ? time : null;
 }
 
+function canonicalTimestamp(value: string | Date | null | undefined): string | null {
+  if (value == null) return null;
+  const time = validTimestamp(value);
+  return time === null ? String(value) : new Date(time).toISOString();
+}
+
 function canonicalize(value: unknown): unknown {
   if (value instanceof Date) return value.toISOString();
   if (Array.isArray(value)) return value.map(canonicalize);
@@ -60,10 +74,14 @@ function stableSnapshot(command: BridgeReconciliationCommandSnapshot): string {
     status: command.status,
     taskId: command.taskId,
     instruction: command.instruction,
-    createdAt: command.createdAt,
+    createdAt: canonicalTimestamp(command.createdAt),
     metadata: command.metadata,
     authority: command.authority,
-    responses: command.responses,
+    responses: command.responses.map(response => ({
+      id: response.id ?? null,
+      kind: response.kind,
+      acknowledgedAt: canonicalTimestamp(response.acknowledgedAt),
+    })),
   }));
 }
 
@@ -71,6 +89,14 @@ export function fingerprintDevBridgeReconciliationSnapshot(
   command: BridgeReconciliationCommandSnapshot,
 ): string {
   return createHash("sha256").update(stableSnapshot(command)).digest("hex");
+}
+
+function hasExactStringSet(value: unknown, expected: readonly string[]): boolean {
+  if (!Array.isArray(value) || value.length !== expected.length ||
+      !value.every(item => typeof item === "string")) return false;
+  const actual = value as string[];
+  return new Set(actual).size === actual.length &&
+    expected.every(item => actual.includes(item));
 }
 
 function hasExactWakeBinding(metadata: Record<string, unknown>): boolean {
@@ -160,9 +186,9 @@ export function assessDevBridgeCommandReconciliation(input: {
       authority["clientId"] !== worker ||
       authority["role"] !== "bounded_device_executor" ||
       authority["policyVersion"] !== 1 ||
-      !Array.isArray(authority["capabilities"]) ||
-      !authority["capabilities"].includes("chatgpt:wake") ||
+      !hasExactStringSet(authority["capabilities"], EXPECTED_CAPABILITIES) ||
       !isRecord(authority["permissions"]) ||
+      !hasExactStringSet(Object.keys(authority["permissions"]), EXPECTED_PERMISSION_KEYS) ||
       authority["permissions"]["productionDeploy"] !== false ||
       authority["permissions"]["gitPush"] !== false ||
       authority["permissions"]["gitCommit"] !== false ||

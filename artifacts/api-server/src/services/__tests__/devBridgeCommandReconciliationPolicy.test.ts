@@ -112,7 +112,36 @@ describe("DEV bridge command administrative reconciliation policy", () => {
     const value = command(); value.metadata.correlationId = "gpt02-partial:" + "f".repeat(48);
     expect(assessDevBridgeCommandReconciliation({ command: value, now })).toMatchObject({ eligible: false, reasonCode: "INSTRUCTION_BINDING_INVALID" });
   });
-  it("produces a stable fingerprint and binds it to response evidence", () => {
+  it("rejects extra authority capabilities and permission keys", () => {
+    const extraCapability = command();
+    (extraCapability.authority.capabilities as string[]).push("database:write");
+    expect(assessDevBridgeCommandReconciliation({ command: extraCapability, now })).toMatchObject({ eligible: false, reasonCode: "AUTHORITY_SCOPE_INVALID" });
+
+    const extraPermission = command();
+    (extraPermission.authority.permissions as Record<string, unknown>)["workerDispatch"] = true;
+    expect(assessDevBridgeCommandReconciliation({ command: extraPermission, now })).toMatchObject({ eligible: false, reasonCode: "AUTHORITY_SCOPE_INVALID" });
+  });
+  it("canonicalizes Date and ISO string timestamps to the same fingerprint", () => {
+    const asString = command();
+    asString.responses[0]!.id = "5de26213-b847-4a67-951a-8b0cb8910579";
+    asString.responses[0]!.acknowledgedAt = createdAt;
+
+    const asDate = command();
+    asDate.responses[0]!.id = "5de26213-b847-4a67-951a-8b0cb8910579";
+    asDate.responses[0]!.acknowledgedAt = new Date(createdAt);
+    asDate.createdAt = new Date(createdAt);
+
+    expect(fingerprintDevBridgeReconciliationSnapshot(asDate)).toBe(
+      fingerprintDevBridgeReconciliationSnapshot(asString),
+    );
+  });
+  it("binds response identity into the snapshot fingerprint", () => {
+    const value = command();
+    value.responses[0]!.id = "5de26213-b847-4a67-951a-8b0cb8910579";
+    const first = fingerprintDevBridgeReconciliationSnapshot(value);
+    value.responses[0]!.id = "6de26213-b847-4a67-951a-8b0cb8910579";
+    expect(fingerprintDevBridgeReconciliationSnapshot(value)).not.toBe(first);
+  });  it("produces a stable fingerprint and binds it to response evidence", () => {
     const value = command();
     const first = fingerprintDevBridgeReconciliationSnapshot(value);
     expect(fingerprintDevBridgeReconciliationSnapshot(value)).toBe(first);

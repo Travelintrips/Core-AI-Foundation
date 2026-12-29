@@ -60,6 +60,7 @@ async function loadCommandSnapshot(
     FROM ai_platform.ai_coding_bridge_responses
     WHERE command_id = ${commandId}::uuid
     ORDER BY created_at ASC, id ASC
+    ${lock ? sql`FOR UPDATE` : sql``}
   `);
 
   const metadata = isRecord(row["metadata_json"]) ? row["metadata_json"] : {};
@@ -225,6 +226,24 @@ export async function recordDevBridgeCommandReconciliation(
     `);
     const insertedRow = inserted.rows[0];
     if (!isRecord(insertedRow) || typeof insertedRow["id"] !== "string") {
+      const raced = await tx.execute(sql`
+        SELECT id, snapshot_fingerprint, outcome
+        FROM ai_platform.ai_coding_bridge_reconciliation_ledger
+        WHERE command_id = ${input.commandId}::uuid
+        LIMIT 1
+      `);
+      const racedRow = raced.rows[0];
+      if (isRecord(racedRow) &&
+          racedRow["snapshot_fingerprint"] === decision.fingerprint &&
+          racedRow["outcome"] === "CANCELLED_NOT_EXECUTED") {
+        return {
+          recorded: true, alreadyRecorded: true,
+          ledgerEntryId: asString(racedRow["id"]),
+          commandId: input.commandId,
+          outcome: "CANCELLED_NOT_EXECUTED",
+          fingerprint: decision.fingerprint,
+        };
+      }
       return { recorded: false, code: "ALREADY_RECONCILED" };
     }
 

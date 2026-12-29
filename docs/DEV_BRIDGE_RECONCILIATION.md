@@ -6,7 +6,7 @@ Base: Core-AI-Foundation develop at `5926b134a5c7041b8f625cb805a0bae143f0eaec`.
 
 ## SOP_READ
 - Job: `DEV-BRIDGE-RECONCILIATION-20261229`
-- Agent: ChatGPT (primary coder/self-reviewer for this ChatGPT-channel task)
+- Agent: ChatGPT (primary coder) with DeepSeek Chat as independent read-only reviewer via the dedicated DELL browser profile
 - Read time: 2026-12-29 (Asia/Jakarta)
 - Global policy: CST Global Development SOP v1.2.0, `CST-GLOBAL-DEVELOPMENT-SOP.md`, source commit `5926b134a5c7041b8f625cb805a0bae143f0eaec`
 - Project guidance: `AGENTS.md` at the same base commit
@@ -15,13 +15,25 @@ Base: Core-AI-Foundation develop at `5926b134a5c7041b8f625cb805a0bae143f0eaec`.
 
 ## Safety model
 
-- The historical row in `ai_platform.ai_coding_bridge_commands` and all response rows remain immutable from this workflow.
+- The historical row in `ai_platform.ai_coding_bridge_commands` and all response rows remain immutable after reconciliation.
 - Reconciliation is an append-only row in `ai_platform.ai_coding_bridge_reconciliation_ledger`.
 - The only supported outcome is `CANCELLED_NOT_EXECUTED`; it is not a claim that the worker executed or delivered a result.
-- Eligibility is fail-closed: exact DELL worker, GPT02 binding/profile, target conversation, event/correlation, attestation challenge, encoded instruction hash, bounded authority, one unconsumed ACK, no claim evidence, no linked task, `RECEIVED`, and minimum age.
-- An Owner internal session with role `owner`, completed password-change gate, exact DEV host and same-origin POST is required to append the ledger row.
-- The worker claim query excludes commands present in the ledger. It uses the same command-row lock as the Owner record transaction, preventing a claim/reconciliation race.
-- Duplicate recording is idempotent for the same command and snapshot fingerprint. A changed snapshot requires a new preview and is never silently accepted.
+- Eligibility is fail-closed: exact DELL worker, GPT02 binding/profile, target conversation, event/correlation, attestation challenge, encoded instruction hash, exact bounded authority, one unconsumed ACK, no claim evidence, no linked task, `RECEIVED`, and minimum age.
+- An Owner internal session with role `owner`, re-read from the user database by `requireAuth`, completed password-change gate, exact DEV host and same-origin POST is required to append the ledger row.
+- The worker claim query excludes commands present in the ledger. The database command trigger rejects every UPDATE/DELETE to a reconciled command, including claim/status changes.
+- The reconciliation transaction locks the command and its response rows before evaluating the ACK snapshot. A response trigger serializes new response inserts on the parent command row and rejects all response INSERT/UPDATE/DELETE after reconciliation.
+- Duplicate recording is idempotent for the same command and snapshot fingerprint, including a concurrent same-fingerprint insert. A changed snapshot requires a new preview and is never silently accepted.
+
+## Migration handling — DEV ONLY
+
+ADR-006 specifies hand-written SQL migrations applied manually; there is no automatic migration runner. This file remains in the repository migration directory for consistency with ADR-006, but it is a one-off DEV-only migration.
+
+- Target project ref: `xssrfshdrtdfupgqwfdw`.
+- Apply only with `SUPABASE_DATABASE_URL_DEV` after verifying the active project in Supabase Dashboard.
+- Never add this file to the production migration inventory and never run it with `SUPABASE_DATABASE_URL`.
+- The production migration runbook inventory remains unchanged.
+- Migration owner is expected to be the `postgres` role; the migration pins trigger-function ownership to `postgres` and grants explicit execution to `service_role`.
+- Current CST-DEV read-only role inspection showed `postgres` and `service_role` have `rolbypassrls=true`; re-check the actual runtime principal before activation.
 
 ## Required activation order
 
@@ -29,19 +41,21 @@ The claim query references the ledger table. Therefore the DEV migration must be
 
 1. Review the exact source SHA and migration with the required repository reviewers.
 2. Obtain separate Owner approval for the CST-DEV database migration.
-3. Apply `src/migrations/20261229_dev_bridge_reconciliation_ledger.sql` only to the verified CST-DEV project.
-4. Verify RLS, `service_role` schema/table grants, unique command constraint, UPDATE/DELETE/TRUNCATE rejection, and the database trigger that rejects PROCESSING for reconciled commands.
-5. Deploy the exact reviewed candidate to DEV only, with production unchanged.
-6. Verify the Owner preview endpoint against the original command. It must return the exact fingerprint and eligible decision.
-7. Obtain/confirm the separate Owner authorization to append the reconciliation record. Submit the same fingerprint and an audit reason.
-8. Verify the immutable ledger row and confirm the original command remains `RECEIVED` with its original ACK, but is now excluded by the claim fence.
-9. Only then proceed to a new synthetic E2E command. Never replay the historical command.
+3. Verify the Supabase Dashboard project ref is exactly `xssrfshdrtdfupgqwfdw`; use only `SUPABASE_DATABASE_URL_DEV`.
+4. Apply `src/migrations/20261229_dev_bridge_reconciliation_ledger.sql` manually to CST-DEV.
+5. Verify RLS/role access, unique command constraint, append-only ledger, command immutability, response mutation fence, and function owner/execute grants.
+6. Deploy the exact reviewed candidate to DEV only, with production unchanged.
+7. Verify the Owner preview endpoint against the original command. It must return the exact fingerprint and eligible decision.
+8. Obtain/confirm the separate Owner authorization to append the reconciliation record. Submit the same fingerprint and an audit reason.
+9. Verify the immutable ledger row and confirm the original command remains `RECEIVED` with its original ACK, while command and response mutation/worker claim are fenced.
+10. Only then proceed to a new synthetic E2E command. Never replay the historical command.
 
 ## Rollback
 
 - Do not delete ledger rows or restore worker eligibility for a reconciled command.
-- If the application candidate must be rolled back, preserve the database claim-fence trigger. It blocks a reconciled command from entering PROCESSING even if an older application build no longer contains the query-level NOT EXISTS. The append-only ledger and database trigger must remain in place.
-- The append-only ledger migration is not rolled back by dropping the table. Preserve its audit history.
+- If the application candidate must be rolled back, preserve the database ledger and all command/response mutation triggers. The fences must remain active even if older application code is restored.
+- The migration is not routinely rolled back by dropping the table. Preserve its audit history.
+- The migration's embedded rollback note permits removal only when the ledger is empty and after a separate reviewed DEV-only rollback.
 - Do not apply this migration or route to PROD as part of this task.
 
 ## Evidence boundary
