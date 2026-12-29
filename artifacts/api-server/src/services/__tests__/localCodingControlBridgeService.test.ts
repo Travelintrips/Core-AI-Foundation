@@ -304,4 +304,36 @@ describe("coding bridge transaction owner context", () => {
     expect(commandInsert).toBeGreaterThan(channelBind);
     expect(source.slice(channelBind, commandInsert)).toContain("${mcpChannel}::text, true");
   });
+
+  it("keeps typed read-only DELL DeepSeek reviews local without starting a GCP coding VM", async () => {
+    const { readFileSync } = await import("node:fs");
+    const source = readFileSync(
+      new URL("../localCodingControlBridgeService.ts", import.meta.url),
+      "utf8",
+    );
+    expect(source).toContain("function isDedicatedDeepSeekChatReview");
+    expect(source).toContain('input.metadata?.["capability"] === "deepseek:review"');
+    expect(source).toContain('input.metadata?.["devOnly"] === true');
+    expect(source).toContain("if (!isDedicatedDeepSeekChatReview(input))");
+    expect(source).toContain("void ensureGcpCodingWorkerStarted().catch(() => undefined)");
+    expect(source).toContain("function isDeepSeekReviewResponse");
+    expect(source).toContain("if (!isDeepSeekReviewResponse(input.metadata))");
+    expect(source).toContain("DeepSeek review results remain inside the DEV Progress Bridge");
+  });
+
+  it("advertises DeepSeek review only on the bounded existing DELL DEV worker", async () => {
+    const { readFileSync } = await import("node:fs");
+    const registry = readFileSync(
+      new URL("../externalAgentRegistryService.ts", import.meta.url),
+      "utf8",
+    );
+    const marker = registry.indexOf('"openclaw-pc-worker-dev": {');
+    const block = registry.slice(marker, marker + 600);
+    expect(marker).toBeGreaterThanOrEqual(0);
+    expect(block).toContain('"deepseek:review"');
+    expect(block).toContain('codingWorkspaceWrite: false');
+    expect(block).toContain('gitCommit: false');
+    expect(block).toContain('gitPush: false');
+    expect(block).toContain('productionDeploy: false');
+  });
 });
