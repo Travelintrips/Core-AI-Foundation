@@ -118,7 +118,7 @@ test('stops execution after repeated renewal failure reaches the lease safety ma
   now = 80_000;
   assert.deepEqual(await monitor.heartbeatNow(), { status: 'lost' });
   assert.equal(monitor.leaseLost, true);
-  assert.equal(lostReason, 'LEASE_RENEWAL_TIMEOUT');
+  assert.equal(lostReason, 'LATE_RENEWAL_AFTER_DEADLINE');
   monitor.stop();
 });
 
@@ -212,5 +212,28 @@ test('fences the lease at its independent deadline while a renewal request remai
   deadlineCallback();
   assert.equal(monitor.leaseLost, true);
   assert.equal(lostReason, 'LEASE_RENEWAL_DEADLINE');
+  monitor.stop();
+});
+
+test('rejects a renewal response that arrives after the absolute lease deadline', async () => {
+  let now = 0;
+  let resolveRenew;
+  let lostReason = null;
+  const monitor = createOpenClawWorkLeaseHeartbeat({
+    work: work({ leaseSeconds: 60 }),
+    clientId: 'gcp-openclaw-main',
+    now: () => now,
+    ...noTimer,
+    setTimeoutFn: () => ({ unref() {} }),
+    clearTimeoutFn: () => undefined,
+    request: async () => await new Promise((resolve) => { resolveRenew = resolve; }),
+    onLeaseLost: (reason) => { lostReason = reason; },
+  });
+  const pending = monitor.start();
+  now = 45_000;
+  resolveRenew(response(200, { renewed: true }));
+  assert.deepEqual(await pending, { status: 'lost' });
+  assert.equal(monitor.leaseLost, true);
+  assert.equal(lostReason, 'LATE_RENEWAL_AFTER_DEADLINE');
   monitor.stop();
 });

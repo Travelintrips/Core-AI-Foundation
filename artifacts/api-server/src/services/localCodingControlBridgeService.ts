@@ -564,18 +564,23 @@ async function publishPersistedCodingBridgeResponse(response: typeof aiCodingBri
     input.metadata?.["reviewType"] === "ADVISORY_READ_ONLY" ||
     input.metadata?.["browserProfile"] === "deepseek-dev" ||
     input.metadata?.["workerId"] === "openclaw-pc-worker-dev";
+  const persistedRecord = typeof persistedMetadata === "object" && persistedMetadata !== null &&
+    !Array.isArray(persistedMetadata) ? persistedMetadata as Record<string, unknown> : {};
+  const hasPersistedDeepSeekReviewHint =
+    persistedRecord["assignedClientId"] === "openclaw-pc-worker-dev" ||
+    persistedRecord["capability"] === "deepseek:review" ||
+    persistedRecord["reviewType"] === "ADVISORY_READ_ONLY" ||
+    persistedRecord["browserProfile"] === "deepseek-dev";
   const isPersistedDeepSeekReview = persistedCommand.source === "ai-core" &&
     persistedCommand.commandType === "EXTERNAL_AGENT_WORK" &&
-    typeof persistedMetadata === "object" && persistedMetadata !== null &&
-    !Array.isArray(persistedMetadata) &&
-    (persistedMetadata as Record<string, unknown>)["assignedClientId"] === "openclaw-pc-worker-dev" &&
-    (persistedMetadata as Record<string, unknown>)["capability"] === "deepseek:review" &&
-    (persistedMetadata as Record<string, unknown>)["devOnly"] === true &&
-    (persistedMetadata as Record<string, unknown>)["reviewType"] === "ADVISORY_READ_ONLY" &&
-    (persistedMetadata as Record<string, unknown>)["browserProfile"] === "deepseek-dev" &&
-    (persistedMetadata as Record<string, unknown>)["noTools"] === true &&
-    (persistedMetadata as Record<string, unknown>)["noApi"] === true;
-  if (isPersistedDeepSeekReview || responseHintsDeepSeekReview) {
+    persistedRecord["assignedClientId"] === "openclaw-pc-worker-dev" &&
+    persistedRecord["capability"] === "deepseek:review" &&
+    persistedRecord["devOnly"] === true &&
+    persistedRecord["reviewType"] === "ADVISORY_READ_ONLY" &&
+    persistedRecord["browserProfile"] === "deepseek-dev" &&
+    persistedRecord["noTools"] === true &&
+    persistedRecord["noApi"] === true;
+  if (isPersistedDeepSeekReview || hasPersistedDeepSeekReviewHint || responseHintsDeepSeekReview) {
     // The persisted command identity confines valid reviewer responses. Any
     // response claiming reviewer identity but lacking that provenance is quarantined.
     return response;

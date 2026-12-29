@@ -68,6 +68,7 @@ export function createOpenClawWorkLeaseHeartbeat(input) {
     if (!enabled || !started || stopped || lost || inFlight) return { status: 'skipped' };
     inFlight = true;
     try {
+      const renewalStartedAt = now();
       const renewResponse = await request(
         `/ai/agent-runtime/work/${encodeURIComponent(commandId)}/renew`,
         {
@@ -75,6 +76,11 @@ export function createOpenClawWorkLeaseHeartbeat(input) {
           body: JSON.stringify({ clientId, claimToken, leaseSeconds }),
         },
       );
+      if (stopped || lost || now() - lastRenewalAt >= leaseSeconds * 1_000 * 0.75 ||
+          now() - renewalStartedAt >= leaseSeconds * 1_000 * 0.75) {
+        loseLease('LATE_RENEWAL_AFTER_DEADLINE');
+        return { status: 'lost' };
+      }
       if (renewResponse.status === 409) {
         loseLease('CLAIM_REJECTED');
         return { status: 'lost' };
