@@ -167,7 +167,7 @@ export async function recordDevBridgeCommandReconciliation(
     }
 
     const existing = await tx.execute(sql`
-      SELECT id, snapshot_fingerprint, outcome
+      SELECT id, snapshot_fingerprint, outcome, reason, actor_user_id, actor_email, actor_role
       FROM ai_platform.ai_coding_bridge_reconciliation_ledger
       WHERE command_id = ${input.commandId}::uuid
       LIMIT 1
@@ -175,7 +175,11 @@ export async function recordDevBridgeCommandReconciliation(
     const existingRow = existing.rows[0];
     if (isRecord(existingRow)) {
       if (existingRow["snapshot_fingerprint"] === decision.fingerprint &&
-          existingRow["outcome"] === "CANCELLED_NOT_EXECUTED") {
+          existingRow["outcome"] === "CANCELLED_NOT_EXECUTED" &&
+          existingRow["reason"] === input.reason.trim() &&
+          Number(existingRow["actor_user_id"]) === input.actor.id &&
+          existingRow["actor_email"] === input.actor.email.trim() &&
+          existingRow["actor_role"] === input.actor.role) {
         return {
           recorded: true, alreadyRecorded: true,
           ledgerEntryId: asString(existingRow["id"]),
@@ -227,7 +231,7 @@ export async function recordDevBridgeCommandReconciliation(
     const insertedRow = inserted.rows[0];
     if (!isRecord(insertedRow) || typeof insertedRow["id"] !== "string") {
       const raced = await tx.execute(sql`
-        SELECT id, snapshot_fingerprint, outcome
+        SELECT id, snapshot_fingerprint, outcome, reason, actor_user_id, actor_email, actor_role
         FROM ai_platform.ai_coding_bridge_reconciliation_ledger
         WHERE command_id = ${input.commandId}::uuid
         LIMIT 1
@@ -235,7 +239,11 @@ export async function recordDevBridgeCommandReconciliation(
       const racedRow = raced.rows[0];
       if (isRecord(racedRow) &&
           racedRow["snapshot_fingerprint"] === decision.fingerprint &&
-          racedRow["outcome"] === "CANCELLED_NOT_EXECUTED") {
+          racedRow["outcome"] === "CANCELLED_NOT_EXECUTED" &&
+          racedRow["reason"] === input.reason.trim() &&
+          Number(racedRow["actor_user_id"]) === input.actor.id &&
+          racedRow["actor_email"] === input.actor.email.trim() &&
+          racedRow["actor_role"] === input.actor.role) {
         return {
           recorded: true, alreadyRecorded: true,
           ledgerEntryId: asString(racedRow["id"]),
