@@ -8,7 +8,10 @@ export const DEEPSEEK_REVIEW_PROFILE = "deepseek-dev";
 
 export function isDeepSeekUserTurnRole(roleAttributes = {}) {
   const role = String(roleAttributes.dataMessageRole || roleAttributes.dataRole || "").toLowerCase();
-  return role === "user" || /user/i.test(String(roleAttributes.className || ""));
+  if (roleAttributes.dataMessageRole && roleAttributes.dataRole &&
+      String(roleAttributes.dataMessageRole).toLowerCase() !== String(roleAttributes.dataRole).toLowerCase()) return false;
+  if (role) return role === "user";
+  return /(?:^|\s)ds-user-message(?:\s|$)/i.test(String(roleAttributes.className || ""));
 }
 const MAX_PROMPT_CHARS = 20_000;
 const MAX_REPLY_CHARS = 16_000;

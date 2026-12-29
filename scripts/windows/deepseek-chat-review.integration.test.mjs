@@ -173,5 +173,8 @@ test("uses one role predicate for marked and subsequent user turns", () => {
   assert.equal(isDeepSeekUserTurnRole({ className: "ds-message ds-user-message" }), true);
   assert.equal(isDeepSeekUserTurnRole({ dataMessageRole: "assistant" }), false);
   assert.equal(isDeepSeekUserTurnRole({ dataRole: "assistant" }), false);
+  assert.equal(isDeepSeekUserTurnRole({ dataRole: "assistant", className: "ds-user-message" }), false);
+  assert.equal(isDeepSeekUserTurnRole({ dataMessageRole: "user", dataRole: "assistant" }), false);
+  assert.equal(isDeepSeekUserTurnRole({ className: "not-user" }), false);
   assert.equal(isDeepSeekUserTurnRole({ className: "ds-message ds-assistant-message" }), false);
 });
