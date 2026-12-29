@@ -132,7 +132,7 @@ describe("DEV bridge reconciliation service", () => {
     setQueue();
     mocks.execute
       .mockResolvedValueOnce({ rows: [] })
-      .mockResolvedValueOnce({ rows: [{ id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", snapshot_fingerprint: preview.fingerprint, outcome: "CANCELLED_NOT_EXECUTED" }] });
+      .mockResolvedValueOnce({ rows: [{ id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", snapshot_fingerprint: preview.fingerprint, outcome: "CANCELLED_NOT_EXECUTED", reason: "Owner authorized administrative reconciliation of stale unclaimed DEV wake.", actor_user_id: 7, actor_email: "owner@example.test", actor_role: "owner" }] });
     const result = await recordDevBridgeCommandReconciliation({
       commandId,
       expectedFingerprint: preview.fingerprint,
@@ -165,11 +165,33 @@ describe("DEV bridge reconciliation service", () => {
     expect(result).toMatchObject({ recorded: false, code: "HOLD", reasonCode: "ACK_ALREADY_CONSUMED" });
   });
 
+  it("rejects idempotent replay when the reason or actor differs from the original ledger row", async () => {
+    setQueue();
+    const preview = await previewDevBridgeCommandReconciliation(commandId);
+    if (!preview.found) throw new Error("expected command preview");
+    setQueue(null, [{
+      id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      snapshot_fingerprint: preview.fingerprint,
+      outcome: "CANCELLED_NOT_EXECUTED",
+      reason: "Original Owner reason recorded in the ledger.",
+      actor_user_id: 7,
+      actor_email: "owner@example.test",
+      actor_role: "owner",
+    }]);
+    const result = await recordDevBridgeCommandReconciliation({
+      commandId,
+      expectedFingerprint: preview.fingerprint,
+      reason: "A different reason supplied on retry.",
+      actor: { id: 8, email: "other-owner@example.test", role: "owner" },
+    });
+    expect(result).toEqual({ recorded: false, code: "ALREADY_RECONCILED" });
+  });
+
   it("is idempotent for an existing ledger row with the same fingerprint", async () => {
     setQueue();
     const preview = await previewDevBridgeCommandReconciliation(commandId);
     if (!preview.found) throw new Error("expected command preview");
-    setQueue(null, [{ id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", snapshot_fingerprint: preview.fingerprint, outcome: "CANCELLED_NOT_EXECUTED" }]);
+    setQueue(null, [{ id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", snapshot_fingerprint: preview.fingerprint, outcome: "CANCELLED_NOT_EXECUTED", reason: "Owner authorized administrative reconciliation of stale unclaimed DEV wake.", actor_user_id: 7, actor_email: "owner@example.test", actor_role: "owner" }]);
     const result = await recordDevBridgeCommandReconciliation({
       commandId,
       expectedFingerprint: preview.fingerprint,
@@ -226,6 +248,10 @@ describe("DEV bridge reconciliation raced insert outcomes", () => {
           id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
           snapshot_fingerprint: fingerprint,
           outcome: "CANCELLED_NOT_EXECUTED",
+          reason: "Owner authorized administrative reconciliation of stale unclaimed DEV wake.",
+          actor_user_id: 7,
+          actor_email: "owner@example.test",
+          actor_role: "owner",
         }],
       });
     const result = await recordDevBridgeCommandReconciliation({
