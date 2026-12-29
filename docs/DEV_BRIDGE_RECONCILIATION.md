@@ -43,12 +43,13 @@ The claim query references the ledger table. Therefore the DEV migration must be
 2. Obtain separate Owner approval for the CST-DEV database migration.
 3. Verify the Supabase Dashboard project ref is exactly `xssrfshdrtdfupgqwfdw`; use only `SUPABASE_DATABASE_URL_DEV`.
 4. Apply `src/migrations/20261229_dev_bridge_reconciliation_ledger.sql` manually to CST-DEV.
-5. Verify RLS/role access, unique command constraint, append-only ledger, command immutability, response mutation fence, and function owner/execute grants.
-6. Deploy the exact reviewed candidate to DEV only, with production unchanged.
-7. Verify the Owner preview endpoint against the original command. It must return the exact fingerprint and eligible decision.
-8. Obtain/confirm the separate Owner authorization to append the reconciliation record. Submit the same fingerprint and an audit reason.
-9. Verify the immutable ledger row and confirm the original command remains `RECEIVED` with its original ACK, while command and response mutation/worker claim are fenced.
-10. Only then proceed to a new synthetic E2E command. Never replay the historical command.
+6. Apply `src/migrations/20261230_dev_bridge_reconciliation_owner_rpc.sql` manually to CST-DEV. It adds only service-role-executable public SECURITY INVOKER RPC wrappers; privileged functions stay in the non-exposed `ai_platform` schema and re-read the active Owner from `ai_platform.internal_users`.
+6. Verify RLS/role access, unique command constraint, append-only ledger, command immutability, response mutation fence, and function owner/execute grants.
+7. Deploy the exact reviewed candidate to DEV only, with production unchanged.
+8. Verify the Owner preview endpoint against the original command. It must return the exact fingerprint and eligible decision.
+9. Obtain/confirm the separate Owner authorization to append the reconciliation record. Submit the same fingerprint and an audit reason.
+10. Verify the immutable ledger row and confirm the original command remains `RECEIVED` with its original ACK, while command and response mutation/worker claim are fenced.
+11. Only then proceed to a new synthetic E2E command. Never replay the historical command.
 
 ## Rollback
 
