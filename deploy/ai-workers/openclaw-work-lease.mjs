@@ -87,6 +87,13 @@ export function createOpenClawWorkLeaseHeartbeat(input) {
       }
       if (!renewResponse.ok) throw new Error(`claim renewal HTTP ${renewResponse.status}`);
       const renewBody = await renewResponse.json().catch(() => null);
+      // The body can arrive after headers. Re-check the absolute deadline
+      // after parsing and before renewing local state or reporting progress.
+      if (stopped || lost || now() - lastRenewalAt >= leaseSeconds * 1_000 * 0.75 ||
+          now() - renewalStartedAt >= leaseSeconds * 1_000 * 0.75) {
+        loseLease('LATE_RENEWAL_BODY_AFTER_DEADLINE');
+        return { status: 'lost' };
+      }
       if (renewBody?.renewed !== true) {
         loseLease('CLAIM_NOT_RENEWED');
         return { status: 'lost' };

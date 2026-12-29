@@ -185,6 +185,8 @@ export async function executeDeepSeekChatReview(work, options = {}) {
   const fetchImpl = options.fetchImpl || fetch;
   const WebSocketImpl = options.WebSocketImpl || globalThis.WebSocket;
   const signal = options.signal;
+  const isLeaseValid = options.isLeaseValid ?? (() => !signal?.aborted);
+  const assertLeaseValid = () => { if (!isLeaseValid()) throw new Error("DEEPSEEK_REVIEW_LEASE_LOST"); };
   if (typeof WebSocketImpl !== "function") {
     return { ok: false, message: "DEEPSEEK_CDP_WEBSOCKET_UNAVAILABLE", details: { reason: "websocket_unavailable" } };
   }
@@ -202,9 +204,9 @@ export async function executeDeepSeekChatReview(work, options = {}) {
   const startedAt = new Date().toISOString();
   const startedMs = Date.now();
   try {
-    if (signal?.aborted) throw new Error("DEEPSEEK_REVIEW_LEASE_LOST");
+    if (!isLeaseValid()) throw new Error("DEEPSEEK_REVIEW_LEASE_LOST");
     const existing = await findExistingReviewTarget(fetchImpl, WebSocketImpl, marker, signal);
-    if (signal?.aborted) throw new Error("DEEPSEEK_REVIEW_LEASE_LOST");
+    if (!isLeaseValid()) throw new Error("DEEPSEEK_REVIEW_LEASE_LOST");
     let recoveredExistingConversation = Boolean(existing);
     if (existing) {
       existing.page.close();
@@ -217,7 +219,7 @@ export async function executeDeepSeekChatReview(work, options = {}) {
 
       let ready = false;
       for (let attempt = 0; attempt < 40; attempt += 1) {
-        if (signal?.aborted) throw new Error("DEEPSEEK_REVIEW_LEASE_LOST");
+        if (!isLeaseValid()) throw new Error("DEEPSEEK_REVIEW_LEASE_LOST");
         const state = await page.evaluate(`JSON.stringify({url:location.href,title:document.title,composer:!!document.querySelector('textarea[placeholder="Message DeepSeek"]')})`);
         const parsed = JSON.parse(state || "{}");
         if (String(parsed.url || "").includes("/sign_in")) throw new Error("DEEPSEEK_BROWSER_LOGIN_REQUIRED");
@@ -226,15 +228,15 @@ export async function executeDeepSeekChatReview(work, options = {}) {
       }
       if (!ready) throw new Error("DEEPSEEK_COMPOSER_NOT_READY");
 
-      if (signal?.aborted) throw new Error("DEEPSEEK_REVIEW_LEASE_LOST");
+      if (!isLeaseValid()) throw new Error("DEEPSEEK_REVIEW_LEASE_LOST");
       const composer = await page.evaluate(`(()=>{const b=[...document.querySelectorAll('[role="button"]')].find(x=>(x.innerText||'').trim()==='Search');if(!b)return {state:'unknown'};const state=b.getAttribute('aria-pressed');if(state==='true')b.click();return {state:b.getAttribute('aria-pressed')}})()`);
       if (composer?.state !== "false") throw new Error("DEEPSEEK_SEARCH_STATE_UNVERIFIED_OR_ENABLED");
 
-      if (signal?.aborted) throw new Error("DEEPSEEK_REVIEW_LEASE_LOST");
+      if (!isLeaseValid()) throw new Error("DEEPSEEK_REVIEW_LEASE_LOST");
       const fillExpression = `(()=>{const t=document.querySelector('textarea[placeholder="Message DeepSeek"]');if(!t)throw new Error('composer_missing');const setter=Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set;setter.call(t,${JSON.stringify(prompt)});t.dispatchEvent(new Event('input',{bubbles:true}));t.dispatchEvent(new Event('change',{bubbles:true}));return {length:t.value.length,marker:t.value.includes(${JSON.stringify(marker)})}})()`;
       const fill = await page.evaluate(fillExpression);
       if (!fill?.marker || fill.length !== prompt.length) throw new Error("DEEPSEEK_PROMPT_FILL_NOT_VERIFIED");
-      if (signal?.aborted) throw new Error("DEEPSEEK_REVIEW_LEASE_LOST");
+      if (!isLeaseValid()) throw new Error("DEEPSEEK_REVIEW_LEASE_LOST");
 
       const submitted = await page.evaluate(`(()=>{const search=[...document.querySelectorAll('[role="button"]')].find(x=>(x.innerText||'').trim()==='Search');if(!search||search.getAttribute('aria-pressed')!=='false')throw new Error('search_state_changed_or_unknown');const t=document.querySelector('textarea[placeholder="Message DeepSeek"]');const b=[...document.querySelectorAll('[role="button"].ds-button--primary')].pop();if(!t||!t.value.includes(${JSON.stringify(marker)}))throw new Error('prompt_missing');if(!b||b.getAttribute('aria-disabled')==='true')throw new Error('send_button_unavailable');b.click();return {clicked:true,searchOffVerified:true}})()`);
       if (!submitted?.clicked) throw new Error("DEEPSEEK_SEND_NOT_CONFIRMED");
@@ -244,8 +246,8 @@ export async function executeDeepSeekChatReview(work, options = {}) {
     let stable = 0;
     let reply = "";
     for (let attempt = 0; attempt < 120; attempt += 1) {
-      if (signal?.aborted) throw new Error("DEEPSEEK_REVIEW_LEASE_LOST");
-      const snapshot = await page.evaluate(`(()=>{const body=document.body.innerText||'';const messages=[...document.querySelectorAll('.ds-message')];const marked=messages.filter(x=>(x.innerText||'').includes(${JSON.stringify(marker)}));const user=marked.length===1&&((marked[0].getAttribute('data-message-role')||marked[0].getAttribute('data-role')||'').toLowerCase()==='user'||/user/i.test(String(marked[0].className||'')))?marked[0]:null;const answers=[...document.querySelectorAll('.ds-markdown.ds-assistant-message-main-content')];const following=user?answers.filter(x=>Boolean(user.compareDocumentPosition(x)&Node.DOCUMENT_POSITION_FOLLOWING)):[];const nextUser=user?messages.find(x=>/user/i.test(String(x.className||''))&&Boolean(user.compareDocumentPosition(x)&Node.DOCUMENT_POSITION_FOLLOWING)):null;const answerNode=following.length===1&&(!nextUser||Boolean(following[0].compareDocumentPosition(nextUser)&Node.DOCUMENT_POSITION_FOLLOWING))?following[0]:null;const t=document.querySelector('textarea[placeholder="Message DeepSeek"]');return JSON.stringify({bodyHasMarker:body.includes(${JSON.stringify(marker)}),userHasMarker:!!user,replyBoundToMarkedTurn:!!answerNode,composerLength:t?.value.length??-1,answer:answerNode?.innerText||'',answerCount:answers.length})})()`);
+      if (!isLeaseValid()) throw new Error("DEEPSEEK_REVIEW_LEASE_LOST");
+      const snapshot = await page.evaluate(`(()=>{const body=document.body.innerText||'';const messages=[...document.querySelectorAll('.ds-message')];const isUserTurn=x=>{const role=(x.getAttribute('data-message-role')||x.getAttribute('data-role')||'').toLowerCase();return role==='user'||/user/i.test(String(x.className||''))};const marked=messages.filter(x=>(x.innerText||'').includes(${JSON.stringify(marker)}));const user=marked.length===1&&isUserTurn(marked[0])?marked[0]:null;const followingUsers=user?messages.filter(x=>isUserTurn(x)&&Boolean(user.compareDocumentPosition(x)&Node.DOCUMENT_POSITION_FOLLOWING)):[];const nextUser=followingUsers.length?followingUsers[0]:null;const answers=[...document.querySelectorAll('.ds-markdown.ds-assistant-message-main-content')];const following=user?answers.filter(x=>Boolean(user.compareDocumentPosition(x)&Node.DOCUMENT_POSITION_FOLLOWING)):[];const beforeNext=following.filter(x=>!nextUser||Boolean(x.compareDocumentPosition(nextUser)&Node.DOCUMENT_POSITION_FOLLOWING));const answerNode=beforeNext.length===1?beforeNext[0]:null;const t=document.querySelector('textarea[placeholder="Message DeepSeek"]');return JSON.stringify({bodyHasMarker:body.includes(${JSON.stringify(marker)}),userHasMarker:!!user,replyBoundToMarkedTurn:!!answerNode,composerLength:t?.value.length??-1,answer:answerNode?.innerText||'',answerCount:answers.length})})()`);
       const state = JSON.parse(snapshot || "{}");
       if (state.bodyHasMarker && state.userHasMarker && state.replyBoundToMarkedTurn === true && state.composerLength === 0 &&
           typeof state.answer === "string" && state.answer.trim().length >= 30) {

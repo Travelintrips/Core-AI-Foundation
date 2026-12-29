@@ -237,3 +237,37 @@ test('rejects a renewal response that arrives after the absolute lease deadline'
   assert.equal(lostReason, 'LATE_RENEWAL_AFTER_DEADLINE');
   monitor.stop();
 });
+
+test('rejects a renewal whose response body resolves after the lease deadline', async () => {
+  let now = 0;
+  let resolveBody;
+  let lostReason = null;
+  let progressCalls = 0;
+  const monitor = createOpenClawWorkLeaseHeartbeat({
+    work: work({ leaseSeconds: 60 }),
+    clientId: 'gcp-openclaw-main',
+    now: () => now,
+    ...noTimer,
+    setTimeoutFn: () => ({ unref() {} }),
+    clearTimeoutFn: () => undefined,
+    request: async (path) => {
+      if (path.endsWith('/renew')) return {
+        ok: true, status: 200,
+        json: async () => await new Promise(resolve => { resolveBody = resolve; }),
+      };
+      if (path.endsWith('/progress')) progressCalls += 1;
+      return response(200, {});
+    },
+    onLeaseLost: reason => { lostReason = reason; },
+  });
+  const pending = monitor.start();
+  await Promise.resolve();
+  await Promise.resolve();
+  now = 45_000;
+  resolveBody({ renewed: true });
+  assert.deepEqual(await pending, { status: 'lost' });
+  assert.equal(monitor.leaseLost, true);
+  assert.equal(lostReason, 'LATE_RENEWAL_BODY_AFTER_DEADLINE');
+  assert.equal(progressCalls, 0);
+  monitor.stop();
+});

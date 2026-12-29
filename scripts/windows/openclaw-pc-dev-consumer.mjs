@@ -64,7 +64,7 @@ function readCstDevelopmentSop(work) {
 async function execute(work, runtime = {}) {
  if (work?.metadata?.capability === 'deepseek:review' || work?.metadata?.reviewType === 'ADVISORY_READ_ONLY') {
   if (!isDeepSeekChatReviewWork(work, workerId)) return {ok:false,message:'DEEPSEEK_REVIEW_SCOPE_DENIED',details:{reason:'typed_review_contract_mismatch'}};
-  return executeDeepSeekChatReview(work, { workerId, signal:runtime.signal });
+  return executeDeepSeekChatReview(work, { workerId, signal:runtime.signal, isLeaseValid:runtime.isLeaseValid });
  }
  let message=String(work.instruction||'').trim();
  if (/^SOP_DEV_READ_V1 [A-Z0-9-]{1,50}$/.test(message)) return readCstDevelopmentSop(work);
@@ -245,7 +245,7 @@ while (true) {
       answer = {ok:false,message:'DEEPSEEK_REVIEW_LEASE_RENEWAL_NOT_CONFIRMED',details:{reason:'initial_claim_renewal_failed'}};
      }
     }
-    if (!answer) answer = await execute(work, { signal:reviewAbortController?.signal });
+    if (!answer) answer = await execute(work, { signal:reviewAbortController?.signal, isLeaseValid:() => !workHeartbeat?.leaseLost });
     if (workHeartbeat?.leaseLost) {
      console.log('DeepSeek review result suppressed after lease loss '+work.commandId);
      if (oneShotTarget) break;
