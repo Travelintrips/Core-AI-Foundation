@@ -34,6 +34,29 @@ import { assertNoSelfAttestedCheckpoint } from "./devCheckpointClaimGuard.js";
 import { codingBridgeTerminalEventPredicate, codingBridgeSignedCheckpointCandidatePredicate } from "./codingBridgeTerminalEventPredicate.js";
 
 const DEFAULT_LEASE_SECONDS = 180;
+
+function isDedicatedDeepSeekChatReview(input: {
+  assignedClientId?: string | null;
+  commandType?: string;
+  metadata?: Record<string, unknown>;
+}): boolean {
+  return input.assignedClientId === "openclaw-pc-worker-dev" &&
+    input.commandType === "EXTERNAL_AGENT_WORK" &&
+    input.metadata?.["capability"] === "deepseek:review" &&
+    input.metadata?.["devOnly"] === true &&
+    input.metadata?.["reviewType"] === "ADVISORY_READ_ONLY" &&
+    input.metadata?.["browserProfile"] === "deepseek-dev" &&
+    input.metadata?.["noTools"] === true &&
+    input.metadata?.["noApi"] === true;
+}
+
+function isDeepSeekReviewResponse(metadata?: Record<string, unknown>): boolean {
+  return metadata?.["workerId"] === "openclaw-pc-worker-dev" &&
+    metadata?.["capability"] === "deepseek:review" &&
+    metadata?.["reviewType"] === "ADVISORY_READ_ONLY" &&
+    metadata?.["apiUsed"] === false &&
+    metadata?.["browserProfile"] === "deepseek-dev";
+}
 const MAX_LEASE_SECONDS = 300;
 const DEFAULT_COMMAND_LEASE_SECONDS = 300;
 const DEFAULT_CHATGPT_EVENT_LEASE_SECONDS = 24 * 60 * 60;
@@ -349,7 +372,11 @@ export async function submitCodingBridgeCommand(input: {
         error: error instanceof Error ? error.message : String(error),
       });
     }
-    void ensureGcpCodingWorkerStarted().catch(() => undefined);
+    // A typed, read-only DeepSeek browser review runs on its assigned DELL worker.
+    // Do not start a GCP coding VM for this bounded local reviewer command.
+    if (!isDedicatedDeepSeekChatReview(input)) {
+      void ensureGcpCodingWorkerStarted().catch(() => undefined);
+    }
   }
 
   return { command, created: true };
@@ -518,6 +545,47 @@ async function publishPersistedCodingBridgeResponse(response: typeof aiCodingBri
   commandId:string; taskId?:string|null; kind:"ACK"|"PROGRESS"|"CHECKPOINT"|"BLOCKER"|"COMPLETED"|"FAILED";
   message:string; checkpoint?:Record<string,unknown>; metadata?:Record<string,unknown>;
 }) {
+  const [persistedCommand] = await db
+    .select({
+      commandType: aiCodingBridgeCommandsTable.commandType,
+      metadataJson: aiCodingBridgeCommandsTable.metadataJson,
+      source: aiCodingBridgeCommandsTable.source,
+    })
+    .from(aiCodingBridgeCommandsTable)
+    .where(eq(aiCodingBridgeCommandsTable.id, input.commandId))
+    .limit(1);
+  if (!persistedCommand) {
+    // Missing command provenance must never fall through to external fan-out.
+    throw new Error("BRIDGE_RESPONSE_COMMAND_PROVENANCE_MISSING");
+  }
+  const persistedMetadata = persistedCommand.metadataJson;
+  const responseHintsDeepSeekReview =
+    input.metadata?.["capability"] === "deepseek:review" ||
+    input.metadata?.["reviewType"] === "ADVISORY_READ_ONLY" ||
+    input.metadata?.["browserProfile"] === "deepseek-dev" ||
+    input.metadata?.["workerId"] === "openclaw-pc-worker-dev";
+  const persistedRecord = typeof persistedMetadata === "object" && persistedMetadata !== null &&
+    !Array.isArray(persistedMetadata) ? persistedMetadata as Record<string, unknown> : {};
+  const hasPersistedDeepSeekReviewHint =
+    persistedRecord["assignedClientId"] === "openclaw-pc-worker-dev" ||
+    persistedRecord["capability"] === "deepseek:review" ||
+    persistedRecord["reviewType"] === "ADVISORY_READ_ONLY" ||
+    persistedRecord["browserProfile"] === "deepseek-dev";
+  const isPersistedDeepSeekReview = persistedCommand.source === "ai-core" &&
+    persistedCommand.commandType === "EXTERNAL_AGENT_WORK" &&
+    persistedRecord["assignedClientId"] === "openclaw-pc-worker-dev" &&
+    persistedRecord["capability"] === "deepseek:review" &&
+    persistedRecord["devOnly"] === true &&
+    persistedRecord["reviewType"] === "ADVISORY_READ_ONLY" &&
+    persistedRecord["browserProfile"] === "deepseek-dev" &&
+    persistedRecord["noTools"] === true &&
+    persistedRecord["noApi"] === true;
+  if (isPersistedDeepSeekReview || hasPersistedDeepSeekReviewHint || responseHintsDeepSeekReview) {
+    // The persisted command identity confines valid reviewer responses. Any
+    // response claiming reviewer identity but lacking that provenance is quarantined.
+    return response;
+  }
+
   publishSafe({
     eventType: "coding.bridge.response.created",
     sourceModule: "coding-control-bridge",
@@ -550,47 +618,51 @@ async function publishPersistedCodingBridgeResponse(response: typeof aiCodingBri
     }
   }
 
-  void deliverCodingBridgeWhatsappNotification({
-    responseId: response.id,
-    commandId: input.commandId,
-    taskId: input.taskId ?? null,
-    kind: input.kind,
-    message: input.message,
-    checkpoint: input.checkpoint ?? {},
-    metadata: input.metadata ?? {},
-    eventTimestamp: response.createdAt,
-  }).catch(() => undefined);
-
-  void enqueueAiCoreChatInboxMessage({
-    responseId: response.id,
-    commandId: input.commandId,
-    taskId: input.taskId ?? null,
-    kind: input.kind,
-    message: input.message,
-    checkpoint: input.checkpoint ?? {},
-    metadata: input.metadata ?? {},
-  }).catch(() => undefined);
-
-  if (
-    input.kind === "COMPLETED" ||
-    input.kind === "FAILED" ||
-    input.kind === "BLOCKER"
-  ) {
-    void syncTerminalBridgeResponseToGitHub({
+  // DeepSeek review results remain inside the DEV Progress Bridge. They must not
+  // fan out to WhatsApp, user inboxes, GitHub, or MCP task lifecycle channels.
+  if (!isDeepSeekReviewResponse(input.metadata)) {
+    void deliverCodingBridgeWhatsappNotification({
       responseId: response.id,
       commandId: input.commandId,
-      taskId: input.taskId ?? null,
-      kind: input.kind,
-    }).catch(() => undefined);
-    void enqueueAiCoreMcpBridgeLifecycleEvent({
-      responseId: response.id,
       taskId: input.taskId ?? null,
       kind: input.kind,
       message: input.message,
       checkpoint: input.checkpoint ?? {},
       metadata: input.metadata ?? {},
-      createdAt: response.createdAt,
+      eventTimestamp: response.createdAt,
     }).catch(() => undefined);
+
+    void enqueueAiCoreChatInboxMessage({
+      responseId: response.id,
+      commandId: input.commandId,
+      taskId: input.taskId ?? null,
+      kind: input.kind,
+      message: input.message,
+      checkpoint: input.checkpoint ?? {},
+      metadata: input.metadata ?? {},
+    }).catch(() => undefined);
+
+    if (
+      input.kind === "COMPLETED" ||
+      input.kind === "FAILED" ||
+      input.kind === "BLOCKER"
+    ) {
+      void syncTerminalBridgeResponseToGitHub({
+        responseId: response.id,
+        commandId: input.commandId,
+        taskId: input.taskId ?? null,
+        kind: input.kind,
+      }).catch(() => undefined);
+      void enqueueAiCoreMcpBridgeLifecycleEvent({
+        responseId: response.id,
+        taskId: input.taskId ?? null,
+        kind: input.kind,
+        message: input.message,
+        checkpoint: input.checkpoint ?? {},
+        metadata: input.metadata ?? {},
+        createdAt: response.createdAt,
+      }).catch(() => undefined);
+    }
   }
 
   return response;

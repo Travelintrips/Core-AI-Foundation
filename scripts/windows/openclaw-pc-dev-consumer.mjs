@@ -3,12 +3,26 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { createOpenClawWorkLeaseHeartbeat } from '../../deploy/ai-workers/openclaw-work-lease.mjs';
+import { executeDeepSeekChatReview, isDeepSeekChatReviewWork } from './deepseek-chat-review.mjs';
 const workerId = 'openclaw-pc-worker-dev';
+const targetCommandId = (process.env.AI_CORE_OPENCLAW_TARGET_COMMAND_ID || '').trim();
+const oneShotTarget = Boolean(targetCommandId && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(targetCommandId));
+if (!oneShotTarget) throw Error('EXPLICIT_TARGET_COMMAND_REQUIRED');
+if (process.env.AI_CORE_DEV_BRIDGE_TEST_MODE || process.env.AI_CORE_DEV_BRIDGE_TEST_BASE_URL) {
+ throw Error('LIVE_WORKER_MOCK_MODE_DENIED');
+}
+const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+function verifiedServerCallbackReceipt(receipt, work, expectedStatus) {
+ return receipt?.commandId === work.commandId && receipt?.status === expectedStatus &&
+  typeof receipt?.response?.id === 'string' && UUID.test(receipt.response.id);
+}
 const home = os.homedir();
 const envFile = path.join(home, 'aicore-worker-bootstrap', 'ai-worker-dev.env');
 const settings = Object.fromEntries(fs.readFileSync(envFile, 'utf8').split(/\r?\n/).filter(Boolean).map(line => { const n=line.indexOf('='); return [line.slice(0,n),line.slice(n+1).trim().replace(/^["']|["']$/g,'')]; }));
 if (settings.AI_CORE_OPENCLAW_CLIENT_ID !== workerId || !settings.AI_CORE_BASE_URL?.startsWith('https://') || !settings.AI_CORE_SCOPED_AGENT_TOKEN) throw Error('Worker config incomplete');
-const base = settings.AI_CORE_BASE_URL.replace(/\/$/,'');
+const configuredBase = settings.AI_CORE_BASE_URL.replace(/\/$/,'');
+const base = configuredBase;
 const node = path.join(process.env.LOCALAPPDATA, 'OpenClaw','deps','portable-node','node.exe');
 const entry = path.join(process.env.LOCALAPPDATA, 'OpenClaw','deps','portable-node','node_modules','openclaw-known-good-20260909','dist','index.js');
 async function request(route, payload) {
@@ -16,6 +30,9 @@ async function request(route, payload) {
  if (response.status === 204) return null;
  if (!response.ok) throw Error('AI Core HTTP ' + response.status);
  return response.json();
+}
+async function requestResponse(route, init) {
+ return fetch(base + route, { ...init, headers:{Authorization:'Bearer ' + settings.AI_CORE_SCOPED_AGENT_TOKEN,'content-type':'application/json',...(init?.headers||{})}, signal:AbortSignal.timeout(15000) });
 }
 function readCstDevelopmentSop(work) {
  const metadata = work.metadata;
@@ -44,7 +61,11 @@ function readCstDevelopmentSop(work) {
  return {ok:true,message:'CST_SOP_DEV_READ_PASS '+JSON.stringify(checkpoint),details:{runtime:'openclaw-pc2',exitCode:0,developmentSopCheckpoint:checkpoint}};
 }
 
-function execute(work) {
+async function execute(work, runtime = {}) {
+ if (work?.metadata?.capability === 'deepseek:review' || work?.metadata?.reviewType === 'ADVISORY_READ_ONLY') {
+  if (!isDeepSeekChatReviewWork(work, workerId)) return {ok:false,message:'DEEPSEEK_REVIEW_SCOPE_DENIED',details:{reason:'typed_review_contract_mismatch'}};
+  return executeDeepSeekChatReview(work, { workerId, signal:runtime.signal, isLeaseValid:runtime.isLeaseValid });
+ }
  let message=String(work.instruction||'').trim();
  if (/^SOP_DEV_READ_V1 [A-Z0-9-]{1,50}$/.test(message)) return readCstDevelopmentSop(work);
  const directBrowserE2e = message === 'AI_CORE_CHATGPT_BROWSER_E2E';
@@ -202,15 +223,48 @@ while (true) {
    await request('/ai/agent-runtime/presence/'+encodeURIComponent(workerId)+'/heartbeat',{health:'healthy',version:'2026.10.19-backoff'});
    lastHeartbeatAt = now;
   }
-  const work=await request('/ai/agent-runtime/work/claim',{clientId:workerId,leaseSeconds:300});
+  const work=await request('/ai/agent-runtime/work/claim',{clientId:workerId,leaseSeconds:300,...(oneShotTarget?{targetCommandId}: {})});
+  if (oneShotTarget && work?.commandId && work.commandId !== targetCommandId) throw Error('One-shot claim returned a different command identity');
   if (work?.commandId && work?.claimToken) {
    claimedWork = true;
    let answer;
-   try { answer=execute(work); } catch(err) { answer={ok:false,message:'Worker execution failed',details:{errorType:err.name}}; }
+   let workHeartbeat = null;
+   let reviewAbortController = null;
+   try {
+    if (work?.metadata?.capability === 'deepseek:review' || work?.metadata?.reviewType === 'ADVISORY_READ_ONLY') {
+     reviewAbortController = new AbortController();
+     workHeartbeat = createOpenClawWorkLeaseHeartbeat({
+      work, clientId:workerId, request:requestResponse,
+      onLeaseLost:(reason)=>{ reviewAbortController.abort(); console.log('DeepSeek review lease lost '+work.commandId+' '+reason); },
+      onError:(error)=>console.log('DeepSeek review heartbeat error '+String(error?.message||error).slice(0,120)),
+     });
+     const heartbeatStart = await workHeartbeat.start();
+     if (heartbeatStart.status !== 'renewed' || workHeartbeat.leaseLost) {
+      console.log('DeepSeek review not started because claim lease is not verified '+work.commandId);
+      if (workHeartbeat.leaseLost) { if (oneShotTarget) break; continue; }
+      answer = {ok:false,message:'DEEPSEEK_REVIEW_LEASE_RENEWAL_NOT_CONFIRMED',details:{reason:'initial_claim_renewal_failed'}};
+     }
+    }
+    if (!answer) answer = await execute(work, { signal:reviewAbortController?.signal, isLeaseValid:() => workHeartbeat?.leaseValid === true });
+    if (workHeartbeat?.leaseLost) {
+     console.log('DeepSeek review result suppressed after lease loss '+work.commandId);
+     if (oneShotTarget) break;
+     continue;
+    }
+   } catch(err) {
+    answer={ok:false,message:'Worker execution failed',details:{errorType:err.name}};
+   } finally {
+    workHeartbeat?.stop();
+   }
    let delivered = false;
    for(let attempt=1;attempt<=8;attempt++) {
      try {
-       await request('/ai/agent-runtime/work/'+encodeURIComponent(work.commandId)+'/result',{clientId:workerId,claimToken:work.claimToken,status:answer.ok?'COMPLETED':'FAILED',message:answer.message,details:answer.details});
+       const receipt = await request('/ai/agent-runtime/work/'+encodeURIComponent(work.commandId)+'/result',{clientId:workerId,claimToken:work.claimToken,status:answer.ok?'COMPLETED':'FAILED',message:answer.message,details:answer.details});
+       if ((work?.metadata?.capability === 'deepseek:review' || work?.metadata?.reviewType === 'ADVISORY_READ_ONLY') &&
+           !verifiedServerCallbackReceipt(receipt, work, answer.ok?'COMPLETED':'FAILED')) {
+         console.log('DeepSeek result returned without a matching durable callback receipt '+work.commandId);
+         break;
+       }
        delivered = true;
        break;
      } catch(error) {
@@ -221,7 +275,12 @@ while (true) {
    if(!delivered) console.log('UNDELIVERED '+work.commandId+' -- requires claim recovery; do not silently claim completed');
    console.log('reported command '+work.commandId);
   }
- } catch(err) { console.log('worker cycle error '+err.name+' '+String(err.message).slice(0,100)); }
+  if (oneShotTarget) break;
+ } catch(err) {
+  console.log('worker cycle error '+err.name+' '+String(err.message).slice(0,100));
+  if (oneShotTarget) break;
+ }
+ if (oneShotTarget) break;
  if (claimedWork) { idleDelayMs = 5000; } else { idleDelayMs = Math.min(Math.round(idleDelayMs * 1.6), 30000); }
  await new Promise(resolve=>setTimeout(resolve,idleDelayMs));
 }

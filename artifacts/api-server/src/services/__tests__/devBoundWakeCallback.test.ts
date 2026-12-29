@@ -16,7 +16,7 @@ const tx = { execute: async () => ({rows:callbackRow ? [callbackRow] : []}), ins
 const testDb = {
   execute: async () => ({rows:settings}),
   transaction: async callback => { try { const v=await callback(tx); commits++; return v; } catch(e) { rollbacks++; throw e; } },
-  select: () => ({from:()=>({where:()=>({limit:async()=>[]})})}),
+  select: () => ({from:()=>({where:()=>({limit:async()=>callbackRow ? [{ commandType: callbackRow.command_type, metadataJson: callbackRow.metadata_json, source: callbackRow.source }] : []})})}),
   update: () => ({set:()=>({where:async()=>{}})}),
 };
 const dispatch = async input => {

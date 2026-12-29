@@ -65,7 +65,7 @@ export const EXTERNAL_AGENT_RULES = {
   "openclaw-pc-worker-dev": {
     source: "openclaw",
     role: "bounded_device_executor",
-    capabilities: ["tools:bounded", "device:hostname"],
+    capabilities: ["tools:bounded", "device:hostname", "deepseek:review"],
     permissions: {
       codingWorkspaceWrite: false,
       gitCommit: false,
