@@ -1428,6 +1428,20 @@ router.post(
       res.status(400).json({ error: body.success ? "Invalid clientId" : body.error.message });
       return;
     }
+    // A least-privilege PCHP presence credential is diagnostic-only. Keep
+    // the existing heartbeat endpoint and scope; do not grant work authority.
+    const caller = res.locals["aiAgentService"] as { name?: string; scopes?: unknown } | undefined;
+    const scopes = caller?.scopes;
+    const presenceOnly = Array.isArray(scopes) && scopes.length > 0 &&
+      scopes.every((scope: unknown) => scope === "agent:presence");
+    if (presenceOnly && (clientId === "openclaw-pchp-dev" || caller?.name === "openclaw-pchp-dev")) {
+      if (process.env["APP_ENV"] !== "development" || scopes.length !== 1 ||
+          caller?.name !== "openclaw-pchp-dev" || clientId !== "openclaw-pchp-dev" ||
+          body.data.health !== "degraded") {
+        res.status(403).json({ error: "PCHP presence-only diagnostic requires DEV, its own identity and degraded health" });
+        return;
+      }
+    }
     try {
       res.json(await heartbeatExternalAgent({ clientId, ...body.data }));
     } catch (error) {
@@ -1580,7 +1594,7 @@ router.post(
       res.status(204).end();
       return;
     }
-    const rule = (await import("../services/externalAgentRegistryService.js")).getExternalAgentRule(parsed.data.clientId);
+    const rule = getExternalAgentRule(parsed.data.clientId);
     if (!rule) {
       res.status(404).json({ error: "Unknown external agent client ID" });
       return;
@@ -1588,7 +1602,10 @@ router.post(
     // Dispatch already assigns each work item to a specific eligible client.
     // A sticky conversation leader must not block a directly addressed PC's
     // queue; claimCodingBridgeCommand still enforces exact client ownership.
-    if ((OPENCLAW_PC_CLIENT_IDS as readonly string[]).includes(parsed.data.clientId)) {
+    // PCHP is not in the elected-PC list, but its direct queue must also
+    // honor degraded/unavailable presence. Do not add it to failover routing.
+    if (parsed.data.clientId === "openclaw-pchp-dev" ||
+        (OPENCLAW_PC_CLIENT_IDS as readonly string[]).includes(parsed.data.clientId)) {
       const registry = await getExternalAgentRegistrySnapshot();
       if (!registry.some((agent) => agent.clientId === parsed.data.clientId && agent.eligible)) {
         res.status(204).end();
