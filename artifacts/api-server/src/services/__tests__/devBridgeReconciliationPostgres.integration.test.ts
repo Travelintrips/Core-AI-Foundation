@@ -38,12 +38,18 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
   const commandConcurrentClaim = "55555555-5555-4555-8555-555555555555";
   const commandClaimFirst = "66666666-6666-4666-8666-666666666666";
   const responseClaimFirst = "66666666-6666-4666-8666-666666666667";
+  const commandOwnerRpc = "77777777-7777-4777-8777-777777777777";
+  const responseOwnerRpc = "77777777-7777-4777-8777-777777777778";
   let claimCodingBridgeCommand: ((input: { clientId: string; targetCommandId?: string }) => Promise<{ status: string; metadata: Record<string, unknown> } | null>) | null = null;
   let previewDevBridgeCommandReconciliation: ((commandId: string) => Promise<{ found: false; commandId: string } | { found: true; eligible: boolean; fingerprint: string; reasonCode: string }>) | null = null;
   let recordDevBridgeCommandReconciliation: ((input: { commandId: string; expectedFingerprint: string; reason: string; actor: { id: number; email: string; role: string } }) => Promise<{ recorded: boolean; code?: string; reasonCode?: string }>) | null = null;
   let servicePool: { end: () => Promise<void> } | null = null;
   const previousAppEnv = process.env["APP_ENV"];
+  const previousNodeEnv = process.env["NODE_ENV"];
   const previousProdDatabaseUrl = process.env["SUPABASE_PROD_DATABASE_URL"];
+  const previousDevDatabaseUrl = process.env["SUPABASE_DEV_DATABASE_URL"];
+  const previousDevUrl = process.env["SUPABASE_URL_DEV"];
+  const previousDevServiceKey = process.env["SUPABASE_SERVICE_ROLE_KEY_DEV"];
   const responseReceiverFirst = "44444444-4444-4444-8444-444444444445";
 
   async function asRole<T>(role: string, operation: (client: PoolClient) => Promise<T>): Promise<T> {
@@ -122,16 +128,17 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
       "kind text NOT NULL, acknowledged_at timestamptz, metadata_json jsonb NOT NULL DEFAULT '{}'::jsonb, created_at timestamptz NOT NULL DEFAULT now());",
     );
     await pool.query(
-      "INSERT INTO ai_platform.ai_coding_bridge_commands(id) VALUES ($1),($2),($3),($4),($5),($6)",
-      [commandAck, commandConcurrentAck, commandConcurrentInsert, commandReceiverFirst, commandConcurrentClaim, commandClaimFirst],
+      "INSERT INTO ai_platform.ai_coding_bridge_commands(id) VALUES ($1),($2),($3),($4),($5),($6),($7)",
+      [commandAck, commandConcurrentAck, commandConcurrentInsert, commandReceiverFirst, commandConcurrentClaim, commandClaimFirst, commandOwnerRpc],
     );
     await pool.query(
-      "INSERT INTO ai_platform.ai_coding_bridge_responses(id, command_id, kind) VALUES ($1,$2,'ACK'),($3,$4,'ACK'),($5,$6,'ACK'),($7,$8,'ACK')",
+      "INSERT INTO ai_platform.ai_coding_bridge_responses(id, command_id, kind) VALUES ($1,$2,'ACK'),($3,$4,'ACK'),($5,$6,'ACK'),($7,$8,'ACK'),($9,$10,'ACK')",
       [
         "5de26213-b847-4a67-951a-8b0cb8910579", commandAck,
         responseConcurrentAck, commandConcurrentAck,
         responseReceiverFirst, commandReceiverFirst,
         responseClaimFirst, commandClaimFirst,
+        responseOwnerRpc, commandOwnerRpc,
       ],
     );
     const claimEventId = "d".repeat(64);
@@ -176,14 +183,14 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
     const claimInstruction = "DEV_CHATGPT_WAKE_V2 conversation=" + claimTargetConversation +
       " event=" + claimEventId + " challenge=" + claimChallenge +
       " task=" + Buffer.from(claimTask, "utf8").toString("base64url");
-    for (const [index, claimCommandId] of [commandConcurrentClaim, commandClaimFirst].entries()) {
+    for (const [index, claimCommandId] of [commandConcurrentClaim, commandClaimFirst, commandOwnerRpc].entries()) {
       await pool.query(
         "UPDATE ai_platform.ai_coding_bridge_commands SET external_command_id=$2, source='ai-core', " +
         "command_type='EXTERNAL_AGENT_WORK', instruction=$3, authority_json=$4::jsonb, metadata_json=$5::jsonb, " +
         "created_at=NOW()-INTERVAL '2 days' WHERE id=$1",
         [
           claimCommandId,
-          "dev-chatgpt-wake:" + (index === 0 ? "e" : "f").repeat(64),
+          "dev-chatgpt-wake:" + ["e", "f", "g"][index]!.repeat(64),
           claimInstruction,
           JSON.stringify(claimAuthority),
           JSON.stringify(claimMetadata),
@@ -207,6 +214,32 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
     }));
     try {
       const databaseModule = await import("@workspace/db");
+      process.env["APP_ENV"] = "development";
+      process.env["NODE_ENV"] = "development";
+      process.env["SUPABASE_URL_DEV"] = "https://bridge-reconciliation-test.supabase.co";
+      process.env["SUPABASE_SERVICE_ROLE_KEY_DEV"] = "integration-test-service-role-key";
+      vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+        const rpcName = new URL(String(input)).pathname.split("/").at(-1);
+        const args = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        const result = await asRole("service_role", async client => {
+          if (rpcName === "read_dev_bridge_reconciliation_entry") {
+            const read = await client.query("SELECT public.read_dev_bridge_reconciliation_entry($1) AS result", [args["p_command_id"]]);
+            return read.rows[0]?.result ?? null;
+          }
+          if (rpcName === "record_dev_bridge_command_reconciliation_rpc") {
+            const write = await client.query(
+              "SELECT public.record_dev_bridge_command_reconciliation_rpc($1,$2::jsonb,$3,$4,$5,$6,$7::jsonb) AS result",
+              [args["p_command_id"], JSON.stringify(args["p_expected_snapshot"]), args["p_expected_fingerprint"], args["p_reason"], args["p_actor_user_id"], args["p_actor_email"], JSON.stringify(args["p_evidence"])],
+            );
+            return write.rows[0]?.result;
+          }
+          throw new Error("Unexpected reconciliation RPC " + rpcName);
+        });
+        return new Response(JSON.stringify(result), { status: 200, headers: { "Content-Type": "application/json" } });
+      });
+
+        return new Response(JSON.stringify(result), { status: 200, headers: { "Content-Type": "application/json" } });
+      });
       servicePool = databaseModule.pool;
       const serviceIdentity = await servicePool.query(
         "SELECT current_database() AS database_name, inet_server_addr()::text AS server_address",
@@ -228,10 +261,12 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
       recordDevBridgeCommandReconciliation = reconciliationService.recordDevBridgeCommandReconciliation;
     } catch (error) {
       await servicePool?.end().catch(() => undefined);
-      if (previousAppEnv === undefined) delete process.env["APP_ENV"];
-      else process.env["APP_ENV"] = previousAppEnv;
-      if (previousProdDatabaseUrl === undefined) delete process.env["SUPABASE_PROD_DATABASE_URL"];
-      else process.env["SUPABASE_PROD_DATABASE_URL"] = previousProdDatabaseUrl;
+      if (previousAppEnv === undefined) delete process.env["APP_ENV"]; else process.env["APP_ENV"] = previousAppEnv;
+      if (previousNodeEnv === undefined) delete process.env["NODE_ENV"]; else process.env["NODE_ENV"] = previousNodeEnv;
+      if (previousProdDatabaseUrl === undefined) delete process.env["SUPABASE_PROD_DATABASE_URL"]; else process.env["SUPABASE_PROD_DATABASE_URL"] = previousProdDatabaseUrl;
+      if (previousDevDatabaseUrl === undefined) delete process.env["SUPABASE_DEV_DATABASE_URL"]; else process.env["SUPABASE_DEV_DATABASE_URL"] = previousDevDatabaseUrl;
+      if (previousDevUrl === undefined) delete process.env["SUPABASE_URL_DEV"]; else process.env["SUPABASE_URL_DEV"] = previousDevUrl;
+      if (previousDevServiceKey === undefined) delete process.env["SUPABASE_SERVICE_ROLE_KEY_DEV"]; else process.env["SUPABASE_SERVICE_ROLE_KEY_DEV"] = previousDevServiceKey;
       throw error;
     }
   }, 30_000);
@@ -240,10 +275,13 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
     await servicePool?.end().catch(() => undefined);
     await pool.query("DROP SCHEMA IF EXISTS ai_platform CASCADE").catch(() => undefined);
     await pool.end();
-    if (previousAppEnv === undefined) delete process.env["APP_ENV"];
-    else process.env["APP_ENV"] = previousAppEnv;
-    if (previousProdDatabaseUrl === undefined) delete process.env["SUPABASE_PROD_DATABASE_URL"];
-    else process.env["SUPABASE_PROD_DATABASE_URL"] = previousProdDatabaseUrl;
+    if (previousAppEnv === undefined) delete process.env["APP_ENV"]; else process.env["APP_ENV"] = previousAppEnv;
+    if (previousNodeEnv === undefined) delete process.env["NODE_ENV"]; else process.env["NODE_ENV"] = previousNodeEnv;
+    if (previousProdDatabaseUrl === undefined) delete process.env["SUPABASE_PROD_DATABASE_URL"]; else process.env["SUPABASE_PROD_DATABASE_URL"] = previousProdDatabaseUrl;
+    if (previousDevDatabaseUrl === undefined) delete process.env["SUPABASE_DEV_DATABASE_URL"]; else process.env["SUPABASE_DEV_DATABASE_URL"] = previousDevDatabaseUrl;
+    if (previousDevUrl === undefined) delete process.env["SUPABASE_URL_DEV"]; else process.env["SUPABASE_URL_DEV"] = previousDevUrl;
+    if (previousDevServiceKey === undefined) delete process.env["SUPABASE_SERVICE_ROLE_KEY_DEV"]; else process.env["SUPABASE_SERVICE_ROLE_KEY_DEV"] = previousDevServiceKey;
+    vi.unstubAllGlobals();
   });
 
   it("allows service_role access but keeps anonymous and non-BYPASSRLS ledger writes denied", async () => {
@@ -534,7 +572,7 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
   });
 
   it("exposes only service-role invoker RPCs and rechecks Owner identity inside the locked transaction", async () => {
-    const commandId = commandConcurrentClaim;
+    const commandId = commandOwnerRpc;
     const snapshotResult = await pool.query(
       "SELECT jsonb_build_object('id', c.id::text, 'externalCommandId', c.external_command_id, 'source', c.source, " +
       "'commandType', c.command_type, 'status', c.status, 'taskId', c.task_id::text, 'instruction', c.instruction, " +
