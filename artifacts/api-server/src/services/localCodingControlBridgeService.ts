@@ -1097,7 +1097,689 @@ export async function claimCodingBridgeCommand(input: {
             AND metadata_json ->> 'noTools' = 'true'
             AND metadata_json ->> 'noApi' = 'true'
             AND metadata_json ->> 'taskId' = task_id::text
-            AND external_command_id = 'deepseek-review:' || task_id::text || ':1'
+            AND external_command_id ~ ('^deepseek-review:' || task_id::text || ':[1-2]
+          )
+        )
+        AND command_type <> 'DEV_CONTINUITY_WATCH'
+        -- A direct UUID target, SSE or expired claim cannot bypass
+        -- the dedicated GPT02 recovery fencing issuer/worker protocol.
+        AND ${genericClaimNotGpt02RecoverySql()}
+        AND ${genericClaimNotIssue238QaSql()}
+        AND ${genericClaimNotReservedCandidateSql()}
+        AND CASE WHEN command_type = 'EXTERNAL_AGENT_WORK'
+          AND metadata_json ->> 'capability' = 'chatgpt:wake'
+          AND metadata_json ? 'devContinuity'
+          THEN COALESCE(
+            (metadata_json #>> '{devContinuity,expiresAt}') ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$'
+            AND (metadata_json #>> '{devContinuity,expiresAt}') >
+              to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'), false)
+          ELSE true END
+        AND (
+          status = 'RECEIVED'
+          OR (
+            status = 'PROCESSING'
+            AND COALESCE(
+              NULLIF(metadata_json ->> 'claimLeaseExpiresAt', '')::timestamptz,
+              to_timestamp(0)
+            ) <= NOW()
+          )
+        )
+      ORDER BY received_at ASC
+      FOR UPDATE SKIP LOCKED
+      LIMIT 1
+    )
+    UPDATE ai_platform.ai_coding_bridge_commands AS command
+    SET status = 'PROCESSING',
+        processed_at = COALESCE(command.processed_at, NOW()),
+        metadata_json = command.metadata_json || jsonb_build_object(
+          'claimToken', gen_random_uuid()::text,
+          'claimLeaseExpiresAt', (NOW() + (${leaseSeconds}::integer * INTERVAL '1 second'))::text,
+          'claimedBy', candidate.assigned_client_id,
+          'claimedAt', NOW()::text
+        ),
+        updated_at = NOW()
+    FROM candidate
+    WHERE command.id = candidate.id
+    RETURNING
+      command.id,
+      command.task_id,
+      command.external_command_id,
+      command.command_type,
+      command.source,
+      command.instruction,
+      command.authority_json,
+      command.metadata_json,
+      command.status,
+      command.received_at
+  `);
+
+  const row = result.rows?.[0] as Record<string, unknown> | undefined;
+  if (!row) return null;
+
+  const metadata = isRecord(row["metadata_json"]) ? row["metadata_json"] : {};
+  const claimToken =
+    typeof metadata["claimToken"] === "string" ? metadata["claimToken"] : "";
+  if (!claimToken) {
+    throw new Error("Claimed bridge command did not contain a claim token");
+  }
+
+  return {
+    commandId: String(row["id"]),
+    taskId: row["task_id"] ? String(row["task_id"]) : null,
+    externalCommandId: String(row["external_command_id"] ?? ""),
+    commandType: String(row["command_type"] ?? "INSTRUCTION"),
+    source: String(row["source"] ?? ""),
+    instruction: String(row["instruction"] ?? ""),
+    authority: isRecord(row["authority_json"]) ? row["authority_json"] : {},
+    metadata,
+    status: String(row["status"] ?? "PROCESSING"),
+    receivedAt: row["received_at"] ?? null,
+    claimToken,
+    leaseSeconds,
+  };
+}
+
+// Only a worker holding the active command claim may persist execution progress.
+export async function recordClaimedCodingBridgeProgress(input: {
+  clientId: string;
+  commandId: string;
+  claimToken: string;
+  message: string;
+}): Promise<string | null> {
+  await ensureCodingControlBridgeTables();
+  const result = await db.execute(sql`
+    INSERT INTO ai_platform.ai_coding_bridge_responses
+      (command_id, task_id, kind, message, checkpoint_json, metadata_json)
+    SELECT c.id, c.task_id, 'PROGRESS', ${input.message}::text,
+           '{}'::jsonb, jsonb_build_object('workerId', ${input.clientId}::text)
+    FROM ai_platform.ai_coding_bridge_commands AS c
+    WHERE c.id = ${input.commandId}::uuid
+      AND c.status = 'PROCESSING'
+      AND c.command_type <> 'DEV_CONTINUITY_WATCH'
+      AND c.metadata_json ->> 'assignedClientId' = ${input.clientId}::text
+      AND c.metadata_json ->> 'claimToken' = ${input.claimToken}::text
+      AND (c.metadata_json ->> 'claimLeaseExpiresAt')::timestamptz > NOW()
+      AND NOT EXISTS (
+        SELECT 1 FROM ai_platform.ai_coding_bridge_responses AS r
+        WHERE r.command_id = c.id AND r.kind = 'PROGRESS'
+          AND r.message = ${input.message}::text
+      )
+    RETURNING id
+  `);
+  return (result.rows?.[0] as { id?: string } | undefined)?.id ?? null;
+}
+
+export async function renewCodingBridgeCommandClaim(input: {
+  clientId: string;
+  commandId: string;
+  claimToken: string;
+  leaseSeconds?: number;
+}): Promise<boolean> {
+  await ensureCodingControlBridgeTables();
+  const leaseSeconds = boundedLeaseSeconds(
+    input.leaseSeconds,
+    DEFAULT_COMMAND_LEASE_SECONDS,
+  );
+
+  const result = await db.execute(sql`
+    UPDATE ai_platform.ai_coding_bridge_commands
+    SET metadata_json = metadata_json || jsonb_build_object(
+          'claimLeaseExpiresAt', (NOW() + (${leaseSeconds}::integer * INTERVAL '1 second'))::text
+        ),
+        updated_at = NOW()
+    WHERE id = ${input.commandId}::uuid
+      AND status = 'PROCESSING'
+      AND command_type <> 'DEV_CONTINUITY_WATCH'
+      AND metadata_json ->> 'assignedClientId' = ${input.clientId}::text
+      AND metadata_json ->> 'claimToken' = ${input.claimToken}::text
+      AND (metadata_json ->> 'claimLeaseExpiresAt')::timestamptz > NOW()
+    RETURNING id
+  `);
+
+  return Boolean(result.rows?.[0]);
+}
+
+/**
+ * A worker process exit is not proof of a successful browser E2E test.
+ * Only the narrow case where the worker itself explicitly reports the
+ * browser/callback test could not run is downgraded, avoiding accidental
+ * failure of unrelated external-agent jobs.
+ */
+export function hasUnverifiedExternalBrowserCompletion(input: {
+  message: string;
+  details?: Record<string, unknown>;
+}): boolean {
+  const details = input.details ?? {};
+  const text = input.message;
+  const terminalReply = isRecord(details["terminalReply"])
+    ? String(details["terminalReply"]["text"] ?? "")
+    : "";
+  const combined = [text, terminalReply].join("\n");
+  const mentionsBrowserTest = /(?:chatgpt|browser)/i.test(combined);
+  const explicitlyUnable = /(?:unable to perform|cannot perform|could not perform|do not support direct interaction|tidak dapat menjalankan|tidak bisa menjalankan)/i.test(combined);
+  const deliveryMissing =
+    details["sourceReplyDeliveryState"] === "missing" ||
+    /["']?sourceReplyDeliveryState["']?\s*:\s*["']missing["']/i.test(text);
+  return mentionsBrowserTest && explicitlyUnable && deliveryMissing;
+}
+
+export type EvidenceStatusCode =
+  | "JOB_COMPLETED" | "RESULT_VERIFIED" | "DELIVERY_SUBMITTED"
+  | "DELIVERY_CONFIRMED" | "CALLBACK_RECEIVED" | "E2E_VERIFIED"
+  | "FAILED" | "UNKNOWN_UNVERIFIED";
+
+/** A worker's own narrative is never a destination receipt. */
+export function classifyBridgeCompletion(input: {
+  status: "COMPLETED" | "FAILED";
+  details?: Record<string, unknown>;
+}): { statusCode: EvidenceStatusCode; deliveryCode: EvidenceStatusCode; e2eCode: EvidenceStatusCode } {
+  if (input.status === "FAILED") {
+    return { statusCode: "FAILED", deliveryCode: "UNKNOWN_UNVERIFIED", e2eCode: "UNKNOWN_UNVERIFIED" };
+  }
+  const details = input.details ?? {};
+  // A direct, bounded read-only check can prove the result, but not callback delivery.
+  const verifiedHostingerSsh = details["sshVerified"] === true &&
+    details["mode"] === "ssh-readonly-hostinger" && details["exitCode"] === 0;
+  // A bounded Windows hostname proof is local execution evidence only.
+  // Callback delivery and chat reception still need independent ACKs.
+  const verifiedPcHostname =
+    details["mode"] === "model-free-hostname" &&
+    details["runtime"] === "openclaw-pc" &&
+    details["workerId"] === "openclaw-pc-worker" &&
+    details["hostname"] === "Travelintrips" &&
+    details["verified"] === true &&
+    details["modelInvoked"] === false &&
+    details["exitCode"] === 0;
+  const verifiedResult = verifiedHostingerSsh || verifiedPcHostname;
+  // The PC browser worker supplies a bounded proof of the ChatGPT reply,
+  // not just a narrative or successful process exit. Keep unrelated jobs unverified.
+  const verifiedBrowserReply =
+    details["chatgptSubmitted"] === true &&
+    details["verifiedAssistantReply"] === true &&
+    details["exitCode"] === 0 &&
+    typeof details["eventId"] === "string" &&
+    /^[a-zA-Z0-9:_-]{8,160}$/.test(details["eventId"]) &&
+    typeof details["conversationId"] === "string" &&
+    /^[a-zA-Z0-9-]{30,64}$/.test(details["conversationId"]) &&
+    typeof details["evidenceFingerprint"] === "string" &&
+    /^[a-f0-9]{64}$/.test(details["evidenceFingerprint"]) &&
+    typeof details["verifiedAt"] === "string" &&
+    !Number.isNaN(Date.parse(details["verifiedAt"]));
+  return {
+    statusCode: verifiedResult ? "RESULT_VERIFIED" : "JOB_COMPLETED",
+    deliveryCode: verifiedBrowserReply ? "DELIVERY_CONFIRMED" : "UNKNOWN_UNVERIFIED",
+    e2eCode: verifiedBrowserReply ? "E2E_VERIFIED" : "UNKNOWN_UNVERIFIED",
+  };
+}
+
+export async function completeCodingBridgeCommand(input: {
+  clientId: string;
+  commandId: string;
+  claimToken: string;
+  status: "COMPLETED" | "FAILED";
+  message: string;
+  details?: Record<string, unknown>;
+  requestHost?: string;
+}) {
+  await ensureCodingControlBridgeTables();
+  const details = input.details ?? {};
+  const sopCheckpointIntent = input.status === "FAILED" ? parseDevSopCheckpointIntent(input.message) : null;
+  // Prevent a successful process exit from masquerading as a passed E2E.
+  const verifiedStatus = input.status === "COMPLETED" &&
+    hasUnverifiedExternalBrowserCompletion({ message: input.message, details })
+    ? "FAILED"
+    : input.status;
+  const evidence = classifyBridgeCompletion({ status: verifiedStatus, details });
+  const encoded = JSON.stringify(details);
+  if (encoded.length > 64_000) {
+    throw new Error("Bridge command result details exceed 64000 bytes");
+  }
+  const wakeConfig = (input.clientId === DEV_WAKE_DELL_WORKER || input.clientId === DEV_WAKE_DEFAULT_WORKER || input.clientId === DEV_WAKE_PCHP_WORKER || input.clientId === DEV_WAKE_PC2_WORKER || input.clientId === DEV_WAKE_VMSC_WORKER)
+    ? await loadDevWakeRuntimeConfig(input.requestHost).catch(() => null) : null;
+
+  // Command terminal status and durable response must commit together.
+  // If insert fails, the PROCESSING claim remains retryable after rollback.
+  const persisted = await db.transaction(async (tx) => {
+  const result = await tx.execute(sql`
+    UPDATE ai_platform.ai_coding_bridge_commands
+    SET status = ${verifiedStatus},
+        processed_at = NOW(),
+        metadata_json = (
+          metadata_json - 'claimToken' - 'claimLeaseExpiresAt'
+        ) || jsonb_build_object(
+          'completedBy', ${input.clientId}::text,
+          'completedAt', NOW()::text,
+          'statusCode', ${evidence.statusCode}::text,
+          'deliveryCode', ${evidence.deliveryCode}::text,
+          'e2eCode', ${evidence.e2eCode}::text
+        ),
+        updated_at = NOW()
+    WHERE id = ${input.commandId}::uuid
+      AND status = 'PROCESSING'
+      AND command_type <> 'DEV_CONTINUITY_WATCH'
+      AND metadata_json ->> 'assignedClientId' = ${input.clientId}::text
+      AND metadata_json ->> 'claimToken' = ${input.claimToken}::text
+      AND (metadata_json ->> 'claimLeaseExpiresAt')::timestamptz > NOW()
+    RETURNING id, task_id, source, command_type, metadata_json, received_at
+  `);
+    const row = result.rows?.[0] as Record<string, unknown> | undefined;
+    if (!row) return null;
+    // The terminal UPDATE holds the claim row lock. Reject a forged or downgraded
+    // browser receipt inside this transaction, before either completion can commit.
+    let verifiedCheckpointWake = false;
+    if (input.status === "COMPLETED" || sopCheckpointIntent !== null) {
+      const metadata = row["metadata_json"];
+      const wakeBinding = isRecord(metadata) ? readDevWakeBinding(metadata["wakeBinding"]) : null;
+      const mustVerifyWake = input.clientId === DEV_WAKE_DELL_WORKER || wakeBinding !== null;
+      if (sopCheckpointIntent && !mustVerifyWake) throw new Error("DEV_SOP_CHECKPOINT_WORKER_BINDING_REQUIRED");
+      if (mustVerifyWake) {
+        const targetId = isRecord(metadata) ? metadata["targetConversationId"] : null;
+        const owner = isRecord(metadata) ? metadata["conversationId"] : null;
+        const target = wakeConfig && typeof targetId === "string" && typeof owner === "string"
+          ? resolveConfiguredDevWakeTarget(wakeConfig, {
+              ownerChannel: owner,
+              targetConversationId: targetId,
+              ...(wakeBinding ? { bindingFingerprint: wakeBinding.bindingFingerprint } : {}),
+            })
+          : null;
+        if (row["source"] !== "ai-core" || row["command_type"] !== "EXTERNAL_AGENT_WORK" ||
+            !target || !commandMatchesDevWakeTarget(metadata, target)) {
+          throw new Error("DEV_CHATGPT_WAKE_CALLBACK_BINDING_INVALID");
+        }
+        const receivedAt = row["received_at"] instanceof Date ? row["received_at"].toISOString() : String(row["received_at"] ?? "");
+        const publicKeyDerBase64 = devAssistantPublicKeyForWorker(input.clientId) ||
+          (input.clientId === DEV_WAKE_DELL_WORKER ? wakeConfig?.attestationPublicKeyDerB64 : undefined);
+        const receipt = verifyDevWakeCommandReceipt({ metadata, details, notBefore: receivedAt,
+          receivedAt: new Date().toISOString(), publicKeyDerBase64 });
+        if (!receipt.verified) throw new Error("DEV_CHATGPT_WAKE_CALLBACK_ATTESTATION_INVALID");
+        verifiedCheckpointWake = true;
+      }
+    }
+    const taskId=row["task_id"] ? String(row["task_id"]) : null;
+    let verifiedCheckpointResponse: typeof aiCodingBridgeResponsesTable.$inferSelect | null = null;
+    if (sopCheckpointIntent) {
+      const commandMeta = isRecord(row["metadata_json"]) ? row["metadata_json"] as Record<string, unknown> : {};
+      if (row["source"] !== "ai-core" || row["command_type"] !== "EXTERNAL_AGENT_WORK" ||
+          commandMeta["devOnly"] !== true || commandMeta["capability"] !== "chatgpt:wake" ||
+          typeof commandMeta["correlationId"] !== "string") {
+        throw new Error("DEV_SOP_CHECKPOINT_SOURCE_NOT_AUTHORIZED");
+      }
+      // Only an authenticated, attested PAUSED SOP callback can issue a
+      // signed GPT02 PARTIAL. An ordinary FAILED command is never enough.
+      const partialClaimed = sopCheckpointIntent["action"] !== undefined ||
+        sopCheckpointIntent["reportStatus"] !== undefined ||
+        sopCheckpointIntent["checkpointRevision"] !== undefined;
+      let partialCheckpoint: Record<string, unknown> | null = null;
+      if (partialClaimed) {
+        const wakeBinding = readDevWakeBinding(commandMeta["wakeBinding"]);
+        if (!gpt02PartialFeatureAllowed() || !verifiedCheckpointWake ||
+            input.clientId !== DEV_WAKE_DELL_WORKER || !wakeBinding ||
+            typeof commandMeta["conversationId"] !== "string" ||
+            typeof commandMeta["targetConversationId"] !== "string" ||
+            commandMeta["assignedClientId"] !== input.clientId) {
+          throw new Error("GPT02_PARTIAL_SOP_ISSUER_SCOPE_DENIED");
+        }
+        partialCheckpoint = buildGpt02PartialFromVerifiedSop(sopCheckpointIntent, {
+          ownerChannel:commandMeta["conversationId"],
+          targetConversationId:commandMeta["targetConversationId"],
+          workerId:input.clientId,
+          bindingFingerprint:wakeBinding.bindingFingerprint,
+        });
+        if (!partialCheckpoint) throw new Error("GPT02_PARTIAL_SOP_INTENT_INVALID");
+      }
+      const assistantAttestation = isRecord(details["attestation"]) ? details["attestation"] : {};
+      const checkpointReceipt = issueVerifiedDevSopCheckpoint({
+        message: input.message, intent: sopCheckpointIntent, verifiedAssistantReceipt: verifiedCheckpointWake,
+        assistantResponseHash: assistantAttestation["assistantResponseHash"],
+        commandId: input.commandId, correlationId: commandMeta["correlationId"],
+        privateKeyPkcs8DerBase64: process.env["AI_CORE_DEV_CHECKPOINT_PRIVATE_KEY_PKCS8_DER_B64"],
+      });
+      // One parent command update, checkpoint insert, and terminal insert share this transaction.
+      // A concurrent duplicate callback cannot claim the same PROCESSING command twice.
+      const [checkpointInserted] = await tx.insert(aiCodingBridgeResponsesTable).values({
+        commandId: input.commandId, taskId, kind: "CHECKPOINT", message: "Verified DEV SOP checkpoint",
+        checkpointJson: partialCheckpoint ?? {
+          jobId: checkpointReceipt.jobId, checkpointId: checkpointReceipt.checkpointId,
+          nextStepId: checkpointReceipt.nextStepId, sopVersion: checkpointReceipt.sopVersion,
+        },
+        metadataJson: {
+          verified: true, checkpointVerified: true, verifiedAssistantReply: true,
+          jobId: checkpointReceipt.jobId, sopVersion: checkpointReceipt.sopVersion,
+          attestation: { algorithm: "Ed25519", signature: checkpointReceipt.signature },
+          checkpointReceipt,
+        },
+      }).returning();
+      if (!checkpointInserted) throw new Error("Failed to persist verified checkpoint");
+      verifiedCheckpointResponse = checkpointInserted;
+    }
+    const [response]=await tx.insert(aiCodingBridgeResponsesTable).values({
+      commandId:input.commandId,taskId,kind:verifiedStatus,message:input.message,
+      checkpointJson:{status:verifiedStatus,statusCode:evidence.statusCode,deliveryCode:evidence.deliveryCode,e2eCode:evidence.e2eCode,clientId:input.clientId},
+      metadataJson:{...details,...evidence},
+    }).returning();
+    if(!response)throw new Error("Failed to persist terminal bridge response");
+
+    const commandMetadata = isRecord(row["metadata_json"]) ? row["metadata_json"] : {};
+    const executionJobId = typeof commandMetadata["executionJobId"] === "string" &&
+      /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(commandMetadata["executionJobId"])
+      ? commandMetadata["executionJobId"] : null;
+    if (executionJobId) {
+      const executionStatus = verifiedStatus === "FAILED" ? "failed" : "verifying";
+      const executionProgress = verifiedStatus === "FAILED" ? 100 : 90;
+      const executionAttested = verifiedStatus === "COMPLETED" && verifiedCheckpointWake &&
+        evidence.e2eCode === "E2E_VERIFIED";
+      await tx.execute(sql`
+        UPDATE public.ai_execution_jobs
+        SET command_id = ${input.commandId}::uuid,
+            assigned_client_id = ${input.clientId},
+            worker_id = ${input.clientId},
+            worker_type = 'chatgpt_browser',
+            status = ${executionStatus},
+            progress = ${executionProgress},
+            result_summary = CASE WHEN ${verifiedStatus} = 'COMPLETED' THEN ${input.message} ELSE result_summary END,
+            error_message = CASE WHEN ${verifiedStatus} = 'FAILED' THEN ${input.message} ELSE NULL END,
+            callback_verified = TRUE,
+            attestation_verified = CASE WHEN ${executionAttested} THEN TRUE ELSE attestation_verified END,
+            completed_at = CASE WHEN ${verifiedStatus} = 'FAILED' THEN COALESCE(completed_at,NOW()) ELSE completed_at END,
+            metadata = COALESCE(metadata,'{}'::jsonb) || jsonb_build_object(
+              'statusCode',${evidence.statusCode}::text,
+              'deliveryCode',${evidence.deliveryCode}::text,
+              'e2eCode',${evidence.e2eCode}::text,
+              'callbackAt',NOW()::text
+            ),
+            updated_at = NOW()
+        WHERE id = ${executionJobId}::uuid
+          AND (command_id IS NULL OR command_id = ${input.commandId}::uuid)
+          AND status <> 'cancelled'
+      `);
+    }
+    return {response,taskId,command:row,verifiedCheckpointResponse};
+  });
+  if(!persisted)return null;
+  // This checkpoint was issued by the trusted server inside the same committed
+  // worker callback. Emit only its passive lifecycle event, and only when the
+  // DEV feature flag is on. Do not send another WhatsApp, Inbox or worker command.
+  const checkpointEvent = signedPersistedCheckpointEvent({
+    enabled: lifecycleEventBridgeEnabled(process.env["AI_CORE_JOB_LIFECYCLE_EVENT_BRIDGE_ENABLED"]),
+    checkpoint: persisted.verifiedCheckpointResponse,
+  });
+  if (checkpointEvent) publishSafe(checkpointEvent);
+  const continuityResult = devContinuityResultFromCommittedCommand({
+    id: persisted.command["id"], source: persisted.command["source"],
+    commandType: persisted.command["command_type"], metadata: persisted.command["metadata_json"],
+    authenticatedWorkerId: input.clientId, status: verifiedStatus, details,
+  });
+  if (continuityResult) await emitDevContinuityWakeResult(continuityResult);
+  const response=await publishPersistedCodingBridgeResponse(persisted.response,{
+    commandId:input.commandId,taskId:persisted.taskId,kind:verifiedStatus,message:input.message,
+    checkpoint:{status:verifiedStatus,statusCode:evidence.statusCode,deliveryCode:evidence.deliveryCode,e2eCode:evidence.e2eCode,clientId:input.clientId},
+    metadata:{...details,...evidence},
+  });
+
+  return { commandId: input.commandId, status: verifiedStatus, ...evidence, response };
+}
+
+export async function getExternalAgentDiagnostic(input: {
+  commandId?: string | null;
+  clientIdContains?: string | null;
+} = {}) {
+  await ensureCodingControlBridgeTables();
+
+  const commandId = input.commandId?.trim() || null;
+  const clientIdContains = (input.clientIdContains?.trim() || "openclaw").toLowerCase();
+
+  const result = commandId
+    ? await db.execute(sql`
+        SELECT
+          command.id,
+          command.external_command_id,
+          command.status,
+          command.metadata_json,
+          command.updated_at,
+          response.id AS response_id,
+          response.kind AS response_kind,
+          response.message AS response_message,
+          response.checkpoint_json AS response_checkpoint_json,
+          response.metadata_json AS response_metadata_json,
+          response.created_at AS response_created_at
+        FROM ai_platform.ai_coding_bridge_commands AS command
+        LEFT JOIN LATERAL (
+          SELECT *
+          FROM ai_platform.ai_coding_bridge_responses AS response
+          WHERE response.command_id = command.id
+          ORDER BY response.created_at DESC
+          LIMIT 1
+        ) AS response ON TRUE
+        WHERE command.id = ${commandId}::uuid
+        LIMIT 1
+      `)
+    : await db.execute(sql`
+        SELECT
+          command.id,
+          command.external_command_id,
+          command.status,
+          command.metadata_json,
+          command.updated_at,
+          response.id AS response_id,
+          response.kind AS response_kind,
+          response.message AS response_message,
+          response.checkpoint_json AS response_checkpoint_json,
+          response.metadata_json AS response_metadata_json,
+          response.created_at AS response_created_at
+        FROM ai_platform.ai_coding_bridge_commands AS command
+        LEFT JOIN LATERAL (
+          SELECT *
+          FROM ai_platform.ai_coding_bridge_responses AS response
+          WHERE response.command_id = command.id
+          ORDER BY response.created_at DESC
+          LIMIT 1
+        ) AS response ON TRUE
+        WHERE command.status = 'FAILED'
+          AND LOWER(COALESCE(command.metadata_json ->> 'assignedClientId', ''))
+              LIKE '%' || ${clientIdContains}::text || '%'
+        ORDER BY command.updated_at DESC
+        LIMIT 1
+      `);
+
+  const row = result.rows?.[0] as Record<string, unknown> | undefined;
+  if (!row) return null;
+
+  return {
+    commandId: String(row["id"]),
+    externalCommandId: String(row["external_command_id"] ?? ""),
+    status: String(row["status"] ?? ""),
+    assignedClientId:
+      isRecord(row["metadata_json"]) &&
+      typeof row["metadata_json"]["assignedClientId"] === "string"
+        ? row["metadata_json"]["assignedClientId"]
+        : null,
+    updatedAt: row["updated_at"] ?? null,
+    latestResponse: row["response_id"]
+      ? {
+          id: String(row["response_id"]),
+          kind: String(row["response_kind"] ?? ""),
+          message: String(row["response_message"] ?? ""),
+          checkpoint: isRecord(row["response_checkpoint_json"])
+            ? row["response_checkpoint_json"]
+            : {},
+          metadata: isRecord(row["response_metadata_json"])
+            ? row["response_metadata_json"]
+            : {},
+          createdAt: row["response_created_at"] ?? null,
+        }
+      : null,
+  };
+}
+
+/** Nonterminal callbacks remain visible while awaiting a worker or verified reply. */
+export function classifyCallbackProcessingState(input: {
+  status: string;
+  metadata?: Record<string, unknown> | null;
+}): "QUEUED" | "PROCESSING" | "COMPLETED" | "FAILED" {
+  if (input.status === "COMPLETED") return "COMPLETED";
+  if (input.status === "FAILED" || input.status === "CANCELLED") return "FAILED";
+  if (input.status === "PROCESSING" || input.status === "RUNNING") return "PROCESSING";
+  return "QUEUED";
+}
+
+export async function getCodingBridgeCommandExecutionState(commandId: string) {
+  await ensureCodingControlBridgeTables();
+  const [command] = await db
+    .select()
+    .from(aiCodingBridgeCommandsTable)
+    .where(eq(aiCodingBridgeCommandsTable.id, commandId))
+    .limit(1);
+  if (!command) return null;
+
+  const [latestResponse] = await db
+    .select()
+    .from(aiCodingBridgeResponsesTable)
+    .where(eq(aiCodingBridgeResponsesTable.commandId, commandId))
+    .orderBy(desc(aiCodingBridgeResponsesTable.createdAt))
+    .limit(1);
+
+  return {
+    command,
+    latestResponse: latestResponse ?? null,
+    // Derived only from durable command state, never assumed from a green CI.
+    callbackProcessingState: classifyCallbackProcessingState({ status: command.status }),
+  };
+}
+
+export async function renewCodingBridgePresence(input: {
+  clientId: string;
+  source?: string;
+  leaseSeconds?: number;
+  maxLeaseSeconds?: number;
+  metadata?: Record<string, unknown>;
+}) {
+  await ensureCodingControlBridgeTables();
+  const seconds = boundedLeaseSeconds(
+    input.leaseSeconds,
+    DEFAULT_LEASE_SECONDS,
+    input.maxLeaseSeconds ?? MAX_LEASE_SECONDS,
+  );
+  const now = new Date();
+  const leaseExpiresAt = new Date(now.getTime() + seconds * 1000);
+  const leaseToken = randomUUID();
+  const insertValues = {
+    clientId: input.clientId,
+    source: input.source ?? "chatgpt",
+    leaseToken,
+    leaseExpiresAt,
+    lastSeenAt: now,
+    metadataJson: input.metadata ?? {},
+  };
+  const updateValues = {
+    source: input.source ?? "chatgpt",
+    leaseToken,
+    leaseExpiresAt,
+    lastSeenAt: now,
+    metadataJson: input.metadata ?? {},
+    updatedAt: now,
+  };
+  const [row] = await db
+    .insert(aiCodingBridgePresenceTable)
+    .values(insertValues)
+    .onConflictDoUpdate({
+      target: aiCodingBridgePresenceTable.clientId,
+      set: updateValues,
+    })
+    .returning();
+  if (!row) throw new Error("Failed to renew bridge presence");
+  return row;
+}
+
+export async function getCodingBridgeAvailability(clientId: string) {
+  await ensureCodingControlBridgeTables();
+  const [row] = await db
+    .select()
+    .from(aiCodingBridgePresenceTable)
+    .where(eq(aiCodingBridgePresenceTable.clientId, clientId))
+    .limit(1);
+  if (!row) {
+    return {
+      clientId,
+      state: "UNAVAILABLE" as const,
+      leaseExpiresAt: null,
+      lastSeenAt: null,
+    };
+  }
+  return {
+    clientId,
+    state:
+      row.leaseExpiresAt.getTime() > Date.now()
+        ? ("ACTIVE" as const)
+        : ("UNAVAILABLE" as const),
+    leaseExpiresAt: row.leaseExpiresAt,
+    lastSeenAt: row.lastSeenAt,
+  };
+}
+
+/** Read-only correlated timeline; never exposes other bridge sources or tenants. */
+export async function getAiTaskBridgeTimeline(externalCommandId: string) {
+  await ensureCodingControlBridgeTables();
+  const [command] = await db.select().from(aiCodingBridgeCommandsTable).where(
+    and(eq(aiCodingBridgeCommandsTable.source, "ai-task-hub"), eq(aiCodingBridgeCommandsTable.externalCommandId, externalCommandId))
+  ).limit(1);
+  if (!command) return null;
+  const responses = await db.select({
+    id: aiCodingBridgeResponsesTable.id,
+    kind: aiCodingBridgeResponsesTable.kind,
+    message: aiCodingBridgeResponsesTable.message,
+    checkpoint: aiCodingBridgeResponsesTable.checkpointJson,
+    metadata: aiCodingBridgeResponsesTable.metadataJson,
+    createdAt: aiCodingBridgeResponsesTable.createdAt,
+  }).from(aiCodingBridgeResponsesTable)
+    .where(eq(aiCodingBridgeResponsesTable.commandId, command.id))
+    .orderBy(asc(aiCodingBridgeResponsesTable.createdAt)).limit(100);
+  return {
+    commandId: command.id,
+    status: command.status,
+    commandMetadata: command.metadataJson,
+    responses,
+  };
+}
+
+
+/** Read-only AI Task ChatGPT wake timeline, scoped to the exact DEV correlation. */
+export async function getAiTaskChatGptBridgeTimeline(commandId: string, correlationId: string) {
+  await ensureCodingControlBridgeTables();
+  const [command] = await db.select().from(aiCodingBridgeCommandsTable).where(and(
+    eq(aiCodingBridgeCommandsTable.id, commandId),
+    eq(aiCodingBridgeCommandsTable.source, "ai-core"),
+    eq(aiCodingBridgeCommandsTable.commandType, "EXTERNAL_AGENT_WORK"),
+    sql`${aiCodingBridgeCommandsTable.metadataJson} ->> 'correlationId' = ${correlationId}::text`,
+    sql`${aiCodingBridgeCommandsTable.metadataJson} ->> 'capability' = 'chatgpt:wake'`,
+    sql`COALESCE((${aiCodingBridgeCommandsTable.metadataJson} ->> 'devOnly')::boolean, false) = true`,
+  )).limit(1);
+  if (!command) return null;
+  const responses = await db.select({
+    id: aiCodingBridgeResponsesTable.id,
+    kind: aiCodingBridgeResponsesTable.kind,
+    message: aiCodingBridgeResponsesTable.message,
+    checkpoint: aiCodingBridgeResponsesTable.checkpointJson,
+    metadata: aiCodingBridgeResponsesTable.metadataJson,
+    createdAt: aiCodingBridgeResponsesTable.createdAt,
+  }).from(aiCodingBridgeResponsesTable)
+    .where(eq(aiCodingBridgeResponsesTable.commandId, command.id))
+    .orderBy(
+      asc(aiCodingBridgeResponsesTable.createdAt),
+      // Same-transaction checkpoint and terminal failure share the database NOW().
+      // The checkpoint must precede the FAILED response in AI Task's reducer.
+      sql`CASE WHEN ${aiCodingBridgeResponsesTable.kind} = 'CHECKPOINT' THEN 0
+               WHEN ${aiCodingBridgeResponsesTable.kind} IN ('FAILED','BLOCKER','COMPLETED') THEN 2
+               ELSE 1 END`,
+      asc(aiCodingBridgeResponsesTable.id),
+    ).limit(100);
+  return {
+    commandId: command.id,
+    status: command.status,
+    commandMetadata: command.metadataJson,
+    responses,
+  };
+}
+)
           )
         )
         AND command_type <> 'DEV_CONTINUITY_WATCH'
