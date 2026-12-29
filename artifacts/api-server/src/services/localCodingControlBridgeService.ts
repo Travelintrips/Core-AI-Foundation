@@ -545,6 +545,33 @@ async function publishPersistedCodingBridgeResponse(response: typeof aiCodingBri
   commandId:string; taskId?:string|null; kind:"ACK"|"PROGRESS"|"CHECKPOINT"|"BLOCKER"|"COMPLETED"|"FAILED";
   message:string; checkpoint?:Record<string,unknown>; metadata?:Record<string,unknown>;
 }) {
+  const [persistedCommand] = await db
+    .select({
+      commandType: aiCodingBridgeCommandsTable.commandType,
+      metadataJson: aiCodingBridgeCommandsTable.metadataJson,
+      source: aiCodingBridgeCommandsTable.source,
+    })
+    .from(aiCodingBridgeCommandsTable)
+    .where(eq(aiCodingBridgeCommandsTable.id, input.commandId))
+    .limit(1);
+  const persistedMetadata = persistedCommand?.metadataJson;
+  const isPersistedDeepSeekReview = persistedCommand?.source === "ai-core" &&
+    persistedCommand.commandType === "EXTERNAL_AGENT_WORK" &&
+    typeof persistedMetadata === "object" && persistedMetadata !== null &&
+    !Array.isArray(persistedMetadata) &&
+    (persistedMetadata as Record<string, unknown>)["assignedClientId"] === "openclaw-pc-worker-dev" &&
+    (persistedMetadata as Record<string, unknown>)["capability"] === "deepseek:review" &&
+    (persistedMetadata as Record<string, unknown>)["devOnly"] === true &&
+    (persistedMetadata as Record<string, unknown>)["reviewType"] === "ADVISORY_READ_ONLY" &&
+    (persistedMetadata as Record<string, unknown>)["browserProfile"] === "deepseek-dev" &&
+    (persistedMetadata as Record<string, unknown>)["noTools"] === true &&
+    (persistedMetadata as Record<string, unknown>)["noApi"] === true;
+  if (isPersistedDeepSeekReview) {
+    // The persisted command identity, not worker-supplied response metadata,
+    // confines both successful and failed reviewer responses to the DEV bridge.
+    return response;
+  }
+
   publishSafe({
     eventType: "coding.bridge.response.created",
     sourceModule: "coding-control-bridge",

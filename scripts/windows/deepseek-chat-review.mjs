@@ -135,8 +135,9 @@ async function findExistingReviewTarget(fetchImpl, WebSocketImpl, marker, signal
       const snapshot = await candidate.evaluate(`(()=>{const body=document.body.innerText||'';const users=[...document.querySelectorAll('.ds-message')].map(x=>x.innerText||'');return JSON.stringify({found:body.includes(${JSON.stringify(marker)})&&users.some(x=>x.includes(${JSON.stringify(marker)})),url:location.href})})()`);
       const state = JSON.parse(snapshot || "{}");
       if (state.found === true && state.url === target.url) return { target, page:candidate, existing:true };
-    } catch {
-      // An unrelated or closing DeepSeek tab is not a reason to replay a review.
+    } catch (error) {
+      candidate.close();
+      throw new Error("DEEPSEEK_EXISTING_TARGET_INSPECTION_FAILED");
     }
     candidate.close();
   }
@@ -174,7 +175,8 @@ export async function executeDeepSeekChatReview(work, options = {}) {
     if (signal?.aborted) throw new Error("DEEPSEEK_REVIEW_LEASE_LOST");
     let recoveredExistingConversation = Boolean(existing);
     if (existing) {
-      page = existing.page;
+      existing.page.close();
+      throw new Error("DEEPSEEK_EXISTING_REVIEW_REQUIRES_MANUAL_RECONCILIATION");
     } else {
       const target = await createDeepSeekTarget(fetchImpl);
       page = new CdpPage(WebSocketImpl, target.webSocketDebuggerUrl, 12_000);
@@ -191,12 +193,15 @@ export async function executeDeepSeekChatReview(work, options = {}) {
       }
       if (!ready) throw new Error("DEEPSEEK_COMPOSER_NOT_READY");
 
-      const composer = await page.evaluate(`(()=>{const b=[...document.querySelectorAll('[role="button"]')].find(x=>(x.innerText||'').trim()==='Search');if(b&&b.getAttribute('aria-pressed')==='true')b.click();return {searchDisabled:!b||b.getAttribute('aria-pressed')!=='true'}})()`);
-      if (!composer?.searchDisabled) throw new Error("DEEPSEEK_SEARCH_TOGGLE_STILL_ENABLED");
+      if (signal?.aborted) throw new Error("DEEPSEEK_REVIEW_LEASE_LOST");
+      const composer = await page.evaluate(`(()=>{const b=[...document.querySelectorAll('[role="button"]')].find(x=>(x.innerText||'').trim()==='Search');if(!b)return {state:'unknown'};const state=b.getAttribute('aria-pressed');if(state==='true')b.click();return {state:b.getAttribute('aria-pressed')}})()`);
+      if (composer?.state !== "false") throw new Error("DEEPSEEK_SEARCH_STATE_UNVERIFIED_OR_ENABLED");
 
+      if (signal?.aborted) throw new Error("DEEPSEEK_REVIEW_LEASE_LOST");
       const fillExpression = `(()=>{const t=document.querySelector('textarea[placeholder="Message DeepSeek"]');if(!t)throw new Error('composer_missing');const setter=Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set;setter.call(t,${JSON.stringify(prompt)});t.dispatchEvent(new Event('input',{bubbles:true}));t.dispatchEvent(new Event('change',{bubbles:true}));return {length:t.value.length,marker:t.value.includes(${JSON.stringify(marker)})}})()`;
       const fill = await page.evaluate(fillExpression);
       if (!fill?.marker || fill.length !== prompt.length) throw new Error("DEEPSEEK_PROMPT_FILL_NOT_VERIFIED");
+      if (signal?.aborted) throw new Error("DEEPSEEK_REVIEW_LEASE_LOST");
 
       const submitted = await page.evaluate(`(()=>{const t=document.querySelector('textarea[placeholder="Message DeepSeek"]');const b=[...document.querySelectorAll('[role="button"].ds-button--primary')].pop();if(!t||!t.value.includes(${JSON.stringify(marker)}))throw new Error('prompt_missing');if(!b||b.getAttribute('aria-disabled')==='true')throw new Error('send_button_unavailable');b.click();return {clicked:true}})()`);
       if (!submitted?.clicked) throw new Error("DEEPSEEK_SEND_NOT_CONFIRMED");

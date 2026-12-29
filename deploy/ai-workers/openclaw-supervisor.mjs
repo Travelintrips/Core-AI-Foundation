@@ -553,7 +553,12 @@ async function workLoop() {
         },
       });
       try {
-        await workHeartbeat.start();
+        const leaseStart = await workHeartbeat.start();
+        const leaseExempt = work?.commandType === "DEV_CONTINUITY_WATCH";
+        if (leaseStart.status !== "renewed" && !leaseExempt) {
+          log("claim renewal not positively confirmed; suppressing execution " + String(work.commandId) + " status=" + String(leaseStart.status));
+          continue;
+        }
         if (workHeartbeat.leaseLost) {
           log("claim lost before execution; suppressing stale work " + String(work.commandId));
           continue;

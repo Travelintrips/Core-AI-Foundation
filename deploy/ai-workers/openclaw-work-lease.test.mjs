@@ -156,7 +156,8 @@ import { readFileSync } from 'node:fs';
 test('OpenClaw supervisor renews the claim, emits progress, and suppresses stale results', () => {
   const source = readFileSync(new URL('./openclaw-supervisor.mjs', import.meta.url), 'utf8');
   assert.match(source, /createOpenClawWorkLeaseHeartbeat/);
-  assert.match(source, /await workHeartbeat\.start\(\)/);
+  assert.match(source, /const leaseStart = await workHeartbeat\.start\(\)/);
+  assert.match(source, /leaseStart\.status !== "renewed" && !leaseExempt/);
   assert.match(source, /if \(workHeartbeat\.leaseLost\)/);
   assert.match(source, /workHeartbeat\.stop\(\)/);
 });
@@ -183,4 +184,10 @@ test('Core AI progress persistence is fenced by client, claim token, and lease e
   assert.match(service, /claimToken/);
   assert.match(service, /claimLeaseExpiresAt/);
   assert.match(service, /NOW\(\)/);
+});
+test('does not execute supervisor work when the initial lease renewal is not confirmed', () => {
+  const source = readFileSync(new URL('./openclaw-supervisor.mjs', import.meta.url), 'utf8');
+  assert.match(source, /const leaseStart = await workHeartbeat\.start\(\)/);
+  assert.match(source, /leaseStart\.status !== "renewed" && !leaseExempt/);
+  assert.match(source, /claim renewal not positively confirmed; suppressing execution/);
 });

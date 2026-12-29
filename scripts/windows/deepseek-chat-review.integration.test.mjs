@@ -44,6 +44,8 @@ function makeCdpMocks(pageUrl = "https://chat.deepseek.com/a/chat/mock-conversat
       const expr = msg.params?.expression || "";
       if (expr.includes("document.title") && expr.includes("composer:")) {
         value = JSON.stringify({ url: target.url, title: "DeepSeek", composer: true });
+      } else if (expr.includes("state:b.getAttribute('aria-pressed')")) {
+        value = { state: "false" };
       } else if (expr.includes("searchDisabled")) {
         value = { searchDisabled: true };
       } else if (expr.includes("setter.call(t,") && expr.includes("return {length:t.value.length")) {
