@@ -300,6 +300,7 @@ jobs:
           STATIC_RESULT: ${{ needs.static.result }}
           TEST_RESULT: ${{ needs.test.result }}
           BUILD_RESULT: ${{ needs.build.result }}
+          POSTGRES_RESULT: ${{ needs.postgres-reconciliation-integration.result }}
         run: |
           set +e
           payload=$(node -e 'console.log(JSON.stringify({
@@ -332,7 +333,8 @@ jobs:
         if: >-
           needs.static.result != 'success' ||
           needs.test.result != 'success' ||
-          needs.build.result != 'success'
+          needs.build.result != 'success' ||
+          needs.postgres-reconciliation-integration.result != 'success'
         shell: bash
         run: |
           echo "::error::CI Verify parallel jobs did not all succeed."
