@@ -1069,6 +1069,7 @@ export async function claimCodingBridgeCommand(input: {
   clientId: string;
   targetCommandId?: string;
   leaseSeconds?: number;
+  deepSeekReviewOneShot?: boolean;
 }) {
   await ensureCodingControlBridgeTables();
   const leaseSeconds = boundedLeaseSeconds(
@@ -1082,6 +1083,23 @@ export async function claimCodingBridgeCommand(input: {
       FROM ai_platform.ai_coding_bridge_commands
       WHERE metadata_json ->> 'assignedClientId' = ${input.clientId}::text
         AND (${input.targetCommandId ?? null}::uuid IS NULL OR id = ${input.targetCommandId ?? null}::uuid)
+        AND (
+          ${input.deepSeekReviewOneShot !== true}::boolean
+          OR (
+            source = 'ai-core-chat'
+            AND command_type = 'EXTERNAL_AGENT_WORK'
+            AND task_id IS NOT NULL
+            AND metadata_json ->> 'assignedClientId' = 'openclaw-pc-worker-dev'
+            AND metadata_json ->> 'capability' = 'deepseek:review'
+            AND metadata_json ->> 'devOnly' = 'true'
+            AND metadata_json ->> 'reviewType' = 'ADVISORY_READ_ONLY'
+            AND metadata_json ->> 'browserProfile' = 'deepseek-dev'
+            AND metadata_json ->> 'noTools' = 'true'
+            AND metadata_json ->> 'noApi' = 'true'
+            AND metadata_json ->> 'taskId' = task_id::text
+            AND external_command_id = 'deepseek-review:' || task_id::text || ':1'
+          )
+        )
         AND command_type <> 'DEV_CONTINUITY_WATCH'
         -- A direct UUID target, SSE or expired claim cannot bypass
         -- the dedicated GPT02 recovery fencing issuer/worker protocol.
