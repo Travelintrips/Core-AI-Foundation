@@ -325,7 +325,8 @@ jobs:
               runId:process.env.GITHUB_RUN_ID,
               staticResult:process.env.STATIC_RESULT,
               testResult:process.env.TEST_RESULT,
-              buildResult:process.env.BUILD_RESULT
+              buildResult:process.env.BUILD_RESULT,
+              postgresIntegrationResult:process.env.POSTGRES_RESULT
             }
           }))')
           curl --silent --show-error --max-time 20 \
