@@ -237,9 +237,6 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
         });
         return new Response(JSON.stringify(result), { status: 200, headers: { "Content-Type": "application/json" } });
       });
-
-        return new Response(JSON.stringify(result), { status: 200, headers: { "Content-Type": "application/json" } });
-      });
       servicePool = databaseModule.pool;
       const serviceIdentity = await servicePool.query(
         "SELECT current_database() AS database_name, inet_server_addr()::text AS server_address",
