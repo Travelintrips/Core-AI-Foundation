@@ -194,6 +194,36 @@ jobs:
           SUPABASE_DEV_DATABASE_URL: postgresql://postgres.ci-test-only:postgres@ci-test-only.pooler.supabase.com:5432/ci_test
         run: pnpm run ci:test
 
+  postgres-reconciliation-integration:
+    name: DEV bridge reconciliation PostgreSQL integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+        with:
+          run_install: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Start disposable loopback PostgreSQL 16
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-16
+          sudo systemctl start postgresql
+          sudo -u postgres psql -v ON_ERROR_STOP=1 -c "ALTER ROLE postgres WITH PASSWORD 'postgres';"
+          sudo -u postgres createdb bridge_reconciliation_test
+          pg_isready -h 127.0.0.1 -p 5432 -U postgres
+      - name: Run DEV bridge reconciliation database and claim-fence integration
+        env:
+          APP_ENV: development
+          DEV_BRIDGE_RECONCILIATION_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/bridge_reconciliation_test
+        run: pnpm --filter @workspace/api-server exec vitest run src/services/__tests__/devBridgeReconciliationPostgres.integration.test.ts
+
   build:
     name: Build artifacts
     runs-on: ubuntu-latest
@@ -231,6 +261,7 @@ jobs:
       - static
       - test
       - build
+      - postgres-reconciliation-integration
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 3
@@ -241,6 +272,7 @@ jobs:
           STATIC_RESULT: ${{ needs.static.result }}
           TEST_RESULT: ${{ needs.test.result }}
           BUILD_RESULT: ${{ needs.build.result }}
+          POSTGRES_RESULT: ${{ needs.postgres-reconciliation-integration.result }}
         run: |
           {
             echo "## CI Verify"
@@ -250,6 +282,7 @@ jobs:
             echo "| Static checks and typecheck | $STATIC_RESULT |"
             echo "| Test suite | $TEST_RESULT |"
             echo "| Build artifacts | $BUILD_RESULT |"
+            echo "| DEV bridge PostgreSQL integration | $POSTGRES_RESULT |"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Report CI failure to incident inbox
@@ -258,7 +291,8 @@ jobs:
           github.event_name != 'pull_request' &&
           (needs.static.result != 'success' ||
            needs.test.result != 'success' ||
-           needs.build.result != 'success')
+           needs.build.result != 'success' ||
+          needs.postgres-reconciliation-integration.result != 'success')
         shell: bash
         env:
           ADMIN_API_KEY: ${{ secrets.ADMIN_API_KEY }}
