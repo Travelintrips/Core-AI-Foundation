@@ -179,3 +179,101 @@ describe("DEV bridge reconciliation service", () => {
     expect(result).toMatchObject({ recorded: true, alreadyRecorded: true, ledgerEntryId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" });
   });
 });
+
+describe("DEV bridge reconciliation race conflict", () => {
+  it("returns ALREADY_RECONCILED when the raced re-read has a different fingerprint or outcome", async () => {
+    setQueue();
+    const preview = await previewDevBridgeCommandReconciliation(commandId);
+    if (!preview.found) throw new Error("expected command preview");
+
+    setQueue();
+    mocks.execute
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({
+        rows: [{
+          id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+          snapshot_fingerprint: "b".repeat(64),
+          outcome: "CANCELLED_NOT_EXECUTED",
+        }],
+      });
+
+    const result = await recordDevBridgeCommandReconciliation({
+      commandId,
+      expectedFingerprint: preview.fingerprint,
+      reason: "Owner authorized administrative reconciliation of stale unclaimed DEV wake.",
+      actor: { id: 7, email: "owner@example.test", role: "owner" },
+    });
+
+    expect(result).toEqual({ recorded: false, code: "ALREADY_RECONCILED" });
+  });
+});
+
+describe("DEV bridge reconciliation raced insert outcomes", () => {
+  async function previewFingerprint(): Promise<string> {
+    setQueue();
+    const preview = await previewDevBridgeCommandReconciliation(commandId);
+    if (!preview.found) throw new Error("expected command preview");
+    return preview.fingerprint;
+  }
+
+  it("returns idempotent success when a concurrent insert commits the same fingerprint and outcome", async () => {
+    const fingerprint = await previewFingerprint();
+    setQueue();
+    mocks.execute
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({
+        rows: [{
+          id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          snapshot_fingerprint: fingerprint,
+          outcome: "CANCELLED_NOT_EXECUTED",
+        }],
+      });
+    const result = await recordDevBridgeCommandReconciliation({
+      commandId,
+      expectedFingerprint: fingerprint,
+      reason: "Owner authorized administrative reconciliation of stale unclaimed DEV wake.",
+      actor: { id: 7, email: "owner@example.test", role: "owner" },
+    });
+    expect(result).toMatchObject({
+      recorded: true, alreadyRecorded: true,
+      ledgerEntryId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      fingerprint,
+    });
+  });
+
+  it("rejects a concurrent insert with the same fingerprint but a different outcome", async () => {
+    const fingerprint = await previewFingerprint();
+    setQueue();
+    mocks.execute
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({
+        rows: [{
+          id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+          snapshot_fingerprint: fingerprint,
+          outcome: "HOLD",
+        }],
+      });
+    const result = await recordDevBridgeCommandReconciliation({
+      commandId,
+      expectedFingerprint: fingerprint,
+      reason: "Owner authorized administrative reconciliation of stale unclaimed DEV wake.",
+      actor: { id: 7, email: "owner@example.test", role: "owner" },
+    });
+    expect(result).toEqual({ recorded: false, code: "ALREADY_RECONCILED" });
+  });
+
+  it("fails closed when an insert conflict is followed by an empty ledger re-read", async () => {
+    const fingerprint = await previewFingerprint();
+    setQueue();
+    mocks.execute
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [] });
+    const result = await recordDevBridgeCommandReconciliation({
+      commandId,
+      expectedFingerprint: fingerprint,
+      reason: "Owner authorized administrative reconciliation of stale unclaimed DEV wake.",
+      actor: { id: 7, email: "owner@example.test", role: "owner" },
+    });
+    expect(result).toEqual({ recorded: false, code: "ALREADY_RECONCILED" });
+  });
+});

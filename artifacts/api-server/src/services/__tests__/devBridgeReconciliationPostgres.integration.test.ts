@@ -1,6 +1,7 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { Pool, type PoolClient } from "@workspace/db/pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 const testUrl = process.env["DEV_BRIDGE_RECONCILIATION_TEST_DATABASE_URL"];
 const enabled = Boolean(testUrl);
@@ -29,6 +30,15 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
   const responseConcurrentAck = "22222222-2222-4222-8222-222222222223";
   const commandConcurrentInsert = "33333333-3333-4333-8333-333333333333";
   const commandReceiverFirst = "44444444-4444-4444-8444-444444444444";
+  const commandConcurrentClaim = "55555555-5555-4555-8555-555555555555";
+  const commandClaimFirst = "66666666-6666-4666-8666-666666666666";
+  const responseClaimFirst = "66666666-6666-4666-8666-666666666667";
+  let claimCodingBridgeCommand: ((input: { clientId: string; targetCommandId?: string }) => Promise<{ status: string; metadata: Record<string, unknown> } | null>) | null = null;
+  let previewDevBridgeCommandReconciliation: ((commandId: string) => Promise<{ found: false; commandId: string } | { found: true; eligible: boolean; fingerprint: string; reasonCode: string }>) | null = null;
+  let recordDevBridgeCommandReconciliation: ((input: { commandId: string; expectedFingerprint: string; reason: string; actor: { id: number; email: string; role: string } }) => Promise<{ recorded: boolean; code?: string; reasonCode?: string }>) | null = null;
+  let servicePool: { end: () => Promise<void> } | null = null;
+  const previousAppEnv = process.env["APP_ENV"];
+  const previousProdDatabaseUrl = process.env["SUPABASE_PROD_DATABASE_URL"];
   const responseReceiverFirst = "44444444-4444-4444-8444-444444444445";
 
   async function asRole<T>(role: string, operation: (client: PoolClient) => Promise<T>): Promise<T> {
@@ -96,33 +106,136 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
     await pool.query("CREATE SCHEMA ai_platform");
     await pool.query(
       "CREATE TABLE ai_platform.ai_coding_bridge_commands (" +
-      "id uuid PRIMARY KEY, status text NOT NULL DEFAULT 'RECEIVED', metadata_json jsonb NOT NULL DEFAULT '{}'::jsonb); " +
+      "id uuid PRIMARY KEY, task_id uuid, external_command_id text NOT NULL DEFAULT '', source text NOT NULL DEFAULT 'test', " +
+      "command_type text NOT NULL DEFAULT 'INSTRUCTION', instruction text NOT NULL DEFAULT '', authority_json jsonb NOT NULL DEFAULT '{}'::jsonb, " +
+      "metadata_json jsonb NOT NULL DEFAULT '{}'::jsonb, status text NOT NULL DEFAULT 'RECEIVED', created_at timestamptz NOT NULL DEFAULT now(), received_at timestamptz NOT NULL DEFAULT now(), " +
+      "processed_at timestamptz, updated_at timestamptz NOT NULL DEFAULT now()); " +
       "CREATE TABLE ai_platform.ai_coding_bridge_responses (" +
       "id uuid PRIMARY KEY DEFAULT gen_random_uuid(), command_id uuid NOT NULL REFERENCES ai_platform.ai_coding_bridge_commands(id), " +
       "kind text NOT NULL, acknowledged_at timestamptz, metadata_json jsonb NOT NULL DEFAULT '{}'::jsonb, created_at timestamptz NOT NULL DEFAULT now());",
     );
     await pool.query(
-      "INSERT INTO ai_platform.ai_coding_bridge_commands(id) VALUES ($1),($2),($3),($4)",
-      [commandAck, commandConcurrentAck, commandConcurrentInsert, commandReceiverFirst],
+      "INSERT INTO ai_platform.ai_coding_bridge_commands(id) VALUES ($1),($2),($3),($4),($5),($6)",
+      [commandAck, commandConcurrentAck, commandConcurrentInsert, commandReceiverFirst, commandConcurrentClaim, commandClaimFirst],
     );
     await pool.query(
-      "INSERT INTO ai_platform.ai_coding_bridge_responses(id, command_id, kind) VALUES ($1,$2,'ACK'),($3,$4,'ACK'),($5,$6,'ACK')",
+      "INSERT INTO ai_platform.ai_coding_bridge_responses(id, command_id, kind) VALUES ($1,$2,'ACK'),($3,$4,'ACK'),($5,$6,'ACK'),($7,$8,'ACK')",
       [
         "5de26213-b847-4a67-951a-8b0cb8910579", commandAck,
         responseConcurrentAck, commandConcurrentAck,
         responseReceiverFirst, commandReceiverFirst,
+        responseClaimFirst, commandClaimFirst,
       ],
     );
+    const claimEventId = "d".repeat(64);
+    const claimChallenge = "c".repeat(64);
+    const claimTask = "Review stale GPT02 DEV wake command";
+    const claimTargetConversation = "6b0ebc30-4bec-83ec-a8e5-8ffebd97f2fe";
+    const claimOwnerChannel = "ai-engine-oauth:" + "d".repeat(64);
+    const claimMetadata = {
+      assignedClientId: "openclaw-dell-chatgpt-wake-dev",
+      capability: "chatgpt:wake",
+      devOnly: true,
+      explicitWorkerTarget: true,
+      conversationId: claimOwnerChannel,
+      targetConversationId: claimTargetConversation,
+      eventId: claimEventId,
+      correlationId: "gpt02-partial:" + claimEventId.slice(0, 48),
+      assistantAttestationChallenge: claimChallenge,
+      requestedInstructionHash: createHash("sha256").update(claimTask).digest("hex"),
+      wakeBinding: {
+        version: 1,
+        accountAlias: "GPT02",
+        ownerChannel: claimOwnerChannel,
+        targetConversationId: claimTargetConversation,
+        workerId: "openclaw-dell-chatgpt-wake-dev",
+        browserProfile: "gpt02-dell-dev",
+        bindingFingerprint: "8".repeat(64),
+      },
+    };
+    const claimAuthority = {
+      authority: "ai-core",
+      clientId: "openclaw-dell-chatgpt-wake-dev",
+      role: "bounded_device_executor",
+      policyVersion: 1,
+      capabilities: ["chatgpt:wake", "device:hostname", "tools:bounded"],
+      permissions: {
+        codingWorkspaceWrite: false,
+        gitCommit: false,
+        gitPush: false,
+        productionDeploy: false,
+      },
+    };
+    const claimInstruction = "DEV_CHATGPT_WAKE_V2 conversation=" + claimTargetConversation +
+      " event=" + claimEventId + " challenge=" + claimChallenge +
+      " task=" + Buffer.from(claimTask, "utf8").toString("base64url");
+    for (const [index, claimCommandId] of [commandConcurrentClaim, commandClaimFirst].entries()) {
+      await pool.query(
+        "UPDATE ai_platform.ai_coding_bridge_commands SET external_command_id=$2, source='ai-core', " +
+        "command_type='EXTERNAL_AGENT_WORK', instruction=$3, authority_json=$4::jsonb, metadata_json=$5::jsonb, " +
+        "created_at=NOW()-INTERVAL '2 days' WHERE id=$1",
+        [
+          claimCommandId,
+          "dev-chatgpt-wake:" + (index === 0 ? "e" : "f").repeat(64),
+          claimInstruction,
+          JSON.stringify(claimAuthority),
+          JSON.stringify(claimMetadata),
+        ],
+      );
+    }
     await pool.query("GRANT USAGE ON SCHEMA ai_platform TO service_role, limited_runtime");
     await pool.query("GRANT SELECT, INSERT, UPDATE, DELETE ON ai_platform.ai_coding_bridge_commands TO service_role");
     await pool.query("GRANT SELECT, INSERT, UPDATE, DELETE ON ai_platform.ai_coding_bridge_responses TO service_role");
     await pool.query(migration);
     await pool.query("GRANT SELECT, INSERT ON ai_platform.ai_coding_bridge_reconciliation_ledger TO limited_runtime");
+
+    // Bind the actual production claim function to this disposable loopback DB.
+    // The schema verifier is stubbed only because this fixture intentionally
+    // creates the exact tables/columns used by the claim SQL, not the full app schema.
+    process.env["APP_ENV"] = "production";
+    process.env["SUPABASE_PROD_DATABASE_URL"] = testUrl!;
+    vi.doMock("../codingControlBridgeSchemaService.js", () => ({
+      ensureCodingControlBridgeTables: vi.fn().mockResolvedValue(undefined),
+    }));
+    try {
+      const databaseModule = await import("@workspace/db");
+      servicePool = databaseModule.pool;
+      const serviceIdentity = await servicePool.query(
+        "SELECT current_database() AS database_name, inet_server_addr()::text AS server_address",
+      );
+      expect(serviceIdentity.rows[0]).toMatchObject({ database_name: "bridge_reconciliation_test" });
+      expect(serviceIdentity.rows[0]?.server_address).toMatch(/^(127\.0\.0\.1(?:\/32)?|::1)$/);
+      const claimColumns = await pool.query(
+        "SELECT column_name FROM information_schema.columns " +
+        "WHERE table_schema='ai_platform' AND table_name='ai_coding_bridge_commands'",
+      );
+      expect(claimColumns.rows.map(row => row.column_name)).toEqual(expect.arrayContaining([
+        "id", "task_id", "external_command_id", "source", "command_type", "instruction",
+        "authority_json", "metadata_json", "status", "received_at", "processed_at", "updated_at",
+      ]));
+      const bridgeService = await import("../localCodingControlBridgeService.js");
+      const reconciliationService = await import("../devBridgeCommandReconciliationService.js");
+      claimCodingBridgeCommand = bridgeService.claimCodingBridgeCommand;
+      previewDevBridgeCommandReconciliation = reconciliationService.previewDevBridgeCommandReconciliation;
+      recordDevBridgeCommandReconciliation = reconciliationService.recordDevBridgeCommandReconciliation;
+    } catch (error) {
+      await servicePool?.end().catch(() => undefined);
+      if (previousAppEnv === undefined) delete process.env["APP_ENV"];
+      else process.env["APP_ENV"] = previousAppEnv;
+      if (previousProdDatabaseUrl === undefined) delete process.env["SUPABASE_PROD_DATABASE_URL"];
+      else process.env["SUPABASE_PROD_DATABASE_URL"] = previousProdDatabaseUrl;
+      throw error;
+    }
   }, 30_000);
 
   afterAll(async () => {
+    await servicePool?.end().catch(() => undefined);
     await pool.query("DROP SCHEMA IF EXISTS ai_platform CASCADE").catch(() => undefined);
     await pool.end();
+    if (previousAppEnv === undefined) delete process.env["APP_ENV"];
+    else process.env["APP_ENV"] = previousAppEnv;
+    if (previousProdDatabaseUrl === undefined) delete process.env["SUPABASE_PROD_DATABASE_URL"];
+    else process.env["SUPABASE_PROD_DATABASE_URL"] = previousProdDatabaseUrl;
   });
 
   it("allows service_role access but keeps anonymous and non-BYPASSRLS ledger writes denied", async () => {
@@ -248,6 +361,91 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
     )).rejects.toThrow("BRIDGE_COMMAND_RECONCILED_IMMUTABLE");
   });
 
+  it("prevents the actual generic claim function from claiming while Owner reconciliation locks and records the command", async () => {
+    if (!claimCodingBridgeCommand) throw new Error("actual claimCodingBridgeCommand was not loaded against the disposable database");
+    const owner = await pool.connect();
+    try {
+      await owner.query("BEGIN");
+      await owner.query(
+        "SELECT id FROM ai_platform.ai_coding_bridge_commands WHERE id=$1 FOR UPDATE",
+        [commandConcurrentClaim],
+      );
+      await owner.query(
+        "INSERT INTO ai_platform.ai_coding_bridge_reconciliation_ledger " +
+        "(command_id, external_command_id, snapshot_fingerprint, outcome, reason_code, reason, actor_user_id, actor_email, actor_role, evidence_json) " +
+        "VALUES ($1, 'dev-chatgpt-wake:race-claim', $2, 'CANCELLED_NOT_EXECUTED', 'STALE_UNCLAIMED_DEV_WAKE', " +
+        "'Concurrent claim fence test', 7, 'owner@example.test', 'owner', '{}'::jsonb)",
+        [commandConcurrentClaim, "f".repeat(64)],
+      );
+
+      // The production claim uses FOR UPDATE SKIP LOCKED, so it must skip the
+      // Owner-locked row without waiting or changing its status.
+      const duringOwnerTransaction = await claimCodingBridgeCommand({
+        clientId: "cst-review-worker",
+        targetCommandId: commandConcurrentClaim,
+      });
+      expect(duringOwnerTransaction).toBeNull();
+
+      await owner.query("COMMIT");
+      const afterOwnerCommit = await claimCodingBridgeCommand({
+        clientId: "cst-review-worker",
+        targetCommandId: commandConcurrentClaim,
+      });
+      expect(afterOwnerCommit).toBeNull();
+
+      const ledger = await pool.query(
+        "SELECT count(*)::int AS count FROM ai_platform.ai_coding_bridge_reconciliation_ledger WHERE command_id=$1",
+        [commandConcurrentClaim],
+      );
+      expect(ledger.rows[0]?.count).toBe(1);
+      const state = await pool.query(
+        "SELECT status, metadata_json ? 'claimToken' AS has_claim_token " +
+        "FROM ai_platform.ai_coding_bridge_commands WHERE id=$1",
+        [commandConcurrentClaim],
+      );
+      expect(state.rows[0]).toEqual({ status: "RECEIVED", has_claim_token: false });
+    } catch (error) {
+      await owner.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      owner.release();
+    }
+  });
+
+  it("holds Owner reconciliation when the actual generic claim commits first", async () => {
+    if (!claimCodingBridgeCommand || !previewDevBridgeCommandReconciliation || !recordDevBridgeCommandReconciliation) {
+      throw new Error("actual claim and reconciliation services were not loaded against the disposable database");
+    }
+    const preview = await previewDevBridgeCommandReconciliation(commandClaimFirst);
+    if (!preview.found || !preview.eligible) throw new Error("claim-first fixture must be eligible before claim");
+    const claimed = await claimCodingBridgeCommand({
+      clientId: "openclaw-dell-chatgpt-wake-dev",
+      targetCommandId: commandClaimFirst,
+    });
+    expect(claimed).not.toBeNull();
+    expect(claimed?.status).toBe("PROCESSING");
+    expect(claimed?.metadata["claimToken"]).toEqual(expect.any(String));
+
+    const result = await recordDevBridgeCommandReconciliation({
+      commandId: commandClaimFirst,
+      expectedFingerprint: preview.fingerprint,
+      reason: "Owner authorized administrative reconciliation of stale unclaimed DEV wake.",
+      actor: { id: 7, email: "owner@example.test", role: "owner" },
+    });
+    expect(result).toMatchObject({ recorded: false, code: "HOLD", reasonCode: "COMMAND_NOT_RECEIVED" });
+
+    const state = await pool.query(
+      "SELECT status, metadata_json ? 'claimToken' AS has_claim_token " +
+      "FROM ai_platform.ai_coding_bridge_commands WHERE id=$1",
+      [commandClaimFirst],
+    );
+    expect(state.rows[0]).toEqual({ status: "PROCESSING", has_claim_token: true });
+    const ledger = await pool.query(
+      "SELECT count(*)::int AS count FROM ai_platform.ai_coding_bridge_reconciliation_ledger WHERE command_id=$1",
+      [commandClaimFirst],
+    );
+    expect(ledger.rows[0]?.count).toBe(0);
+  });
   it("serializes concurrent ACK consumption behind Owner reconciliation", async () => {
     const owner = await pool.connect();
     const receiver = await pool.connect();
