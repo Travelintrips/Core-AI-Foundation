@@ -1009,6 +1009,10 @@ export async function claimCodingBridgeCommand(input: {
       SELECT id, metadata_json ->> 'assignedClientId' AS assigned_client_id
       FROM ai_platform.ai_coding_bridge_commands
       WHERE metadata_json ->> 'assignedClientId' = ${input.clientId}::text
+        AND NOT EXISTS (
+          SELECT 1 FROM ai_platform.ai_coding_bridge_reconciliation_ledger AS reconciliation
+          WHERE reconciliation.command_id = ai_coding_bridge_commands.id
+        )
         AND (${input.targetCommandId ?? null}::uuid IS NULL OR id = ${input.targetCommandId ?? null}::uuid)
         AND command_type <> 'DEV_CONTINUITY_WATCH'
         -- A direct UUID target, SSE or expired claim cannot bypass
