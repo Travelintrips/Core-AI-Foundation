@@ -36,6 +36,16 @@ describe("external agent registry policy", () => {
     }
   });
 
+  it("grants the existing DELL PC worker only the bounded DeepSeek advisory review capability", () => {
+    expect(getExternalAgentRule("openclaw-pc-worker-dev")).toMatchObject({
+      source: "openclaw",
+      role: "bounded_device_executor",
+      capabilities: expect.arrayContaining(["tools:bounded", "device:hostname", "deepseek:review"]),
+      permissions: { codingWorkspaceWrite: false, gitCommit: false, gitPush: false, productionDeploy: false },
+    });
+    expect(getExternalAgentRule("openclaw-pc-worker-dev")?.capabilities).not.toContain("chatgpt:wake");
+  });
+
   it("grants PC2 only bounded DEV ChatGPT wake capability and no production permissions", () => {
     expect(getExternalAgentRule("openclaw-pc-worker-2")).toMatchObject({
       source: "openclaw",

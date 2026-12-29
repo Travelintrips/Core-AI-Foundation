@@ -1,0 +1,140 @@
+const DEFAULT_LEASE_SECONDS = 180;
+const MIN_LEASE_SECONDS = 60;
+const MAX_LEASE_SECONDS = 300;
+
+export function openClawWorkHeartbeatIntervalMs(leaseSeconds) {
+  const parsed = Number(leaseSeconds);
+  const bounded = Number.isFinite(parsed)
+    ? Math.max(MIN_LEASE_SECONDS, Math.min(MAX_LEASE_SECONDS, Math.floor(parsed)))
+    : DEFAULT_LEASE_SECONDS;
+  return Math.max(5_000, Math.min(60_000, Math.floor((bounded * 1_000) / 3)));
+}
+
+export function createOpenClawWorkLeaseHeartbeat(input) {
+  const work = input.work ?? {};
+  const commandId = String(work.commandId ?? '').trim();
+  const claimToken = String(work.claimToken ?? '').trim();
+  const clientId = String(input.clientId ?? '').trim();
+  const leaseSecondsValue = Number(work.leaseSeconds ?? DEFAULT_LEASE_SECONDS);
+  const leaseSeconds = Number.isFinite(leaseSecondsValue)
+    ? Math.max(MIN_LEASE_SECONDS, Math.min(MAX_LEASE_SECONDS, Math.floor(leaseSecondsValue)))
+    : DEFAULT_LEASE_SECONDS;
+  const enabled = Boolean(commandId && claimToken && clientId) &&
+    work.commandType !== 'DEV_CONTINUITY_WATCH';
+  const now = input.now ?? Date.now;
+  const setIntervalFn = input.setIntervalFn ?? setInterval;
+  const clearIntervalFn = input.clearIntervalFn ?? clearInterval;
+  const intervalMs = input.intervalMs ?? openClawWorkHeartbeatIntervalMs(leaseSeconds);
+  const request = input.request;
+  const onLeaseLost = input.onLeaseLost ?? (() => undefined);
+  const onError = input.onError ?? (() => undefined);
+
+  let timer = null;
+  let started = false;
+  let stopped = false;
+  let inFlight = false;
+  let lost = false;
+  let progressUnavailable = false;
+  let sequence = 0;
+  let startedAt = 0;
+  let lastRenewalAt = 0;
+
+  function loseLease(reason) {
+    if (lost) return;
+    lost = true;
+    stopped = true;
+    if (timer !== null) clearIntervalFn(timer);
+    timer = null;
+    try { onLeaseLost(reason); } catch { /* callback failures must not revive a lost claim */ }
+  }
+
+  async function heartbeatNow() {
+    if (!enabled || !started || stopped || lost || inFlight) return { status: 'skipped' };
+    inFlight = true;
+    try {
+      const renewResponse = await request(
+        `/ai/agent-runtime/work/${encodeURIComponent(commandId)}/renew`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ clientId, claimToken, leaseSeconds }),
+        },
+      );
+      if (renewResponse.status === 409) {
+        loseLease('CLAIM_REJECTED');
+        return { status: 'lost' };
+      }
+      if (!renewResponse.ok) throw new Error(`claim renewal HTTP ${renewResponse.status}`);
+      const renewBody = await renewResponse.json().catch(() => null);
+      if (renewBody?.renewed !== true) {
+        loseLease('CLAIM_NOT_RENEWED');
+        return { status: 'lost' };
+      }
+      lastRenewalAt = now();
+
+      if (!progressUnavailable) {
+        sequence += 1;
+        const elapsedSeconds = Math.max(0, Math.floor((now() - startedAt) / 1_000));
+        const claimMarker = String(work.metadata?.claimedAt ?? work.receivedAt ?? startedAt);
+        const progressMessage = `OpenClaw execution active; claim=${claimMarker}; elapsed=${elapsedSeconds}s; heartbeat=${sequence}.`;
+        const progressResponse = await request(
+          `/ai/agent-runtime/work/${encodeURIComponent(commandId)}/progress`,
+          {
+            method: 'POST',
+            body: JSON.stringify({ clientId, claimToken, message: progressMessage }),
+          },
+        );
+        if (progressResponse.status === 409) {
+          loseLease('PROGRESS_REJECTED');
+          return { status: 'lost' };
+        }
+        if (progressResponse.status === 404) {
+          progressUnavailable = true;
+          try { onError(new Error('progress endpoint is not available on the connected API version')); } catch { /* no-op */ }
+        } else if (!progressResponse.ok) {
+          throw new Error(`progress report HTTP ${progressResponse.status}`);
+        }
+      }
+      return { status: 'renewed' };
+    } catch (error) {
+      try { onError(error); } catch { /* no-op */ }
+      if (now() - lastRenewalAt >= leaseSeconds * 1_000 * 0.75) {
+        loseLease('LEASE_RENEWAL_TIMEOUT');
+        return { status: 'lost' };
+      }
+      return { status: 'error' };
+    } finally {
+      inFlight = false;
+    }
+  }
+
+  async function start() {
+    if (!enabled) return { status: 'disabled' };
+    if (started) return { status: 'already_started' };
+    started = true;
+    startedAt = now();
+    lastRenewalAt = startedAt;
+    const initial = await heartbeatNow();
+    if (!stopped && !lost) {
+      timer = setIntervalFn(() => { void heartbeatNow(); }, intervalMs);
+      timer?.unref?.();
+    }
+    return initial;
+  }
+
+  function stop() {
+    stopped = true;
+    if (timer !== null) clearIntervalFn(timer);
+    timer = null;
+  }
+
+  return {
+    start,
+    stop,
+    heartbeatNow,
+    get enabled() { return enabled; },
+    get leaseLost() { return lost; },
+    get progressUnavailable() { return progressUnavailable; },
+    get sequence() { return sequence; },
+    intervalMs,
+  };
+}

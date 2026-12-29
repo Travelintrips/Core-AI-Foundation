@@ -1,4 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
+import { createOpenClawWorkLeaseHeartbeat } from "./openclaw-work-lease.mjs";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { DatabaseSync } from "node:sqlite";
@@ -539,17 +540,42 @@ async function workLoop() {
       idleStreak = 0;
 
       log("claimed bounded work " + String(work.commandId));
-      const result = work?.metadata?.openClawExecutionProfile === "monitor-direct"
-        ? await runDirectMonitoring(work)
-        : await runOpenClawAgent(work);
-      queueResult(work, result);
-      const delivered = await flushResults();
-      log(
-        (delivered ? "reported " : "queued result ") +
-          (result.ok ? "COMPLETED" : "FAILED") +
-          " for " +
-          String(work.commandId),
-      );
+      const workHeartbeat = createOpenClawWorkLeaseHeartbeat({
+        work,
+        clientId: CLIENT_ID,
+        request: aiCoreRequest,
+        onLeaseLost: (reason) => {
+          log("work lease lost for " + String(work.commandId) + ": " + String(reason));
+          activeAgent?.kill("SIGTERM");
+        },
+        onError: (error) => {
+          log("work heartbeat error for " + String(work.commandId) + ": " + String(error?.message || error).slice(0, 180));
+        },
+      });
+      try {
+        await workHeartbeat.start();
+        if (workHeartbeat.leaseLost) {
+          log("claim lost before execution; suppressing stale work " + String(work.commandId));
+          continue;
+        }
+        const result = work?.metadata?.openClawExecutionProfile === "monitor-direct"
+          ? await runDirectMonitoring(work)
+          : await runOpenClawAgent(work);
+        if (workHeartbeat.leaseLost) {
+          log("claim lost during execution; suppressing stale result " + String(work.commandId));
+          continue;
+        }
+        queueResult(work, result);
+        const delivered = await flushResults();
+        log(
+          (delivered ? "reported " : "queued result ") +
+            (result.ok ? "COMPLETED" : "FAILED") +
+            " for " +
+            String(work.commandId),
+        );
+      } finally {
+        workHeartbeat.stop();
+      }
     } catch (error) {
       log(
         "work loop error: " +
