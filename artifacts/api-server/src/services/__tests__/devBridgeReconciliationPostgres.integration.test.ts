@@ -471,10 +471,14 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
       const ackUpdate = receiver.query(
         "UPDATE ai_platform.ai_coding_bridge_responses SET acknowledged_at=now() WHERE id=$1",
         [responseConcurrentAck],
+      ).then(
+        () => ({ error: null as unknown }),
+        (error: unknown) => ({ error }),
       );
       await waitForLockWait(receiverPid);
       await owner.query("COMMIT");
-      await expect(ackUpdate).rejects.toThrow("BRIDGE_RESPONSE_RECONCILED_IMMUTABLE");
+      const ackResult = await ackUpdate;
+      expect(ackResult.error).toMatchObject({ message: "BRIDGE_RESPONSE_RECONCILED_IMMUTABLE" });
     } catch (error) {
       await owner.query("ROLLBACK").catch(() => undefined);
       throw error;
@@ -504,10 +508,14 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
       const insertResponse = worker.query(
         "INSERT INTO ai_platform.ai_coding_bridge_responses(command_id,kind) VALUES ($1,'PROGRESS')",
         [commandConcurrentInsert],
+      ).then(
+        () => ({ error: null as unknown }),
+        (error: unknown) => ({ error }),
       );
       await waitForLockWait(workerPid);
       await owner.query("COMMIT");
-      await expect(insertResponse).rejects.toThrow("BRIDGE_RESPONSE_RECONCILED_IMMUTABLE");
+      const insertResult = await insertResponse;
+      expect(insertResult.error).toMatchObject({ message: "BRIDGE_RESPONSE_RECONCILED_IMMUTABLE" });
     } catch (error) {
       await owner.query("ROLLBACK").catch(() => undefined);
       throw error;
