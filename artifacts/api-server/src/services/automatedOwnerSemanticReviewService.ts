@@ -64,15 +64,14 @@ export interface SemanticReviewDiffFile {
 }
 
 function lineIsInChangedHunk(diffText: string, lineStart: number, lineEnd: number): boolean {
-  const ranges = [...diffText.matchAll(/^@@ -\\d+(?:,\\d+)? \\+(\\d+)(?:,(\\d+))? @@/gm)]
+  const ranges = [...diffText.matchAll(/^@@ -(\\d+)(?:,\\d+)? \\+(\\d+)(?:,(\\d+))? @@/gm)]
     .map((match) => {
-      const start = Number(match[1]);
-      const count = match[2] === undefined ? 1 : Number(match[2]);
-      return { start, end: start + Math.max(count, 1) - 1 };
+      const start = Number(match[2]);
+      const count = match[3] === undefined ? 1 : Number(match[3]);
+      return { start, end: count === 0 ? start - 1 : start + count - 1 };
     });
   return ranges.some((range) => lineStart >= range.start && lineEnd <= range.end);
 }
-
 function stableJson(value: unknown): string {
   return JSON.stringify(value);
 }
@@ -125,8 +124,7 @@ export function validateSemanticReviewCandidate(input: {
     if (!diffText.includes(finding.evidenceSnippet)) {
       return { accepted: false, reason: "FINDING_EVIDENCE_NOT_IN_DIFF" };
     }
-    const diffLines = diffText.split("\n");
-    if (finding.lineStart > diffLines.length || finding.lineEnd > diffLines.length) {
+    if (!lineIsInChangedHunk(diffText, finding.lineStart, finding.lineEnd)) {
       return { accepted: false, reason: "FINDING_LINE_RANGE_OUTSIDE_DIFF" };
     }
   }
