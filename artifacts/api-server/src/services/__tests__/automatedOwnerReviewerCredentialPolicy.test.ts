@@ -24,8 +24,8 @@ describe("Automated Owner Reviewer credential policy", () => {
       { name: "cst-owner-reviewer", scopes: ["*"] },
       { name: "cst-owner-reviewer", scopes: ["agent:work"] },
       { name: "cst-owner-reviewer", scopes: ["agent:presence"] },
-      { name: "cst-owner-reviewer", scopes: ["agent:presence", "agent:work"] },
-      { name: "cst-owner-reviewer", scopes: ["agent:presence", "agent:work", "model:chat", "admin"] },
+      { name: "cst-owner-reviewer", scopes: ["agent:presence", "agent:work", "model:chat"] },
+      { name: "cst-owner-reviewer", scopes: ["agent:presence", "agent:work", "admin"] },
       { name: "cst-owner-reviewer", scopes: ["agent:presence", "agent:work"], expiresAt: null },
       null,
     ]) {
