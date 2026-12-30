@@ -452,20 +452,22 @@ BEGIN
   -- locks on command/response/actor rows after acquiring the gate.
   PERFORM pg_advisory_xact_lock(2075, 20261230);
 
+  -- Check existence before the cascading fence lookup. A command deleted
+  -- after preview is a normal NOT_FOUND, not a missing-fence invariant failure.
+  -- This remains an MVCC read and takes no command/response tuple lock.
+  SELECT * INTO v_command
+  FROM ai_platform.ai_coding_bridge_commands
+  WHERE id = p_command_id;
+  IF NOT FOUND THEN
+    RETURN jsonb_build_object('recorded', false, 'code', 'NOT_FOUND');
+  END IF;
+
   SELECT * INTO v_fence
   FROM ai_platform.ai_coding_bridge_command_fence
   WHERE command_id = p_command_id
   FOR UPDATE;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'BRIDGE_COMMAND_FENCE_MISSING';
-  END IF;
-
-  -- READ COMMITTED MVCC read only: do not take command/response tuple locks.
-  SELECT * INTO v_command
-  FROM ai_platform.ai_coding_bridge_commands
-  WHERE id = p_command_id;
-  IF NOT FOUND THEN
-    RETURN jsonb_build_object('recorded', false, 'code', 'NOT_FOUND');
   END IF;
 
   SELECT * INTO v_actor
