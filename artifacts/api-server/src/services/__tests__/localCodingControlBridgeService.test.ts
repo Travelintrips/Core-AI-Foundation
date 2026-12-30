@@ -339,6 +339,35 @@ describe("bridge lease expiry enforcement", () => {
   });
 });
 
+describe("bridge terminal callback atomicity contract", () => {
+  it("guards the response insert behind a live claim update inside the same transaction", async () => {
+    const { readFileSync } = await import("node:fs");
+    const source = readFileSync(
+      new URL("../localCodingControlBridgeService.ts", import.meta.url),
+      "utf8",
+    );
+    const start = source.indexOf("export async function completeCodingBridgeCommand");
+    const end = source.indexOf("export async function getExternalAgentDiagnostic", start);
+    const complete = source.slice(start, end);
+    const transaction = complete.indexOf("await db.transaction(async (tx) => {");
+    const claimUpdate = complete.indexOf("UPDATE ai_platform.ai_coding_bridge_commands", transaction);
+    const noClaimReturn = complete.indexOf("if (!row) return null;", claimUpdate);
+    const responseInsert = complete.indexOf("tx.insert(aiCodingBridgeResponsesTable)", claimUpdate);
+    const terminalInsert = complete.indexOf("kind:verifiedStatus", responseInsert);
+    const returnPersisted = complete.indexOf("if(!persisted)return null;", transaction);
+    expect(transaction).toBeGreaterThanOrEqual(0);
+    expect(claimUpdate).toBeGreaterThan(transaction);
+    expect(noClaimReturn).toBeGreaterThan(claimUpdate);
+    expect(responseInsert).toBeGreaterThan(noClaimReturn);
+    expect(terminalInsert).toBeGreaterThan(responseInsert);
+    expect(returnPersisted).toBeGreaterThan(terminalInsert);
+    expect(complete.slice(claimUpdate, noClaimReturn)).toContain("claimToken");
+    expect(complete.slice(claimUpdate, noClaimReturn)).toContain("claimLeaseExpiresAt");
+    expect(complete.slice(responseInsert, terminalInsert + 100)).toContain("tx.insert(aiCodingBridgeResponsesTable)");
+    expect(complete).toContain('throw new Error("Failed to persist terminal bridge response")');
+  });
+});
+
 describe("DeepSeek one-shot claim isolation", () => {
   it("requires the explicit DEV one-shot flag and exact configured command id", async () => {
     const { readFileSync } = await import("node:fs");
