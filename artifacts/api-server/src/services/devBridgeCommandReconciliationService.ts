@@ -75,7 +75,11 @@ async function callDevReconciliationRpc<T>(name: string, args: Record<string, un
     // Do not include response bodies; PostgREST errors may contain schema details.
     throw new Error(`DEV reconciliation RPC ${name} failed with HTTP ${response.status}`);
   }
-  return await response.json() as T;
+  try {
+    return await response.json() as T;
+  } catch {
+    throw new Error(`DEV reconciliation RPC ${name} returned invalid JSON`);
+  }
 }
 
 type OwnerPreviewRpcResult =
@@ -163,6 +167,9 @@ function parseRecordDevBridgeCommandReconciliationResult(
     throw new Error("DEV reconciliation RPC returned an invalid record response");
   }
   if (value["recorded"] === false) {
+    if (value["ledgerEntryId"] !== undefined || value["alreadyRecorded"] !== undefined) {
+      throw new Error("DEV reconciliation RPC mixed failure and success fields");
+    }
     const code = value["code"];
     if (code !== "NOT_FOUND" && code !== "HOLD" && code !== "STALE_SNAPSHOT" && code !== "ALREADY_RECONCILED") {
       throw new Error("DEV reconciliation RPC returned an unknown record result code");
@@ -183,6 +190,9 @@ function parseRecordDevBridgeCommandReconciliationResult(
   }
   if (value["alreadyRecorded"] !== true && value["alreadyRecorded"] !== false) {
     throw new Error("DEV reconciliation RPC returned an invalid replay flag");
+  }
+  if (value["code"] !== undefined || value["reasonCode"] !== undefined) {
+    throw new Error("DEV reconciliation RPC mixed success and failure fields");
   }
   if (value["commandId"] !== expectedCommandId ||
       value["outcome"] !== "CANCELLED_NOT_EXECUTED" ||
