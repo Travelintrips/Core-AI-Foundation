@@ -340,9 +340,7 @@ export async function dispatchAutomatedOwnerReviewForGitHubEvent(input: {
     return { dispatched: false as const, reason: "PULL_REQUEST_EVENT_NOT_ELIGIBLE" };
   }
 
-  const githubToken = process.env["AI_CODING_GITHUB_TOKEN"]?.trim() ||
-    process.env["GITHUB_TOKEN"]?.trim() ||
-    process.env["GH_TOKEN"]?.trim() || "";
+  const githubToken = process.env["CST_OWNER_REVIEW_GITHUB_READ_TOKEN"]?.trim() || "";
   if (!githubToken) throw new Error("OWNER_REVIEW_GITHUB_READ_TOKEN_MISSING");
   const githubClient = createGitHubApiClient(githubToken);
   const verification = await verifyAutomatedOwnerReviewDeterministicGate({
