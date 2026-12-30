@@ -8,11 +8,11 @@ import {
 } from "../automatedOwnerReviewerCredentialPolicy.js";
 
 describe("Automated Owner Reviewer credential policy", () => {
-  it("accepts only the dedicated reviewer principal with presence and work scopes", () => {
+  it("accepts only the dedicated reviewer principal with presence, work, and model scopes", () => {
     expect(validateAutomatedOwnerReviewerCredentialRequest({
       name: AUTOMATED_OWNER_REVIEWER_CLIENT_ID,
-      scopes: ["agent:presence", "agent:work"],
-    })).toEqual({ valid: true, name: "cst-owner-reviewer", scopes: ["agent:presence", "agent:work"] });
+      scopes: ["agent:presence", "agent:work", "model:chat"],
+    })).toEqual({ valid: true, name: "cst-owner-reviewer", scopes: ["agent:presence", "agent:work", "model:chat"] });
   });
 
   it("rejects PC worker identity, broad scopes, wildcard, and extra fields", () => {
@@ -21,7 +21,8 @@ describe("Automated Owner Reviewer credential policy", () => {
       { name: "cst-owner-reviewer", scopes: ["*"] },
       { name: "cst-owner-reviewer", scopes: ["agent:work"] },
       { name: "cst-owner-reviewer", scopes: ["agent:presence"] },
-      { name: "cst-owner-reviewer", scopes: ["agent:presence", "agent:work", "model:chat"] },
+      { name: "cst-owner-reviewer", scopes: ["agent:presence", "agent:work"] },
+      { name: "cst-owner-reviewer", scopes: ["agent:presence", "agent:work", "model:chat", "admin"] },
       { name: "cst-owner-reviewer", scopes: ["agent:presence", "agent:work"], expiresAt: null },
       null,
     ]) {
