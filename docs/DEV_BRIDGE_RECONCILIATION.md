@@ -50,8 +50,8 @@ The claim query references the ledger table. Therefore the DEV migration must be
 8. Deploy the exact reviewed candidate to DEV only, with production unchanged.
 9. Verify the Owner preview endpoint against the original command. It must return the exact fingerprint and eligible decision.
 10. Obtain/confirm the separate Owner authorization to append the reconciliation record. Submit the same fingerprint and an audit reason.
-10. Verify the immutable ledger row and confirm the original command remains `RECEIVED` with its original ACK, while command and response mutation/worker claim are fenced.
-11. Only then proceed to a new synthetic E2E command. Never replay the historical command.
+11. Verify the immutable ledger row and confirm the original command remains `RECEIVED` with its original ACK, while command and response mutation/worker claim are fenced.
+12. Only then proceed to a new synthetic E2E command. Never replay the historical command.
 
 ## Rollback
 
