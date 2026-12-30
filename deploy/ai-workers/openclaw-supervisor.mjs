@@ -61,7 +61,7 @@ function ensureGatewayControlUiOrigins() {
     name: "Automated Owner Reviewer",
     workspace: reviewerWorkspace,
     agentDir: reviewerAgentDir,
-    model: "ai-core/ai-core-agent",
+    model: "ai-core-reviewer/ai-core-agent-chat",
     subagents: { ...(reviewerEntry.subagents || {}), allowAgents: [] },
     tools: {
       ...(reviewerEntry.tools || {}),
@@ -71,20 +71,30 @@ function ensureGatewayControlUiOrigins() {
     },
   };
 
-  const reviewerModelToken = (process.env.AI_CORE_MODEL_CHAT_TOKEN || "").trim();
-  const aiCoreProvider = config.models?.providers?.["ai-core"];
-  if (reviewerModelToken) {
-    if (!aiCoreProvider || ![
-      "${AI_CORE_SCOPED_AGENT_TOKEN}",
-      "${AI_CORE_MODEL_CHAT_TOKEN}",
-    ].includes(aiCoreProvider.apiKey)) {
-      throw new Error("AI Core provider token binding is unexpected; refusing to replace it");
-    }
-    aiCoreProvider.apiKey = "${AI_CORE_MODEL_CHAT_TOKEN}";
-    log("AI Core model provider bound to dedicated model-chat-only token");
-  } else if (aiCoreProvider?.apiKey === "${AI_CORE_MODEL_CHAT_TOKEN}") {
-    aiCoreProvider.apiKey = "${AI_CORE_SCOPED_AGENT_TOKEN}";
-    log("AI Core model provider reverted to main worker token binding");
+  // The reviewer gets a separate DEV-only provider. Never rewrite the
+  // existing "ai-core" provider used by the main OpenClaw worker.
+  config.models ||= {};
+  config.models.providers ||= {};
+  const modelChatToken = (process.env.AI_CORE_MODEL_CHAT_TOKEN || "").trim();
+  const devApiBase = (process.env.AI_CORE_DEV_BASE_URL || "http://core-ai-dev:3000/api").replace(/\/$/, "");
+  if (modelChatToken) {
+    config.models.providers["ai-core-reviewer"] = {
+      baseUrl: devApiBase + "/ai/agent-runtime/v1",
+      apiKey: "${AI_CORE_MODEL_CHAT_TOKEN}",
+      api: "openai-completions",
+      models: [{
+        id: "ai-core-agent-chat",
+        name: "AI Core DEV Reviewer Chat",
+        input: ["text"],
+        contextWindow: 128000,
+        maxTokens: 16384,
+        compat: { supportsTools: false },
+      }],
+    };
+    log("dedicated Owner reviewer provider bound to internal DEV API");
+  } else if (config.models.providers["ai-core-reviewer"]) {
+    delete config.models.providers["ai-core-reviewer"];
+    log("dedicated Owner reviewer provider removed because DEV model token is absent");
   }
 
   config.gateway ||= {};
