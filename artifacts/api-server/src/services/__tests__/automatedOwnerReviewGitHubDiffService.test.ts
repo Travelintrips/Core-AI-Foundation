@@ -86,6 +86,18 @@ describe("verified Owner review GitHub diff", () => {
     }
   });
 
+  it("never falls back to the general coding or GitHub worker token", async () => {
+    await expect(fetchVerifiedOwnerReviewDiff({
+      repository: "Travelintrips/Core-AI-Foundation",
+      pullRequestNumber: 2078,
+      env: {
+        AI_CODING_GITHUB_TOKEN: "general-write-token",
+        GITHUB_TOKEN: "general-token",
+        GH_TOKEN: "general-token",
+      },
+    })).rejects.toThrow("OWNER_REVIEW_GITHUB_READ_TOKEN_MISSING");
+  });
+
   it("rejects closed or merged pull requests", async () => {
     await expect(fetchVerifiedOwnerReviewDiff({
       repository: "Travelintrips/Core-AI-Foundation",
