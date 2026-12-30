@@ -278,16 +278,22 @@ export function isAutomatedOwnerReviewGitHubEventEligible(input: {
   baseSha: string;
   headSha: string;
   pullRequestNumber: number;
-}, allowedRepositories: string[]): boolean {
+}, allowedRepositories: string[], allowDevelop = false): boolean {
   return allowedRepositories.includes(input.repository) &&
     isAutomatedOwnerReviewTriggerEligible(input) &&
     !input.draft &&
-    input.baseBranch === "main" &&
+    (input.baseBranch === "main" || (allowDevelop && input.baseBranch === "develop")) &&
     input.headRepository === input.repository &&
     /^[a-f0-9]{40}$/.test(input.baseSha) &&
     /^[a-f0-9]{40}$/.test(input.headSha) &&
     Number.isSafeInteger(input.pullRequestNumber) &&
     input.pullRequestNumber > 0;
+}
+
+/** Separate, opt-in DEV advisory review for develop; never authorizes promotion. */
+export function isAutomatedOwnerReviewDevelopEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return isAutomatedOwnerReviewEnabled(env) &&
+    env["CST_AUTOMATED_OWNER_REVIEW_DEVELOP_ENABLED"] === "true";
 }
 
 export async function verifyAutomatedOwnerReviewDeterministicGate(input: {
@@ -351,7 +357,9 @@ export async function dispatchAutomatedOwnerReviewForGitHubEvent(input: {
     headRepository: binding.headRepository,
     draft: binding.draft,
   };
-  if (!isAutomatedOwnerReviewGitHubEventEligible(eventBinding, allowedRepositories)) {
+  if (!isAutomatedOwnerReviewGitHubEventEligible(
+    eventBinding, allowedRepositories, isAutomatedOwnerReviewDevelopEnabled(),
+  )) {
     return { dispatched: false as const, reason: "PULL_REQUEST_EVENT_NOT_ELIGIBLE" };
   }
 

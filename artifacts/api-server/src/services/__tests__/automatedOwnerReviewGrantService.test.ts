@@ -4,6 +4,7 @@ import {
   validateAutomatedOwnerReviewGrantBinding,
   isAutomatedOwnerReviewerDispatchEligible,
   isAutomatedOwnerReviewGitHubEventEligible,
+  isAutomatedOwnerReviewDevelopEnabled,
   isAutomatedOwnerReviewTriggerEligible,
   verifyAutomatedOwnerReviewDeterministicGate,
 } from "../automatedOwnerReviewGrantService.js";
@@ -81,6 +82,34 @@ describe("automatic Owner review PR event policy", () => {
     }
   });
 
+  it("permits develop only under an explicit DEV policy without expanding other eligibility", () => {
+    const develop = { ...event, baseBranch: "develop" };
+    expect(isAutomatedOwnerReviewGitHubEventEligible(develop, allowlist)).toBe(false);
+    expect(isAutomatedOwnerReviewGitHubEventEligible(develop, allowlist, true)).toBe(true);
+    for (const rejected of [
+      { ...develop, draft: true },
+      { ...develop, headRepository: "attacker/fork" },
+      { ...develop, repository: "OtherOrg/repo" },
+      { ...develop, baseBranch: "release" },
+      { ...develop, headSha: "bad" },
+    ]) expect(isAutomatedOwnerReviewGitHubEventEligible(rejected, allowlist, true)).toBe(false);
+    expect(isAutomatedOwnerReviewGitHubEventEligible(develop, [], true)).toBe(false);
+  });
+
+  it("requires DEV, the parent review policy, and explicit develop opt-in", () => {
+    const env = {
+      APP_ENV: "development",
+      CST_AUTOMATED_OWNER_REVIEW_ENABLED: "true",
+      CST_AUTOMATED_OWNER_REVIEW_DEVELOP_ENABLED: "true",
+      CST_OWNER_REVIEWER_PUBLIC_KEY: "-----BEGIN PUBLIC KEY-----test-only",
+    };
+    expect(isAutomatedOwnerReviewDevelopEnabled(env)).toBe(true);
+    expect(isAutomatedOwnerReviewDevelopEnabled({ ...env, APP_ENV: "production" })).toBe(false);
+    expect(isAutomatedOwnerReviewDevelopEnabled({ ...env, CST_AUTOMATED_OWNER_REVIEW_ENABLED: "false" })).toBe(false);
+    expect(isAutomatedOwnerReviewDevelopEnabled({ ...env, CST_AUTOMATED_OWNER_REVIEW_DEVELOP_ENABLED: undefined })).toBe(false);
+    expect(isAutomatedOwnerReviewDevelopEnabled({ ...env, CST_OWNER_REVIEWER_PUBLIC_KEY: undefined })).toBe(false);
+  });
+
   it("rejects untrusted forks, drafts, other repositories, and unsafe PR events", () => {
     const rejected = [
       { ...event, repository: "OtherOrg/repo" },
@@ -138,17 +167,18 @@ describe("deterministic CI gate before semantic review", () => {
     check: { status: string; conclusion: string | null },
     headSha = gateInput.headSha,
     calls: string[] = [],
+    baseBranch = gateInput.baseBranch,
   ) {
     return {
       async request(method: string, path: string) {
         calls.push(method + " " + path);
-        if (path.endsWith("/branches/main")) return { commit: { sha: gateInput.baseSha } };
+        if (path.endsWith("/branches/" + baseBranch)) return { commit: { sha: gateInput.baseSha } };
         if (path.endsWith("/pulls/2078")) {
           return {
             state: "open",
             merged: false,
             draft: false,
-            base: { ref: "main", sha: gateInput.baseSha },
+            base: { ref: baseBranch, sha: gateInput.baseSha },
             head: { sha: headSha },
             mergeable: true,
             mergeable_state: "clean",
@@ -173,6 +203,20 @@ describe("deterministic CI gate before semantic review", () => {
       gateClient({ status: "completed", conclusion: "success" }),
     );
     expect(result.status).toBe("PASSED");
+  });
+
+  it("requires exact-head CI and current develop base for opted-in develop reviews", async () => {
+    const develop = { ...gateInput, baseBranch: "develop" };
+    const calls: string[] = [];
+    const passed = await verifyAutomatedOwnerReviewDeterministicGate(
+      develop, gateClient({ status: "completed", conclusion: "success" }, gateInput.headSha, calls, "develop"),
+    );
+    expect(passed.status).toBe("PASSED");
+    expect(calls.some(call => call.endsWith("/branches/develop"))).toBe(true);
+    const failed = await verifyAutomatedOwnerReviewDeterministicGate(
+      develop, gateClient({ status: "completed", conclusion: "failure" }, gateInput.headSha, [], "develop"),
+    );
+    expect(failed.status).toBe("FAILED");
   });
 
   it("keeps semantic review blocked while CI is pending or failed", async () => {
