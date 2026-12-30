@@ -51,7 +51,10 @@ export function canonicalOwnerReviewDiffWithRanges(
   files: Array<{ path: string; diffText: string }>,
 ) {
   const separator = "\n--- OWNER REVIEW FILE ---\n";
-  const ordered = [...files].sort((a,b) => a.path.localeCompare(b.path));
+  // Preserve the legacy locale ordering and make comparator ties independent
+  // of input order. Any cross-host collation variance fails the bound SHA check.
+  const ordered = [...files].sort((a,b) => a.path.localeCompare(b.path) ||
+    (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   let cursor = 0;
   const ranges = ordered.map((file,index) => {
     const header = "FILE " + file.path + "\n";

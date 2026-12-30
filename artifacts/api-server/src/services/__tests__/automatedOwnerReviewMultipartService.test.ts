@@ -71,6 +71,18 @@ describe("multipart native candidate evidence (no authority)",()=>{
     const wrongResponse=JSON.stringify(wrong);
     expect(()=>validateOwnerReviewMultipartCandidate({binding:localBinding,files:localFiles,outputs:[{...outputs[0],response:wrongResponse,responseSha256:createHash("sha256").update(wrongResponse).digest("hex")}],synthesis:wrong})).toThrow("FINDING_OUTSIDE_CHUNK");
   });
+  it("rejects evidence spanning separate hunks and trailing deletions",()=>{
+    const localFiles=[{path:"src/changed.ts",diffText:"@@ -10,3 +10,2 @@\n+new line first\n context line\n-trailing deleted\n@@ -20 +20 @@\n+another new line"}];
+    const localBinding={...binding,diffSha256:ownerReviewDiffSha256(canonicalizeOwnerReviewDiff(localFiles))};
+    const localPlan=buildOwnerReviewMultipartPlan(localBinding,localFiles);
+    for(const snippet of ["-trailing deleted","context line\n-trailing deleted\n@@ -20 +20 @@\n+another new line"]){
+      const finding={id:"F-001",severity:"MINOR",category:"CORRECTNESS",file:"src/changed.ts",lineStart:10,lineEnd:11,title:"Out of range",evidenceSnippet:snippet,explanation:"This evidence is outside the new-file span.",recommendation:"Reject the unsupported finding."};
+      const candidate=review(["src/changed.ts"],{findings:[finding]});
+      const response=JSON.stringify(candidate);
+      const outputs=[{commitment:localPlan.commitment,ordinal:1,digest:localPlan.chunks[0].digest,response,responseSha256:createHash("sha256").update(response).digest("hex")}];
+      expect(()=>validateOwnerReviewMultipartCandidate({binding:localBinding,files:localFiles,outputs,synthesis:candidate})).toThrow("FINDING_OUTSIDE_CHUNK");
+    }
+  });
   it("rejects findings outside the exact reviewed chunk",()=>{
     const f={id:"F-001",severity:"MINOR",category:"CORRECTNESS",file:"src/a.ts",lineStart:1,lineEnd:1,title:"Misplaced evidence",evidenceSnippet:" 10000 characters of context",explanation:"This is an intentionally misplaced evidence snippet.",recommendation:"Reject the misplaced finding."};
     const index=plan.chunks.findIndex(c=>c.reviewedFiles.includes("src/a.ts")&&!c.text.includes(f.evidenceSnippet));

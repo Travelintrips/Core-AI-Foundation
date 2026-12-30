@@ -18,10 +18,10 @@ function fail(reason: string): never { throw new Error("OWNER_REVIEW_MULTIPART_"
 export function buildOwnerReviewMultipartPlan(binding: Binding, files: SemanticReviewDiffFile[]) {
   const manifest = createOwnerReviewChunkManifest(binding, files);
   // Use exactly the legacy canonicalizer's ranges, not a second ordering rule.
-  const {canonical,ranges} = canonicalOwnerReviewDiffWithRanges([...files].sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0));
+  const {canonical,ranges} = canonicalOwnerReviewDiffWithRanges(files);
   const bytes = Buffer.from(canonical,"utf8");
   if (manifest.totalBytes !== bytes.length || manifest.chunks.map(c=>c.text).join("") !== canonical ||
-      ranges.some(r=>!bytes.subarray(r.start,r.end).equals(Buffer.from(files.find(f=>f.path===r.path)!.diffText,"utf8")))) fail("CANONICAL_SCOPE_MISMATCH");
+      ranges.some(r=>{ const file=files.find(f=>f.path===r.path); return !file || !bytes.subarray(r.start,r.end).equals(Buffer.from(file.diffText,"utf8")); })) fail("CANONICAL_SCOPE_MISMATCH");
   const chunks = manifest.chunks.map(chunk => {
     const fragments = ranges.flatMap(range => {
       const start = Math.max(range.start, chunk.startByte);
@@ -47,16 +47,17 @@ export function buildOwnerReviewMultipartPlan(binding: Binding, files: SemanticR
 function anchoredEvidence(file: SemanticReviewDiffFile, fragment: {patchOffset:number;patch:string},
   finding: AutomatedOwnerSemanticReview["findings"][number]): boolean {
   let nextLine: number | undefined;
+  let hunkEnd = 0;
   let offset = 0;
   let span = "";
   const fragmentEnd = fragment.patchOffset + Buffer.byteLength(fragment.patch,"utf8");
   for (const line of file.diffText.match(/[^\n]*\n|[^\n]+$/g) ?? []) {
     const end = offset + Buffer.byteLength(line,"utf8");
-    const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
-    if (hunk) { nextLine = Number(hunk[1]); span = ""; }
+    const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/.exec(line);
+    if (hunk) { nextLine = Number(hunk[1]); hunkEnd=nextLine+Number(hunk[2]??1)-1; span = ""; }
     else if (nextLine !== undefined && (line.startsWith("+") || line.startsWith(" ") || line.startsWith("-"))) {
       if (offset >= fragment.patchOffset && end <= fragmentEnd &&
-          nextLine >= finding.lineStart && nextLine <= finding.lineEnd) {
+          nextLine <= hunkEnd && nextLine >= finding.lineStart && nextLine <= finding.lineEnd) {
         span += line;
         if (span.includes(finding.evidenceSnippet)) return true;
       } else span = "";

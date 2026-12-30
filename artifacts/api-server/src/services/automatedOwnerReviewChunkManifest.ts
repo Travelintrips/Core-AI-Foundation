@@ -34,11 +34,9 @@ export function createOwnerReviewChunkManifest(binding: Binding, files: DiffFile
         typeof f.diffText !== "string" || !f.diffText.trim() || !wellFormed(f.path) || !wellFormed(f.diffText))) {
     throw new Error("OWNER_REVIEW_CHUNK_SCOPE_INVALID");
   }
-  // Preserve the existing GitHub binding format. Stable code-unit ordering before
-  // the legacy locale comparator removes input-order dependence for comparator ties.
-  // A host with a different legacy ordering fails the exact digest check below.
-  const canonical = canonicalizeOwnerReviewDiff([...files].sort((a, b) =>
-    a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  // The shared canonicalizer owns the one ordering rule; the exact digest
+  // rejects any host-specific collation mismatch.
+  const canonical = canonicalizeOwnerReviewDiff(files);
   const totalBytes = Buffer.byteLength(canonical, "utf8");
   if (totalBytes > TOTAL_BYTES) throw new Error("OWNER_REVIEW_CHUNK_TOTAL_TOO_LARGE");
   if (ownerReviewDiffSha256(canonical) !== binding.diffSha256) throw new Error("OWNER_REVIEW_CHUNK_DIFF_MISMATCH");
