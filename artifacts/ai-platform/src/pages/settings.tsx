@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from "react";
+import { useInternalAuth } from "@/hooks/use-internal-auth";
+import { canIssueDedicatedOpenClawCredential, dedicatedOpenClawCredentialScopes, isDedicatedOpenClawCredential, type DedicatedOpenClawCredentialName } from "@/lib/dedicatedOpenClawCredential";
 import HandshakeSopSettings from "@/components/HandshakeSopSettings";
 import { Gpt02CustodyAttestationPanel } from "@/components/Gpt02CustodyAttestationPanel";
 import { useListSettings } from "@workspace/api-client-react";
@@ -298,9 +300,41 @@ function DevPingTestPanel() {
   );
 }
 
-function AgentCredentialsPanel() {
+export function AgentCredentialsPanel() {
   const [items, setItems] = useState<Array<{ id: string; name: string; scopes: string[]; isActive: boolean }>>([]);
   const [issued, setIssued] = useState("");
+  const { user, loading: authLoading } = useInternalAuth();
+  const canIssueDedicated = canIssueDedicatedOpenClawCredential(typeof window !== "undefined" ? window.location.origin : "", user, authLoading);
+  const dedicatedBusy = useRef(false);
+  const dedicatedGeneration = useRef(0);
+  const dedicatedToken = useRef<{ name: DedicatedOpenClawCredentialName; token: string } | null>(null);
+  const dedicatedSession = useRef({ allowed: canIssueDedicated, ownerId: user?.id });
+  dedicatedSession.current = { allowed: canIssueDedicated, ownerId: user?.id };
+  const [dedicatedIssuedName, setDedicatedIssuedName] = useState<DedicatedOpenClawCredentialName | null>(null);
+  const [dedicatedNotice, setDedicatedNotice] = useState("");
+  function clearDedicatedToken() {
+    dedicatedToken.current = null;
+    setDedicatedIssuedName(null);
+    setDedicatedNotice("");
+  }
+  useEffect(() => {
+    clearDedicatedToken();
+    return () => { dedicatedGeneration.current += 1; dedicatedToken.current = null; };
+  }, [canIssueDedicated, user?.id]);
+  async function copyDedicatedToken() {
+    if (!canIssueDedicated || !dedicatedToken.current || dedicatedBusy.current) return;
+    const secret = dedicatedToken.current;
+    const generation = dedicatedGeneration.current;
+    dedicatedBusy.current = true;
+    try {
+      await navigator.clipboard.writeText(secret.token);
+      if (generation !== dedicatedGeneration.current || dedicatedToken.current !== secret) return;
+      clearDedicatedToken();
+      setDedicatedNotice("Token copied once. Store it in approved secret management; clear clipboard after use.");
+    } catch {
+      if (generation === dedicatedGeneration.current && dedicatedToken.current === secret) setDedicatedNotice("Clipboard unavailable. Token remains available in this session for a user-initiated retry.");
+    } finally { dedicatedBusy.current = false; }
+  }
   // Retain only the encrypted ciphertext in this page session for a direct user-initiated retry.
   const [encryptedPchpDownload, setEncryptedPchpDownload] = useState("");
   const [pchpTest, setPchpTest] = useState<{
@@ -556,18 +590,28 @@ function AgentCredentialsPanel() {
     }
     setReviewerTokenVisible(true);
   }
-  async function issue(name: "openclaw-pc-worker-3" | "openclaw-pc-worker-dev" | "openclaw-travelintrips-dev" | "openclaw-vps-dev-consumer" | "openclaw-dell-chatgpt-wake-dev" | "openclaw-pchp-dev") {
+  async function issue(name: "openclaw-pc-worker-3" | "openclaw-pc-worker-dev" | "openclaw-travelintrips-dev" | "openclaw-vps-dev-consumer" | "openclaw-dell-chatgpt-wake-dev" | "openclaw-pchp-dev" | DedicatedOpenClawCredentialName) {
+    const dedicated = isDedicatedOpenClawCredential(name);
+    if (dedicated && (!canIssueDedicated || loading || refreshing || !lastRefresh || error || dedicatedBusy.current || dedicatedToken.current || items.some(item => item.name === name && item.isActive))) return;
+    const ownerId = user?.id;
+    const generation = dedicatedGeneration.current;
+    if (dedicated) { dedicatedBusy.current = true; clearDedicatedToken(); }
     setLoading(true); setError(""); setIssued(""); setEncryptedPchpDownload("");
     try {
       // Validate encrypted delivery BEFORE issuing a one-time worker secret.
       if (name === "openclaw-pchp-dev") await preflightPchpEncryption();
       const response = await fetch("/api/ai/agent-runtime/credentials", {
-        method: "POST", headers, credentials: "same-origin",
-        body: JSON.stringify({ name, scopes: (name === "openclaw-vps-dev-consumer" || name === "openclaw-pc-worker-dev" || name === "openclaw-travelintrips-dev" || name === "openclaw-pchp-dev") ? ["agent:presence", "agent:work"] : ["agent:presence", "agent:work", "model:chat"] }),
+        method: "POST", headers: dedicated ? { "Content-Type": "application/json" } : headers, credentials: "same-origin", cache: "no-store",
+        body: JSON.stringify({ name, scopes: dedicated ? dedicatedOpenClawCredentialScopes(name) : (name === "openclaw-vps-dev-consumer" || name === "openclaw-pc-worker-dev" || name === "openclaw-travelintrips-dev" || name === "openclaw-pchp-dev") ? ["agent:presence", "agent:work"] : ["agent:presence", "agent:work", "model:chat"] }),
       });
       if (!response.ok) throw new Error("Issuing credential failed (" + response.status + ")");
       const body = await response.json();
-      if (name === "openclaw-pchp-dev") {
+      if (dedicated) {
+        if (body.name !== name || typeof body.token !== "string" || !/^[A-Za-z0-9_-]{64}$/.test(body.token)) throw new Error("Invalid dedicated credential response; reconcile status before retry");
+        if (generation !== dedicatedGeneration.current || !dedicatedSession.current.allowed || dedicatedSession.current.ownerId !== ownerId) throw new Error("Owner session changed; reconcile status before retry");
+        dedicatedToken.current = { name, token: body.token };
+        setDedicatedIssuedName(name);
+      } else if (name === "openclaw-pchp-dev") {
         const encrypted = await encryptPchpWorkerToken(body.token);
         setEncryptedPchpDownload(encrypted);
         // Best-effort automatic download; browser may block downloads after an async request.
@@ -579,7 +623,7 @@ function AgentCredentialsPanel() {
         setIssued(body.token);
       }
       await refresh();
-    } catch (err) { setError(String(err)); } finally { setLoading(false); }
+    } catch (err) { setError(dedicated ? "Dedicated credential issuance not confirmed. Refresh credentials and reconcile before retry." : String(err)); } finally { if (dedicated) dedicatedBusy.current = false; setLoading(false); }
   }
   async function startPchpSopTest() {
     if (pchpTestBusy || pchpTest) return;
@@ -767,8 +811,18 @@ function AgentCredentialsPanel() {
           <Button onClick={() => void issue("openclaw-pc-worker-3")} disabled={loading || refreshing || items.some(item => item.name === "openclaw-pc-worker-3" && item.isActive)}>Issue Worker 3 credential</Button>
           <Button onClick={() => void issue("openclaw-vps-dev-consumer")} disabled={loading || refreshing || items.some(item => item.name === "openclaw-vps-dev-consumer" && item.isActive)}>Issue VPS DEV credential</Button>
           <Button onClick={() => void issue("openclaw-dell-chatgpt-wake-dev")} disabled={loading || refreshing || items.some(item => item.name === "openclaw-dell-chatgpt-wake-dev" && item.isActive)}>Issue DELL Wake DEV credential</Button>
+          {canIssueDedicated && <>
+            <Button onClick={() => void issue("cst-owner-reviewer")} disabled={loading || refreshing || !lastRefresh || !!error || !!dedicatedIssuedName || items.some(item => item.name === "cst-owner-reviewer" && item.isActive)}>Issue Automated Owner Reviewer DEV</Button>
+            <Button onClick={() => void issue("cst-openclaw-model")} disabled={loading || refreshing || !lastRefresh || !!error || !!dedicatedIssuedName || items.some(item => item.name === "cst-openclaw-model" && item.isActive)}>Issue OpenClaw Model DEV</Button>
+          </>}
           <Button variant="outline" onClick={() => void refresh()} disabled={refreshing}>{refreshing ? "Refreshing…" : "Refresh credentials"}</Button>
         </div>
+        {canIssueDedicated && dedicatedIssuedName && <div className="space-y-2 rounded-md border p-3">
+          <p className="text-sm">One-time {dedicatedIssuedName} token. Copy directly into approved secret management. It is not displayed or persisted in the browser.</p>
+          <Button type="button" variant="outline" disabled={loading} onClick={() => void copyDedicatedToken()}>Copy token once</Button>
+          <Button type="button" variant="ghost" onClick={clearDedicatedToken}>Clear token</Button>
+        </div>}
+        {canIssueDedicated && dedicatedNotice && <p role="status" className="text-sm text-muted-foreground">{dedicatedNotice}</p>}
         {encryptedPchpDownload && (
           <div role="status" className="space-y-2 rounded-md border p-3">
             <p className="text-sm">PCHP DEV credential issued and encrypted. The plaintext is intentionally not shown. If the automatic download did not appear, download the encrypted file directly here before leaving this page.</p>
@@ -780,7 +834,7 @@ function AgentCredentialsPanel() {
         {issued && <div className="space-y-2"><Label htmlFor="issued-worker-token">One-time token (store securely; do not send via chat)</Label><Input id="issued-worker-token" value={issued} readOnly autoComplete="off" /><Button variant="outline" onClick={() => setIssued("")}>Hide token</Button></div>}
         {items.map(item => <div key={item.id} className="flex items-center justify-between gap-3 border-b py-2 text-sm">
           <span>{item.name} — {item.isActive ? "Active" : "Revoked"} ({item.scopes.join(", ")})</span>
-          {item.isActive && <Button variant="outline" disabled={loading} onClick={() => void revoke(item.id)}>Revoke</Button>}
+          {item.isActive && (!isDedicatedOpenClawCredential(item.name) || canIssueDedicated) && <Button variant="outline" disabled={loading || (isDedicatedOpenClawCredential(item.name) && !!dedicatedIssuedName)} onClick={() => void revoke(item.id)}>Revoke</Button>}
         </div>)}
       </CardContent>
     </Card>
