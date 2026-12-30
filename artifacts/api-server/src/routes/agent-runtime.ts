@@ -28,6 +28,7 @@ import {
 import { fetchVerifiedOwnerReviewDiff } from "../services/automatedOwnerReviewGitHubDiffService.js";
 import { signAutomatedOwnerReviewCandidate } from "../services/automatedOwnerReviewReceiptSigningService.js";
 import { consumeAutomatedOwnerReviewReceipt } from "../services/automatedOwnerReviewReplayService.js";
+import { isAutomatedOwnerReviewEnabled } from "../services/automatedOwnerReviewReceipt.js";
 
 const router = Router();
 
@@ -126,6 +127,35 @@ const AutomatedOwnerReviewBindingRequest = z.object({
   headSha: z.string().regex(/^[a-f0-9]{40}$/),
   diffSha256: z.string().regex(/^[a-f0-9]{64}$/),
 }).strict();
+
+router.post("/ai/agent-runtime/owner-review/preview", ...ownerOnly, requireSameOrigin, async (req, res): Promise<void> => {
+  if (!isAutomatedOwnerReviewEnabled()) {
+    res.status(503).json({ error: "AUTOMATED_OWNER_REVIEW_DISABLED" }); return;
+  }
+  const parsed = z.object({
+    repository: z.string().regex(/^Travelintrips\/[A-Za-z0-9._-]+$/).max(200),
+    pullRequestNumber: z.number().int().positive().safe(),
+  }).strict().safeParse(req.body);
+  if (!parsed.success) { res.status(400).json({ error: "INVALID_OWNER_REVIEW_TARGET" }); return; }
+  try {
+    const diff = await fetchVerifiedOwnerReviewDiff(parsed.data);
+    res.setHeader("Cache-Control", "no-store");
+    res.json({
+      binding: {
+        repository: diff.repository,
+        pullRequestNumber: diff.pullRequestNumber,
+        baseSha: diff.baseSha,
+        headSha: diff.headSha,
+        diffSha256: diff.diffSha256,
+      },
+      changedFiles: diff.changedFiles,
+      diffBytes: Buffer.byteLength(diff.canonicalDiff, "utf8"),
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    res.status(409).json({ error: message });
+  }
+});
 
 router.post("/ai/agent-runtime/owner-review/grants", ...ownerOnly, requireSameOrigin, async (req, res): Promise<void> => {
   const parsed = AutomatedOwnerReviewBindingRequest.safeParse(req.body);
