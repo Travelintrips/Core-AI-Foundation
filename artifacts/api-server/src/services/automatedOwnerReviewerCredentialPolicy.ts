@@ -32,3 +32,21 @@ export function validateAutomatedOwnerReviewerCredentialRequest(
 export function automatedOwnerReviewerCredentialExpiry(now = Date.now()): Date {
   return new Date(now + AUTOMATED_OWNER_REVIEWER_TOKEN_TTL_MS);
 }
+
+/**
+ * The authenticated service-token principal must match the requested reviewer
+ * client ID in both directions. A general OpenClaw worker token cannot claim
+ * reviewer work, and the reviewer token cannot act as another worker.
+ */
+export function isAutomatedOwnerReviewerIdentityAllowed(
+  authenticatedServiceName: string | undefined,
+  requestedClientId: string,
+): boolean {
+  if (requestedClientId === AUTOMATED_OWNER_REVIEWER_CLIENT_ID) {
+    return authenticatedServiceName === AUTOMATED_OWNER_REVIEWER_CLIENT_ID;
+  }
+  if (authenticatedServiceName === AUTOMATED_OWNER_REVIEWER_CLIENT_ID) {
+    return false;
+  }
+  return true;
+}
