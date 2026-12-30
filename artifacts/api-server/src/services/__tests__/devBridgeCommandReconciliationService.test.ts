@@ -148,6 +148,12 @@ describe("DEV bridge reconciliation service", () => {
     expect(mocks.fetch).toHaveBeenCalledTimes(1);
   });
 
+  it("rejects an HTTP 200 RPC response that is not valid JSON", async () => {
+    mocks.fetch.mockResolvedValueOnce(new Response("not-json", { status: 200 }));
+    await expect(previewDevBridgeCommandReconciliation(commandId))
+      .rejects.toThrow("DEV reconciliation RPC preview_dev_bridge_command_reconciliation_rpc returned invalid JSON");
+  });
+
   it("rejects an HTTP 200 RPC body with an unknown record shape", async () => {
     const preview = await previewDevBridgeCommandReconciliation(commandId);
     if (!preview.found) throw new Error("expected command preview");
