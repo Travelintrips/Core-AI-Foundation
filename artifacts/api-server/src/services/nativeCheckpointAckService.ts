@@ -28,18 +28,28 @@ export async function acknowledgeNativeCheckpoint(input: {
   return db.transaction(async tx => {
     // Acquire the bridge write gate before SELECT FOR UPDATE on command/response.
     await tx.execute(sql`SELECT pg_advisory_xact_lock(2075, 20261230)`);
-    const result = await tx.execute(sql`
-      SELECT c.id AS command_id, c.status, c.metadata_json AS command_metadata,
-        r.id AS response_id, r.kind, r.checkpoint_json, r.metadata_json AS response_metadata,
-        r.created_at AS checkpoint_created_at, r.acknowledged_at,
-        (SELECT terminal.message FROM ai_platform.ai_coding_bridge_responses terminal
-          WHERE terminal.command_id = c.id AND terminal.kind = 'FAILED'
-          ORDER BY terminal.created_at DESC LIMIT 1) AS native_reply
-      FROM ai_platform.ai_coding_bridge_responses r
-      JOIN ai_platform.ai_coding_bridge_commands c ON c.id = r.command_id
-      WHERE c.id = ${input.commandId}::uuid AND r.id = ${input.responseId}::uuid
-      FOR UPDATE OF c, r
-    `);
+    let result: Awaited<ReturnType<typeof tx.execute>>;
+    try {
+      result = await tx.execute(sql`
+        SELECT c.id AS command_id, c.status, c.metadata_json AS command_metadata,
+          r.id AS response_id, r.kind, r.checkpoint_json, r.metadata_json AS response_metadata,
+          r.created_at AS checkpoint_created_at, r.acknowledged_at,
+          (SELECT terminal.message FROM ai_platform.ai_coding_bridge_responses terminal
+            WHERE terminal.command_id = c.id AND terminal.kind = 'FAILED'
+            ORDER BY terminal.created_at DESC LIMIT 1) AS native_reply
+        FROM ai_platform.ai_coding_bridge_responses r
+        JOIN ai_platform.ai_coding_bridge_commands c ON c.id = r.command_id
+        WHERE c.id = ${input.commandId}::uuid AND r.id = ${input.responseId}::uuid
+        -- Never wait on a pre-existing tuple lock while holding the global
+        -- gate. The caller can retry after the competing writer commits.
+        FOR UPDATE OF c, r NOWAIT
+      `);
+    } catch (error) {
+      if (isObj(error) && error["code"] === "55P03") {
+        return { acknowledged: false, code: "CHECKPOINT_BUSY_RETRY" };
+      }
+      throw error;
+    }
     const row = result.rows?.[0];
     if (!row || row["kind"] !== "CHECKPOINT" || row["status"] !== "FAILED" ||
       row["acknowledged_at"] !== null || !isObj(row["command_metadata"]) ||
