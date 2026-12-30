@@ -46,17 +46,23 @@ The claim query references the ledger table. Therefore the DEV migration must be
 4. Apply `src/migrations/20261229_dev_bridge_reconciliation_ledger.sql` manually to CST-DEV.
 5. Apply `src/migrations/20261230_dev_bridge_reconciliation_owner_rpc.sql` manually to CST-DEV. It adds only service-role-executable public SECURITY INVOKER RPC wrappers; privileged functions stay in the non-exposed `ai_platform` schema and re-read the active Owner from `ai_platform.internal_users`.
 6. Apply `src/migrations/20261230_dev_bridge_reconciliation_preview_rpc.sql` manually to CST-DEV. It adds a read-only SECURITY DEFINER snapshot function and public SECURITY INVOKER wrapper, executable only by `service_role`. The API invokes it only after the authenticated Owner route gates pass. It does not grant runtime SELECT or change RLS policies.
-7. Verify RLS/role access, unique command constraint, append-only ledger, command immutability, response mutation fence, and effective function owner/execute grants for `PUBLIC`, `anon`, `authenticated`, `aicore_dev_runtime`, and `service_role`.
-8. Deploy the exact reviewed candidate to DEV only, with production unchanged.
-9. Verify the Owner preview endpoint against the original command. It must return the exact fingerprint and eligible decision.
-10. Obtain/confirm the separate Owner authorization to append the reconciliation record. Submit the same fingerprint and an audit reason.
-11. Verify the immutable ledger row and confirm the original command remains `RECEIVED` with its original ACK, while command and response mutation/worker claim are fenced.
-12. Only then proceed to a new synthetic E2E command. Never replay the historical command.
+7. In the same dedicated CST-DEV migration session, set `ai_core.dev_migration_authorized = 'true'` and apply `scripts/migrations/20261108_gpt02_dev_recovery_reservations.sql`. Verify its ownership/RLS preconditions; this migration creates the reservation schema only and does not create a reservation or dispatch work.
+8. Keep the same explicitly authorized DEV session and apply `scripts/migrations/20261108_gpt02_dev_recovery_lineage_lease.sql`. Verify the reservation table owner, RLS state, lineage constraints and triggers.
+9. Keep the same explicitly authorized DEV session and apply `scripts/migrations/20261109_gpt02_dev_generic_claim_candidate_barrier.sql`. Verify the runtime has no SELECT on either recovery table and the generic claim exclusion is installed.
+10. Quiesce all CST-DEV bridge writers, confirm the exact reviewed migration SHA, and apply `src/migrations/20261230_dev_bridge_reconciliation_p1_hardening.sql` manually. This is the final migration in the sequence: it first commits revocation of direct ledger INSERT, then in a second transaction installs the global write gate, backfills and verifies the per-command fence, and updates the Owner record RPC. It uses a 10-second lock timeout and fails closed.
+11. Before unquiescing writers, verify: all six Owner RPC signatures exist; public wrappers are owned by `postgres`; `service_role` has the required EXECUTE privileges; no application principal (including inherited membership or `SET ROLE service_role`) has effective EXECUTE; `service_role` has no direct ledger INSERT; every command has exactly one fence; fence state agrees with the ledger; append-only/RLS and command/response immutability remain enabled. Confirm ordinary DML returns the documented retryable `BRIDGE_RECONCILIATION_WRITE_GATE_BUSY` / SQLSTATE `55P03` when the gate is already held.
+12. Deploy the exact reviewed candidate to DEV only, with production unchanged. Unquiesce bridge writers only after the post-migration checks pass.
+13. Verify the Owner preview endpoint against the original command. It must return the exact fingerprint and eligible decision.
+14. Obtain/confirm the separate Owner authorization to append the reconciliation record. Submit the same fingerprint and an audit reason.
+15. Verify the immutable ledger row and confirm the original command remains `RECEIVED` with its original ACK, while command and response mutation/worker claim are fenced.
+16. Only then proceed to a new synthetic E2E command. Never replay the historical command.
 
 ## Rollback
 
 - Do not delete ledger rows or restore worker eligibility for a reconciled command.
 - If the application candidate must be rolled back, preserve the database ledger and all command/response mutation triggers. The fences must remain active even if older application code is restored.
+- The hardening migration intentionally commits direct ledger INSERT revocation before its second DDL transaction. If that later transaction fails, keep direct INSERT revoked and the bridge fail-closed; diagnose and resume/reapply the reviewed migration after confirming its idempotent preconditions. Do not restore direct `service_role` ledger INSERT as a workaround.
+- Direct DML that cannot acquire the shared advisory gate fails promptly with SQLSTATE `55P03`; callers must retry the entire transaction, not continue a partially executed transaction.
 - The migration is not routinely rolled back by dropping the table. Preserve its audit history.
 - The migration's embedded rollback note permits removal only when the ledger is empty and after a separate reviewed DEV-only rollback.
 - Do not apply this migration or route to PROD as part of this task.
