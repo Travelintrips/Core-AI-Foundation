@@ -1112,6 +1112,47 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
     }
   });
 
+  it("native ACK NOWAIT avoids a cycle with a transaction holding command and response row locks", async () => {
+    const commandId = commandRCLockWait;
+    const responseId = responseRCLockWait;
+    const prelocker = await pool.connect();
+    const ack = await pool.connect();
+    try {
+      await prelocker.query("BEGIN");
+      await prelocker.query(
+        "SELECT c.id, r.id FROM ai_platform.ai_coding_bridge_commands c " +
+        "JOIN ai_platform.ai_coding_bridge_responses r ON r.command_id=c.id " +
+        "WHERE c.id=$1 AND r.id=$2 FOR UPDATE OF c, r",
+        [commandId, responseId],
+      );
+
+      await ack.query("BEGIN");
+      await ack.query("SELECT pg_advisory_xact_lock(2075, 20261230)");
+      const result = await ack.query(
+        "SELECT c.id, r.id FROM ai_platform.ai_coding_bridge_commands c " +
+        "JOIN ai_platform.ai_coding_bridge_responses r ON r.command_id=c.id " +
+        "WHERE c.id=$1 AND r.id=$2 FOR UPDATE OF c, r NOWAIT",
+        [commandId, responseId],
+      ).then(
+        () => ({ error: null as unknown }),
+        error => ({ error }),
+      );
+      expect(result.error).toMatchObject({ code: "55P03" });
+      await ack.query("ROLLBACK");
+
+      // The ACK transaction releases the gate immediately; the prelocker can
+      // then end normally. The service maps this contention to CHECKPOINT_BUSY_RETRY.
+      await prelocker.query("ROLLBACK");
+    } catch (error) {
+      await ack.query("ROLLBACK").catch(() => undefined);
+      await prelocker.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      ack.release();
+      prelocker.release();
+    }
+  });
+
   it("keeps REPEATABLE READ read-only and unrelated-table writes available", async () => {
     const client = await pool.connect();
     try {
