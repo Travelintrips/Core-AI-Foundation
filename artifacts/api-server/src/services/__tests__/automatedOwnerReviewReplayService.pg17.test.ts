@@ -38,10 +38,7 @@ vi.mock("@workspace/db", async () => {
 
 import { readFile } from "node:fs/promises";
 import * as candidateStorage from "@workspace/db";
-import {
-  consumeAutomatedOwnerReviewReceipt,
-  type AutomatedOwnerReviewReplayRecord,
-} from "../automatedOwnerReviewReplayService.js";
+import { consumeAutomatedOwnerReviewReceipt } from "../automatedOwnerReviewReplayService.js";
 import type { AutomatedOwnerReviewReceiptPayload } from "../automatedOwnerReviewReceipt.js";
 
 const enabled = process.env.AUTOMATED_OWNER_REVIEW_PG17_TEST_ENABLED === "true";
