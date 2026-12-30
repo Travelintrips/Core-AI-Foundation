@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { validateSemanticReviewCandidate } from "../automatedOwnerSemanticReviewService.js";
+import { AUTOMATED_OWNER_SEMANTIC_REVIEW_CONTRACT, validateSemanticReviewCandidate } from "../automatedOwnerSemanticReviewService.js";
 
 const diffFiles = [
   { path: "src/handler.ts", diffText: "@@ -1,2 +1,3 @@\n+if (!authorized) throw new Error('denied');\n+return result;" },
@@ -25,6 +25,16 @@ function candidate(overrides: Record<string, unknown> = {}) {
 }
 
 describe("Automated Owner semantic review candidate validation", () => {
+  it("supplies every required strict response field to a reviewer without source access", () => {
+    for (const field of [...Object.keys(candidate()), ...Object.keys(candidate().policyChecks),
+      "id", "severity", "category", "file", "lineStart", "lineEnd", "title",
+      "evidenceSnippet", "explanation", "recommendation"]) {
+      expect(AUTOMATED_OWNER_SEMANTIC_REVIEW_CONTRACT).toContain(field);
+    }
+    expect(AUTOMATED_OWNER_SEMANTIC_REVIEW_CONTRACT).toContain("without Markdown fences");
+    expect(AUTOMATED_OWNER_SEMANTIC_REVIEW_CONTRACT).toContain("Report checks truthfully");
+  });
+
   it("accepts structured review only when it covers the exact changed files", () => {
     const result = validateSemanticReviewCandidate({
       modelOutput: candidate(),

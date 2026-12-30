@@ -51,6 +51,15 @@ const SemanticReviewSchema = z.object({
   }).strict(),
 }).strict();
 
+// Deliver the exact validator contract to the isolated reviewer, which cannot read source files.
+export const AUTOMATED_OWNER_SEMANTIC_REVIEW_CONTRACT = [
+  "Return exactly one JSON object, without Markdown fences, commentary, or additional keys.",
+  "Required root fields: verdict (APPROVED | REVISE | REJECTED), summary (30-4000 characters), reviewedFiles (all exact changed repository-relative paths, once each), findings (array, max 100), limitations (array of 8-500 character strings, max 30), policyChecks (object).",
+  "Each finding has exactly: id (F-001 style, unique), severity (BLOCKER | MAJOR | MINOR | INFO), category (SECURITY | CORRECTNESS | DATA_INTEGRITY | CONCURRENCY | AUTHORIZATION | RELIABILITY | PERFORMANCE | TEST_GAP | MAINTAINABILITY), file (exact changed path), lineStart and lineEnd (positive integers, inclusive new-file unified-diff hunk range), title (8-180 characters), evidenceSnippet (8-1200 characters, exact diff text), explanation (20-3000 characters), recommendation (10-1800 characters).",
+  "policyChecks must contain exactly these boolean fields: securityReviewed, authorizationReviewed, dataIntegrityReviewed, concurrencyReviewed, regressionReviewed. Report checks truthfully; any false check means incomplete review and cannot yield a receipt.",
+  "Do not invent findings. Use findings: [] when none are supported and limitations: [] only when there are no unresolved limitations. APPROVED is invalid with a BLOCKER, MAJOR or unresolved limitation. REJECTED requires a BLOCKER or MAJOR. Use REVISE when correction or further review is required.",
+].join("\n");
+
 export type AutomatedOwnerSemanticFinding = z.infer<typeof FindingSchema>;
 export type AutomatedOwnerSemanticReview = z.infer<typeof SemanticReviewSchema>;
 
