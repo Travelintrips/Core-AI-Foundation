@@ -1116,11 +1116,11 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
     }
   });
 
-  it("native ACK NOWAIT avoids a cycle with a transaction holding command and response row locks", async () => {
+  it("real native ACK service returns retry and releases the gate when command/response rows are pre-locked", async () => {
     const commandId = commandRCLockWait;
     const responseId = responseRCLockWait;
     const prelocker = await pool.connect();
-    const ack = await pool.connect();
+    const probe = await pool.connect();
     try {
       await prelocker.query("BEGIN");
       await prelocker.query(
@@ -1130,29 +1130,33 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
         [commandId, responseId],
       );
 
-      await ack.query("BEGIN");
-      await ack.query("SELECT pg_advisory_xact_lock(2075, 20261230)");
-      const result = await ack.query(
-        "SELECT c.id, r.id FROM ai_platform.ai_coding_bridge_commands c " +
-        "JOIN ai_platform.ai_coding_bridge_responses r ON r.command_id=c.id " +
-        "WHERE c.id=$1 AND r.id=$2 FOR UPDATE OF c, r NOWAIT",
-        [commandId, responseId],
-      ).then(
-        () => ({ error: null as unknown }),
-        error => ({ error }),
-      );
-      expect(result.error).toMatchObject({ code: "55P03" });
-      await ack.query("ROLLBACK");
+      // This is the real service and the real Drizzle pool bound to the
+      // disposable PG17 database. Verification is not reached because NOWAIT
+      // must reject the pre-locked tuple before any ACK write is attempted.
+      const nativeAck = await import("../nativeCheckpointAckService.js");
+      const result = await nativeAck.acknowledgeNativeCheckpoint({
+        commandId,
+        responseId,
+        tokenOwner: "openclaw-dell-chatgpt-wake-dev",
+        evidence: { commandId, responseId } as never,
+        readerRecord: {} as never,
+        tabs: [],
+        requestHostname: "dev.cstlogistic.co.id",
+        enabled: true,
+      });
+      expect(result).toEqual({ acknowledged: false, code: "CHECKPOINT_BUSY_RETRY" });
 
-      // The ACK transaction releases the gate immediately; the prelocker can
-      // then end normally. The service maps this contention to CHECKPOINT_BUSY_RETRY.
+      await probe.query("BEGIN");
+      const gate = await probe.query("SELECT pg_try_advisory_xact_lock(2075, 20261230) AS acquired");
+      expect(gate.rows[0]?.acquired).toBe(true);
+      await probe.query("ROLLBACK");
       await prelocker.query("ROLLBACK");
     } catch (error) {
-      await ack.query("ROLLBACK").catch(() => undefined);
+      await probe.query("ROLLBACK").catch(() => undefined);
       await prelocker.query("ROLLBACK").catch(() => undefined);
       throw error;
     } finally {
-      ack.release();
+      probe.release();
       prelocker.release();
     }
   });
