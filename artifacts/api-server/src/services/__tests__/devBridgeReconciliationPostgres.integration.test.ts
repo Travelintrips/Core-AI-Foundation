@@ -1209,9 +1209,11 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
   it("real native ACK service returns retry and releases the gate when command/response rows are pre-locked", async () => {
     const commandId = commandRCLockWait;
     const responseId = responseRCLockWait;
-    const prelocker = await pool.connect();
-    const probe = await pool.connect();
+    let prelocker: PoolClient | null = null;
+    let probe: PoolClient | null = null;
     try {
+      prelocker = await pool.connect();
+      probe = await pool.connect();
       await prelocker.query("BEGIN");
       await prelocker.query(
         "SELECT c.id, r.id FROM ai_platform.ai_coding_bridge_commands c " +
@@ -1242,12 +1244,14 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
       await probe.query("ROLLBACK");
       await prelocker.query("ROLLBACK");
     } catch (error) {
-      await probe.query("ROLLBACK").catch(() => undefined);
-      await prelocker.query("ROLLBACK").catch(() => undefined);
+      if (probe) await probe.query("ROLLBACK").catch(() => undefined);
+      if (prelocker) await prelocker.query("ROLLBACK").catch(() => undefined);
       throw error;
     } finally {
-      probe.release();
-      prelocker.release();
+      // Each successful checkout is released independently. If the second
+      // checkout fails, the first client still cannot escape this finally.
+      probe?.release();
+      prelocker?.release();
     }
   });
 
