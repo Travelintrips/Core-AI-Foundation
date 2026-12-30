@@ -66,7 +66,6 @@ describe("DEV bridge reconciliation database fences", () => {
     const revoke = p1HardeningMigrationSource.indexOf("REVOKE INSERT ON TABLE ai_platform.ai_coding_bridge_reconciliation_ledger FROM PUBLIC CASCADE");
     const columnRevoke = p1HardeningMigrationSource.indexOf("REVOKE INSERT (%I) ON TABLE ai_platform.ai_coding_bridge_reconciliation_ledger FROM %I CASCADE");
     const allRoleLoop = p1HardeningMigrationSource.indexOf("SELECT rolname FROM pg_roles WHERE rolname <> 'postgres'");
-    const effectivePreflight = p1HardeningMigrationSource.indexOf("BRIDGE_LEDGER_EFFECTIVE_INSERT_PRIVILEGE_NOT_REVOKED_PHASE1");
     const firstCommit = p1HardeningMigrationSource.indexOf("COMMIT;", revoke);
     const secondBegin = p1HardeningMigrationSource.indexOf("BEGIN;", firstCommit);
     const phaseTwoPreflight = p1HardeningMigrationSource.indexOf("BRIDGE_LEDGER_EFFECTIVE_INSERT_PRIVILEGE_NOT_REVOKED_PHASE2", secondBegin);
@@ -77,8 +76,7 @@ describe("DEV bridge reconciliation database fences", () => {
     expect(revoke).toBeGreaterThanOrEqual(0);
     expect(allRoleLoop).toBeGreaterThan(revoke);
     expect(columnRevoke).toBeGreaterThan(allRoleLoop);
-    expect(effectivePreflight).toBeGreaterThan(columnRevoke);
-    expect(firstCommit).toBeGreaterThan(effectivePreflight);
+    expect(firstCommit).toBeGreaterThan(columnRevoke);
     expect(secondBegin).toBeGreaterThan(firstCommit);
     expect(phaseTwoPreflight).toBeGreaterThan(secondBegin);
     expect(commandLock).toBeGreaterThan(phaseTwoPreflight);
@@ -86,7 +84,7 @@ describe("DEV bridge reconciliation database fences", () => {
     expect(actorLock).toBeGreaterThan(responseLock);
     expect(ledgerLock).toBeGreaterThan(actorLock);
     expect(p1HardeningMigrationSource).toContain("SET lock_timeout = '10s'");
-    expect(p1HardeningMigrationSource).toContain("BRIDGE_LEDGER_EFFECTIVE_INSERT_PRIVILEGE_NOT_REVOKED_PHASE1");
+    expect(p1HardeningMigrationSource).not.toContain("BRIDGE_LEDGER_EFFECTIVE_INSERT_PRIVILEGE_NOT_REVOKED_PHASE1");
     expect(p1HardeningMigrationSource).toContain("BRIDGE_LEDGER_EFFECTIVE_INSERT_PRIVILEGE_NOT_REVOKED_PHASE2");
   });
   it("serializes every protected DML statement before row locks and blocks TRUNCATE", () => {
