@@ -1102,7 +1102,7 @@ export async function claimCodingBridgeCommand(input: {
             AND metadata_json ->> 'noTools' = 'true'
             AND metadata_json ->> 'noApi' = 'true'
             AND metadata_json ->> 'taskId' = task_id::text
-            AND external_command_id = 'deepseek-review:' || task_id::text || ':1'
+            AND external_command_id ~ ('^deepseek-review:' || task_id::text || ':[1-2]$')
           )
         )
         AND command_type <> 'DEV_CONTINUITY_WATCH'
