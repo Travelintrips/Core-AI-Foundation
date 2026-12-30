@@ -82,13 +82,20 @@ const poolConfig = {
           throw new Error("CST_DISPOSABLE_TEST_SOCKET_PEER_NOT_LOOPBACK");
         }
         const identity = await client.query(
-          "SELECT current_database() AS database_name, current_user AS current_user, inet_server_addr()::text AS server_address",
+          "SELECT current_database() AS database_name, current_user AS current_user, " +
+            "inet_server_addr()::text AS server_address, inet_server_port() AS server_port, " +
+            "current_setting('server_version_num')::integer AS server_version_num",
         ) as { rows?: Array<Record<string, unknown>> };
         const row = identity.rows?.[0];
         await client.query("SET lock_timeout = '5s'");
         if (!row || row["database_name"] !== new URL(databaseUrl).pathname.slice(1) ||
-            row["current_user"] !== "postgres" || !isLoopbackAddress(row["server_address"])) {
-          throw new Error("CST_DISPOSABLE_TEST_SERVER_IDENTITY_NOT_LOOPBACK");
+            row["current_user"] !== "postgres" ||
+            typeof row["server_address"] !== "string" ||
+            !Number.isInteger(row["server_port"]) || Number(row["server_port"]) < 1 ||
+            !Number.isInteger(row["server_version_num"]) ||
+            Number(row["server_version_num"]) < 170000 ||
+            Number(row["server_version_num"]) >= 180000) {
+          throw new Error("CST_DISPOSABLE_TEST_SERVER_IDENTITY_NOT_VERIFIED");
         }
       }
       // The DEV Supabase role currently advertises default_transaction_read_only
