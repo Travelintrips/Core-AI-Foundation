@@ -148,6 +148,30 @@ describe("DEV bridge reconciliation service", () => {
     expect(mocks.fetch).toHaveBeenCalledTimes(1);
   });
 
+  it("rejects an HTTP 200 RPC body with an unknown record shape", async () => {
+    const preview = await previewDevBridgeCommandReconciliation(commandId);
+    if (!preview.found) throw new Error("expected command preview");
+    mocks.rpcResult = { ok: true, message: "unexpected payload" };
+    await expect(recordDevBridgeCommandReconciliation({
+      commandId, expectedFingerprint: preview.fingerprint, reason, actor,
+    })).rejects.toThrow("DEV reconciliation RPC returned an invalid record response");
+  });
+
+  it("rejects a success RPC body bound to another command or fingerprint", async () => {
+    const preview = await previewDevBridgeCommandReconciliation(commandId);
+    if (!preview.found) throw new Error("expected command preview");
+    mocks.rpcResult = {
+      recorded: true, alreadyRecorded: false,
+      ledgerEntryId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      commandId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      outcome: "CANCELLED_NOT_EXECUTED",
+      fingerprint: "c".repeat(64),
+    };
+    await expect(recordDevBridgeCommandReconciliation({
+      commandId, expectedFingerprint: preview.fingerprint, reason, actor,
+    })).rejects.toThrow("DEV reconciliation RPC returned an inconsistent record result");
+  });
+
   it("rejects non-owner or malformed actor input before database access", async () => {
     const result = await recordDevBridgeCommandReconciliation({ commandId, expectedFingerprint: "a".repeat(64), reason,
       actor: { id: 7, email: "staff@example.test", role: "internal_staff" } });
