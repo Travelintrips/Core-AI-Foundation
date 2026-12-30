@@ -17,19 +17,20 @@ export async function ingestGithubCodingEvent(input:{deliveryId:string;eventName
  if(!inserted&&(row.status==="PUBLISHED"||row.status==="IGNORED"))return{delivery:row,duplicate:true};
  if(!supported)return{delivery:row,duplicate:false,ignored:true};
  let autoReview: Record<string, unknown> | null = null;
- if (input.eventName === "pull_request" && input.payload?.pull_request) {
-   const pr = input.payload.pull_request;
-   const base = pr.base ?? {};
-   const head = pr.head ?? {};
+ const pullRequestNumber = input.payload?.pull_request?.number ??
+   input.payload?.workflow_run?.pull_requests?.[0]?.number ??
+   input.payload?.check_run?.pull_requests?.[0]?.number;
+ if (["pull_request", "workflow_run", "check_run"].includes(input.eventName) &&
+     Number.isSafeInteger(Number(pullRequestNumber)) && Number(pullRequestNumber) > 0) {
    autoReview = await dispatchAutomatedOwnerReviewForGitHubEvent({
+     eventName: input.eventName,
      action: String(input.payload?.action ?? ""),
+     status: String(input.payload?.workflow_run?.status ?? input.payload?.check_run?.status ?? ""),
+     conclusion: typeof (input.payload?.workflow_run?.conclusion ?? input.payload?.check_run?.conclusion) === "string"
+       ? String(input.payload?.workflow_run?.conclusion ?? input.payload?.check_run?.conclusion)
+       : null,
      repository: n.repository,
-     pullRequestNumber: Number(pr.number),
-     baseBranch: String(base.ref ?? ""),
-     baseSha: String(base.sha ?? ""),
-     headSha: String(head.sha ?? ""),
-     draft: pr.draft === true,
-     headRepository: String(head.repo?.full_name ?? ""),
+     pullRequestNumber: Number(pullRequestNumber),
    });
  }
  const event=await publish({eventType:"coding.github."+input.eventName,sourceModule:"github-webhook",sourceId:row.id,correlationId:input.deliveryId,payload:{deliveryId:input.deliveryId,repository:n.repository,headSha:n.headSha,conclusion:n.conclusion,status:n.status,action:input.payload?.action??null,pullRequestNumber:input.payload?.pull_request?.number??input.payload?.workflow_run?.pull_requests?.[0]?.number??input.payload?.check_run?.pull_requests?.[0]?.number??null,headBranch:n.headBranch,checkName:n.checkName,failureSummary:n.failureSummary,autoReview}});
