@@ -12,7 +12,7 @@ export function isDeepSeekUserTurnRole(roleAttributes = {}) {
   if (roleAttributes.dataMessageRole && roleAttributes.dataRole &&
       String(roleAttributes.dataMessageRole).toLowerCase() !== String(roleAttributes.dataRole).toLowerCase()) return false;
   if (role) return role === "user";
-  if (/(?:^|\\s)ds-user-message(?:\\s|$)/i.test(String(roleAttributes.className || ""))) return true;
+  if (/(?:^|\s)ds-user-message(?:\s|$)/i.test(String(roleAttributes.className || ""))) return true;
   return roleAttributes.hasUserContent === true && roleAttributes.hasAssistantContent !== true;
 }
 const MAX_PROMPT_CHARS = 20_000;

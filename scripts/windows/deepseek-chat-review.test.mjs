@@ -26,6 +26,8 @@ test("classifies DeepSeek user turns without treating assistant wrappers as user
   assert.equal(isDeepSeekUserTurnRole({ dataMessageRole: "user" }), true);
   assert.equal(isDeepSeekUserTurnRole({ dataRole: "assistant", className: "ds-user-message" }), false);
   assert.equal(isDeepSeekUserTurnRole({ className: "ds-user-message" }), true);
+  assert.equal(isDeepSeekUserTurnRole({ className: "ds-message ds-user-message" }), true);
+  assert.equal(isDeepSeekUserTurnRole({ className: "ds-message ds-assistant-message" }), false);
   assert.equal(isDeepSeekUserTurnRole({ hasUserContent: true, hasAssistantContent: false }), true);
   assert.equal(isDeepSeekUserTurnRole({ hasUserContent: true, hasAssistantContent: true }), false);
 });
