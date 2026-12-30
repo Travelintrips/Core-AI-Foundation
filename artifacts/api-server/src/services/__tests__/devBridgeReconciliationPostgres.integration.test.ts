@@ -1061,7 +1061,7 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
     }
   });
 
-  it("fails fast instead of deadlocking when a pre-locked writer reaches a held global gate", async () => {
+  it("rechecks the committed fence after a READ COMMITTED writer waits on the global gate", async () => {
     const commandId = commandRCLockWait;
     const owner = await pool.connect();
     const mutator = await pool.connect();
@@ -1069,26 +1069,23 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
       await owner.query("BEGIN");
       await owner.query("SELECT pg_advisory_xact_lock(2075, 20261230)");
 
-      await mutator.query("BEGIN");
-      await mutator.query("SELECT id FROM ai_platform.ai_coding_bridge_commands WHERE id=$1 FOR UPDATE", [commandId]);
-      const blockedMutation = await mutator.query(
+      const mutatorPid = Number((await mutator.query("SELECT pg_backend_pid() AS pid")).rows[0]?.["pid"]);
+      const pendingMutation = mutator.query(
         "UPDATE ai_platform.ai_coding_bridge_commands SET status='PROCESSING' WHERE id=$1",
         [commandId],
-      ).then(() => ({ error: null as unknown }), error => ({ error }));
+      ).then(
+        () => ({ error: null as unknown }),
+        error => ({ error }),
+      );
+      await waitForLockWait(mutatorPid);
 
-      expect(blockedMutation.error).toMatchObject({
-        message: "BRIDGE_RECONCILIATION_WRITE_GATE_BUSY",
-        code: "55P03",
-      });
-      await mutator.query("ROLLBACK");
-
-      // The pre-locked writer fails and releases its row lock immediately, so
-      // the gate owner can complete without a lock-order cycle.
+      // This models the Owner's atomic ledger + fence transition while holding
+      // the same gate. The waiting DML statement began before this commit.
       await owner.query(
         "INSERT INTO ai_platform.ai_coding_bridge_reconciliation_ledger " +
         "(command_id, external_command_id, snapshot_fingerprint, outcome, reason_code, reason, actor_user_id, actor_email, actor_role, evidence_json) " +
         "VALUES ($1, 'dev-chatgpt-wake:rc-gate-wait', $2, 'CANCELLED_NOT_EXECUTED', 'STALE_UNCLAIMED_DEV_WAKE', " +
-        "'READ COMMITTED global gate fail-fast regression test', 7, 'owner@example.test', 'owner', '{}'::jsonb)",
+        "'READ COMMITTED global gate snapshot regression test', 7, 'owner@example.test', 'owner', '{}'::jsonb)",
         [commandId, "9".repeat(64)],
       );
       await owner.query(
@@ -1098,6 +1095,8 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
       );
       await owner.query("COMMIT");
 
+      const result = await pendingMutation;
+      expect(result.error).toMatchObject({ message: "BRIDGE_COMMAND_RECONCILED_IMMUTABLE" });
       const state = await pool.query(
         "SELECT c.status, f.state FROM ai_platform.ai_coding_bridge_commands c " +
         "JOIN ai_platform.ai_coding_bridge_command_fence f ON f.command_id=c.id WHERE c.id=$1",
@@ -1106,7 +1105,6 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
       expect(state.rows[0]).toEqual({ status: "RECEIVED", state: "committed" });
     } catch (error) {
       await owner.query("ROLLBACK").catch(() => undefined);
-      await mutator.query("ROLLBACK").catch(() => undefined);
       throw error;
     } finally {
       owner.release();
