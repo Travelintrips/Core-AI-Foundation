@@ -457,13 +457,26 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
     });
   });
 
-  it("records receiver-first ACK consumption before Owner preview without creating a ledger row", async () => {
+  it("rejects Owner record through the actual RPC when receiver consumes ACK after preview", async () => {
+    if (!previewDevBridgeCommandReconciliation || !recordDevBridgeCommandReconciliation) {
+      throw new Error("actual reconciliation service was not loaded against the disposable database");
+    }
+    const preview = await previewDevBridgeCommandReconciliation(commandReceiverFirst);
+    expect(preview).toMatchObject({ found: true, eligible: true, reasonCode: "STALE_UNCLAIMED_DEV_WAKE" });
+    if (!preview.found || !preview.eligible) throw new Error("receiver-first fixture must be eligible before ACK");
     await asRole("service_role", async client => {
       await client.query(
         "UPDATE ai_platform.ai_coding_bridge_responses SET acknowledged_at=now() WHERE id=$1",
         [responseReceiverFirst],
       );
     });
+    const result = await recordDevBridgeCommandReconciliation({
+      commandId: commandReceiverFirst,
+      expectedFingerprint: preview.fingerprint,
+      reason: "Owner authorized receiver-first ACK race integration test.",
+      actor: { id: 7, email: "owner@example.test", role: "owner" },
+    });
+    expect(result).toMatchObject({ recorded: false, code: "HOLD", reasonCode: "ACK_ALREADY_CONSUMED" });
     const state = await pool.query(
       "SELECT acknowledged_at IS NOT NULL AS ack_consumed FROM ai_platform.ai_coding_bridge_responses WHERE id=$1",
       [responseReceiverFirst],
