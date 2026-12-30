@@ -233,6 +233,7 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
         { name: "service_role", sql: "CREATE ROLE service_role NOLOGIN BYPASSRLS", bypassRls: true },
         { name: "limited_runtime", sql: "CREATE ROLE limited_runtime NOLOGIN", bypassRls: false },
         { name: "aicore_dev_runtime", sql: "CREATE ROLE aicore_dev_runtime NOLOGIN", bypassRls: false },
+        { name: "legacy_bridge_rpc", sql: "CREATE ROLE legacy_bridge_rpc NOLOGIN", bypassRls: false },
       ]) {
         const existing = await adminPool!.query(
           "SELECT oid, rolcanlogin, rolbypassrls FROM pg_roles WHERE rolname=$1",
@@ -354,7 +355,9 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
     await pool.query("CREATE FUNCTION public.read_dev_bridge_reconciliation_entry(uuid) RETURNS text LANGUAGE sql AS 'SELECT NULL::text'");
     await pool.query("CREATE FUNCTION ai_platform.record_dev_bridge_command_reconciliation(uuid,jsonb,text,text,integer,text,jsonb) RETURNS jsonb LANGUAGE sql AS 'SELECT ''{}''::jsonb'");
     await pool.query("CREATE FUNCTION public.record_dev_bridge_command_reconciliation_rpc(uuid,jsonb,text,text,integer,text,jsonb) RETURNS jsonb LANGUAGE sql AS 'SELECT ''{}''::jsonb'");
-    await pool.query("GRANT EXECUTE ON FUNCTION ai_platform.read_dev_bridge_reconciliation_entry(uuid), public.read_dev_bridge_reconciliation_entry(uuid), ai_platform.record_dev_bridge_command_reconciliation(uuid,jsonb,text,text,integer,text,jsonb), public.record_dev_bridge_command_reconciliation_rpc(uuid,jsonb,text,text,integer,text,jsonb) TO aicore_dev_runtime");
+    await pool.query("CREATE FUNCTION ai_platform.preview_dev_bridge_command_reconciliation(uuid) RETURNS jsonb LANGUAGE sql STABLE AS 'SELECT NULL::jsonb'");
+    await pool.query("CREATE FUNCTION public.preview_dev_bridge_command_reconciliation_rpc(uuid) RETURNS jsonb LANGUAGE sql STABLE AS 'SELECT NULL::jsonb'");
+    await pool.query("GRANT EXECUTE ON FUNCTION ai_platform.read_dev_bridge_reconciliation_entry(uuid), public.read_dev_bridge_reconciliation_entry(uuid), ai_platform.record_dev_bridge_command_reconciliation(uuid,jsonb,text,text,integer,text,jsonb), public.record_dev_bridge_command_reconciliation_rpc(uuid,jsonb,text,text,integer,text,jsonb), ai_platform.preview_dev_bridge_command_reconciliation(uuid), public.preview_dev_bridge_command_reconciliation_rpc(uuid) TO aicore_dev_runtime, legacy_bridge_rpc");
     await pool.query(ownerRpcMigration);
     await pool.query(ownerPreviewRpcMigration);
     // Install the actual existing GPT02 recovery reservation, lineage and
@@ -522,7 +525,9 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
         "SELECT p.proacl, p.proowner, has_function_privilege('service_role', p.oid, 'EXECUTE') AS service_allowed, " +
         "has_function_privilege('anon', p.oid, 'EXECUTE') AS anon_allowed, " +
         "has_function_privilege('authenticated', p.oid, 'EXECUTE') AS authenticated_allowed, " +
-        "has_function_privilege('aicore_dev_runtime', p.oid, 'EXECUTE') AS runtime_allowed " +
+        "has_function_privilege('aicore_dev_runtime', p.oid, 'EXECUTE') AS runtime_allowed, " +
+        "has_function_privilege('legacy_bridge_rpc', p.oid, 'EXECUTE') AS legacy_allowed, " +
+        "pg_get_userbyid(p.proowner) AS owner_name " +
         "FROM pg_proc p WHERE p.oid = to_regprocedure($1)",
         [signature],
       );
@@ -531,6 +536,8 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
       expect(acl.rows[0]?.anon_allowed, signature).toBe(false);
       expect(acl.rows[0]?.authenticated_allowed, signature).toBe(false);
       expect(acl.rows[0]?.runtime_allowed, signature).toBe(false);
+      expect(acl.rows[0]?.legacy_allowed, signature).toBe(false);
+      expect(acl.rows[0]?.owner_name, signature).toBe("postgres");
       const publicAcl = await pool.query(
         "SELECT coalesce(bool_or(x.grantee=0 AND x.privilege_type='EXECUTE'), false) AS allowed " +
         "FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) x " +
