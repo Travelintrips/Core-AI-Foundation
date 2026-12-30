@@ -173,6 +173,7 @@ export async function dispatchAutomatedOwnerReviewWithGrant(input: {
       "END UNTRUSTED UNIFIED DIFF SNAPSHOT",
     ].join("\n");
 
+    if (instruction.length > 20_000) throw new Error("OWNER_REVIEW_BROWSER_PROMPT_TOO_LARGE");
     const [command] = await tx.insert(aiCodingBridgeCommandsTable).values({
       taskId: null,
       externalCommandId,
@@ -192,6 +193,10 @@ export async function dispatchAutomatedOwnerReviewWithGrant(input: {
       },
       metadataJson: {
         assignedClientId: "cst-owner-reviewer",
+        reviewTransport: "deepseek-chat-browser-cdp",
+        browserProfile: "deepseek-dev",
+        noTools: true,
+        noApi: true,
         environment: "development",
         reviewGrantId: grant.id,
         repository: input.binding.repository,

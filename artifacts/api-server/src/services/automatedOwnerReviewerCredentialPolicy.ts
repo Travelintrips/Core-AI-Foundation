@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 export const AUTOMATED_OWNER_REVIEWER_CLIENT_ID = "cst-owner-reviewer" as const;
 export const AUTOMATED_OWNER_REVIEWER_TOKEN_SCOPES = ["agent:presence", "agent:work"] as const;
 export const AUTOMATED_OWNER_REVIEWER_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -115,4 +117,30 @@ export function isDedicatedAgentServiceRequestAllowed(input: {
     typeof input.model === "string" &&
     ["ai-core-agent-chat", "openai/ai-core-agent-chat", "ai-core/ai-core-agent-chat"]
       .includes(input.model.trim().toLowerCase());
+}
+
+/** Bind the browser worker's transport report to the exact leased command and raw JSON.
+ * These fields are worker-provided transport evidence, not an independent browser attestation.
+ */
+export function validateOwnerReviewerBrowserEvidence(input: {
+  commandId: string;
+  externalCommandId: string;
+  reviewGrantId: unknown;
+  message: string;
+  details: unknown;
+}): boolean {
+  if (!input.details || typeof input.details !== "object" || Array.isArray(input.details)) return false;
+  const d = input.details as Record<string, unknown>;
+  return d["runtime"] === "deepseek-chat-browser-cdp" &&
+    d["workerId"] === AUTOMATED_OWNER_REVIEWER_CLIENT_ID &&
+    d["capability"] === "review:pr" && d["reviewType"] === "AUTOMATED_OWNER_REVIEW" &&
+    d["browserProfile"] === "deepseek-dev" &&
+    d["commandId"] === input.commandId && d["externalCommandId"] === input.externalCommandId &&
+    typeof input.reviewGrantId === "string" && d["reviewGrantId"] === input.reviewGrantId &&
+    d["taskId"] === null && d["conversationMode"] === "ONE_TAB_MANY_CONVERSATIONS" &&
+    typeof d["browserTargetId"] === "string" && d["browserTargetId"].length > 0 &&
+    d["browserObservedSubmission"] === true && d["browserObservedAssistantReply"] === true &&
+    d["apiUsed"] === false && d["searchUsed"] === false &&
+    d["responseChars"] === input.message.length &&
+    d["responseSha256"] === createHash("sha256").update(input.message, "utf8").digest("hex");
 }

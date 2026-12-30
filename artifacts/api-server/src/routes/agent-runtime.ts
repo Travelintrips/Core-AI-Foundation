@@ -38,6 +38,7 @@ import {
   validateOpenClawModelServiceCredentialRequest,
   isAutomatedOwnerReviewerIdentityAllowed,
   isAutomatedOwnerReviewerClaimAllowed,
+  validateOwnerReviewerBrowserEvidence,
 } from "../services/automatedOwnerReviewerCredentialPolicy.js";
 import { fetchVerifiedOwnerReviewDiff } from "../services/automatedOwnerReviewGitHubDiffService.js";
 import { signAutomatedOwnerReviewCandidate } from "../services/automatedOwnerReviewReceiptSigningService.js";
@@ -1866,6 +1867,16 @@ router.post(
             metadata["assignedClientId"] !== AUTOMATED_OWNER_REVIEWER_CLIENT_ID ||
             metadata["environment"] !== "development") {
           throw new Error("OWNER_REVIEW_COMMAND_PROVENANCE_INVALID");
+        }
+        if (metadata["reviewTransport"] !== "deepseek-chat-browser-cdp" ||
+            !validateOwnerReviewerBrowserEvidence({
+              commandId: commandId.data,
+              externalCommandId: command.externalCommandId ?? "",
+              reviewGrantId: metadata["reviewGrantId"],
+              message: parsed.data.message,
+              details: parsed.data.details,
+            })) {
+          throw new Error("OWNER_REVIEW_BROWSER_EVIDENCE_INVALID");
         }
         const expected = {
           repository: String(metadata["repository"] ?? ""),

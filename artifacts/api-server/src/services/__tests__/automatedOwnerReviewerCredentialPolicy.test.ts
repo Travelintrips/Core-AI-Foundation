@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
   AUTOMATED_OWNER_REVIEWER_CLIENT_ID,
@@ -6,6 +7,7 @@ import {
   validateAutomatedOwnerReviewerCredentialRequest,
   isAutomatedOwnerReviewerIdentityAllowed,
   isAutomatedOwnerReviewerClaimAllowed,
+  validateOwnerReviewerBrowserEvidence,
   isDedicatedAgentServiceRequestAllowed,
   OPENCLAW_MODEL_SERVICE_CLIENT_ID,
   validateOpenClawModelServiceCredentialRequest,
@@ -122,6 +124,31 @@ describe("scoped Owner review claim when general DEV dispatch is disabled", () =
       { requestedClientId: "openclaw-pc-worker-dev" }, { authenticatedServiceName: undefined },
     ]) {
       expect(isAutomatedOwnerReviewerClaimAllowed({ ...valid, ...changed })).toBe(false);
+    }
+  });
+});
+
+describe("Owner reviewer browser callback evidence", () => {
+  const message = '{"verdict":"REVISE"}';
+  const commandId = "11111111-1111-4111-8111-111111111111";
+  const reviewGrantId = "22222222-2222-4222-8222-222222222222";
+  const externalCommandId = "owner-review-" + reviewGrantId;
+  const details = {
+    runtime: "deepseek-chat-browser-cdp", workerId: "cst-owner-reviewer",
+    capability: "review:pr", reviewType: "AUTOMATED_OWNER_REVIEW", browserProfile: "deepseek-dev",
+    commandId, externalCommandId, reviewGrantId, taskId: null, conversationMode: "ONE_TAB_MANY_CONVERSATIONS",
+    browserTargetId: "existing-tab", browserObservedSubmission: true, browserObservedAssistantReply: true,
+    apiUsed: false, searchUsed: false, responseChars: message.length,
+    responseSha256: createHash("sha256").update(message).digest("hex"),
+  };
+  const input = { commandId, externalCommandId, reviewGrantId, message, details };
+  it("binds the browser transport report to the exact command and raw semantic JSON", () => {
+    expect(validateOwnerReviewerBrowserEvidence(input)).toBe(true);
+    expect(validateOwnerReviewerBrowserEvidence({ ...input, message: message + " " })).toBe(false);
+    expect(validateOwnerReviewerBrowserEvidence({ ...input, reviewGrantId: "other" })).toBe(false);
+    for (const changed of [{ apiUsed: true }, { searchUsed: true }, { commandId: "other" },
+      { browserObservedAssistantReply: false }, { browserTargetId: null }, { workerId: "openclaw-pc-worker-dev" }]) {
+      expect(validateOwnerReviewerBrowserEvidence({ ...input, details: { ...details, ...changed } })).toBe(false);
     }
   });
 });

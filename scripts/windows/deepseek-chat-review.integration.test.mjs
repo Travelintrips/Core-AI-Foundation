@@ -3,10 +3,10 @@ import test from "node:test";
 import { mkdtempSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { executeDeepSeekChatReview, isDeepSeekUserTurnRole } from "./deepseek-chat-review.mjs";
+import { executeDeepSeekChatReview, isDeepSeekUserTurnRole, isOwnerReviewWork, parseOwnerSemanticReviewReply } from "./deepseek-chat-review.mjs";
 
 const taskId = "66666666-6666-4666-8666-666666666666";
-const reply = "decision=REVISE finding=UNCONDITIONAL_ALLOW. The function permits deletion by every caller; require authenticated owner authorization and deny by default.";
+const reply = "decision=REVISE\nfinding=UNCONDITIONAL_ALLOW. The function permits deletion by every caller; require authenticated owner authorization and deny by default.";
 
 function makeWork() {
   return {
@@ -28,11 +28,12 @@ function makeWork() {
   };
 }
 
-function makeCdpMocks(pageUrl = "https://chat.deepseek.com/a/chat/mock-conversation") {
+function makeCdpMocks(pageUrl = "https://chat.deepseek.com/a/chat/mock-conversation", answerText = reply) {
   const sent = [];
   let answerPolls = 0;
   const target = {
     type: "page",
+    id: "existing-tab",
     url: pageUrl,
     webSocketDebuggerUrl: "ws://127.0.0.1:18805/devtools/page/mock",
   };
@@ -45,9 +46,15 @@ function makeCdpMocks(pageUrl = "https://chat.deepseek.com/a/chat/mock-conversat
       sent.push(msg);
       let value;
       const expr = msg.params?.expression || "";
-      if (expr.includes("document.title") && expr.includes("composer:")) {
+      if (msg.method === "Page.navigate") {
+        target.url = msg.params.url;
+        value = {};
+      } else if (expr.includes("found:body.includes")) {
+        value = JSON.stringify({ found: false, url: target.url });
+      } else if (expr.includes("composer:")) {
         value = JSON.stringify({ url: target.url, title: "DeepSeek", composer: true });
       } else if (expr.includes("search_state_changed_or_unknown")) {
+        target.url = "https://chat.deepseek.com/a/chat/mock-conversation";
         value = { clicked: true, searchOffVerified: true };
       } else if (expr.includes("state:b.getAttribute('aria-pressed')")) {
         value = { state: "false" };
@@ -67,7 +74,7 @@ function makeCdpMocks(pageUrl = "https://chat.deepseek.com/a/chat/mock-conversat
           userHasMarker: true,
           replyBoundToMarkedTurn: true,
           composerLength: 0,
-          answer: reply,
+          answer: answerText,
           answerCount: 1,
         });
       } else if (expr.includes("location.href") && expr.includes("title:document.title")) {
@@ -83,11 +90,10 @@ function makeCdpMocks(pageUrl = "https://chat.deepseek.com/a/chat/mock-conversat
     }
   }
   const fetchImpl = async (url, init = {}) => {
-    if (String(url).endsWith("/json/list")) return { ok: true, json: async () => [] };
-    if (String(url).includes("/json/new?")) return { ok: true, json: async () => target };
+    if (String(url).endsWith("/json/list")) return { ok: true, json: async () => [target] };
     throw new Error("unexpected mock fetch route");
   };
-  return { sent, fetchImpl, WebSocketImpl: MockWebSocket, get answerPolls() { return answerPolls; } };
+  return { sent, fetchImpl, WebSocketImpl: MockWebSocket, conversationUrl: pageUrl, get answerPolls() { return answerPolls; } };
 }
 
 test("full DeepSeek browser adapter completes isolated CDP send, stable reply, and receipt evidence", async () => {
@@ -95,7 +101,7 @@ test("full DeepSeek browser adapter completes isolated CDP send, stable reply, a
   const attemptStorePath = mkdtempSync(join(tmpdir(), "deepseek-attempt-pass-"));
   const result = await executeDeepSeekChatReview(makeWork(), { ...mocks, attemptStorePath });
   assert.equal(result.ok, true, result.message);
-  const attemptFiles = (await import("node:fs")).readdirSync(attemptStorePath);
+  const attemptFiles = (await import("node:fs")).readdirSync(attemptStorePath).filter(name => /^[a-f0-9]{64}\.json$/.test(name));
   assert.equal(attemptFiles.length, 1);
   const attempt = JSON.parse(readFileSync(join(attemptStorePath, attemptFiles[0]), "utf8"));
   assert.equal(attempt.state, "SUBMISSION_RESERVED_NO_AUTOMATIC_RETRY");
@@ -128,7 +134,7 @@ test("full DeepSeek browser adapter refuses a login page in isolated CDP mode", 
   const result = await executeDeepSeekChatReview(makeWork(), { ...mocks, fetchImpl, attemptStorePath });
   rmSync(attemptStorePath, { recursive: true, force: true });
   assert.equal(result.ok, false);
-  assert.match(result.message, /DEEPSEEK_BROWSER_LOGIN_REQUIRED/);
+  assert.match(result.message, /DEEPSEEK_EXISTING_CONVERSATION_URL_REQUIRED|DEEPSEEK_BROWSER_LOGIN_REQUIRED/);
   assert.equal(result.details.verified, false);
 });
 
@@ -174,4 +180,78 @@ test("uses one role predicate for marked and subsequent user turns", () => {
   assert.equal(isDeepSeekUserTurnRole({ dataMessageRole: "assistant" }), false);
   assert.equal(isDeepSeekUserTurnRole({ dataRole: "assistant" }), false);
   assert.equal(isDeepSeekUserTurnRole({ className: "ds-message ds-assistant-message" }), false);
+});
+function makeOwnerWork() {
+ const grant = "88888888-8888-4888-8888-888888888888";
+ return {
+   commandId: "99999999-9999-4999-8999-999999999999", taskId: null,
+   externalCommandId: "owner-review-"+grant, commandType: "EXTERNAL_AGENT_WORK",
+   source: "automated-owner-review", instruction: "Perform a read-only technical Owner review. Return exact semantic JSON.",
+   authority: { authority: "ai-core", principal: "cst-owner-reviewer", capability: "review:pr",
+     permissions: { codingWorkspaceWrite: false, gitCommit: false, gitPush: false, productionDeploy: false } },
+   metadata: { assignedClientId: "cst-owner-reviewer", environment: "development", reviewMode: "read-only",
+     reviewTransport: "deepseek-chat-browser-cdp", browserProfile: "deepseek-dev", noTools: true, noApi: true,
+     reviewGrantId: grant, repository: "Travelintrips/Core-AI-Foundation", pullRequestNumber: 123,
+     baseSha: "a".repeat(40), headSha: "b".repeat(40), diffSha256: "c".repeat(64), changedFiles: ["test.txt"] }
+ };
+}
+
+const semantic = JSON.stringify({verdict:"REVISE", summary:"Review identified a missing authorization check and requires revision.", reviewedFiles:["test.txt"], findings:[], limitations:[], policyChecks:{securityReviewed:true,authorizationReviewed:true,dataIntegrityReviewed:true,concurrencyReviewed:true,regressionReviewed:true}});
+test("Owner review accepts only its own distinct scope and exact JSON", () => {
+ const work = makeOwnerWork();
+ assert.equal(isOwnerReviewWork(work), true);
+ assert.equal(isOwnerReviewWork(work, "openclaw-pc-worker-dev"), false);
+ assert.equal(isOwnerReviewWork({...work, taskId}), false);
+ assert.equal(isOwnerReviewWork({...work, metadata:{...work.metadata,noApi:false}}), false);
+ assert.equal(isOwnerReviewWork({...work, authority:{...work.authority,permissions:{...work.authority.permissions,gitPush:true}}}), false);
+ assert.equal(parseOwnerSemanticReviewReply(semantic), "REVISE");
+ assert.equal(parseOwnerSemanticReviewReply("decision=PASS"), null);
+ assert.equal(parseOwnerSemanticReviewReply("```json\n"+semantic+"\n```"), null);
+ assert.equal(parseOwnerSemanticReviewReply(semantic.slice(0,-1)), null);
+});
+test("Owner review returns raw JSON through one existing browser tab, not model API", async () => {
+ const mocks=makeCdpMocks(undefined,semantic);
+ const attemptStorePath=mkdtempSync(join(tmpdir(),"deepseek-owner-review-"));
+ try {
+  const work=makeOwnerWork();
+  const result=await executeDeepSeekChatReview(work,{...mocks,attemptStorePath,workerId:"cst-owner-reviewer"});
+  assert.equal(result.ok,true,result.message);
+  assert.equal(result.message,semantic);
+  assert.equal(result.details.reviewDecision,"REVISE");
+  assert.equal(result.details.reviewGrantId,work.metadata.reviewGrantId);
+  assert.equal(result.details.browserTargetId,"existing-tab");
+  assert.equal(result.details.conversationMode,"ONE_TAB_MANY_CONVERSATIONS");
+  assert.equal(result.details.apiUsed,false);
+  assert.equal(result.details.searchUsed,false);
+  assert.equal(mocks.sent.filter(item=>item.method==="Page.navigate").length,1);
+ } finally { rmSync(attemptStorePath,{recursive:true,force:true}); }
+});
+test("busy shared browser is fail-closed before submission", async () => {
+ const mocks=makeCdpMocks(undefined,semantic);
+ const attemptStorePath=mkdtempSync(join(tmpdir(),"deepseek-owner-busy-"));
+ const {writeFileSync}=await import("node:fs");
+ try {
+  writeFileSync(join(attemptStorePath,"deepseek-browser-exclusive.lock"),"other-job");
+  const result=await executeDeepSeekChatReview(makeOwnerWork(),{...mocks,attemptStorePath,workerId:"cst-owner-reviewer"});
+  assert.equal(result.ok,false);
+  assert.match(result.message,/DEEPSEEK_BROWSER_BUSY/);
+  assert.equal(mocks.sent.length,0);
+ } finally { rmSync(attemptStorePath,{recursive:true,force:true}); }
+});
+test("does not inspect unrelated stale DeepSeek tabs", async () => {
+ const mocks=makeCdpMocks(undefined,semantic);
+ const dir=mkdtempSync(join(tmpdir(),"deepseek-owner-pinned-"));
+ const baseFetch=mocks.fetchImpl;
+ const fetchImpl=async (url, init) => {
+   const response=await baseFetch(url,init);
+   const targets=await response.json();
+   return {ok:true,json:async()=>[{type:"page", id:"other-tab",url:"https://chat.deepseek.com/a/chat/stale",webSocketDebuggerUrl:"ws://127.0.0.1:18805/devtools/page/stale"},...targets]};
+ };
+ class PinnedOnlySocket extends mocks.WebSocketImpl {
+   constructor(url) { assert.ok(!url.includes("/stale"),"unrelated browser tab must not be inspected"); super(url); }
+ }
+ try {
+  const result=await executeDeepSeekChatReview(makeOwnerWork(),{...mocks,fetchImpl,WebSocketImpl:PinnedOnlySocket,attemptStorePath:dir,workerId:"cst-owner-reviewer"});
+  assert.equal(result.ok,true,result.message);
+ } finally {rmSync(dir,{recursive:true,force:true});}
 });

@@ -158,7 +158,7 @@ class OwnerReviewerRouteTests(unittest.TestCase):
                     OPENCLAW_AGENT_ID="owner-review",
                     AI_CORE_SCOPED_AGENT_TOKEN="synthetic")
         cases = [
-            ({}, True),
+            ({}, False),  # Browser reviewer cannot run the model supervisor.
             ({"OPENCLAW_AGENT_ID": "main"}, False),
             ({"OPENCLAW_AGENT_ID": ""}, False),
             ({"AI_CORE_BASE_URL": "https://example.invalid/api"}, False),

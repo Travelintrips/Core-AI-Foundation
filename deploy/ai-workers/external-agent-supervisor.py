@@ -1046,6 +1046,7 @@ def validate_runtime_route():
                 or API_BASE != "http://core-ai-dev:3000/api"
                 or OPENCLAW_URL != "http://openclaw:18789"):
             raise RuntimeError("OWNER_REVIEWER_ROUTE_MISMATCH")
+        raise RuntimeError("OWNER_REVIEWER_BROWSER_CONSUMER_REQUIRED")
     elif OPENCLAW_AGENT_ID == "owner-review":
         raise RuntimeError("OWNER_REVIEWER_PRINCIPAL_MISMATCH")
 
