@@ -1,6 +1,10 @@
 import { createHash } from "node:crypto";
 import { db, automatedOwnerReviewReceiptsTable } from "@workspace/db";
-import type { AutomatedOwnerReviewReceiptPayload } from "./automatedOwnerReviewReceipt.js";
+import {
+  validateAutomatedOwnerReviewReceipt,
+  type AutomatedOwnerReviewBinding,
+  type AutomatedOwnerReviewReceipt,
+} from "./automatedOwnerReviewReceipt.js";
 
 export interface AutomatedOwnerReviewReplayRecord {
   reviewerPrincipal: string;
@@ -23,23 +27,20 @@ export interface AutomatedOwnerReviewReplayStore {
 const sha256 = (value: string): string =>
   createHash("sha256").update(value, "utf8").digest("hex");
 
-function canonicalReceiptDigest(
-  payload: AutomatedOwnerReviewReceiptPayload,
-  signature: string,
-): string {
+function canonicalReceiptDigest(receipt: AutomatedOwnerReviewReceipt): string {
   return sha256(JSON.stringify({
-    policyVersion: payload.policyVersion,
-    reviewerPrincipal: payload.reviewerPrincipal,
-    repository: payload.repository,
-    pullRequestNumber: payload.pullRequestNumber,
-    baseSha: payload.baseSha,
-    headSha: payload.headSha,
-    diffSha256: payload.diffSha256,
-    verdict: payload.verdict,
-    findingsDigest: payload.findingsDigest,
-    issuedAt: payload.issuedAt,
-    nonce: payload.nonce,
-    signature,
+    policyVersion: receipt.policyVersion,
+    reviewerPrincipal: receipt.reviewerPrincipal,
+    repository: receipt.repository,
+    pullRequestNumber: receipt.pullRequestNumber,
+    baseSha: receipt.baseSha,
+    headSha: receipt.headSha,
+    diffSha256: receipt.diffSha256,
+    verdict: receipt.verdict,
+    findingsDigest: receipt.findingsDigest,
+    issuedAt: receipt.issuedAt,
+    nonce: receipt.nonce,
+    signature: receipt.signature,
   }));
 }
 
@@ -55,34 +56,53 @@ const drizzleReplayStore: AutomatedOwnerReviewReplayStore = {
 };
 
 /**
- * Consume a previously signature-verified receipt.
+ * Verify the Ed25519 receipt and exact PR binding before consuming its nonce.
  * The database unique indexes are the concurrency boundary: simultaneous
  * requests with the same reviewer nonce or receipt digest can insert once only.
- * Callers must invoke this only after validateAutomatedOwnerReviewReceipt passes.
+ * A caller cannot consume a merely typed/unverified payload through this API.
  */
 export async function consumeAutomatedOwnerReviewReceipt(input: {
-  payload: AutomatedOwnerReviewReceiptPayload;
-  signature: string;
+  receipt: unknown;
+  expected: AutomatedOwnerReviewBinding;
+  publicKeyPem: string;
   now?: number;
   store?: AutomatedOwnerReviewReplayStore;
-}): Promise<{ consumed: boolean; reason: "CONSUMED" | "REPLAY_OR_DUPLICATE" | "EXPIRED" }> {
+}): Promise<{
+  consumed: boolean;
+  reason: "CONSUMED" | "REPLAY_OR_DUPLICATE" | "EXPIRED" | "INVALID_RECEIPT";
+}> {
   const now = input.now ?? Date.now();
-  const issuedAtMs = Date.parse(input.payload.issuedAt);
+  const validation = validateAutomatedOwnerReviewReceipt({
+    receipt: input.receipt,
+    expected: input.expected,
+    publicKeyPem: input.publicKeyPem,
+    now,
+  });
+  if (!validation.valid) {
+    const reason = validation.reason === "RECEIPT_EXPIRED_OR_FUTURE_DATED"
+      ? "EXPIRED"
+      : "INVALID_RECEIPT";
+    return { consumed: false, reason };
+  }
+
+  const receipt = input.receipt as AutomatedOwnerReviewReceipt;
+  const payload = validation.payload;
+  const issuedAtMs = Date.parse(payload.issuedAt);
   const expiresAtMs = issuedAtMs + 10 * 60 * 1000;
   if (!Number.isFinite(issuedAtMs) || expiresAtMs <= now) {
     return { consumed: false, reason: "EXPIRED" };
   }
 
   const record: AutomatedOwnerReviewReplayRecord = {
-    reviewerPrincipal: input.payload.reviewerPrincipal,
-    nonceHash: sha256(input.payload.nonce),
-    receiptDigest: canonicalReceiptDigest(input.payload, input.signature),
-    repository: input.payload.repository,
-    pullRequestNumber: input.payload.pullRequestNumber,
-    baseSha: input.payload.baseSha,
-    headSha: input.payload.headSha,
-    diffSha256: input.payload.diffSha256,
-    verdict: input.payload.verdict,
+    reviewerPrincipal: payload.reviewerPrincipal,
+    nonceHash: sha256(payload.nonce),
+    receiptDigest: canonicalReceiptDigest(receipt),
+    repository: payload.repository,
+    pullRequestNumber: payload.pullRequestNumber,
+    baseSha: payload.baseSha,
+    headSha: payload.headSha,
+    diffSha256: payload.diffSha256,
+    verdict: payload.verdict,
     issuedAt: new Date(issuedAtMs),
     expiresAt: new Date(expiresAtMs),
   };
