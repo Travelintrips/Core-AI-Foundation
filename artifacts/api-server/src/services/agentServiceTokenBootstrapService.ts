@@ -75,7 +75,9 @@ async function ensureInternal(): Promise<void> {
   const workerToken = await db.execute(sql`
     SELECT
       token_hash = ${tokenHash} AS token_hash_matches,
-      scopes = ARRAY['model:chat','agent:presence','agent:work']::text[] AS scopes_match,
+      (scopes @> ARRAY['model:chat','agent:presence','agent:work']::text[]
+        AND scopes <@ ARRAY['model:chat','agent:presence','agent:work']::text[]
+        AND cardinality(scopes) = 3) AS scopes_match,
       (is_active IS TRUE AND expires_at IS NULL) AS active_permanent
     FROM ai_platform.ai_agent_service_tokens
     WHERE name = ${WORKER_TOKEN_NAME}
@@ -100,7 +102,9 @@ async function ensureInternal(): Promise<void> {
     const pc2Token = await db.execute(sql`
       SELECT
         token_hash = ${pc2TokenHash} AS token_hash_matches,
-        scopes = ARRAY['agent:presence','agent:work']::text[] AS scopes_match,
+        (scopes @> ARRAY['agent:presence','agent:work']::text[]
+          AND scopes <@ ARRAY['agent:presence','agent:work']::text[]
+          AND cardinality(scopes) = 2) AS scopes_match,
         (is_active IS TRUE AND expires_at IS NULL) AS active_permanent
       FROM ai_platform.ai_agent_service_tokens
       WHERE name = ${DEV_PC2_TOKEN_NAME}

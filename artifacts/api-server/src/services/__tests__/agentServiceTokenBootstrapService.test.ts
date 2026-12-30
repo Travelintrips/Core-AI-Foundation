@@ -55,7 +55,10 @@ describe("agent service token bootstrap idempotency", () => {
     expect(source).toContain("AI_CORE_WORKER_TOKEN_HASH_MISMATCH_REQUIRES_OWNER_ROTATION");
     expect(source).toContain("AI_CORE_DEV_PC2_TOKEN_HASH_MISMATCH_REQUIRES_OWNER_ROTATION");
     expect(source).toContain("AI_CORE_DEV_PC2_OWNER_ISSUED_TOKEN_ROW_MISSING");
-    expect(source).toContain("scopes = ARRAY['agent:presence','agent:work']::text[] AS scopes_match");
+    expect(source).toContain("scopes @> ARRAY['agent:presence','agent:work']::text[]");
+    expect(source).toContain("scopes <@ ARRAY['agent:presence','agent:work']::text[]");
+    expect(source).toContain("cardinality(scopes) = 2");
+    expect(source).toContain("cardinality(scopes) = 3");
     expect(source).not.toContain("INSERT INTO ai_platform.ai_agent_service_tokens");
     expect(source).not.toContain("UPDATE ai_platform.ai_agent_service_tokens");
     expect(source).not.toContain("RETURNING id");
