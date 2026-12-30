@@ -4,6 +4,7 @@ import {
   AUTOMATED_OWNER_REVIEWER_TOKEN_TTL_MS,
   automatedOwnerReviewerCredentialExpiry,
   validateAutomatedOwnerReviewerCredentialRequest,
+  isAutomatedOwnerReviewerIdentityAllowed,
 } from "../automatedOwnerReviewerCredentialPolicy.js";
 
 describe("Automated Owner Reviewer credential policy", () => {
@@ -30,5 +31,21 @@ describe("Automated Owner Reviewer credential policy", () => {
     const now = 1_800_000_000_000;
     expect(automatedOwnerReviewerCredentialExpiry(now).getTime() - now)
       .toBe(AUTOMATED_OWNER_REVIEWER_TOKEN_TTL_MS);
+  });
+});
+
+describe("Automated Owner Reviewer service identity binding", () => {
+  it("rejects a generic worker token claiming reviewer work", () => {
+    expect(isAutomatedOwnerReviewerIdentityAllowed("openclaw-pc-worker-2", "cst-owner-reviewer")).toBe(false);
+    expect(isAutomatedOwnerReviewerIdentityAllowed("openclaw-vps-main", "cst-owner-reviewer")).toBe(false);
+  });
+
+  it("allows only the dedicated reviewer token to claim reviewer work", () => {
+    expect(isAutomatedOwnerReviewerIdentityAllowed("cst-owner-reviewer", "cst-owner-reviewer")).toBe(true);
+  });
+
+  it("prevents reviewer token from claiming any other agent identity", () => {
+    expect(isAutomatedOwnerReviewerIdentityAllowed("cst-owner-reviewer", "openclaw-vps-main")).toBe(false);
+    expect(isAutomatedOwnerReviewerIdentityAllowed("cst-owner-reviewer", "openclaw-pc-worker")).toBe(false);
   });
 });
