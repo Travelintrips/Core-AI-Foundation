@@ -15,6 +15,10 @@ import { chooseActivePc } from "../services/openClawPcLeaderService.js";
 import { submitCodingBridgeCommand } from "../services/localCodingControlBridgeService.js";
 import { getExternalAgentRule } from "../services/externalAgentRegistryService.js";
 import {
+  createAutomatedOwnerReviewGrant,
+  dispatchAutomatedOwnerReviewWithGrant,
+} from "../services/automatedOwnerReviewGrantService.js";
+import {
   AUTOMATED_OWNER_REVIEWER_CLIENT_ID,
   AUTOMATED_OWNER_REVIEWER_TOKEN_SCOPE,
   automatedOwnerReviewerCredentialExpiry,
@@ -35,6 +39,7 @@ function requireSameOrigin(req: import("express").Request, res: import("express"
   next();
 }
 const credentialAdmin = [requireAuth, requireInternalRole("owner", "admin")];
+const ownerOnly = [requireAuth, requireInternalRole("owner")];
 const PcWorkerCredentialCreate = z.object({
   name: z.string().regex(/^openclaw-pc-worker-[1-9][0-9]*$/).max(100),
   scopes: z.array(z.enum(["agent:presence", "agent:work", "model:chat"])).min(1).max(3),
@@ -101,6 +106,46 @@ router.post("/ai/agent-runtime/credentials", ...credentialAdmin, requireSameOrig
   }).returning({ id: aiAgentServiceTokensTable.id, name: aiAgentServiceTokensTable.name });
   res.setHeader("Cache-Control", "no-store");
   res.status(201).json({ ...row, token });
+});
+
+const AutomatedOwnerReviewBindingRequest = z.object({
+  repository: z.string().regex(/^Travelintrips\/[A-Za-z0-9._-]+$/).max(200),
+  pullRequestNumber: z.number().int().positive().safe(),
+  baseSha: z.string().regex(/^[a-f0-9]{40}$/),
+  headSha: z.string().regex(/^[a-f0-9]{40}$/),
+  diffSha256: z.string().regex(/^[a-f0-9]{64}$/),
+}).strict();
+
+router.post("/ai/agent-runtime/owner-review/grants", ...ownerOnly, requireSameOrigin, async (req, res): Promise<void> => {
+  const parsed = AutomatedOwnerReviewBindingRequest.safeParse(req.body);
+  if (!parsed.success) { res.status(400).json({ error: "INVALID_OWNER_REVIEW_BINDING" }); return; }
+  try {
+    const grant = await createAutomatedOwnerReviewGrant({
+      binding: parsed.data,
+      createdBy: req.internalUser?.id ?? "",
+    });
+    res.setHeader("Cache-Control", "no-store");
+    res.status(201).json({ grant });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    res.status(message === "AUTOMATED_OWNER_REVIEW_DISABLED" ? 503 : 400).json({ error: message });
+  }
+});
+
+router.post("/ai/agent-runtime/owner-review/dispatch", ...ownerOnly, requireSameOrigin, async (req, res): Promise<void> => {
+  const parsed = z.object({
+    grantId: z.string().uuid(),
+    binding: AutomatedOwnerReviewBindingRequest,
+  }).strict().safeParse(req.body);
+  if (!parsed.success) { res.status(400).json({ error: "INVALID_OWNER_REVIEW_DISPATCH" }); return; }
+  try {
+    const result = await dispatchAutomatedOwnerReviewWithGrant(parsed.data);
+    res.status(202).json({ accepted: true, ...result });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    const status = message === "AUTOMATED_OWNER_REVIEW_DISABLED" ? 503 : 409;
+    res.status(status).json({ error: message, dispatched: false });
+  }
 });
 
 router.post("/ai/agent-runtime/credentials/:id/revoke", ...credentialAdmin, requireSameOrigin, async (req, res): Promise<void> => {
