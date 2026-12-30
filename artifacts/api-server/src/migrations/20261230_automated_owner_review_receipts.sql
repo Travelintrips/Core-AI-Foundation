@@ -58,3 +58,18 @@ BEGIN
   END IF;
 END;
 $$;
+
+-- Server-only access. The browser-facing Supabase roles cannot inspect or
+-- mutate review receipts. The API service role may append; the trigger above
+-- rejects UPDATE/DELETE even for service_role.
+ALTER TABLE ai_platform.ai_automated_owner_review_receipts ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE ai_platform.ai_automated_owner_review_receipts FROM PUBLIC, anon, authenticated;
+GRANT SELECT, INSERT ON TABLE ai_platform.ai_automated_owner_review_receipts TO service_role;
+
+DROP POLICY IF EXISTS automated_owner_review_service_role_only
+  ON ai_platform.ai_automated_owner_review_receipts;
+CREATE POLICY automated_owner_review_service_role_only
+  ON ai_platform.ai_automated_owner_review_receipts
+  FOR ALL TO service_role
+  USING (true)
+  WITH CHECK (true);
