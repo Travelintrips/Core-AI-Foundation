@@ -1,6 +1,8 @@
 export const AUTOMATED_OWNER_REVIEWER_CLIENT_ID = "cst-owner-reviewer" as const;
-export const AUTOMATED_OWNER_REVIEWER_TOKEN_SCOPES = ["agent:presence", "agent:work", "model:chat"] as const;
+export const AUTOMATED_OWNER_REVIEWER_TOKEN_SCOPES = ["agent:presence", "agent:work"] as const;
 export const AUTOMATED_OWNER_REVIEWER_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+export const OPENCLAW_MODEL_SERVICE_CLIENT_ID = "cst-openclaw-model" as const;
+export const OPENCLAW_MODEL_SERVICE_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 export interface AutomatedOwnerReviewerCredentialRequest {
   name: string;
@@ -9,7 +11,7 @@ export interface AutomatedOwnerReviewerCredentialRequest {
 
 export function validateAutomatedOwnerReviewerCredentialRequest(
   input: unknown,
-): { valid: true; name: typeof AUTOMATED_OWNER_REVIEWER_CLIENT_ID; scopes: ["agent:presence", "agent:work", "model:chat"] } |
+): { valid: true; name: typeof AUTOMATED_OWNER_REVIEWER_CLIENT_ID; scopes: ["agent:presence", "agent:work"] } |
    { valid: false; reason: string } {
   if (!input || typeof input !== "object" || Array.isArray(input)) {
     return { valid: false, reason: "INVALID_REQUEST" };
@@ -25,7 +27,7 @@ export function validateAutomatedOwnerReviewerCredentialRequest(
   return {
     valid: true,
     name: AUTOMATED_OWNER_REVIEWER_CLIENT_ID,
-    scopes: ["agent:presence", "agent:work", "model:chat"],
+    scopes: ["agent:presence", "agent:work"],
   };
 }
 
@@ -49,4 +51,26 @@ export function isAutomatedOwnerReviewerIdentityAllowed(
     return false;
   }
   return true;
+}
+
+export function validateOpenClawModelServiceCredentialRequest(
+  input: unknown,
+): { valid: true; name: typeof OPENCLAW_MODEL_SERVICE_CLIENT_ID; scopes: ["model:chat"] } |
+   { valid: false; reason: string } {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    return { valid: false, reason: "INVALID_REQUEST" };
+  }
+  const candidate = input as Record<string, unknown>;
+  if (Object.keys(candidate).length !== 2 ||
+      candidate.name !== OPENCLAW_MODEL_SERVICE_CLIENT_ID ||
+      !Array.isArray(candidate.scopes) ||
+      candidate.scopes.length !== 1 ||
+      candidate.scopes[0] !== "model:chat") {
+    return { valid: false, reason: "OPENCLAW_MODEL_CREDENTIAL_SCOPE_INVALID" };
+  }
+  return { valid: true, name: OPENCLAW_MODEL_SERVICE_CLIENT_ID, scopes: ["model:chat"] };
+}
+
+export function openClawModelServiceCredentialExpiry(now = Date.now()): Date {
+  return new Date(now + OPENCLAW_MODEL_SERVICE_TOKEN_TTL_MS);
 }
