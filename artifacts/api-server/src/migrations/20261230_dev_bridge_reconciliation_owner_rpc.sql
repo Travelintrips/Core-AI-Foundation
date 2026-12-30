@@ -55,15 +55,18 @@ DECLARE
   v_response_count integer;
   v_response_kind text;
   v_acknowledged_at timestamptz;
+  v_evidence jsonb;
 BEGIN
   IF p_command_id IS NULL OR p_expected_snapshot IS NULL OR
      p_expected_fingerprint IS NULL OR p_expected_fingerprint !~ '^[a-f0-9]{64}$' OR
      length(btrim(coalesce(p_reason, ''))) NOT BETWEEN 10 AND 500 OR
      p_actor_user_id IS NULL OR p_actor_user_id < 1 OR
      length(btrim(coalesce(p_actor_email, ''))) = 0 OR
-     jsonb_typeof(coalesce(p_evidence, '{}'::jsonb)) <> 'object' THEN
+     (p_evidence IS NOT NULL AND jsonb_typeof(p_evidence) <> 'object') THEN
     RETURN jsonb_build_object('recorded', false, 'code', 'HOLD', 'reasonCode', 'OWNER_INPUT_INVALID');
   END IF;
+
+  v_evidence := coalesce(p_evidence, '{}'::jsonb);
 
   SELECT * INTO v_actor
   FROM ai_platform.internal_users
@@ -71,7 +74,7 @@ BEGIN
   FOR SHARE;
   IF NOT FOUND OR v_actor.role <> 'owner' OR v_actor.account_type <> 'internal' OR
      v_actor.status <> 'active' OR v_actor.must_change_password OR
-     lower(v_actor.email) <> lower(btrim(p_actor_email)) THEN
+     lower(btrim(v_actor.email)) <> lower(btrim(p_actor_email)) THEN
     RETURN jsonb_build_object('recorded', false, 'code', 'HOLD', 'reasonCode', 'OWNER_IDENTITY_REJECTED');
   END IF;
 
@@ -90,8 +93,8 @@ BEGIN
   FOR UPDATE;
 
   SELECT count(*)::integer,
-         min(kind),
-         min(acknowledged_at)
+         (array_agg(kind ORDER BY created_at, id))[1],
+         (array_agg(acknowledged_at ORDER BY created_at, id))[1]
     INTO v_response_count, v_response_kind, v_acknowledged_at
   FROM ai_platform.ai_coding_bridge_responses
   WHERE command_id = p_command_id;
@@ -165,7 +168,7 @@ BEGIN
   ) VALUES (
     p_command_id, v_command.external_command_id, p_expected_fingerprint,
     'CANCELLED_NOT_EXECUTED', 'STALE_UNCLAIMED_DEV_WAKE', btrim(p_reason),
-    v_actor.id, v_actor.email, 'owner', p_evidence
+    v_actor.id, v_actor.email, 'owner', v_evidence
   ) RETURNING id INTO v_ledger_id;
 
   RETURN jsonb_build_object('recorded', true, 'alreadyRecorded', false,
