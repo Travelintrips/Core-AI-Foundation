@@ -8,7 +8,12 @@ export const DEEPSEEK_REVIEW_PROFILE = "deepseek-dev";
 
 export function isDeepSeekUserTurnRole(roleAttributes = {}) {
   const role = String(roleAttributes.dataMessageRole || roleAttributes.dataRole || "").toLowerCase();
-  return role === "user" || /user/i.test(String(roleAttributes.className || ""));
+  if (roleAttributes.hasAssistantContent === true) return false;
+  if (roleAttributes.dataMessageRole && roleAttributes.dataRole &&
+      String(roleAttributes.dataMessageRole).toLowerCase() !== String(roleAttributes.dataRole).toLowerCase()) return false;
+  if (role) return role === "user";
+  if (/(?:^|\\s)ds-user-message(?:\\s|$)/i.test(String(roleAttributes.className || ""))) return true;
+  return roleAttributes.hasUserContent === true && roleAttributes.hasAssistantContent !== true;
 }
 const MAX_PROMPT_CHARS = 20_000;
 const MAX_REPLY_CHARS = 16_000;
@@ -181,6 +186,13 @@ async function findExistingReviewTarget(fetchImpl, WebSocketImpl, marker, signal
   return null;
 }
 
+export function selectMarkedDeepSeekUserTurn(messages, marker, isUserTurn) {
+  const candidates = messages.filter(message =>
+    String(message?.innerText || "").includes(marker) && isUserTurn(message),
+  );
+  return candidates.length === 1 ? candidates[0] : null;
+}
+
 export async function executeDeepSeekChatReview(work, options = {}) {
   const workerId = options.workerId || "openclaw-pc-worker-dev";
   if (!isDeepSeekChatReviewWork(work, workerId)) {
@@ -234,8 +246,14 @@ export async function executeDeepSeekChatReview(work, options = {}) {
       if (!ready) throw new Error("DEEPSEEK_COMPOSER_NOT_READY");
 
       if (!isLeaseValid()) throw new Error("DEEPSEEK_REVIEW_LEASE_LOST");
-      const composer = await page.evaluate(`(()=>{const b=[...document.querySelectorAll('[role="button"]')].find(x=>(x.innerText||'').trim()==='Search');if(!b)return {state:'unknown'};const state=b.getAttribute('aria-pressed');if(state==='true')b.click();return {state:b.getAttribute('aria-pressed')}})()`);
-      if (composer?.state !== "false") throw new Error("DEEPSEEK_SEARCH_STATE_UNVERIFIED_OR_ENABLED");
+      const composer = await page.evaluate(`(()=>{const b=[...document.querySelectorAll('[role="button"],.ds-toggle-button')].find(x=>(x.innerText||'').trim()==='Search');if(!b)return {state:'unknown'};if(b.getAttribute('aria-pressed')==='true')b.click();return {state:b.getAttribute('aria-pressed')}})()`);
+      let searchOff = composer?.state === "false";
+      for (let attempt = 0; !searchOff && attempt < 8; attempt += 1) {
+        await sleep(150, signal);
+        const state = await page.evaluate(`(()=>{const b=[...document.querySelectorAll('[role="button"],.ds-toggle-button')].find(x=>(x.innerText||'').trim()==='Search');return b?.getAttribute('aria-pressed')||'unknown'})()`);
+        searchOff = state === "false";
+      }
+      if (!searchOff) throw new Error("DEEPSEEK_SEARCH_STATE_UNVERIFIED_OR_ENABLED");
 
       if (!isLeaseValid()) throw new Error("DEEPSEEK_REVIEW_LEASE_LOST");
       const fillExpression = `(()=>{const t=document.querySelector('textarea[placeholder="Message DeepSeek"]');if(!t)throw new Error('composer_missing');const setter=Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set;setter.call(t,${JSON.stringify(prompt)});t.dispatchEvent(new Event('input',{bubbles:true}));t.dispatchEvent(new Event('change',{bubbles:true}));return {length:t.value.length,marker:t.value.includes(${JSON.stringify(marker)})}})()`;
@@ -243,7 +261,7 @@ export async function executeDeepSeekChatReview(work, options = {}) {
       if (!fill?.marker || fill.length !== prompt.length) throw new Error("DEEPSEEK_PROMPT_FILL_NOT_VERIFIED");
       if (!isLeaseValid()) throw new Error("DEEPSEEK_REVIEW_LEASE_LOST");
 
-      const submitted = await page.evaluate(`(()=>{const search=[...document.querySelectorAll('[role="button"]')].find(x=>(x.innerText||'').trim()==='Search');if(!search||search.getAttribute('aria-pressed')!=='false')throw new Error('search_state_changed_or_unknown');const t=document.querySelector('textarea[placeholder="Message DeepSeek"]');const b=[...document.querySelectorAll('[role="button"].ds-button--primary')].pop();if(!t||!t.value.includes(${JSON.stringify(marker)}))throw new Error('prompt_missing');if(!b||b.getAttribute('aria-disabled')==='true')throw new Error('send_button_unavailable');b.click();return {clicked:true,searchOffVerified:true}})()`);
+      const submitted = await page.evaluate(`(()=>{const search=[...document.querySelectorAll('[role="button"],.ds-toggle-button')].find(x=>(x.innerText||'').trim()==='Search');if(!search||search.getAttribute('aria-pressed')!=='false')throw new Error('search_state_changed_or_unknown');const t=document.querySelector('textarea[placeholder="Message DeepSeek"]');const b=[...document.querySelectorAll('[role="button"].ds-button--primary')].pop();if(!t||!t.value.includes(${JSON.stringify(marker)}))throw new Error('prompt_missing');if(!b||b.getAttribute('aria-disabled')==='true')throw new Error('send_button_unavailable');b.click();return {clicked:true,searchOffVerified:true}})()`);
       if (!submitted?.clicked) throw new Error("DEEPSEEK_SEND_NOT_CONFIRMED");
     }
 
@@ -252,7 +270,7 @@ export async function executeDeepSeekChatReview(work, options = {}) {
     let reply = "";
     for (let attempt = 0; attempt < 120; attempt += 1) {
       if (!isLeaseValid()) throw new Error("DEEPSEEK_REVIEW_LEASE_LOST");
-      const snapshot = await page.evaluate(`(()=>{const body=document.body.innerText||'';const messages=[...document.querySelectorAll('.ds-message')];const isUserTurn=x=>(${isDeepSeekUserTurnRole.toString()})({dataMessageRole:x.getAttribute('data-message-role'),dataRole:x.getAttribute('data-role'),className:x.className});const marked=messages.filter(x=>(x.innerText||'').includes(${JSON.stringify(marker)}));const user=marked.length===1&&isUserTurn(marked[0])?marked[0]:null;const followingUsers=user?messages.filter(x=>isUserTurn(x)&&Boolean(user.compareDocumentPosition(x)&Node.DOCUMENT_POSITION_FOLLOWING)):[];const nextUser=followingUsers.length?followingUsers[0]:null;const answers=[...document.querySelectorAll('.ds-markdown.ds-assistant-message-main-content')];const following=user?answers.filter(x=>Boolean(user.compareDocumentPosition(x)&Node.DOCUMENT_POSITION_FOLLOWING)):[];const beforeNext=following.filter(x=>!nextUser||Boolean(x.compareDocumentPosition(nextUser)&Node.DOCUMENT_POSITION_FOLLOWING));const answerNode=beforeNext.length===1?beforeNext[0]:null;const t=document.querySelector('textarea[placeholder="Message DeepSeek"]');return JSON.stringify({bodyHasMarker:body.includes(${JSON.stringify(marker)}),userHasMarker:!!user,replyBoundToMarkedTurn:!!answerNode,composerLength:t?.value.length??-1,answer:answerNode?.innerText||'',answerCount:answers.length})})()`);
+      const snapshot = await page.evaluate(`(()=>{const body=document.body.innerText||'';const messages=[...document.querySelectorAll('.ds-message')];const isUserTurn=x=>(${isDeepSeekUserTurnRole.toString()})({dataMessageRole:x.getAttribute('data-message-role'),dataRole:x.getAttribute('data-role'),className:x.className,hasUserContent:!!x.querySelector('.ds-collapsible-text'),hasAssistantContent:!!x.querySelector('.ds-markdown.ds-assistant-message-main-content')});const selectMarkedUserTurn=(${selectMarkedDeepSeekUserTurn.toString()});const user=selectMarkedUserTurn(messages,${JSON.stringify(marker)},isUserTurn);const followingUsers=user?messages.filter(x=>isUserTurn(x)&&Boolean(user.compareDocumentPosition(x)&Node.DOCUMENT_POSITION_FOLLOWING)):[];const nextUser=followingUsers.length?followingUsers[0]:null;const answers=[...document.querySelectorAll('.ds-markdown.ds-assistant-message-main-content')];const following=user?answers.filter(x=>Boolean(user.compareDocumentPosition(x)&Node.DOCUMENT_POSITION_FOLLOWING)):[];const beforeNext=following.filter(x=>!nextUser||Boolean(x.compareDocumentPosition(nextUser)&Node.DOCUMENT_POSITION_FOLLOWING));const answerNode=beforeNext.length===1?beforeNext[0]:null;const t=document.querySelector('textarea[placeholder="Message DeepSeek"]');return JSON.stringify({bodyHasMarker:body.includes(${JSON.stringify(marker)}),userHasMarker:!!user,replyBoundToMarkedTurn:!!answerNode,composerLength:t?.value.length??-1,answer:answerNode?.innerText||'',answerCount:answers.length})})()`);
       const state = JSON.parse(snapshot || "{}");
       if (state.bodyHasMarker && state.userHasMarker && state.replyBoundToMarkedTurn === true && state.composerLength === 0 &&
           typeof state.answer === "string" && state.answer.trim().length >= 30) {
