@@ -28,13 +28,13 @@ test("classifies DeepSeek user turns without treating assistant wrappers as user
   assert.equal(isDeepSeekUserTurnRole({ className: "ds-user-message" }), true);
   assert.equal(isDeepSeekUserTurnRole({ className: "ds-message ds-user-message" }), true);
   assert.equal(isDeepSeekUserTurnRole({ className: "ds-message ds-assistant-message" }), false);
-  assert.equal(isDeepSeekUserTurnRole({ className: "ds-message ds-user-message ds-assistant-message", hasAssistantContent: true }), true);
+  assert.equal(isDeepSeekUserTurnRole({ className: "ds-message ds-user-message ds-assistant-message", hasAssistantContent: true }), false);
   assert.equal(isDeepSeekUserTurnRole({ className: "  ds-message   ds-user-message  " }), true);
   assert.equal(isDeepSeekUserTurnRole({ className: "ds-message\tds-user-message" }), true);
   assert.equal(isDeepSeekUserTurnRole({ className: "xds-user-message" }), false);
   assert.equal(isDeepSeekUserTurnRole({ className: "ds-user-message-extra" }), false);
   assert.equal(isDeepSeekUserTurnRole({ className: "ds-user-messagex" }), false);
-  assert.equal(isDeepSeekUserTurnRole({ hasUserContent: true, hasAssistantContent: false }), true);
+  assert.equal(isDeepSeekUserTurnRole({ hasUserContent: true, hasAssistantContent: false }), false);
   assert.equal(isDeepSeekUserTurnRole({ hasUserContent: true, hasAssistantContent: true }), false);
 });
 
