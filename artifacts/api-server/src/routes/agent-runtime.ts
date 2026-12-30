@@ -125,7 +125,7 @@ router.post("/ai/agent-runtime/owner-review/grants", ...ownerOnly, requireSameOr
   try {
     const grant = await createAutomatedOwnerReviewGrant({
       binding: parsed.data,
-      createdBy: req.internalUser?.id ?? "",
+      createdBy: String(req.internalUser?.id ?? ""),
     });
     res.setHeader("Cache-Control", "no-store");
     res.status(201).json({ grant });
