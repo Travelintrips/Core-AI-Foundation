@@ -59,11 +59,24 @@ describe("verified Owner review GitHub diff", () => {
     })).rejects.toThrow("OWNER_REVIEW_DIFF_SHA_STALE");
   });
 
-  it("rejects renamed, added, binary, or unsafe path changes", async () => {
+  it("supports added, removed, and renamed text files with unified patches", async () => {
+    const result = await fetchVerifiedOwnerReviewDiff({
+      repository: "Travelintrips/Core-AI-Foundation",
+      pullRequestNumber: 2078,
+      client: client(pr, [
+        { filename: "src/new.ts", status: "added", patch: "@@ -0,0 +1 @@\\n+export const x = 1;" },
+        { filename: "src/old.ts", status: "removed", patch: "@@ -1 +0,0 @@\\n-export const x = 1;" },
+        { filename: "src/renamed.ts", status: "renamed", patch: "@@ -1 +1 @@\\n-old\\n+new" },
+      ]),
+    });
+    expect(result.changedFiles).toEqual(["src/new.ts", "src/old.ts", "src/renamed.ts"]);
+  });
+
+  it("rejects unsafe paths and files without a textual patch", async () => {
     for (const item of [
-      { filename: "src/a.ts", status: "added", patch: "@@ -0,0 +1 @@\n+x" },
-      { filename: "../secrets", status: "modified", patch: "@@ -1 +1 @@\n+x" },
+      { filename: "../secrets", status: "modified", patch: "@@ -1 +1 @@\\n+x" },
       { filename: "src/a.ts", status: "modified" },
+      { filename: "src\\\\escape.ts", status: "modified", patch: "@@ -1 +1 @@\\n+x" },
     ]) {
       await expect(fetchVerifiedOwnerReviewDiff({
         repository: "Travelintrips/Core-AI-Foundation",
