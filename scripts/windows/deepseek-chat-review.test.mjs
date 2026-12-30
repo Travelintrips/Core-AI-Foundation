@@ -24,6 +24,10 @@ const work = (overrides = {}) => ({
 
 test("classifies DeepSeek user turns without treating assistant wrappers as user messages", () => {
   assert.equal(isDeepSeekUserTurnRole({ dataMessageRole: "user" }), true);
+  assert.equal(isDeepSeekUserTurnRole({ dataMessageRole: "user", hasAssistantContent: true }), false);
+  assert.equal(isDeepSeekUserTurnRole({ dataMessageRole: "", dataRole: "user" }), false);
+  assert.equal(isDeepSeekUserTurnRole({ dataMessageRole: "user", dataRole: "" }), false);
+  assert.equal(isDeepSeekUserTurnRole({ dataMessageRole: " user ", dataRole: "user" }), true);
   assert.equal(isDeepSeekUserTurnRole({ dataRole: "assistant", className: "ds-user-message" }), false);
   assert.equal(isDeepSeekUserTurnRole({ className: "ds-user-message" }), true);
   assert.equal(isDeepSeekUserTurnRole({ className: "ds-message ds-user-message" }), true);
@@ -46,6 +50,10 @@ test("selects the unique marked user turn when DeepSeek echoes the marker in its
   assert.equal(selectMarkedDeepSeekUserTurn([user, assistant], marker, isUser), user);
   assert.equal(selectMarkedDeepSeekUserTurn([assistant], marker, isUser), null);
   assert.equal(selectMarkedDeepSeekUserTurn([user, { ...user }], marker, isUser), null);
+  assert.equal(selectMarkedDeepSeekUserTurn([user], "", isUser), null);
+  assert.equal(selectMarkedDeepSeekUserTurn([user], undefined, isUser), null);
+  assert.equal(selectMarkedDeepSeekUserTurn([{ innerText: marker + "X", role: "user" }], marker, isUser), null);
+  assert.equal(selectMarkedDeepSeekUserTurn([{ innerText: "X" + marker, role: "user" }], marker, isUser), null);
 });
 
 test("accepts a strictly scoped DELL DeepSeek Chat review command", () => {
