@@ -9,8 +9,9 @@ vi.mock("@workspace/db", async () => {
     };
   }
   const { drizzle } = await import("drizzle-orm/node-postgres");
-  const pgModuleName = ["p", "g"].join("");
-  const pg = (await import(/* @vite-ignore */ pgModuleName)).default;
+  const { createRequire } = await import("node:module");
+  const requireFromDb = createRequire(new URL("../../../../../lib/db/package.json", import.meta.url));
+  const pg = requireFromDb("pg");
   const { pgSchema, uuid, integer, text, timestamp } = await import("drizzle-orm/pg-core");
   const schema = pgSchema("ai_platform");
   const table = schema.table("ai_automated_owner_review_receipts", {
