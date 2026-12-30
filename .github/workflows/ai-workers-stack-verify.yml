@@ -167,6 +167,7 @@ jobs:
           done
 
           grep -q '^CST_AUTOMATED_OWNER_REVIEW_ENABLED=false$' "$file"
+          grep -q '^CST_AUTOMATED_OWNER_REVIEW_MULTIPART_ENABLED=false$' "$file"
           grep -q '^TEMPORAL_ADMINTOOLS_VERSION=1.32.0$' "$file"
           grep -q '^TEMPORAL_CODING_WORKER_VERSION=1.0.0$' "$file"
           ! grep -Eq '^(OPENAI_API_KEY|GEMINI_API_KEY|ANTHROPIC_API_KEY)=.+$' "$file"
