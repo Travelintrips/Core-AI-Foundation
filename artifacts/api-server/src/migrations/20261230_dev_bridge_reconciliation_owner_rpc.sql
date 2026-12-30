@@ -1,6 +1,7 @@
 BEGIN;
 
--- DEV-only owner reconciliation RPC. The exposed public wrappers are SECURITY INVOKER;
+-- CST-DEV-only migration artifact for Owner reconciliation. Apply only to the approved DEV project.
+-- The exposed public wrappers are SECURITY INVOKER;
 -- privileged reads/writes remain in non-exposed ai_platform SECURITY DEFINER functions.
 -- Only the server-side service_role may execute the wrappers.
 
@@ -72,9 +73,9 @@ BEGIN
   FROM ai_platform.internal_users
   WHERE id = p_actor_user_id
   FOR SHARE;
-  IF NOT FOUND OR v_actor.role <> 'owner' OR v_actor.account_type <> 'internal' OR
-     v_actor.status <> 'active' OR v_actor.must_change_password OR
-     lower(btrim(v_actor.email)) <> lower(btrim(p_actor_email)) THEN
+  IF NOT FOUND OR v_actor.role IS DISTINCT FROM 'owner' OR v_actor.account_type IS DISTINCT FROM 'internal' OR
+     v_actor.status IS DISTINCT FROM 'active' OR v_actor.must_change_password IS DISTINCT FROM false OR
+     v_actor.email IS NULL OR lower(btrim(v_actor.email)) <> lower(btrim(p_actor_email)) THEN
     RETURN jsonb_build_object('recorded', false, 'code', 'HOLD', 'reasonCode', 'OWNER_IDENTITY_REJECTED');
   END IF;
 
@@ -129,8 +130,8 @@ BEGIN
   END IF;
 
   -- Recheck the core eligibility invariants under the same command/response locks.
-  IF v_command.source <> 'ai-core' OR v_command.command_type <> 'EXTERNAL_AGENT_WORK' OR
-     v_command.status <> 'RECEIVED' OR v_command.task_id IS NOT NULL OR
+  IF v_command.source IS DISTINCT FROM 'ai-core' OR v_command.command_type IS DISTINCT FROM 'EXTERNAL_AGENT_WORK' OR
+     v_command.status IS DISTINCT FROM 'RECEIVED' OR v_command.task_id IS NOT NULL OR
      v_command.metadata_json->>'assignedClientId' IS DISTINCT FROM 'openclaw-dell-chatgpt-wake-dev' OR
      v_command.metadata_json->>'capability' IS DISTINCT FROM 'chatgpt:wake' OR
      v_command.metadata_json->'devOnly' IS DISTINCT FROM 'true'::jsonb OR
@@ -139,8 +140,8 @@ BEGIN
      v_command.metadata_json ? 'claimLeaseExpiresAt' OR
      v_command.metadata_json ? 'claimedBy' OR
      v_command.metadata_json ? 'claimedAt' OR
-     v_response_count <> 1 OR v_response_kind <> 'ACK' OR v_acknowledged_at IS NOT NULL OR
-     v_command.created_at > now() - interval '24 hours' THEN
+     v_response_count <> 1 OR v_response_kind IS DISTINCT FROM 'ACK' OR v_acknowledged_at IS NOT NULL OR
+     v_command.created_at IS NULL OR v_command.created_at > now() - interval '24 hours' THEN
     RETURN jsonb_build_object('recorded', false, 'code', 'HOLD', 'reasonCode', 'DATABASE_ELIGIBILITY_REJECTED');
   END IF;
 
