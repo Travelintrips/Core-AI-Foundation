@@ -203,6 +203,57 @@ $$;
 REVOKE ALL ON FUNCTION public.record_dev_bridge_command_reconciliation_rpc(uuid, jsonb, text, text, integer, text, jsonb) FROM PUBLIC, anon, authenticated, aicore_dev_runtime;
 GRANT EXECUTE ON FUNCTION public.record_dev_bridge_command_reconciliation_rpc(uuid, jsonb, text, text, integer, text, jsonb) TO service_role;
 
+ALTER FUNCTION public.read_dev_bridge_reconciliation_entry(uuid) OWNER TO postgres;
+ALTER FUNCTION public.record_dev_bridge_command_reconciliation_rpc(uuid, jsonb, text, text, integer, text, jsonb) OWNER TO postgres;
+
+DO $
+DECLARE
+  v_function record;
+  v_grantee record;
+BEGIN
+  FOR v_function IN
+    SELECT p.oid, p.oid::regprocedure AS signature
+    FROM pg_proc p
+    WHERE p.oid IN (
+      'ai_platform.read_dev_bridge_reconciliation_entry(uuid)'::regprocedure,
+      'public.read_dev_bridge_reconciliation_entry(uuid)'::regprocedure,
+      'ai_platform.record_dev_bridge_command_reconciliation(uuid,jsonb,text,text,integer,text,jsonb)'::regprocedure,
+      'public.record_dev_bridge_command_reconciliation_rpc(uuid,jsonb,text,text,integer,text,jsonb)'::regprocedure
+    )
+  LOOP
+    FOR v_grantee IN
+      SELECT DISTINCT r.rolname
+      FROM pg_proc p
+      CROSS JOIN LATERAL aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+      JOIN pg_roles r ON r.oid = a.grantee
+      WHERE p.oid = v_function.oid
+        AND a.privilege_type = 'EXECUTE'
+        AND r.rolname NOT IN ('postgres', 'service_role')
+    LOOP
+      EXECUTE format('REVOKE ALL ON FUNCTION %s FROM %I', v_function.signature, v_grantee.rolname);
+    END LOOP;
+    EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC', v_function.signature);
+    EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO service_role', v_function.signature);
+  END LOOP;
+
+  IF EXISTS (
+    SELECT 1
+    FROM pg_roles r
+    CROSS JOIN pg_proc p
+    WHERE p.oid IN (
+      'ai_platform.read_dev_bridge_reconciliation_entry(uuid)'::regprocedure,
+      'public.read_dev_bridge_reconciliation_entry(uuid)'::regprocedure,
+      'ai_platform.record_dev_bridge_command_reconciliation(uuid,jsonb,text,text,integer,text,jsonb)'::regprocedure,
+      'public.record_dev_bridge_command_reconciliation_rpc(uuid,jsonb,text,text,integer,text,jsonb)'::regprocedure
+    )
+      AND r.rolname NOT IN ('postgres', 'service_role')
+      AND has_function_privilege(r.oid, p.oid, 'EXECUTE')
+  ) THEN
+    RAISE EXCEPTION 'OWNER_RECONCILIATION_RPC_EFFECTIVE_EXECUTE_ALLOWLIST_VIOLATION';
+  END IF;
+END;
+$;
+
 COMMIT;
 
 NOTIFY pgrst, 'reload schema';
