@@ -104,7 +104,7 @@ jobs:
           grep -q 'openclaw-supervisor.mjs:/app/openclaw-supervisor.mjs:ro' "$file"
           grep -q 'command: \["node", "/app/openclaw-supervisor.mjs"\]' "$file"
           grep -q 'openclaw-reviewer-supervisor:' "$file"
-          grep -A4 '^  openclaw-reviewer-supervisor:' "$file" | grep -q 'profiles: ["automated-owner-review"]'
+          grep -A4 '^  openclaw-reviewer-supervisor:' "$file" | grep -Fq 'profiles: ["automated-owner-review"]'
           grep -q 'AI_CORE_REVIEWER_SCOPED_AGENT_TOKEN' "$file"
           grep -q 'AI_CORE_MODEL_CHAT_TOKEN' "$file"
           grep -q 'AI_CORE_MODEL_CHAT_TOKEN' deploy/ai-workers/openclaw-supervisor.mjs
