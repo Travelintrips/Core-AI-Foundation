@@ -3,6 +3,7 @@ import { eq } from "drizzle-orm";
 import { aiCodingGithubDeliveriesTable, db } from "@workspace/db";
 import { publish } from "./aiEventBusService.js";
 import { upsertIncident } from "./incidentAutoRepairService.js";
+import { dispatchAutomatedOwnerReviewForGitHubEvent } from "./automatedOwnerReviewGrantService.js";
 export function verifyGithubWebhookSignature(rawBody:Buffer,signature:string|undefined,secret:string){if(!signature?.startsWith("sha256=")||!secret)return false;const expected="sha256="+createHmac("sha256",secret).update(rawBody).digest("hex");const a=Buffer.from(signature);const b=Buffer.from(expected);return a.length===b.length&&timingSafeEqual(a,b);}
 function compactFailureSummary(payload:any){const output=payload?.check_run?.output;const parts=[output?.title,output?.summary,output?.text].filter((v:any)=>typeof v==="string"&&v.trim()).map((v:string)=>v.replace(/\s+/g," ").trim());return parts.join(" | ").slice(0,1800)||null;}
 function normalized(payload:any,eventName:string){const repository=payload?.repository?.full_name;const headSha=payload?.check_run?.head_sha??payload?.workflow_run?.head_sha??payload?.pull_request?.head?.sha??null;const conclusion=payload?.check_run?.conclusion??payload?.workflow_run?.conclusion??null;const status=payload?.check_run?.status??payload?.workflow_run?.status??payload?.action??null;const headBranch=payload?.check_run?.check_suite?.head_branch??payload?.workflow_run?.head_branch??payload?.pull_request?.head?.ref??null;const checkName=payload?.check_run?.name??payload?.workflow_run?.name??null;const failureSummary=compactFailureSummary(payload);return{repository,headSha,conclusion,status,eventName,headBranch,checkName,failureSummary};}
@@ -15,7 +16,23 @@ export async function ingestGithubCodingEvent(input:{deliveryId:string;eventName
  if(!row)throw new Error("Failed to persist GitHub delivery");
  if(!inserted&&(row.status==="PUBLISHED"||row.status==="IGNORED"))return{delivery:row,duplicate:true};
  if(!supported)return{delivery:row,duplicate:false,ignored:true};
- const event=await publish({eventType:"coding.github."+input.eventName,sourceModule:"github-webhook",sourceId:row.id,correlationId:input.deliveryId,payload:{deliveryId:input.deliveryId,repository:n.repository,headSha:n.headSha,conclusion:n.conclusion,status:n.status,action:input.payload?.action??null,pullRequestNumber:input.payload?.pull_request?.number??input.payload?.workflow_run?.pull_requests?.[0]?.number??input.payload?.check_run?.pull_requests?.[0]?.number??null,headBranch:n.headBranch,checkName:n.checkName,failureSummary:n.failureSummary}});
+ let autoReview: Record<string, unknown> | null = null;
+ if (input.eventName === "pull_request" && input.payload?.pull_request) {
+   const pr = input.payload.pull_request;
+   const base = pr.base ?? {};
+   const head = pr.head ?? {};
+   autoReview = await dispatchAutomatedOwnerReviewForGitHubEvent({
+     action: String(input.payload?.action ?? ""),
+     repository: n.repository,
+     pullRequestNumber: Number(pr.number),
+     baseBranch: String(base.ref ?? ""),
+     baseSha: String(base.sha ?? ""),
+     headSha: String(head.sha ?? ""),
+     draft: pr.draft === true,
+     headRepository: String(head.repo?.full_name ?? ""),
+   });
+ }
+ const event=await publish({eventType:"coding.github."+input.eventName,sourceModule:"github-webhook",sourceId:row.id,correlationId:input.deliveryId,payload:{deliveryId:input.deliveryId,repository:n.repository,headSha:n.headSha,conclusion:n.conclusion,status:n.status,action:input.payload?.action??null,pullRequestNumber:input.payload?.pull_request?.number??input.payload?.workflow_run?.pull_requests?.[0]?.number??input.payload?.check_run?.pull_requests?.[0]?.number??null,headBranch:n.headBranch,checkName:n.checkName,failureSummary:n.failureSummary,autoReview}});
  // Persist the publish acknowledgment before optional incident reporting. An incident
  // reporting failure must never cause the same GitHub delivery to be republished.
   const [updated]=await db.update(aiCodingGithubDeliveriesTable).set({status:"PUBLISHED",processedAt:new Date()}).where(eq(aiCodingGithubDeliveriesTable.id,row.id)).returning();
