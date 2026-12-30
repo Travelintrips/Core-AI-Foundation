@@ -88,10 +88,18 @@ type OwnerPreviewRpcResult =
   | { found: true; snapshot: Record<string, unknown>; ledgerEntryId: string | null };
 
 function parseIsoTimestamp(value: unknown, field: string): string {
-  if (typeof value !== "string" || !Number.isFinite(Date.parse(value))) {
+  if (typeof value !== "string" ||
+      !/^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$/.test(value) ||
+      !Number.isFinite(Date.parse(value)) ||
+      new Date(Date.parse(value)).toISOString() !== value) {
     throw new Error("DEV Owner preview RPC returned invalid " + field);
   }
-  return new Date(Date.parse(value)).toISOString();
+  return value;
+}
+
+function isUuid(value: unknown): value is string {
+  return typeof value === "string" &&
+    /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value);
 }
 
 function commandSnapshotFromRpc(value: unknown, expectedCommandId: string): BridgeReconciliationCommandSnapshot {
@@ -103,11 +111,11 @@ function commandSnapshotFromRpc(value: unknown, expectedCommandId: string): Brid
     }
   }
   if (value["id"] !== expectedCommandId) throw new Error("DEV Owner preview RPC command ID mismatch");
-  if (value["taskId"] !== null && typeof value["taskId"] !== "string") throw new Error("DEV Owner preview RPC returned invalid taskId");
+  if (value["taskId"] !== null && !isUuid(value["taskId"])) throw new Error("DEV Owner preview RPC returned invalid taskId");
   if (!isRecord(value["metadata"]) || !isRecord(value["authority"])) throw new Error("DEV Owner preview RPC returned invalid metadata or authority");
   if (!Array.isArray(value["responses"])) throw new Error("DEV Owner preview RPC returned invalid responses");
   const responses = value["responses"].map((item, index) => {
-    if (!isRecord(item) || typeof item["id"] !== "string" || typeof item["kind"] !== "string") {
+    if (!isRecord(item) || !isUuid(item["id"]) || typeof item["kind"] !== "string" || item["kind"].length === 0) {
       throw new Error("DEV Owner preview RPC returned invalid response " + index);
     }
     const acknowledgedAt = item["acknowledgedAt"];
