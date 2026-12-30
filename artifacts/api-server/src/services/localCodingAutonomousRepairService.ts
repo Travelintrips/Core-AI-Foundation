@@ -17,11 +17,7 @@ import {
   approveCodingTaskGraph,
   getLatestCodingTaskGraph,
 } from "./localCodingTaskGraphService.js";
-import {
-  dispatchReadyCodingWorkstreams,
-  requestCodingWorkstreamCapacity,
-} from "./localCodingMultiWorkerExecutionService.js";
-import { getAvailableOllamaCodingSlots } from "./ollamaWorkerRegistryService.js";
+import { dispatchReadyCodingWorkstreams } from "./localCodingMultiWorkerExecutionService.js";
 import {
   approveWorkstreamAiCandidatePatch,
   approveWorkstreamAiExecutionHandoff,
@@ -991,31 +987,6 @@ async function processTaskGraph(
         ["RUNNING", "REVIEW_REQUIRED", "COMPLETED"].includes(item.status),
     );
 
-    const availableOllamaSlots = await getAvailableOllamaCodingSlots();
-    if (availableOllamaSlots <= 0) {
-      if (!graphHasStartedFileWork && reservationFiles.length > 0) {
-        await releaseCodingFileReservations(taskId).catch(() => undefined);
-        await logAudit(
-          "coding-autonomous",
-          "reservation_released_while_waiting_capacity",
-          taskId,
-          "coding_task",
-          "success",
-          { fileCount: reservationFiles.length },
-        ).catch(() => undefined);
-      }
-
-      const gcpAutoStartRequested =
-        await requestCodingWorkstreamCapacity(availableOllamaSlots);
-      return {
-        handled: true,
-        action: gcpAutoStartRequested
-          ? "WAIT_OLLAMA_CAPACITY:START_REQUESTED"
-          : "WAIT_OLLAMA_CAPACITY",
-        waiting: true,
-      };
-    }
-
     if (!graphHasStartedFileWork && reservationFiles.length > 0) {
       const reacquired = await reserveCodingFileSet({
         repository,
@@ -1035,7 +1006,7 @@ async function processTaskGraph(
     await reserveCycle();
     const dispatch = await dispatchReadyCodingWorkstreams(snapshot.graph.id, {
       baseSha,
-      maxParallel: 8,
+      maxParallel: 2,
       workerPoolId: "autonomous-repair-loop",
     });
 
@@ -2348,14 +2319,9 @@ async function autonomousTick(): Promise<void> {
 
     const temporalActive = await temporalOrchestratorActive();
     // Temporal's presence heartbeat proves the process is alive, not that it is
-    // scheduling cycles. Recover only capacity-waiting tasks with no progress
+    // scheduling cycles. Recover only legacy capacity-waiting tasks with no progress
     // for at least three minutes; all other work remains owned by Temporal.
     // Workstream dispatch retains its atomic claim/deduplication safeguards.
-    if (temporalActive && (await getAvailableOllamaCodingSlots()) <= 0) {
-      logger.debug("[coding-autonomous] Temporal active; no Ollama capacity for recovery");
-      return;
-    }
-
     // Optional single-task guard for isolated DEV validation. Fail closed on
     // malformed configuration rather than unintentionally running every task.
     const rows = await withTransientDatabaseRetry(() => db.execute(sql`
