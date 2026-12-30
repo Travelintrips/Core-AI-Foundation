@@ -21,8 +21,11 @@ import {
 import {
   AUTOMATED_OWNER_REVIEWER_CLIENT_ID,
   AUTOMATED_OWNER_REVIEWER_TOKEN_SCOPES,
+  OPENCLAW_MODEL_SERVICE_CLIENT_ID,
   automatedOwnerReviewerCredentialExpiry,
+  openClawModelServiceCredentialExpiry,
   validateAutomatedOwnerReviewerCredentialRequest,
+  validateOpenClawModelServiceCredentialRequest,
   isAutomatedOwnerReviewerIdentityAllowed,
 } from "../services/automatedOwnerReviewerCredentialPolicy.js";
 import { fetchVerifiedOwnerReviewDiff } from "../services/automatedOwnerReviewGitHubDiffService.js";
@@ -54,10 +57,17 @@ const ReviewerCredentialCreate = z.object({
   scopes: z.tuple([
     z.literal(AUTOMATED_OWNER_REVIEWER_TOKEN_SCOPES[0]),
     z.literal(AUTOMATED_OWNER_REVIEWER_TOKEN_SCOPES[1]),
-    z.literal(AUTOMATED_OWNER_REVIEWER_TOKEN_SCOPES[2]),
   ]),
 }).strict();
-const CredentialCreate = z.union([PcWorkerCredentialCreate, ReviewerCredentialCreate]);
+const ModelServiceCredentialCreate = z.object({
+  name: z.literal(OPENCLAW_MODEL_SERVICE_CLIENT_ID),
+  scopes: z.tuple([z.literal("model:chat")]),
+}).strict();
+const CredentialCreate = z.union([
+  PcWorkerCredentialCreate,
+  ReviewerCredentialCreate,
+  ModelServiceCredentialCreate,
+]);
 
 router.get("/ai/agent-runtime/credentials", ...credentialAdmin, async (_req, res): Promise<void> => {
   const rows = await db.select({
@@ -71,7 +81,8 @@ router.get("/ai/agent-runtime/credentials", ...credentialAdmin, async (_req, res
   res.setHeader("Cache-Control", "no-store");
   res.json({ credentials: rows.filter(row =>
     row.name.startsWith("openclaw-pc-worker-") ||
-    row.name === AUTOMATED_OWNER_REVIEWER_CLIENT_ID
+    row.name === AUTOMATED_OWNER_REVIEWER_CLIENT_ID ||
+    row.name === OPENCLAW_MODEL_SERVICE_CLIENT_ID
   ) });
 });
 
@@ -79,14 +90,22 @@ router.post("/ai/agent-runtime/credentials", ...credentialAdmin, requireSameOrig
   const parsed = CredentialCreate.safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: "Invalid worker name or scopes" }); return; }
   const isReviewer = parsed.data.name === AUTOMATED_OWNER_REVIEWER_CLIENT_ID;
-  if (isReviewer && req.internalUser?.role !== "owner") {
-    res.status(403).json({ error: "OWNER_ROLE_REQUIRED_FOR_REVIEWER_CREDENTIAL" }); return;
+  const isModelService = parsed.data.name === OPENCLAW_MODEL_SERVICE_CLIENT_ID;
+  if ((isReviewer || isModelService) && req.internalUser?.role !== "owner") {
+    res.status(403).json({ error: "OWNER_ROLE_REQUIRED_FOR_SCOPED_OPENCLAW_CREDENTIAL" }); return;
   }
   if (isReviewer && !validateAutomatedOwnerReviewerCredentialRequest(parsed.data).valid) {
     res.status(400).json({ error: "REVIEWER_CREDENTIAL_SCOPE_INVALID" }); return;
   }
+  if (isModelService && !validateOpenClawModelServiceCredentialRequest(parsed.data).valid) {
+    res.status(400).json({ error: "OPENCLAW_MODEL_CREDENTIAL_SCOPE_INVALID" }); return;
+  }
   const scopes = [...new Set(parsed.data.scopes)];
-  const expiresAt = isReviewer ? automatedOwnerReviewerCredentialExpiry() : null;
+  const expiresAt = isReviewer
+    ? automatedOwnerReviewerCredentialExpiry()
+    : isModelService
+      ? openClawModelServiceCredentialExpiry()
+      : null;
   const existing = await db.select({ id: aiAgentServiceTokensTable.id })
     .from(aiAgentServiceTokensTable).where(eq(aiAgentServiceTokensTable.name, parsed.data.name)).limit(1);
   if (existing.length) {
@@ -114,6 +133,7 @@ router.post("/ai/agent-runtime/credentials", ...credentialAdmin, requireSameOrig
       source: "workspace-admin",
       principal: parsed.data.name,
       ...(isReviewer ? { purpose: "automated-owner-pr-review", policyVersion: "1" } : {}),
+      ...(isModelService ? { purpose: "openclaw-model-chat", policyVersion: "1" } : {}),
     },
   }).returning({ id: aiAgentServiceTokensTable.id, name: aiAgentServiceTokensTable.name });
   res.setHeader("Cache-Control", "no-store");
@@ -194,10 +214,12 @@ router.post("/ai/agent-runtime/credentials/:id/revoke", ...credentialAdmin, requ
   if (!id.success) { res.status(400).json({ error: "Invalid credential ID" }); return; }
   const [candidate] = await db.select({ name: aiAgentServiceTokensTable.name }).from(aiAgentServiceTokensTable).where(eq(aiAgentServiceTokensTable.id, id.data)).limit(1);
   if (!candidate?.name.startsWith("openclaw-pc-worker-") &&
-      candidate?.name !== AUTOMATED_OWNER_REVIEWER_CLIENT_ID) {
+      candidate?.name !== AUTOMATED_OWNER_REVIEWER_CLIENT_ID &&
+      candidate?.name !== OPENCLAW_MODEL_SERVICE_CLIENT_ID) {
     res.status(404).json({ error: "Worker credential not found" }); return;
   }
-  if (candidate.name === AUTOMATED_OWNER_REVIEWER_CLIENT_ID &&
+  if ((candidate.name === AUTOMATED_OWNER_REVIEWER_CLIENT_ID ||
+       candidate.name === OPENCLAW_MODEL_SERVICE_CLIENT_ID) &&
       req.internalUser?.role !== "owner") {
     res.status(403).json({ error: "OWNER_ROLE_REQUIRED_FOR_REVIEWER_CREDENTIAL" }); return;
   }
