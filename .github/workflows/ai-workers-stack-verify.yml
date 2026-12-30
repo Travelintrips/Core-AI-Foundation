@@ -106,7 +106,8 @@ jobs:
           grep -q 'openclaw-reviewer-supervisor:' "$file"
           grep -A4 '^  openclaw-reviewer-supervisor:' "$file" | grep -q 'profiles: ["automated-owner-review"]'
           grep -q 'AI_CORE_REVIEWER_SCOPED_AGENT_TOKEN' "$file"
-          grep -q 'AI_CORE_REVIEWER_SCOPED_AGENT_TOKEN' deploy/ai-workers/openclaw-supervisor.mjs
+          grep -q 'AI_CORE_MODEL_CHAT_TOKEN' "$file"
+          grep -q 'AI_CORE_MODEL_CHAT_TOKEN' deploy/ai-workers/openclaw-supervisor.mjs
           grep -q 'ai-core-agent-chat' scripts/install-ai-workers.sh
           grep -q 'supportsTools.*false' scripts/install-ai-workers.sh
           grep -q 'chat-no-tools' deploy/ai-workers/openclaw-supervisor.mjs
@@ -129,6 +130,7 @@ jobs:
             OPENHANDS_LOCAL_BACKEND_API_KEY \
             AI_CORE_SCOPED_AGENT_TOKEN \
             AI_CORE_REVIEWER_SCOPED_AGENT_TOKEN \
+            AI_CORE_MODEL_CHAT_TOKEN \
             AI_CORE_TEMPORAL_CODING_TOKEN \
             OPENCLAW_GATEWAY_TOKEN
           do
