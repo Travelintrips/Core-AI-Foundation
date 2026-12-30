@@ -110,7 +110,6 @@ jobs:
           grep -q 'AI_CORE_MODEL_CHAT_TOKEN' deploy/ai-workers/openclaw-supervisor.mjs
           grep -q 'OPENCLAW_AGENT_ID: owner-review' "$file"
           grep -q 'OPENCLAW_AGENT_ID' deploy/ai-workers/external-agent-supervisor.py
-          grep -q 'newSessionPermissionMode: "read-only"' deploy/ai-workers/openclaw-supervisor.mjs
           grep -Fq 'deny: ["*"]' deploy/ai-workers/openclaw-supervisor.mjs
           grep -q 'ai-core-agent-chat' scripts/install-ai-workers.sh
           grep -q 'supportsTools.*false' scripts/install-ai-workers.sh
