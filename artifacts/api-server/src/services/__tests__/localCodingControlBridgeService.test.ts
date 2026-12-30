@@ -452,7 +452,13 @@ describe("DeepSeek one-shot claim isolation", () => {
       "noTools' = 'true'",
       "noApi' = 'true'",
       "metadata_json ->> 'taskId' = task_id::text",
-      "external_command_id ~ ('^deepseek-review:' || task_id::text || ':[1-2]$')",
+      "metadata_json ->> 'expectedPromptSha256' ~ '^[0-9a-f]{64}$'",
+      "metadata_json ->> 'promptMarker' ~ '^CST_DEEPSEEK_REVIEW_[A-F0-9]{16}$'",
+      "metadata_json ->> 'headSha' ~ '^[0-9a-f]{40}$'",
+      "external_command_id ~ ('^deepseek-review:' || task_id::text || ':[1-5]$')",
+      "input.targetCommandId !== configuredOneShotCommandId",
+      "input.targetCommandId && !deepSeekOneShot",
+      "AND status = 'RECEIVED'",
     ]) expect(claim).toContain(fragment);
   });
 });

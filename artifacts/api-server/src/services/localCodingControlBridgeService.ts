@@ -1081,6 +1081,19 @@ export async function claimCodingBridgeCommand(input: {
   leaseSeconds?: number;
   deepSeekReviewOneShot?: boolean;
 }) {
+  const deepSeekOneShot = input.deepSeekReviewOneShot === true;
+  const configuredOneShotCommandId = process.env["AI_DEV_DEEPSEEK_ONE_SHOT_COMMAND_ID"]?.trim();
+  if (input.targetCommandId && !deepSeekOneShot) {
+    throw new Error("DEEPSEEK_TARGETED_CLAIM_REQUIRES_ONE_SHOT_AUTHORIZATION");
+  }
+  if (deepSeekOneShot && (
+    process.env["APP_ENV"] !== "development" ||
+    input.clientId !== "openclaw-pc-worker-dev" ||
+    !input.targetCommandId ||
+    input.targetCommandId !== configuredOneShotCommandId
+  )) {
+    throw new Error("DEEPSEEK_ONE_SHOT_AUTHORIZATION_MISMATCH");
+  }
   await ensureCodingControlBridgeTables();
   const leaseSeconds = boundedLeaseSeconds(
     input.leaseSeconds,
@@ -1111,7 +1124,10 @@ export async function claimCodingBridgeCommand(input: {
             AND metadata_json ->> 'noTools' = 'true'
             AND metadata_json ->> 'noApi' = 'true'
             AND metadata_json ->> 'taskId' = task_id::text
-            AND external_command_id ~ ('^deepseek-review:' || task_id::text || ':[1-2]$')
+            AND metadata_json ->> 'expectedPromptSha256' ~ '^[0-9a-f]{64}$'
+            AND metadata_json ->> 'promptMarker' ~ '^CST_DEEPSEEK_REVIEW_[A-F0-9]{16}$'
+            AND metadata_json ->> 'headSha' ~ '^[0-9a-f]{40}$'
+            AND external_command_id ~ ('^deepseek-review:' || task_id::text || ':[1-5]$')
           )
         )
         AND command_type <> 'DEV_CONTINUITY_WATCH'
@@ -1129,13 +1145,22 @@ export async function claimCodingBridgeCommand(input: {
               to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'), false)
           ELSE true END
         AND (
-          status = 'RECEIVED'
+          (
+            ${deepSeekOneShot}::boolean
+            AND status = 'RECEIVED'
+          )
           OR (
-            status = 'PROCESSING'
-            AND COALESCE(
-              NULLIF(metadata_json ->> 'claimLeaseExpiresAt', '')::timestamptz,
-              to_timestamp(0)
-            ) <= NOW()
+            ${!deepSeekOneShot}::boolean
+            AND (
+              status = 'RECEIVED'
+              OR (
+                status = 'PROCESSING'
+                AND COALESCE(
+                  NULLIF(metadata_json ->> 'claimLeaseExpiresAt', '')::timestamptz,
+                  to_timestamp(0)
+                ) <= NOW()
+              )
+            )
           )
         )
       ORDER BY received_at ASC

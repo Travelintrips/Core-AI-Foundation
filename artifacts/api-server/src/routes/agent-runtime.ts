@@ -1535,7 +1535,9 @@ router.get(
     const close = (): void => {
       if (closed) return;
       closed = true;
-      unsubscribe?.();
+      const cleanupSubscription = unsubscribe;
+      unsubscribe = undefined;
+      cleanupSubscription?.();
       clearInterval(heartbeat);
       clearTimeout(lifetime);
       res.end();
@@ -1587,12 +1589,19 @@ router.post(
     }
     // DEV dispatch remains globally OFF. Permit only the single explicitly pinned,
     // typed DeepSeek advisory command; the service query revalidates every field.
+    const configuredOneShotCommandId = process.env["AI_DEV_DEEPSEEK_ONE_SHOT_COMMAND_ID"]?.trim();
     const deepSeekOneShotClaim =
       process.env["APP_ENV"] === "development" &&
       parsed.data.clientId === "openclaw-pc-worker-dev" &&
       typeof parsed.data.targetCommandId === "string" &&
       /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(parsed.data.targetCommandId) &&
-      parsed.data.targetCommandId === process.env["AI_DEV_DEEPSEEK_ONE_SHOT_COMMAND_ID"]?.trim();
+      parsed.data.targetCommandId === configuredOneShotCommandId;
+    // A target UUID is never a generic queue selector. It is accepted only
+    // for the exact DEV DeepSeek command pinned by the one-shot environment.
+    if (parsed.data.targetCommandId && !deepSeekOneShotClaim) {
+      res.status(403).json({ error: "DEEPSEEK_ONE_SHOT_TARGET_MISMATCH" });
+      return;
+    }
     if (process.env["APP_ENV"] === "development" && (
       process.env["AI_DEV_SAFE_WORKERS_ENABLED"] !== "true" ||
       process.env["AI_DISPATCHER_ENABLED"] !== "true"
