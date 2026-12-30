@@ -1,3 +1,4 @@
+import { generateKeyPairSync, sign } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 vi.mock("@workspace/db", async () => {
@@ -40,28 +41,51 @@ vi.mock("@workspace/db", async () => {
 import { readFile } from "node:fs/promises";
 import * as candidateStorage from "@workspace/db";
 import { consumeAutomatedOwnerReviewReceipt } from "../automatedOwnerReviewReplayService.js";
-import type { AutomatedOwnerReviewReceiptPayload } from "../automatedOwnerReviewReceipt.js";
 
 const enabled = process.env.AUTOMATED_OWNER_REVIEW_PG17_TEST_ENABLED === "true";
 const pool = (candidateStorage as unknown as { __pool: {
   query(sql: string): Promise<{ rows: Array<Record<string, unknown>> }>;
   end(): Promise<void>;
 } }).__pool;
-
 const now = 1_800_000_000_000;
-const payload: AutomatedOwnerReviewReceiptPayload = {
-  policyVersion: "1",
-  reviewerPrincipal: "cst-owner-reviewer",
+const expected = {
   repository: "Travelintrips/Core-AI-Foundation",
   pullRequestNumber: 2077,
   baseSha: "a".repeat(40),
   headSha: "b".repeat(40),
   diffSha256: "c".repeat(64),
-  verdict: "APPROVED",
-  findingsDigest: "d".repeat(64),
-  issuedAt: new Date(now - 1000).toISOString(),
-  nonce: "pg17_nonce_123456789012345",
 };
+const keys = generateKeyPairSync("ed25519");
+const publicKeyPem = keys.publicKey.export({ type: "spki", format: "pem" }).toString();
+
+function signedReceipt(nonce: string, issuedAt = new Date(now - 1000).toISOString()) {
+  const payload = {
+    policyVersion: "1",
+    reviewerPrincipal: "cst-owner-reviewer",
+    ...expected,
+    verdict: "APPROVED" as const,
+    findingsDigest: "d".repeat(64),
+    issuedAt,
+    nonce,
+  };
+  const canonical = JSON.stringify({
+    policyVersion: payload.policyVersion,
+    reviewerPrincipal: payload.reviewerPrincipal,
+    repository: payload.repository,
+    pullRequestNumber: payload.pullRequestNumber,
+    baseSha: payload.baseSha,
+    headSha: payload.headSha,
+    diffSha256: payload.diffSha256,
+    verdict: payload.verdict,
+    findingsDigest: payload.findingsDigest,
+    issuedAt: payload.issuedAt,
+    nonce: payload.nonce,
+  });
+  return {
+    ...payload,
+    signature: sign(null, Buffer.from(canonical), keys.privateKey).toString("base64url"),
+  };
+}
 
 const runPg17 = enabled ? describe : describe.skip;
 
@@ -83,9 +107,10 @@ afterAll(async () => {
 }, 15_000);
 
 runPg17("Automated Owner review replay ledger — disposable PostgreSQL 17", () => {
-  it("allows exactly one winner for 32 concurrent uses of the same nonce", async () => {
+  it("allows exactly one winner for 32 concurrent uses of the same signed nonce", async () => {
+    const receipt = signedReceipt("pg17_nonce_123456789012345");
     const results = await Promise.all(Array.from({ length: 32 }, () =>
-      consumeAutomatedOwnerReviewReceipt({ payload, signature: "fixture-signature", now }),
+      consumeAutomatedOwnerReviewReceipt({ receipt, expected, publicKeyPem, now }),
     ));
     expect(results.filter((result) => result.consumed)).toHaveLength(1);
     expect(results.filter((result) => result.reason === "REPLAY_OR_DUPLICATE")).toHaveLength(31);
@@ -93,23 +118,29 @@ runPg17("Automated Owner review replay ledger — disposable PostgreSQL 17", () 
     expect(rows.rows[0]?.count).toBe(1);
   });
 
-  it("rejects reuse of the nonce even when the signature changes", async () => {
-    const changed = { ...payload, nonce: "pg17_nonce_223456789012345" };
-    expect((await consumeAutomatedOwnerReviewReceipt({ payload: changed, signature: "signature-a", now })).consumed).toBe(true);
-    expect(await consumeAutomatedOwnerReviewReceipt({ payload: changed, signature: "signature-b", now })).toEqual({
+  it("rejects reuse of the nonce even when a different valid receipt is signed", async () => {
+    const first = signedReceipt("pg17_nonce_223456789012345", new Date(now - 1000).toISOString());
+    const second = signedReceipt("pg17_nonce_223456789012345", new Date(now - 2000).toISOString());
+    expect((await consumeAutomatedOwnerReviewReceipt({ receipt: first, expected, publicKeyPem, now })).consumed).toBe(true);
+    expect(await consumeAutomatedOwnerReviewReceipt({ receipt: second, expected, publicKeyPem, now })).toEqual({
       consumed: false,
       reason: "REPLAY_OR_DUPLICATE",
     });
   });
 
-  it("rejects expired receipts without inserting a row", async () => {
-    const expired = { ...payload, nonce: "pg17_nonce_323456789012345", issuedAt: new Date(now - 11 * 60_000).toISOString() };
-    expect(await consumeAutomatedOwnerReviewReceipt({ payload: expired, signature: "signature", now })).toEqual({
+  it("rejects expired and forged receipts without inserting a row", async () => {
+    const expired = signedReceipt("pg17_nonce_323456789012345", new Date(now - 11 * 60_000).toISOString());
+    expect(await consumeAutomatedOwnerReviewReceipt({ receipt: expired, expected, publicKeyPem, now })).toEqual({
       consumed: false,
       reason: "EXPIRED",
     });
-    const rows = await pool.query("SELECT count(*)::int AS count FROM ai_platform.ai_automated_owner_review_receipts WHERE nonce_hash <> ''");
-    expect(Number(rows.rows[0]?.count)).toBe(2);
+    const forged = { ...signedReceipt("pg17_nonce_423456789012345"), signature: "A".repeat(86) };
+    expect(await consumeAutomatedOwnerReviewReceipt({ receipt: forged, expected, publicKeyPem, now })).toEqual({
+      consumed: false,
+      reason: "INVALID_RECEIPT",
+    });
+    const rows = await pool.query("SELECT count(*)::int AS count FROM ai_platform.ai_automated_owner_review_receipts");
+    expect(rows.rows[0]?.count).toBe(2);
   });
 
   it("denies browser roles and grants only append/read to service_role", async () => {
