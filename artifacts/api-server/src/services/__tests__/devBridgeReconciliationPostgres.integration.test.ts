@@ -328,10 +328,10 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
   });
 
   it("allows only service_role to execute both Owner preview RPC layers", async () => {
-    for (const role of ["PUBLIC", "anon", "authenticated", "aicore_dev_runtime"]) {
+    for (const role of ["anon", "authenticated", "aicore_dev_runtime"]) {
       const publicAcl = await pool.query(
         "SELECT has_function_privilege($1, 'public.preview_dev_bridge_command_reconciliation_rpc(uuid)', 'EXECUTE') AS allowed",
-        [role === "PUBLIC" ? "public" : role],
+        [role],
       );
       const privateAcl = await pool.query(
         "SELECT has_function_privilege($1, 'ai_platform.preview_dev_bridge_command_reconciliation(uuid)', 'EXECUTE') AS allowed",
@@ -340,6 +340,14 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
       expect(publicAcl.rows[0]?.allowed, `${role} public wrapper execute`).toBe(false);
       expect(privateAcl.rows[0]?.allowed, `${role} private function execute`).toBe(false);
     }
+    const publicDefaultAcl = await pool.query(
+      "SELECT bool_or(x.grantee = 0 AND x.privilege_type = 'EXECUTE') AS allowed FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) x WHERE p.oid = 'public.preview_dev_bridge_command_reconciliation_rpc(uuid)'::regprocedure",
+    );
+    const privateDefaultAcl = await pool.query(
+      "SELECT bool_or(x.grantee = 0 AND x.privilege_type = 'EXECUTE') AS allowed FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) x WHERE p.oid = 'ai_platform.preview_dev_bridge_command_reconciliation(uuid)'::regprocedure",
+    );
+    expect(publicDefaultAcl.rows[0]?.allowed).not.toBe(true);
+    expect(privateDefaultAcl.rows[0]?.allowed).not.toBe(true);
     const servicePublicAcl = await asRole("service_role", client => client.query(
       "SELECT has_function_privilege(current_user, 'public.preview_dev_bridge_command_reconciliation_rpc(uuid)', 'EXECUTE') AS allowed",
     ));
