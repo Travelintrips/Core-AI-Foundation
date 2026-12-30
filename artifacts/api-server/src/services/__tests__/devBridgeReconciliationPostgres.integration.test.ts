@@ -327,15 +327,27 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
     vi.unstubAllGlobals();
   });
 
-  it("allows only service_role to read an Owner preview through the RLS-safe RPC", async () => {
-    const runtimeAcl = await asRole("aicore_dev_runtime", client => client.query(
+  it("allows only service_role to execute both Owner preview RPC layers", async () => {
+    for (const role of ["PUBLIC", "anon", "authenticated", "aicore_dev_runtime"]) {
+      const publicAcl = await pool.query(
+        "SELECT has_function_privilege($1, 'public.preview_dev_bridge_command_reconciliation_rpc(uuid)', 'EXECUTE') AS allowed",
+        [role === "PUBLIC" ? "public" : role],
+      );
+      const privateAcl = await pool.query(
+        "SELECT has_function_privilege($1, 'ai_platform.preview_dev_bridge_command_reconciliation(uuid)', 'EXECUTE') AS allowed",
+        [role === "PUBLIC" ? "public" : role],
+      );
+      expect(publicAcl.rows[0]?.allowed, `${role} public wrapper execute`).toBe(false);
+      expect(privateAcl.rows[0]?.allowed, `${role} private function execute`).toBe(false);
+    }
+    const servicePublicAcl = await asRole("service_role", client => client.query(
       "SELECT has_function_privilege(current_user, 'public.preview_dev_bridge_command_reconciliation_rpc(uuid)', 'EXECUTE') AS allowed",
     ));
-    expect(runtimeAcl.rows[0]?.allowed).toBe(false);
-    const anonAcl = await asRole("anon", client => client.query(
-      "SELECT has_function_privilege(current_user, 'public.preview_dev_bridge_command_reconciliation_rpc(uuid)', 'EXECUTE') AS allowed",
+    const servicePrivateAcl = await asRole("service_role", client => client.query(
+      "SELECT has_function_privilege(current_user, 'ai_platform.preview_dev_bridge_command_reconciliation(uuid)', 'EXECUTE') AS allowed",
     ));
-    expect(anonAcl.rows[0]?.allowed).toBe(false);
+    expect(servicePublicAcl.rows[0]?.allowed).toBe(true);
+    expect(servicePrivateAcl.rows[0]?.allowed).toBe(true);
     const serviceResult = await asRole("service_role", client => client.query(
       "SELECT public.preview_dev_bridge_command_reconciliation_rpc($1) AS result",
       [commandAck],
