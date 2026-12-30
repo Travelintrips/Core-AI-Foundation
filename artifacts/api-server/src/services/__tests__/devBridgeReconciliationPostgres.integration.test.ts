@@ -558,6 +558,7 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
         [signature],
       );
       expect(acl.rowCount, signature).toBe(1);
+      console.log("ACL_DEBUG", signature, acl.rows[0]);
       expect(acl.rows[0]?.service_allowed, signature).toBe(true);
       expect(acl.rows[0]?.anon_allowed, signature).toBe(false);
       expect(acl.rows[0]?.authenticated_allowed, signature).toBe(false);
