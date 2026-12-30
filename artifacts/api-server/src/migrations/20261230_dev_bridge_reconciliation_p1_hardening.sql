@@ -8,8 +8,76 @@
 -- direct INSERT remains disabled. Quiesce DEV bridge writers before applying.
 SET lock_timeout = '10s';
 BEGIN;
-REVOKE INSERT ON ai_platform.ai_coding_bridge_reconciliation_ledger
-  FROM service_role, anon, authenticated, aicore_dev_runtime;
+-- Revoke table-level and column-level INSERT from every cluster role except
+-- the postgres owner. Enumerating all roles also removes inherited grants from
+-- group roles; CASCADE removes any downstream grant option. PUBLIC is handled
+-- explicitly because it is not a pg_roles row.
+DO $privilege$
+DECLARE
+  v_role record;
+  v_column record;
+  v_table oid := to_regclass('ai_platform.ai_coding_bridge_reconciliation_ledger');
+BEGIN
+  IF v_table IS NULL THEN
+    RAISE EXCEPTION 'BRIDGE_RECONCILIATION_LEDGER_MISSING';
+  END IF;
+
+  EXECUTE 'REVOKE INSERT ON TABLE ai_platform.ai_coding_bridge_reconciliation_ledger FROM PUBLIC CASCADE';
+  FOR v_column IN
+    SELECT attname FROM pg_attribute
+    WHERE attrelid = v_table AND attnum > 0 AND NOT attisdropped
+  LOOP
+    EXECUTE format(
+      'REVOKE INSERT (%I) ON TABLE ai_platform.ai_coding_bridge_reconciliation_ledger FROM PUBLIC CASCADE',
+      v_column.attname
+    );
+  END LOOP;
+
+  FOR v_role IN
+    SELECT rolname FROM pg_roles WHERE rolname <> 'postgres'
+  LOOP
+    EXECUTE format(
+      'REVOKE INSERT ON TABLE ai_platform.ai_coding_bridge_reconciliation_ledger FROM %I CASCADE',
+      v_role.rolname
+    );
+    FOR v_column IN
+      SELECT attname FROM pg_attribute
+      WHERE attrelid = v_table AND attnum > 0 AND NOT attisdropped
+    LOOP
+      EXECUTE format(
+        'REVOKE INSERT (%I) ON TABLE ai_platform.ai_coding_bridge_reconciliation_ledger FROM %I CASCADE',
+        v_column.attname, v_role.rolname
+      );
+    END LOOP;
+  END LOOP;
+
+  IF EXISTS (
+    SELECT 1 FROM pg_roles r
+    WHERE r.rolname <> 'postgres' AND NOT r.rolsuper
+      AND (
+        has_table_privilege(r.oid, v_table, 'INSERT')
+        OR EXISTS (
+          SELECT 1 FROM pg_attribute a
+          WHERE a.attrelid = v_table AND a.attnum > 0 AND NOT a.attisdropped
+            AND has_column_privilege(r.oid, v_table, a.attnum, 'INSERT')
+        )
+      )
+  ) OR EXISTS (
+    SELECT 1
+    FROM pg_class c
+    CROSS JOIN LATERAL aclexplode(coalesce(c.relacl, acldefault('r', c.relowner))) acl
+    WHERE c.oid = v_table AND acl.grantee = 0 AND acl.privilege_type = 'INSERT'
+  ) OR EXISTS (
+    SELECT 1
+    FROM pg_attribute a
+    CROSS JOIN LATERAL aclexplode(a.attacl) acl
+    WHERE a.attrelid = v_table AND a.attnum > 0 AND NOT a.attisdropped
+      AND acl.grantee = 0 AND acl.privilege_type = 'INSERT'
+  ) THEN
+    RAISE EXCEPTION 'BRIDGE_LEDGER_EFFECTIVE_INSERT_PRIVILEGE_NOT_REVOKED';
+  END IF;
+END;
+$privilege$;
 COMMIT;
 
 BEGIN;
@@ -17,13 +85,37 @@ BEGIN;
 -- is reserved for DEV bridge reconciliation and is intentionally not hashed.
 -- Drain the legacy Owner lock order: command -> response -> actor -> ledger.
 -- DEV bridge writers must be quiesced for this manual protocol transition.
-DO $$
+DO $preflight$
+DECLARE
+  v_table oid := to_regclass('ai_platform.ai_coding_bridge_reconciliation_ledger');
 BEGIN
-  IF has_table_privilege('service_role', 'ai_platform.ai_coding_bridge_reconciliation_ledger', 'INSERT') THEN
-    RAISE EXCEPTION 'BRIDGE_LEDGER_DIRECT_INSERT_PRIVILEGE_NOT_REVOKED';
+  IF v_table IS NULL OR EXISTS (
+    SELECT 1 FROM pg_roles r
+    WHERE r.rolname <> 'postgres' AND NOT r.rolsuper
+      AND (
+        has_table_privilege(r.oid, v_table, 'INSERT')
+        OR EXISTS (
+          SELECT 1 FROM pg_attribute a
+          WHERE a.attrelid = v_table AND a.attnum > 0 AND NOT a.attisdropped
+            AND has_column_privilege(r.oid, v_table, a.attnum, 'INSERT')
+        )
+      )
+  ) OR EXISTS (
+    SELECT 1
+    FROM pg_class c
+    CROSS JOIN LATERAL aclexplode(coalesce(c.relacl, acldefault('r', c.relowner))) acl
+    WHERE c.oid = v_table AND acl.grantee = 0 AND acl.privilege_type = 'INSERT'
+  ) OR EXISTS (
+    SELECT 1
+    FROM pg_attribute a
+    CROSS JOIN LATERAL aclexplode(a.attacl) acl
+    WHERE a.attrelid = v_table AND a.attnum > 0 AND NOT a.attisdropped
+      AND acl.grantee = 0 AND acl.privilege_type = 'INSERT'
+  ) THEN
+    RAISE EXCEPTION 'BRIDGE_LEDGER_EFFECTIVE_INSERT_PRIVILEGE_NOT_REVOKED';
   END IF;
 END;
-$$;
+$preflight$;
 LOCK TABLE ai_platform.ai_coding_bridge_commands IN EXCLUSIVE MODE;
 LOCK TABLE ai_platform.ai_coding_bridge_responses IN EXCLUSIVE MODE;
 LOCK TABLE ai_platform.internal_users IN EXCLUSIVE MODE;
