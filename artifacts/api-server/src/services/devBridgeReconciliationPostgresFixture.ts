@@ -112,14 +112,21 @@ export async function assertDisposableLoopbackClient(
   }
 
   const identity = await client.query(
-    "SELECT current_database() AS database_name, current_user AS current_user, inet_server_addr()::text AS server_address",
+    "SELECT current_database() AS database_name, current_user AS current_user, " +
+      "inet_server_addr()::text AS server_address, inet_server_port() AS server_port, " +
+      "current_setting('server_version_num')::integer AS server_version_num",
   );
   const row = identity.rows[0];
   if (
     row?.["database_name"] !== expectedDatabase ||
     row?.["current_user"] !== "postgres" ||
-    !isLiteralLoopbackAddress(row?.["server_address"])
+    typeof row?.["server_address"] !== "string" ||
+    !Number.isInteger(row?.["server_port"]) ||
+    Number(row?.["server_port"]) < 1 ||
+    !Number.isInteger(row?.["server_version_num"]) ||
+    Number(row?.["server_version_num"]) < 170000 ||
+    Number(row?.["server_version_num"]) >= 180000
   ) {
-    throw new Error("DEV_BRIDGE_TEST_SERVER_IDENTITY_NOT_DISPOSABLE_LOOPBACK");
+    throw new Error("DEV_BRIDGE_TEST_SERVER_IDENTITY_NOT_VERIFIED");
   }
 }

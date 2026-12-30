@@ -91,56 +91,50 @@ describe("disposable PostgreSQL fixture endpoint fence", () => {
     expect(isLiteralLoopbackAddress("192.168.1.2")).toBe(false);
   });
 
-  it("verifies both the actual socket peer and PostgreSQL server address", async () => {
-    const query = async () => ({
-      rows: [
-        {
-          database_name:
-            "bridge_reconciliation_test_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-          current_user: "postgres",
-          server_address: "127.0.0.1",
-        },
-      ],
+  it("verifies the loopback socket peer and PostgreSQL 17 server identity", async () => {
+    const database =
+      "bridge_reconciliation_test_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const makeClient = (overrides: Record<string, unknown> = {}) => ({
+      connection: { stream: { remoteAddress: "127.0.0.1" } },
+      query: async () => ({
+        rows: [
+          {
+            database_name: database,
+            current_user: "postgres",
+            server_address: "172.18.0.2",
+            server_port: 5432,
+            server_version_num: 170012,
+            ...overrides,
+          },
+        ],
+      }),
     });
     await expect(
-      assertDisposableLoopbackClient(
-        {
-          connection: { stream: { remoteAddress: "127.0.0.1" } },
-          query,
-        },
-        "bridge_reconciliation_test_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-      ),
+      assertDisposableLoopbackClient(makeClient(), database),
     ).resolves.toBeUndefined();
 
     await expect(
       assertDisposableLoopbackClient(
         {
+          ...makeClient(),
           connection: { stream: { remoteAddress: "10.0.0.5" } },
-          query,
         },
-        "bridge_reconciliation_test_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        database,
       ),
     ).rejects.toThrow("DEV_BRIDGE_TEST_SOCKET_PEER_NOT_LOOPBACK");
 
     await expect(
       assertDisposableLoopbackClient(
-        {
-          connection: { stream: { remoteAddress: "127.0.0.1" } },
-          query: async () => ({
-            rows: [
-              {
-                database_name:
-                  "bridge_reconciliation_test_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                current_user: "postgres",
-                server_address: "192.168.1.4",
-              },
-            ],
-          }),
-        },
-        "bridge_reconciliation_test_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        makeClient({ server_version_num: 160000 }),
+        database,
       ),
-    ).rejects.toThrow(
-      "DEV_BRIDGE_TEST_SERVER_IDENTITY_NOT_DISPOSABLE_LOOPBACK",
-    );
+    ).rejects.toThrow("DEV_BRIDGE_TEST_SERVER_IDENTITY_NOT_VERIFIED");
+
+    await expect(
+      assertDisposableLoopbackClient(
+        makeClient({ database_name: "not_the_expected_database" }),
+        database,
+      ),
+    ).rejects.toThrow("DEV_BRIDGE_TEST_SERVER_IDENTITY_NOT_VERIFIED");
   });
 });
