@@ -23,6 +23,8 @@ OPENCLAW_URL = os.environ.get(
     "http://openclaw:18789",
 ).rstrip("/")
 OPENCLAW_TOKEN = os.environ.get("OPENCLAW_GATEWAY_TOKEN", "").strip()
+REGISTER_PRESENCE = os.environ.get("AI_CORE_AGENT_REGISTER_PRESENCE", "false").strip().lower() == "true"
+HEARTBEAT_SECONDS = max(15, min(120, int(os.environ.get("AI_CORE_AGENT_HEARTBEAT_SECONDS", "60"))))
 
 
 def _request(method, url, body=None, headers=None, timeout=None):
@@ -59,6 +61,22 @@ def _ai_core(method, path, body=None):
         headers={"authorization": "Bearer " + TOKEN},
         timeout=30,
     )
+
+
+def heartbeat_presence():
+    if not REGISTER_PRESENCE:
+        return
+    status, payload = _ai_core(
+        "POST",
+        "/ai/agent-runtime/presence/" + CLIENT_ID + "/heartbeat",
+        {
+            "health": "healthy",
+            "version": "external-agent-supervisor",
+            "details": {"runtime": RUNTIME, "workerMode": "bounded"},
+        },
+    )
+    if status < 200 or status >= 300:
+        raise RuntimeError("AI Core presence heartbeat HTTP " + str(status))
 
 
 def claim_work():
@@ -289,9 +307,13 @@ def main():
         raise RuntimeError("AI_CORE_SCOPED_AGENT_TOKEN is required")
 
     idle_streak = 0
+    last_heartbeat = 0.0
     while True:
         work = None
         try:
+            if REGISTER_PRESENCE and time.monotonic() - last_heartbeat >= HEARTBEAT_SECONDS:
+                heartbeat_presence()
+                last_heartbeat = time.monotonic()
             work = claim_work()
             if not work:
                 idle_streak = min(idle_streak + 1, 8)
