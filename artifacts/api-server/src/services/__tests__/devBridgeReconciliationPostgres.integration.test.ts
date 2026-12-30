@@ -60,6 +60,8 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
   let previewDevBridgeCommandReconciliation: ((commandId: string) => Promise<{ found: false; commandId: string } | { found: true; eligible: boolean; fingerprint: string; reasonCode: string }>) | null = null;
   let recordDevBridgeCommandReconciliation: ((input: { commandId: string; expectedFingerprint: string; reason: string; actor: { id: number; email: string; role: string } }) => Promise<{ recorded: boolean; code?: string; reasonCode?: string }>) | null = null;
   let servicePool: { end: () => Promise<void> } | null = null;
+  let disposableTargetValidated = false;
+  let fixtureSchemaCreated = false;
   const previousAppEnv = process.env["APP_ENV"];
   const previousNodeEnv = process.env["NODE_ENV"];
   const previousProdDatabaseUrl = process.env["SUPABASE_PROD_DATABASE_URL"];
@@ -132,6 +134,7 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
     }
 
     await pool.query("CREATE SCHEMA ai_platform");
+    fixtureSchemaCreated = true;
     await pool.query("CREATE TABLE ai_platform.ai_human_tasks (id integer PRIMARY KEY)");
     await pool.query("INSERT INTO ai_platform.ai_human_tasks(id) VALUES (6)");
     await pool.query("CREATE TABLE ai_platform.internal_users (id integer PRIMARY KEY, email text NOT NULL, role text NOT NULL, account_type text NOT NULL, status text NOT NULL, must_change_password boolean NOT NULL)");
@@ -316,7 +319,9 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
 
   afterAll(async () => {
     await servicePool?.end().catch(() => undefined);
-    await pool.query("DROP SCHEMA IF EXISTS ai_platform CASCADE").catch(() => undefined);
+    if (disposableTargetValidated && fixtureSchemaCreated) {
+      await pool.query("DROP SCHEMA ai_platform CASCADE");
+    }
     await pool.end();
     if (previousAppEnv === undefined) delete process.env["APP_ENV"]; else process.env["APP_ENV"] = previousAppEnv;
     if (previousNodeEnv === undefined) delete process.env["NODE_ENV"]; else process.env["NODE_ENV"] = previousNodeEnv;
@@ -497,11 +502,30 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
     const preview = await previewDevBridgeCommandReconciliation(commandReceiverFirst);
     expect(preview).toMatchObject({ found: true, eligible: true, reasonCode: "STALE_UNCLAIMED_DEV_WAKE" });
     if (!preview.found || !preview.eligible) throw new Error("receiver-first fixture must be eligible before ACK");
+    const rawPreview = await asRole("service_role", client => client.query(
+      "SELECT public.preview_dev_bridge_command_reconciliation_rpc($1) AS result",
+      [commandReceiverFirst],
+    ));
+    const expectedSnapshot = rawPreview.rows[0]?.result?.snapshot;
+    expect(expectedSnapshot).toBeTruthy();
     await asRole("service_role", async client => {
       await client.query(
         "UPDATE ai_platform.ai_coding_bridge_responses SET acknowledged_at=now() WHERE id=$1",
         [responseReceiverFirst],
       );
+      const write = await client.query(
+        "SELECT public.record_dev_bridge_command_reconciliation_rpc($1,$2::jsonb,$3,$4,$5,$6,$7::jsonb) AS result",
+        [
+          commandReceiverFirst,
+          JSON.stringify(expectedSnapshot),
+          preview.fingerprint,
+          "Owner authorized receiver-first ACK race integration test.",
+          7,
+          "owner@example.test",
+          JSON.stringify({ source: "isolated-postgres-integration", scenario: "ack-first-stale-snapshot" }),
+        ],
+      );
+      expect(write.rows[0]?.result).toMatchObject({ recorded: false, code: "STALE_SNAPSHOT" });
     });
     const result = await recordDevBridgeCommandReconciliation({
       commandId: commandReceiverFirst,
