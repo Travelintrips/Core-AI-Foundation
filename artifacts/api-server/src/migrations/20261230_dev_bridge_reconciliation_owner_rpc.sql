@@ -1,6 +1,7 @@
 BEGIN;
 
--- DEV-only owner reconciliation RPC. The exposed public wrappers are SECURITY INVOKER;
+-- CST-DEV-only migration artifact for Owner reconciliation. Apply only to the approved DEV project.
+-- The exposed public wrappers are SECURITY INVOKER;
 -- privileged reads/writes remain in non-exposed ai_platform SECURITY DEFINER functions.
 -- Only the server-side service_role may execute the wrappers.
 
