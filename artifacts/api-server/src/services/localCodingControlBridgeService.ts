@@ -795,6 +795,7 @@ export async function acknowledgeCodingBridgeResponseForConversation(input: {
         updated_at = NOW()
       FROM acknowledged
       WHERE command.id = acknowledged.command_id
+        AND acknowledged.kind = 'COMPLETED'
       RETURNING command.id
     ),
     finalized AS (
@@ -1082,6 +1083,10 @@ export async function claimCodingBridgeCommand(input: {
       SELECT id, metadata_json ->> 'assignedClientId' AS assigned_client_id
       FROM ai_platform.ai_coding_bridge_commands
       WHERE metadata_json ->> 'assignedClientId' = ${input.clientId}::text
+        AND NOT EXISTS (
+          SELECT 1 FROM ai_platform.ai_coding_bridge_reconciliation_ledger AS reconciliation
+          WHERE reconciliation.command_id = ai_coding_bridge_commands.id
+        )
         AND (${input.targetCommandId ?? null}::uuid IS NULL OR id = ${input.targetCommandId ?? null}::uuid)
         AND (
           ${input.deepSeekReviewOneShot !== true}::boolean

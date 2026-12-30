@@ -26,6 +26,7 @@ import { createDefaultGpt02ContinuePartialRouter } from "./routes/gpt02-continue
 import { createDefaultCrossProjectContinuePartialRouter } from "./routes/cst-project-continue-partial-job.js";
 import { createLockedGpt02ReaderCustodyBroker } from "./routes/gpt02-reader-custody-broker.js";
 import { createGpt02CanonicalPublicationRouter } from "./routes/gpt02-canonical-publication.js";
+import devBridgeReconciliationRouter from "./routes/dev-bridge-reconciliation.js";
 import temporalCodingWorkerRouter from "./routes/temporal-coding-worker.js";
 import aiCoreMcpOauthRouter from "./routes/ai-core-mcp-oauth.js";
 import { oauthNavigationCors } from "./middleware/oauthNavigationCors.js";
@@ -187,6 +188,7 @@ app.use(requestCounterMiddleware);
 // Mount before optional session hydration; no generic route exemption is added.
 if (process.env.NODE_ENV === "development" && process.env.APP_ENV === "development") {
   app.use("/api", createGpt02CanonicalPublicationRouter());
+  app.use("/api", devBridgeReconciliationRouter);
 }
 
 // optionalSessionAuth runs first: hydrates req.internalUser from the session
