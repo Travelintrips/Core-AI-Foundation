@@ -140,8 +140,8 @@ BEGIN
      v_command.metadata_json ? 'claimLeaseExpiresAt' OR
      v_command.metadata_json ? 'claimedBy' OR
      v_command.metadata_json ? 'claimedAt' OR
-     v_response_count <> 1 OR v_response_kind <> 'ACK' OR v_acknowledged_at IS NOT NULL OR
-     v_command.created_at > now() - interval '24 hours' THEN
+     v_response_count <> 1 OR v_response_kind IS DISTINCT FROM 'ACK' OR v_acknowledged_at IS NOT NULL OR
+     v_command.created_at IS NULL OR v_command.created_at > now() - interval '24 hours' THEN
     RETURN jsonb_build_object('recorded', false, 'code', 'HOLD', 'reasonCode', 'DATABASE_ELIGIBILITY_REJECTED');
   END IF;
 
