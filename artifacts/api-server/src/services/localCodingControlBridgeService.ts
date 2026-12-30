@@ -22,6 +22,7 @@ import { lifecycleEventBridgeEnabled, mapPersistedResponseToLifecycleEvent, sign
 import { notifyExternalAgentWork } from "./externalAgentWorkEventService.js";
 import { devContinuityResultFromCommittedCommand, emitDevContinuityWakeResult, isDevContinuityWakeWorker } from "./devContinuityWakeEvents.js";
 import { devAssistantPublicKeyForWorker } from "./devAssistantAttestation.js";
+import { verifyDeepSeekReviewAttestation } from "./deepSeekReviewAttestation.js";
 import { commandMatchesDevWakeTarget, DEV_WAKE_DEFAULT_WORKER, DEV_WAKE_DELL_WORKER, DEV_WAKE_PCHP_WORKER, DEV_WAKE_PC2_WORKER, DEV_WAKE_VMSC_WORKER, loadDevWakeRuntimeConfig, readDevWakeBinding, resolveConfiguredDevWakeTarget, type DevWakeBinding } from "./devChatGptWakeBindingService.js";
 import { verifyDevWakeCommandReceipt } from "./devChatGptWakeEvidenceService.js";
 import {genericClaimNotGpt02RecoverySql,genericClaimNotReservedCandidateSql,
@@ -1274,6 +1275,7 @@ export type EvidenceStatusCode =
 export function classifyBridgeCompletion(input: {
   status: "COMPLETED" | "FAILED";
   details?: Record<string, unknown>;
+  verifiedDeepSeekReview?: boolean;
 }): { statusCode: EvidenceStatusCode; deliveryCode: EvidenceStatusCode; e2eCode: EvidenceStatusCode } {
   if (input.status === "FAILED") {
     return { statusCode: "FAILED", deliveryCode: "UNKNOWN_UNVERIFIED", e2eCode: "UNKNOWN_UNVERIFIED" };
@@ -1292,7 +1294,7 @@ export function classifyBridgeCompletion(input: {
     details["verified"] === true &&
     details["modelInvoked"] === false &&
     details["exitCode"] === 0;
-  const verifiedResult = verifiedHostingerSsh || verifiedPcHostname;
+  const verifiedResult = verifiedHostingerSsh || verifiedPcHostname || input.verifiedDeepSeekReview === true;
   // The PC browser worker supplies a bounded proof of the ChatGPT reply,
   // not just a narrative or successful process exit. Keep unrelated jobs unverified.
   const verifiedBrowserReply =
@@ -1309,7 +1311,7 @@ export function classifyBridgeCompletion(input: {
     !Number.isNaN(Date.parse(details["verifiedAt"]));
   return {
     statusCode: verifiedResult ? "RESULT_VERIFIED" : "JOB_COMPLETED",
-    deliveryCode: verifiedBrowserReply ? "DELIVERY_CONFIRMED" : "UNKNOWN_UNVERIFIED",
+    deliveryCode: verifiedBrowserReply ? "DELIVERY_CONFIRMED" : input.verifiedDeepSeekReview ? "CALLBACK_RECEIVED" : "UNKNOWN_UNVERIFIED",
     e2eCode: verifiedBrowserReply ? "E2E_VERIFIED" : "UNKNOWN_UNVERIFIED",
   };
 }
@@ -1362,7 +1364,7 @@ export async function completeCodingBridgeCommand(input: {
       AND metadata_json ->> 'assignedClientId' = ${input.clientId}::text
       AND metadata_json ->> 'claimToken' = ${input.claimToken}::text
       AND (metadata_json ->> 'claimLeaseExpiresAt')::timestamptz > NOW()
-    RETURNING id, task_id, source, command_type, metadata_json, received_at
+    RETURNING id, task_id, external_command_id, source, command_type, metadata_json, received_at
   `);
     const row = result.rows?.[0] as Record<string, unknown> | undefined;
     if (!row) return null;
@@ -1398,6 +1400,46 @@ export async function completeCodingBridgeCommand(input: {
       }
     }
     const taskId=row["task_id"] ? String(row["task_id"]) : null;
+    let verifiedDeepSeekReview = false;
+    const commandMetaForReview = isRecord(row["metadata_json"]) ? row["metadata_json"] : {};
+    if (isDedicatedDeepSeekChatReview({
+      assignedClientId: input.clientId,
+      commandType: String(row["command_type"] ?? ""),
+      metadata: commandMetaForReview,
+    })) {
+      const reviewVerification = verifyDeepSeekReviewAttestation({
+        command: {
+          id: row["id"],
+          task_id: row["task_id"],
+          external_command_id: row["external_command_id"],
+          metadata_json: row["metadata_json"],
+        },
+        details,
+        message: input.message,
+      });
+      if (verifiedStatus === "COMPLETED" && !reviewVerification.verified) {
+        throw new Error("DEEPSEEK_REVIEW_ATTESTATION_REJECTED:" + reviewVerification.reason);
+      }
+      verifiedDeepSeekReview = verifiedStatus === "COMPLETED" && reviewVerification.verified;
+    }
+    const completionEvidence = classifyBridgeCompletion({
+      status: verifiedStatus, details, verifiedDeepSeekReview,
+    });
+    if (verifiedDeepSeekReview) {
+      await tx.execute(sql`
+        UPDATE ai_platform.ai_coding_bridge_commands
+        SET metadata_json = metadata_json || jsonb_build_object(
+          'statusCode', ${completionEvidence.statusCode}::text,
+          'deliveryCode', ${completionEvidence.deliveryCode}::text,
+          'e2eCode', ${completionEvidence.e2eCode}::text,
+          'reviewerAttestationVerified', TRUE
+        ),
+        updated_at = NOW()
+        WHERE id = ${input.commandId}::uuid
+          AND status = 'COMPLETED'
+          AND metadata_json ->> 'completedBy' = ${input.clientId}::text
+      `);
+    }
     let verifiedCheckpointResponse: typeof aiCodingBridgeResponsesTable.$inferSelect | null = null;
     if (sopCheckpointIntent) {
       const commandMeta = isRecord(row["metadata_json"]) ? row["metadata_json"] as Record<string, unknown> : {};
@@ -1456,8 +1498,8 @@ export async function completeCodingBridgeCommand(input: {
     }
     const [response]=await tx.insert(aiCodingBridgeResponsesTable).values({
       commandId:input.commandId,taskId,kind:verifiedStatus,message:input.message,
-      checkpointJson:{status:verifiedStatus,statusCode:evidence.statusCode,deliveryCode:evidence.deliveryCode,e2eCode:evidence.e2eCode,clientId:input.clientId},
-      metadataJson:{...details,...evidence},
+      checkpointJson:{status:verifiedStatus,statusCode:completionEvidence.statusCode,deliveryCode:completionEvidence.deliveryCode,e2eCode:completionEvidence.e2eCode,clientId:input.clientId},
+      metadataJson:{...details,...completionEvidence,reviewerAttestationVerified:verifiedDeepSeekReview},
     }).returning();
     if(!response)throw new Error("Failed to persist terminal bridge response");
 
@@ -1495,7 +1537,7 @@ export async function completeCodingBridgeCommand(input: {
           AND status <> 'cancelled'
       `);
     }
-    return {response,taskId,command:row,verifiedCheckpointResponse};
+    return {response,taskId,command:row,verifiedCheckpointResponse,completionEvidence};
   });
   if(!persisted)return null;
   // This checkpoint was issued by the trusted server inside the same committed
@@ -1518,7 +1560,7 @@ export async function completeCodingBridgeCommand(input: {
     metadata:{...details,...evidence},
   });
 
-  return { commandId: input.commandId, status: verifiedStatus, ...evidence, response };
+  return { commandId: input.commandId, status: verifiedStatus, ...persisted.completionEvidence, response };
 }
 
 export async function getExternalAgentDiagnostic(input: {
