@@ -1,3 +1,5 @@
+BEGIN;
+
 -- DEV-only read path for the Owner reconciliation preview.
 -- The API calls this only after requireAuth + owner-role + password-change gates.
 -- The wrapper is SECURITY INVOKER and callable only by server-side service_role.
@@ -83,5 +85,7 @@ $$;
 ALTER FUNCTION public.preview_dev_bridge_command_reconciliation_rpc(uuid) OWNER TO postgres;
 REVOKE ALL ON FUNCTION public.preview_dev_bridge_command_reconciliation_rpc(uuid) FROM PUBLIC, anon, authenticated, aicore_dev_runtime;
 GRANT EXECUTE ON FUNCTION public.preview_dev_bridge_command_reconciliation_rpc(uuid) TO service_role;
+
+COMMIT;
 
 NOTIFY pgrst, 'reload schema';
