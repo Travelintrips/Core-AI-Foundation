@@ -82,9 +82,38 @@ export async function seedMaterialLibraryIfEmpty(): Promise<void> {
     );
     return;
   }
+
+  const privileges = await db.execute(sql`
+    SELECT
+      has_table_privilege(current_user, 'ai_platform.material_categories', 'INSERT') AS categories_insert,
+      has_table_privilege(current_user, 'ai_platform.material_categories', 'UPDATE') AS categories_update,
+      has_table_privilege(current_user, 'ai_platform.materials', 'INSERT') AS materials_insert,
+      has_table_privilege(current_user, 'ai_platform.materials', 'UPDATE') AS materials_update
+  `);
+  const grantState = privileges.rows?.[0] as
+    | {
+        categories_insert?: boolean;
+        categories_update?: boolean;
+        materials_insert?: boolean;
+        materials_update?: boolean;
+      }
+    | undefined;
+  if (
+    grantState?.categories_insert !== true ||
+    grantState.categories_update !== true ||
+    grantState.materials_insert !== true ||
+    grantState.materials_update !== true
+  ) {
+    logger.warn(
+      { domain: "material-library-seed", currentCount: current, baseline: SEED_BASELINE },
+      "Material library seed skipped — runtime role lacks explicit DML grants",
+    );
+    return;
+  }
+
   logger.info(
     { domain: "material-library-seed", currentCount: current, baseline: SEED_BASELINE },
-    "Material library below baseline — seeding now",
+    "Material library below baseline — seeding with verified DML grants",
   );
   await seedMaterialLibrary();
 }
@@ -96,13 +125,61 @@ export async function seedMaterialLibraryIfEmpty(): Promise<void> {
 export async function ensureMaterialLibraryTables(): Promise<void> {
   const schema = await db.execute(sql`
     SELECT
-      to_regclass('ai_platform.material_categories') AS categories_table,
-      to_regclass('ai_platform.materials') AS materials_table
+      EXISTS (
+        SELECT 1
+        FROM pg_catalog.pg_class AS relation
+        JOIN pg_catalog.pg_namespace AS namespace
+          ON namespace.oid = relation.relnamespace
+        WHERE namespace.nspname = 'ai_platform'
+          AND relation.relname = 'material_categories'
+          AND relation.relkind = 'r'
+      ) AS categories_table_exists,
+      EXISTS (
+        SELECT 1
+        FROM pg_catalog.pg_class AS relation
+        JOIN pg_catalog.pg_namespace AS namespace
+          ON namespace.oid = relation.relnamespace
+        WHERE namespace.nspname = 'ai_platform'
+          AND relation.relname = 'materials'
+          AND relation.relkind = 'r'
+      ) AS materials_table_exists,
+      COALESCE((
+        SELECT has_table_privilege(relation.oid, 'SELECT')
+        FROM pg_catalog.pg_class AS relation
+        JOIN pg_catalog.pg_namespace AS namespace
+          ON namespace.oid = relation.relnamespace
+        WHERE namespace.nspname = 'ai_platform'
+          AND relation.relname = 'material_categories'
+          AND relation.relkind = 'r'
+      ), FALSE) AS categories_select,
+      COALESCE((
+        SELECT has_table_privilege(relation.oid, 'SELECT')
+        FROM pg_catalog.pg_class AS relation
+        JOIN pg_catalog.pg_namespace AS namespace
+          ON namespace.oid = relation.relnamespace
+        WHERE namespace.nspname = 'ai_platform'
+          AND relation.relname = 'materials'
+          AND relation.relkind = 'r'
+      ), FALSE) AS materials_select
   `);
   const schemaRow = schema.rows?.[0] as
-    | { categories_table?: string | null; materials_table?: string | null }
+    | {
+        categories_table_exists?: boolean;
+        materials_table_exists?: boolean;
+        categories_select?: boolean;
+        materials_select?: boolean;
+      }
     | undefined;
-  if (!schemaRow?.categories_table || !schemaRow.materials_table) {
+  if (
+    schemaRow?.categories_table_exists !== true ||
+    schemaRow.materials_table_exists !== true
+  ) {
     throw new Error("MATERIAL_LIBRARY_SCHEMA_NOT_MIGRATED");
+  }
+  if (
+    schemaRow.categories_select !== true ||
+    schemaRow.materials_select !== true
+  ) {
+    throw new Error("MATERIAL_LIBRARY_RUNTIME_SELECT_PRIVILEGES_MISSING");
   }
 }

@@ -8,9 +8,11 @@ describe("submit idempotency runtime schema ownership", () => {
   );
 
   it("verifies migration-owned table and index without runtime DDL", () => {
-    expect(source).toContain("to_regclass('ai_platform.ai_submit_idempotency')");
-    expect(source).toContain("to_regclass('ai_platform.ai_submit_idempotency_expires_at_idx')");
+    expect(source).toContain("pg_catalog.pg_class");
+    expect(source).toContain("ai_submit_idempotency_expires_at_idx");
     expect(source).toContain("AI_SUBMIT_IDEMPOTENCY_SCHEMA_NOT_MIGRATED");
+    expect(source).toContain("AI_SUBMIT_IDEMPOTENCY_RUNTIME_DML_PRIVILEGES_MISSING");
+    expect(source).toContain("has_table_privilege(relation.oid, 'DELETE')");
     expect(source).not.toContain("CREATE TABLE IF NOT EXISTS ai_platform.ai_submit_idempotency");
     expect(source).not.toContain("CREATE INDEX IF NOT EXISTS ai_submit_idempotency_expires_at_idx");
   });

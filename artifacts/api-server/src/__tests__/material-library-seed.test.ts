@@ -53,11 +53,24 @@ describe("Seed data integrity", () => {
       new URL("../domains/material-library/seed.ts", import.meta.url),
       "utf8",
     );
-    expect(source).toContain("to_regclass('ai_platform.material_categories')");
-    expect(source).toContain("to_regclass('ai_platform.materials')");
+    expect(source).toContain("pg_catalog.pg_class");
     expect(source).toContain("MATERIAL_LIBRARY_SCHEMA_NOT_MIGRATED");
+    expect(source).toContain("MATERIAL_LIBRARY_RUNTIME_SELECT_PRIVILEGES_MISSING");
+    expect(source).toContain("has_table_privilege(relation.oid, 'SELECT')");
     expect(source).not.toContain("CREATE TABLE IF NOT EXISTS ai_platform.material_categories");
     expect(source).not.toContain("CREATE TABLE IF NOT EXISTS ai_platform.materials");
     expect(source).not.toContain("CREATE INDEX IF NOT EXISTS idx_materials_category");
+  });
+
+  it("does not seed below-baseline catalogs without explicit insert/update grants", () => {
+    const source = readFileSync(
+      new URL("../domains/material-library/seed.ts", import.meta.url),
+      "utf8",
+    );
+    expect(source).toContain("has_table_privilege(current_user, 'ai_platform.material_categories', 'INSERT')");
+    expect(source).toContain("has_table_privilege(current_user, 'ai_platform.material_categories', 'UPDATE')");
+    expect(source).toContain("has_table_privilege(current_user, 'ai_platform.materials', 'INSERT')");
+    expect(source).toContain("has_table_privilege(current_user, 'ai_platform.materials', 'UPDATE')");
+    expect(source).toContain("Material library seed skipped — runtime role lacks explicit DML grants");
   });
 });

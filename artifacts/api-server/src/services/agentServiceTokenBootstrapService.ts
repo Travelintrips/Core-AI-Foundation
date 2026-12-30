@@ -36,11 +36,62 @@ async function ensureInternal(): Promise<void> {
   // DML access but is not the table owner, so runtime CREATE TABLE/INDEX would
   // fail with "must be owner" on hosted Supabase. Fail clearly if migrations
   // have not provisioned the table; never elevate the runtime role.
-  const table = await db.execute(sql`
-    SELECT to_regclass('ai_platform.ai_agent_service_tokens') AS table_name
+  const schema = await db.execute(sql`
+    SELECT
+      EXISTS (
+        SELECT 1
+        FROM pg_catalog.pg_class AS relation
+        JOIN pg_catalog.pg_namespace AS namespace
+          ON namespace.oid = relation.relnamespace
+        WHERE namespace.nspname = 'ai_platform'
+          AND relation.relname = 'ai_agent_service_tokens'
+          AND relation.relkind = 'r'
+      ) AS table_exists,
+      COALESCE((
+        SELECT has_table_privilege(relation.oid, 'SELECT')
+        FROM pg_catalog.pg_class AS relation
+        JOIN pg_catalog.pg_namespace AS namespace
+          ON namespace.oid = relation.relnamespace
+        WHERE namespace.nspname = 'ai_platform'
+          AND relation.relname = 'ai_agent_service_tokens'
+          AND relation.relkind = 'r'
+      ), FALSE) AS can_select,
+      COALESCE((
+        SELECT has_table_privilege(relation.oid, 'INSERT')
+        FROM pg_catalog.pg_class AS relation
+        JOIN pg_catalog.pg_namespace AS namespace
+          ON namespace.oid = relation.relnamespace
+        WHERE namespace.nspname = 'ai_platform'
+          AND relation.relname = 'ai_agent_service_tokens'
+          AND relation.relkind = 'r'
+      ), FALSE) AS can_insert,
+      COALESCE((
+        SELECT has_table_privilege(relation.oid, 'UPDATE')
+        FROM pg_catalog.pg_class AS relation
+        JOIN pg_catalog.pg_namespace AS namespace
+          ON namespace.oid = relation.relnamespace
+        WHERE namespace.nspname = 'ai_platform'
+          AND relation.relname = 'ai_agent_service_tokens'
+          AND relation.relkind = 'r'
+      ), FALSE) AS can_update
   `);
-  if (!table.rows?.[0]?.["table_name"]) {
+  const schemaRow = schema.rows?.[0] as
+    | {
+        table_exists?: boolean;
+        can_select?: boolean;
+        can_insert?: boolean;
+        can_update?: boolean;
+      }
+    | undefined;
+  if (schemaRow?.table_exists !== true) {
     throw new Error("AI_AGENT_SERVICE_TOKENS_SCHEMA_NOT_MIGRATED");
+  }
+  if (
+    schemaRow.can_select !== true ||
+    schemaRow.can_insert !== true ||
+    schemaRow.can_update !== true
+  ) {
+    throw new Error("AI_AGENT_SERVICE_TOKENS_RUNTIME_DML_PRIVILEGES_MISSING");
   }
 
   const tokenHash = workerTokenHash();

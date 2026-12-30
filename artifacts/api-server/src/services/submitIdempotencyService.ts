@@ -45,14 +45,85 @@ export async function ensureSubmitIdempotencyTable(): Promise<void> {
     // role has DML access but is not the owner, so startup must never run DDL.
     const schema = await db.execute(sql`
       SELECT
-        to_regclass('ai_platform.ai_submit_idempotency') AS table_name,
-        to_regclass('ai_platform.ai_submit_idempotency_expires_at_idx') AS expires_index
+        EXISTS (
+          SELECT 1
+          FROM pg_catalog.pg_class AS relation
+          JOIN pg_catalog.pg_namespace AS namespace
+            ON namespace.oid = relation.relnamespace
+          WHERE namespace.nspname = 'ai_platform'
+            AND relation.relname = 'ai_submit_idempotency'
+            AND relation.relkind = 'r'
+        ) AS table_exists,
+        EXISTS (
+          SELECT 1
+          FROM pg_catalog.pg_index AS idx
+          JOIN pg_catalog.pg_class AS relation
+            ON relation.oid = idx.indrelid
+          JOIN pg_catalog.pg_namespace AS namespace
+            ON namespace.oid = relation.relnamespace
+          JOIN pg_catalog.pg_class AS index_relation
+            ON index_relation.oid = idx.indexrelid
+          WHERE namespace.nspname = 'ai_platform'
+            AND relation.relname = 'ai_submit_idempotency'
+            AND index_relation.relname = 'ai_submit_idempotency_expires_at_idx'
+        ) AS expires_index_exists,
+        COALESCE((
+          SELECT has_table_privilege(relation.oid, 'SELECT')
+          FROM pg_catalog.pg_class AS relation
+          JOIN pg_catalog.pg_namespace AS namespace
+            ON namespace.oid = relation.relnamespace
+          WHERE namespace.nspname = 'ai_platform'
+            AND relation.relname = 'ai_submit_idempotency'
+            AND relation.relkind = 'r'
+        ), FALSE) AS can_select,
+        COALESCE((
+          SELECT has_table_privilege(relation.oid, 'INSERT')
+          FROM pg_catalog.pg_class AS relation
+          JOIN pg_catalog.pg_namespace AS namespace
+            ON namespace.oid = relation.relnamespace
+          WHERE namespace.nspname = 'ai_platform'
+            AND relation.relname = 'ai_submit_idempotency'
+            AND relation.relkind = 'r'
+        ), FALSE) AS can_insert,
+        COALESCE((
+          SELECT has_table_privilege(relation.oid, 'UPDATE')
+          FROM pg_catalog.pg_class AS relation
+          JOIN pg_catalog.pg_namespace AS namespace
+            ON namespace.oid = relation.relnamespace
+          WHERE namespace.nspname = 'ai_platform'
+            AND relation.relname = 'ai_submit_idempotency'
+            AND relation.relkind = 'r'
+        ), FALSE) AS can_update,
+        COALESCE((
+          SELECT has_table_privilege(relation.oid, 'DELETE')
+          FROM pg_catalog.pg_class AS relation
+          JOIN pg_catalog.pg_namespace AS namespace
+            ON namespace.oid = relation.relnamespace
+          WHERE namespace.nspname = 'ai_platform'
+            AND relation.relname = 'ai_submit_idempotency'
+            AND relation.relkind = 'r'
+        ), FALSE) AS can_delete
     `);
     const schemaRow = schema.rows?.[0] as
-      | { table_name?: string | null; expires_index?: string | null }
+      | {
+          table_exists?: boolean;
+          expires_index_exists?: boolean;
+          can_select?: boolean;
+          can_insert?: boolean;
+          can_update?: boolean;
+          can_delete?: boolean;
+        }
       | undefined;
-    if (!schemaRow?.table_name || !schemaRow.expires_index) {
+    if (schemaRow?.table_exists !== true || schemaRow.expires_index_exists !== true) {
       throw new Error("AI_SUBMIT_IDEMPOTENCY_SCHEMA_NOT_MIGRATED");
+    }
+    if (
+      schemaRow.can_select !== true ||
+      schemaRow.can_insert !== true ||
+      schemaRow.can_update !== true ||
+      schemaRow.can_delete !== true
+    ) {
+      throw new Error("AI_SUBMIT_IDEMPOTENCY_RUNTIME_DML_PRIVILEGES_MISSING");
     }
 
     // Purge expired rows on startup (best-effort DML only).
