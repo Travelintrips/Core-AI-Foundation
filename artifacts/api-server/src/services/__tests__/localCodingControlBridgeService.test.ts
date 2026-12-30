@@ -269,6 +269,24 @@ describe("verified MCP handshake evidence", () => {
   });
 });
 
+describe("conversation-bound ACK promotion guard", () => {
+  it("does not promote ACK or PROGRESS response kinds to delivery confirmation", async () => {
+    const { readFileSync } = await import("node:fs");
+    const source = readFileSync(
+      new URL("../localCodingControlBridgeService.ts", import.meta.url),
+      "utf8",
+    );
+    const start = source.indexOf("marked AS (", source.indexOf("export async function acknowledgeCodingBridgeResponseForConversation"));
+    const end = source.indexOf("finalized AS (", start);
+    expect(start).toBeGreaterThanOrEqual(0);
+    expect(end).toBeGreaterThan(start);
+    const promotion = source.slice(start, end);
+    expect(promotion).toContain("acknowledged.kind = 'COMPLETED'");
+    expect(promotion).not.toContain("acknowledged.kind = 'PROGRESS'");
+    expect(promotion).not.toContain("acknowledged.kind = 'ACK'");
+  });
+});
+
 describe("coding bridge transaction owner context", () => {
   it("sets the owner MCP channel transaction-locally before the RLS-guarded command insert", async () => {
     const { readFileSync } = await import("node:fs");

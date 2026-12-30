@@ -260,32 +260,20 @@ export async function compressImageToWebpForStorage(
   };
 }
 
+export function getSupabaseServiceRoleKey(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const isProduction = isProductionStorageEnvironment(env);
+  return isProduction
+    ? env["SUPABASE_SERVICE_ROLE_KEY"] || env["SUPABASE_PROD_SERVICE_ROLE_KEY"] || env["SUPABASE_SECRET_KEY"] || env["SUPABASE_PROD_SECRET_KEY"]
+    : env["SUPABASE_SERVICE_ROLE_KEY_DEV"] || env["SUPABASE_DEV_SERVICE_ROLE_KEY"] || env["SUPABASE_SECRET_KEY_DEV"] || env["SUPABASE_DEV_SECRET_KEY"];
+}
+
 function getCredentials(): SupabaseCredentials {
-  const isProduction = isProductionStorageEnvironment(process.env);
-
-  const serviceKey = isProduction
-    ? process.env["SUPABASE_SERVICE_ROLE_KEY"] ||
-      process.env["SUPABASE_PROD_SERVICE_ROLE_KEY"] ||
-      process.env["SUPABASE_SECRET_KEY"] ||
-      process.env["SUPABASE_PROD_SECRET_KEY"]
-    : process.env["SUPABASE_SERVICE_ROLE_KEY_DEV"] ||
-      process.env["SUPABASE_DEV_SERVICE_ROLE_KEY"] ||
-      process.env["SUPABASE_SECRET_KEY_DEV"] ||
-      process.env["SUPABASE_DEV_SECRET_KEY"];
-
+  const serviceKey = getSupabaseServiceRoleKey(process.env);
   const url = getSupabaseProjectUrl(process.env);
-
   if (!url || !serviceKey) {
-    const missing = [
-      !url ? "Supabase project URL" : null,
-      !serviceKey ? "service-role key" : null,
-    ].filter(Boolean).join(" and ");
-    throw new Error(
-      `Supabase Storage credentials incomplete: missing ${missing}. ` +
-      "The project URL may be set explicitly or derived from the database connection string.",
-    );
+    const missing = [!url ? "Supabase project URL" : null, !serviceKey ? "service-role key" : null].filter(Boolean).join(" and ");
+    throw new Error("Supabase Storage credentials incomplete: missing " + missing + ". The project URL may be set explicitly or derived from the database connection string.");
   }
-
   return { url, serviceKey };
 }
 

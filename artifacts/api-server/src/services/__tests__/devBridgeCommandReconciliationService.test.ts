@@ -1,0 +1,152 @@
+﻿import { createHash } from "node:crypto";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const mocks = vi.hoisted(() => ({
+  transaction: vi.fn(),
+  execute: vi.fn(),
+  fetch: vi.fn(),
+  rpcResult: null as unknown,
+  ledgerEntryId: null as string | null,
+}));
+vi.mock("@workspace/db", () => ({ db: { transaction: mocks.transaction } }));
+vi.mock("drizzle-orm", () => ({
+  sql: (strings: TemplateStringsArray, ...values: unknown[]) => ({ strings: [...strings], values }),
+}));
+vi.mock("../../lib/supabaseStorage.js", () => ({
+  getSupabaseProjectUrl: () => "https://xssrfshdrtdfupgqwfdw.supabase.co",
+  getSupabaseServiceRoleKey: () => "server-only-test-service-key",
+}));
+
+import {
+  previewDevBridgeCommandReconciliation,
+  recordDevBridgeCommandReconciliation,
+} from "../devBridgeCommandReconciliationService.js";
+
+const commandId = "c5fe24e9-ceaf-4a81-aca0-c1f3f9904597";
+const eventId = "b0523b05680feeea08e7b5567ef632da40f720191d9f6c5dc53e83374ddf7e33";
+const challenge = "c".repeat(64);
+const task = "Review stale GPT02 DEV wake command";
+const ownerChannel = "ai-engine-oauth:" + "d".repeat(64);
+const targetConversationId = "6b0ebc30-4bec-83ec-a8e5-8ffebd97f2fe";
+const createdAt = new Date("2026-12-02T21:23:24.556Z");
+const reason = "Owner authorized administrative reconciliation of stale unclaimed DEV wake.";
+const actor = { id: 7, email: "owner@example.test", role: "owner" };
+
+function commandRow() {
+  const encoded = Buffer.from(task, "utf8").toString("base64url");
+  return {
+    id: commandId,
+    external_command_id: "dev-chatgpt-wake:ee7281c43a3329a8e4431841cc3f789f5300d857cf626d99da3650f3bbec6b8b",
+    source: "ai-core", command_type: "EXTERNAL_AGENT_WORK", status: "RECEIVED", task_id: null,
+    instruction: `DEV_CHATGPT_WAKE_V2 conversation=${targetConversationId} event=${eventId} challenge=${challenge} task=${encoded}`,
+    created_at: createdAt,
+    metadata_json: {
+      assignedClientId: "openclaw-dell-chatgpt-wake-dev", capability: "chatgpt:wake",
+      devOnly: true, explicitWorkerTarget: true, conversationId: ownerChannel,
+      targetConversationId, eventId, correlationId: "gpt02-partial:" + eventId.slice(0, 48),
+      assistantAttestationChallenge: challenge,
+      requestedInstructionHash: createHash("sha256").update(task).digest("hex"),
+      wakeBinding: { version: 1, accountAlias: "GPT02", ownerChannel, targetConversationId,
+        workerId: "openclaw-dell-chatgpt-wake-dev", browserProfile: "gpt02-dell-dev", bindingFingerprint: "8".repeat(64) },
+    },
+    authority_json: {
+      authority: "ai-core", clientId: "openclaw-dell-chatgpt-wake-dev", role: "bounded_device_executor",
+      policyVersion: 1, capabilities: ["tools:bounded", "device:hostname", "chatgpt:wake"],
+      permissions: { gitPush: false, gitCommit: false, productionDeploy: false, codingWorkspaceWrite: false },
+    },
+  };
+}
+function setQueue(acknowledgedAt: Date | null = null) {
+  mocks.execute.mockReset();
+  mocks.execute
+    .mockResolvedValueOnce({ rows: [commandRow()] })
+    .mockResolvedValueOnce({ rows: [{ id: "5de26213-b847-4a67-951a-8b0cb8910579", kind: "ACK", acknowledged_at: acknowledgedAt }] });
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  vi.stubEnv("APP_ENV", "development");
+  vi.stubEnv("NODE_ENV", "development");
+  mocks.ledgerEntryId = null;
+  mocks.rpcResult = {
+    recorded: true, alreadyRecorded: false, ledgerEntryId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    commandId, outcome: "CANCELLED_NOT_EXECUTED", fingerprint: "a".repeat(64),
+  };
+  mocks.transaction.mockImplementation(async (operation: (tx: { execute: typeof mocks.execute }) => Promise<unknown>) =>
+    operation({ execute: mocks.execute }));
+  mocks.fetch.mockImplementation(async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url.includes("read_dev_bridge_reconciliation_entry")) {
+      return new Response(JSON.stringify(mocks.ledgerEntryId), { status: 200 });
+    }
+    return new Response(JSON.stringify(mocks.rpcResult), { status: 200 });
+  });
+  vi.stubGlobal("fetch", mocks.fetch);
+});
+
+describe("DEV bridge reconciliation service", () => {
+  it("previews the stale command and reads ledger id through the server-only RPC", async () => {
+    setQueue();
+    const result = await previewDevBridgeCommandReconciliation(commandId);
+    expect(result).toMatchObject({ found: true, eligible: true, outcome: "CANCELLED_NOT_EXECUTED",
+      reasonCode: "STALE_UNCLAIMED_DEV_WAKE", commandId, status: "RECEIVED",
+      workerId: "openclaw-dell-chatgpt-wake-dev", responseKinds: ["ACK"], ledgerEntryId: null });
+    expect(result.found && result.fingerprint).toMatch(/^[a-f0-9]{64}$/);
+    expect(mocks.fetch).toHaveBeenCalledWith(
+      "https://xssrfshdrtdfupgqwfdw.supabase.co/rest/v1/rpc/read_dev_bridge_reconciliation_entry",
+      expect.objectContaining({ method: "POST", headers: expect.objectContaining({
+        apikey: "server-only-test-service-key", Authorization: "Bearer server-only-test-service-key", "Content-Profile": "public",
+      }) }),
+    );
+  });
+
+  it("records through the owner-validated atomic RPC with the exact snapshot and evidence", async () => {
+    setQueue();
+    const preview = await previewDevBridgeCommandReconciliation(commandId);
+    if (!preview.found) throw new Error("expected command preview");
+    setQueue();
+    const result = await recordDevBridgeCommandReconciliation({ commandId, expectedFingerprint: preview.fingerprint, reason, actor });
+    expect(result).toMatchObject({ recorded: true, alreadyRecorded: false, commandId, outcome: "CANCELLED_NOT_EXECUTED" });
+    const call = mocks.fetch.mock.calls.at(-1);
+    expect(String(call?.[0])).toContain("/rest/v1/rpc/record_dev_bridge_command_reconciliation_rpc");
+    const init = call?.[1] as RequestInit;
+    const body = JSON.parse(String(init.body));
+    expect(body).toMatchObject({ p_command_id: commandId, p_expected_fingerprint: preview.fingerprint,
+      p_reason: reason, p_actor_user_id: actor.id, p_actor_email: actor.email,
+      p_evidence: { policy: "DEV_BRIDGE_RECONCILIATION_V1", priorCommandWasMutated: false, executionClaimObserved: false } });
+    expect(body.p_expected_snapshot).toMatchObject({ id: commandId, status: "RECEIVED", responses: [{ kind: "ACK", acknowledgedAt: null }] });
+  });
+
+  it("returns deterministic idempotent success from the database RPC", async () => {
+    setQueue();
+    const preview = await previewDevBridgeCommandReconciliation(commandId);
+    if (!preview.found) throw new Error("expected command preview");
+    setQueue();
+    mocks.rpcResult = { recorded: true, alreadyRecorded: true, ledgerEntryId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      commandId, outcome: "CANCELLED_NOT_EXECUTED", fingerprint: preview.fingerprint };
+    const result = await recordDevBridgeCommandReconciliation({ commandId, expectedFingerprint: preview.fingerprint, reason, actor });
+    expect(result).toMatchObject({ recorded: true, alreadyRecorded: true, ledgerEntryId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" });
+  });
+
+  it("rejects a stale preview fingerprint before invoking the write RPC", async () => {
+    setQueue();
+    const result = await recordDevBridgeCommandReconciliation({ commandId, expectedFingerprint: "f".repeat(64), reason, actor });
+    expect(result).toMatchObject({ recorded: false, code: "STALE_SNAPSHOT" });
+    expect(mocks.fetch).not.toHaveBeenCalled();
+  });
+
+  it("rejects an ACK already acknowledged by a receiver", async () => {
+    setQueue(new Date("2026-12-02T21:24:00.000Z"));
+    const result = await recordDevBridgeCommandReconciliation({ commandId, expectedFingerprint: "f".repeat(64), reason, actor });
+    expect(result).toMatchObject({ recorded: false, code: "HOLD", reasonCode: "ACK_ALREADY_CONSUMED" });
+    expect(mocks.fetch).not.toHaveBeenCalled();
+  });
+
+  it("rejects non-owner or malformed actor input before database access", async () => {
+    const result = await recordDevBridgeCommandReconciliation({ commandId, expectedFingerprint: "a".repeat(64), reason,
+      actor: { id: 7, email: "staff@example.test", role: "internal_staff" } });
+    expect(result).toMatchObject({ recorded: false, code: "HOLD", reasonCode: "OWNER_INPUT_INVALID" });
+    expect(mocks.transaction).not.toHaveBeenCalled();
+    expect(mocks.fetch).not.toHaveBeenCalled();
+  });
+});
