@@ -103,6 +103,22 @@ describe("Automated Owner semantic review candidate validation", () => {
     })).toEqual({ accepted: false, reason: "REQUIRED_POLICY_REVIEW_INCOMPLETE" });
   });
 
+  it("rejects findings whose line range is outside the changed unified-diff hunk", () => {
+    const finding = {
+      id: "F-001", severity: "MINOR", category: "TEST_GAP",
+      file: "src/handler.ts", lineStart: 8, lineEnd: 8,
+      title: "Missing focused test",
+      evidenceSnippet: "return result;",
+      explanation: "The cited line is real diff content but is outside the changed line range.",
+      recommendation: "Move the finding to the exact changed line range.",
+    };
+    expect(validateSemanticReviewCandidate({
+      modelOutput: candidate({ verdict: "REVISE", findings: [finding] }),
+      expectedChangedFiles: ["src/handler.ts", "src/handler.test.ts"],
+      diffFiles,
+    })).toEqual({ accepted: false, reason: "FINDING_LINE_RANGE_OUTSIDE_DIFF" });
+  });
+
   it("does not permit a rejected verdict without a blocker or major finding", () => {
     expect(validateSemanticReviewCandidate({
       modelOutput: candidate({ verdict: "REJECTED" }),
