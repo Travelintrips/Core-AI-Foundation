@@ -221,14 +221,13 @@ BEGIN
       'public.record_dev_bridge_command_reconciliation_rpc(uuid,jsonb,text,text,integer,text,jsonb)'::regprocedure
     )
   LOOP
+    -- Enumerate every cluster role, not only direct ACL entries. This
+    -- also normalizes grants inherited through group roles and handles
+    -- legacy ACL entries regardless of how CREATE OR REPLACE preserved them.
     FOR v_grantee IN
-      SELECT DISTINCT r.rolname
-      FROM pg_proc p
-      CROSS JOIN LATERAL aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
-      JOIN pg_roles r ON r.oid = a.grantee
-      WHERE p.oid = v_function.oid
-        AND a.privilege_type = 'EXECUTE'
-        AND r.rolname NOT IN ('postgres', 'service_role')
+      SELECT r.rolname
+      FROM pg_roles r
+      WHERE r.rolname NOT IN ('postgres', 'service_role')
     LOOP
       EXECUTE format('REVOKE ALL ON FUNCTION %s FROM %I', v_function.signature, v_grantee.rolname);
     END LOOP;
