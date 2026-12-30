@@ -7,13 +7,20 @@ export const DEEPSEEK_REVIEW_CAPABILITY = "deepseek:review";
 export const DEEPSEEK_REVIEW_PROFILE = "deepseek-dev";
 
 export function isDeepSeekUserTurnRole(roleAttributes = {}) {
-  const role = String(roleAttributes.dataMessageRole || roleAttributes.dataRole || "").toLowerCase();
   if (roleAttributes.hasAssistantContent === true) return false;
-  if (roleAttributes.dataMessageRole && roleAttributes.dataRole &&
-      String(roleAttributes.dataMessageRole).toLowerCase() !== String(roleAttributes.dataRole).toLowerCase()) return false;
+  const hasMessageRole = roleAttributes.dataMessageRole !== undefined && roleAttributes.dataMessageRole !== null;
+  const hasRole = roleAttributes.dataRole !== undefined && roleAttributes.dataRole !== null;
+  const messageRole = String(roleAttributes.dataMessageRole ?? "").trim().toLowerCase();
+  const dataRole = String(roleAttributes.dataRole ?? "").trim().toLowerCase();
+  if (hasMessageRole && hasRole && messageRole !== dataRole) return false;
+  const role = messageRole || dataRole;
   if (role) return role === "user";
-  if (/(?:^|\\s)ds-user-message(?:\\s|$)/i.test(String(roleAttributes.className || ""))) return true;
-  return roleAttributes.hasUserContent === true && roleAttributes.hasAssistantContent !== true;
+  const className = String(roleAttributes.className || "");
+  const isUserClass = /(?:^|\s)ds-user-message(?:\s|$)/i.test(className);
+  const isAssistantClass = /(?:^|\s)ds-assistant-message(?:\s|$)/i.test(className);
+  if (isUserClass && isAssistantClass) return false;
+  if (isAssistantClass || roleAttributes.hasAssistantContent === true) return false;
+  return isUserClass;
 }
 const MAX_PROMPT_CHARS = 20_000;
 const MAX_REPLY_CHARS = 16_000;
@@ -187,10 +194,35 @@ async function findExistingReviewTarget(fetchImpl, WebSocketImpl, marker, signal
 }
 
 export function selectMarkedDeepSeekUserTurn(messages, marker, isUserTurn) {
-  const candidates = messages.filter(message =>
-    String(message?.innerText || "").includes(marker) && isUserTurn(message),
-  );
+  if (typeof marker !== "string" || marker.trim().length === 0 || typeof isUserTurn !== "function") return null;
+  const candidates = messages.filter(message => {
+    const text = String(message?.innerText || "");
+    const index = text.indexOf(marker);
+    if (index < 0) return false;
+    const before = text[index - 1] || "";
+    const after = text[index + marker.length] || "";
+    const isTokenChar = value => /[A-Za-z0-9_]/.test(value);
+    return !isTokenChar(before) && !isTokenChar(after) && isUserTurn(message);
+  });
   return candidates.length === 1 ? candidates[0] : null;
+}
+
+export function selectBoundDeepSeekAssistantReply(messages, user, answers, isAssistantTurn, isUserTurn) {
+  if (!Array.isArray(messages) || !Array.isArray(answers) || !user || typeof isAssistantTurn !== "function" || typeof isUserTurn !== "function") return null;
+  const userIndex = messages.indexOf(user);
+  if (userIndex < 0) return null;
+  const nextMessage = messages[userIndex + 1];
+  if (!nextMessage || !isAssistantTurn(nextMessage)) return null;
+  const nextUserIndex = messages.findIndex((message, index) => index > userIndex && isUserTurn(message));
+  const turnMessages = messages.slice(userIndex + 1, nextUserIndex < 0 ? messages.length : nextUserIndex);
+  if (turnMessages.length !== 1 || turnMessages[0] !== nextMessage) return null;
+  const candidates = answers.filter(answer => nextMessage.contains(answer));
+  return candidates.length === 1 ? candidates[0] : null;
+}
+
+export function buildDeepSeekSnapshotExpression(marker) {
+  if (typeof marker !== "string" || marker.trim().length === 0) throw new TypeError("DEEPSEEK_MARKER_REQUIRED");
+  return `(()=>{const body=document.body.innerText||'';const messages=[...document.querySelectorAll('.ds-message')];const isUserTurn=x=>(${isDeepSeekUserTurnRole.toString()})({dataMessageRole:x.getAttribute('data-message-role'),dataRole:x.getAttribute('data-role'),className:x.className,hasUserContent:!!x.querySelector('.ds-collapsible-text'),hasAssistantContent:!!x.querySelector('.ds-markdown.ds-assistant-message-main-content')});const selectMarkedUserTurn=(${selectMarkedDeepSeekUserTurn.toString()});const user=selectMarkedUserTurn(messages,${JSON.stringify(marker)},isUserTurn);const answers=[...document.querySelectorAll('.ds-markdown.ds-assistant-message-main-content')];const isAssistantTurn=x=>!isUserTurn(x)&&!!x.querySelector('.ds-markdown.ds-assistant-message-main-content');const selectBoundAssistantReply=(${selectBoundDeepSeekAssistantReply.toString()});const answerNode=selectBoundAssistantReply(messages,user,answers,isAssistantTurn,isUserTurn);const t=document.querySelector('textarea[placeholder="Message DeepSeek"]');return JSON.stringify({bodyHasMarker:body.includes(${JSON.stringify(marker)}),userHasMarker:!!user,replyBoundToMarkedTurn:!!answerNode,composerLength:t?.value.length??-1,answer:answerNode?.innerText||'',answerCount:answers.length})})()`;
 }
 
 export async function executeDeepSeekChatReview(work, options = {}) {
@@ -270,7 +302,7 @@ export async function executeDeepSeekChatReview(work, options = {}) {
     let reply = "";
     for (let attempt = 0; attempt < 120; attempt += 1) {
       if (!isLeaseValid()) throw new Error("DEEPSEEK_REVIEW_LEASE_LOST");
-      const snapshot = await page.evaluate(`(()=>{const body=document.body.innerText||'';const messages=[...document.querySelectorAll('.ds-message')];const isUserTurn=x=>(${isDeepSeekUserTurnRole.toString()})({dataMessageRole:x.getAttribute('data-message-role'),dataRole:x.getAttribute('data-role'),className:x.className,hasUserContent:!!x.querySelector('.ds-collapsible-text'),hasAssistantContent:!!x.querySelector('.ds-markdown.ds-assistant-message-main-content')});const selectMarkedUserTurn=(${selectMarkedDeepSeekUserTurn.toString()});const user=selectMarkedUserTurn(messages,${JSON.stringify(marker)},isUserTurn);const followingUsers=user?messages.filter(x=>isUserTurn(x)&&Boolean(user.compareDocumentPosition(x)&Node.DOCUMENT_POSITION_FOLLOWING)):[];const nextUser=followingUsers.length?followingUsers[0]:null;const answers=[...document.querySelectorAll('.ds-markdown.ds-assistant-message-main-content')];const following=user?answers.filter(x=>Boolean(user.compareDocumentPosition(x)&Node.DOCUMENT_POSITION_FOLLOWING)):[];const beforeNext=following.filter(x=>!nextUser||Boolean(x.compareDocumentPosition(nextUser)&Node.DOCUMENT_POSITION_FOLLOWING));const answerNode=beforeNext.length===1?beforeNext[0]:null;const t=document.querySelector('textarea[placeholder="Message DeepSeek"]');return JSON.stringify({bodyHasMarker:body.includes(${JSON.stringify(marker)}),userHasMarker:!!user,replyBoundToMarkedTurn:!!answerNode,composerLength:t?.value.length??-1,answer:answerNode?.innerText||'',answerCount:answers.length})})()`);
+      const snapshot = await page.evaluate(buildDeepSeekSnapshotExpression(marker));
       const state = JSON.parse(snapshot || "{}");
       if (state.bodyHasMarker && state.userHasMarker && state.replyBoundToMarkedTurn === true && state.composerLength === 0 &&
           typeof state.answer === "string" && state.answer.trim().length >= 30) {
