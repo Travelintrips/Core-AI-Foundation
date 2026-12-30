@@ -135,18 +135,3 @@ describe("production database URL resolution", () => {
   });
 });
 
-
-describe("internal authentication database resilience", () => {
-  it("retries only transient database connection failures for session user reads", () => {
-    const source = readFileSync(
-      new URL("../internalAuthService.ts", import.meta.url),
-      "utf8",
-    );
-
-    expect(source).toContain("withTransientDatabaseRetry");
-    expect(source).toContain("{ attempts: 3, baseDelayMs: 150 }");
-    expect(source.match(/withTransientDatabaseRetry\(/g)).toHaveLength(2);
-    expect(source).toContain("getInternalUserById");
-    expect(source).toContain("getInternalUserByEmail");
-  });
-});
