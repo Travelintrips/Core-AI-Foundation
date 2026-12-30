@@ -72,6 +72,7 @@ describe("AI Core native MCP events", () => {
     });
 
     expect(response.status).toBe(200);
+    expect(response.body.result).toMatchObject({ resultType: "complete", nextCursor: null });
     expect(response.body.result.events).toHaveLength(1);
     expect(response.body.result.events[0]).toMatchObject({
       name: "ai_core.task.terminal",
@@ -227,6 +228,7 @@ describe("AI Core native MCP events", () => {
       .send({ jsonrpc: "2.0", id: 4, method: "events/list", params: {} });
 
     expect(response.status).toBe(200);
+    expect(response.body.result).toMatchObject({ resultType: "complete", nextCursor: null });
     expect(response.body.result.events[0].name).toBe("ai_core.task.terminal");
     expect(response.body.result.events[0].delivery).toEqual(["webhook"]);
     expect(response.headers["cache-control"]).toContain("no-store");
