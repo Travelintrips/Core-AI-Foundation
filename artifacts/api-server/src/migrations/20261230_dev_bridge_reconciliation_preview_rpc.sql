@@ -122,8 +122,16 @@ BEGIN
       'ai_platform.preview_dev_bridge_command_reconciliation(uuid)'::regprocedure,
       'public.preview_dev_bridge_command_reconciliation_rpc(uuid)'::regprocedure
     )
-      AND r.rolname NOT IN ('postgres', 'service_role')
-      AND has_function_privilege(r.oid, p.oid, 'EXECUTE')
+      -- PostgreSQL superusers inherently execute every function. The
+      -- PostgREST authenticator is the one trusted connection broker allowed
+      -- to SET ROLE service_role; it receives no direct function ACL grant.
+      -- Application roles may neither execute nor become service_role.
+      AND r.rolname NOT IN ('postgres', 'service_role', 'authenticator')
+      AND NOT r.rolsuper
+      AND (
+        has_function_privilege(r.oid, p.oid, 'EXECUTE')
+        OR pg_has_role(r.oid, 'service_role', 'MEMBER')
+      )
   ) THEN
     RAISE EXCEPTION 'OWNER_RECONCILIATION_RPC_EFFECTIVE_EXECUTE_ALLOWLIST_VIOLATION';
   END IF;
