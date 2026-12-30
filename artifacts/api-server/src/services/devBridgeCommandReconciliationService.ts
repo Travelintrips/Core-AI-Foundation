@@ -163,8 +163,12 @@ function buildPreview(
 }
 
 export async function previewDevBridgeCommandReconciliation(commandId: string): Promise<DevBridgeReconciliationPreview> {
-  const loaded = await loadOwnerPreview(commandId);
-  if (!loaded.found) return { found: false, commandId };
+  if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(commandId)) {
+    throw new Error("DEV Owner preview received an invalid command UUID");
+  }
+  const normalizedCommandId = commandId.toLowerCase();
+  const loaded = await loadOwnerPreview(normalizedCommandId);
+  if (!loaded.found) return { found: false, commandId: normalizedCommandId };
   const decision = assessDevBridgeCommandReconciliation({ command: loaded.command });
   return buildPreview(loaded.command, decision, loaded.ledgerEntryId);
 }
