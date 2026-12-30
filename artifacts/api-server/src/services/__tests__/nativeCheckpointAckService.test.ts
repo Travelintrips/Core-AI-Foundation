@@ -62,7 +62,7 @@ describe("DEV native checkpoint ACK admission and atomic update",()=>{
  it("returns a retryable result when a prelocked row cannot be acquired without waiting",async()=>{
   const {req}=fixture();
   mocks.executed=[{rows:[]}];
-  mocks.failures=[Object.assign(new Error("could not obtain lock on row"),{code:"55P03"})];
+  mocks.failures=[Object.assign(new Error("query failed"),{cause:Object.assign(new Error("could not obtain lock on row"),{code:"55P03"})})];
   expect(await acknowledgeNativeCheckpoint(req)).toEqual({acknowledged:false,code:"CHECKPOINT_BUSY_RETRY"});
   expect(mocks.calls).toBe(2);
   const rendered=mocks.statements.map(q=>new PgDialect().sqlToQuery(q as SQL).sql);
