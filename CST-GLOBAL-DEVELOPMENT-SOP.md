@@ -1,6 +1,6 @@
 # CST Global Development SOP & Auto-Recovery
 
-Versi 1.2.0 · 22 Desember 2026 · Pemilik: CST
+Versi 1.2.1 · 22 Desember 2026 · Pemilik: CST
 
 ## Sumber resmi dan cakupan
 
@@ -41,6 +41,17 @@ Berlaku untuk pekerjaan baru maupun kelanjutan job CST pada DEV. Pemberlakuan ti
 - Setiap GPT atau agent (termasuk pengganti setelah restart) membuka SOP global dari commit aktif resmi, membaca `AGENTS.md` pada repository tujuan serta runbook/SOP khusus yang relevan, dan mencatat versi/commit global, path/blob atau commit ketentuan project, serta ringkasan batas pekerjaan. Untuk pekerjaan lintas project, baca ketentuan tiap repository.
 - Sebelum coding/dispatch, catat `SOP_READ` dengan identitas agent, waktu, job ID, repository, versi dan commit SOP, referensi ketentuan project, base SHA, environment, scope izin dan checkpoint. Catatan ini hanya bukti pembacaan, bukan otorisasi baru. Team Leader memeriksa kelengkapannya pada setiap handoff. Bila referensi wajib tidak tersedia, catat gap; lanjutkan hanya audit aman sampai ketentuan yang diperlukan tersedia. Jika ada konflik, pertahankan aturan keamanan/otoritas yang lebih ketat dan eskalasi bila benar-benar diperlukan.
 - Repository project harus memiliki tautan ke SOP global kanonis dalam `AGENTS.md` atau panduan operasional yang setara. Adopsi per project melalui perubahan terkontrol, bukan mengubah semua repository sekaligus. AI Task/Core/OpenClaw harus memvalidasi referensi SOP dan scope sebelum dispatch pada jalur yang kelak diimplementasikan. Ketentuan ini adalah kontrak kebijakan; jangan klaim enforcement otomatis sampai perubahan dan uji runtime aktual membuktikannya.
+
+### 1A. READ FIRST — gate sebelum LOCAL FIRST (keputusan Owner 22 Desember 2026)
+
+READ FIRST adalah nama tahap wajib yang mempertegas kontrak `SOP_READ` existing; bukan jenis grant, event, atau protokol receipt baru. Urutan kerja DEV: READ FIRST → LOCAL FIRST → CI/review resmi → deployment dan verifikasi berizin → Final ACK.
+
+- **Awal sesi:** sebelum perubahan source, konfigurasi, commit, PR, atau dispatch, baca SOP global kanonis dari commit aktif resmi, seluruh `AGENTS.md` yang berlaku pada path pekerjaan (termasuk instruksi yang lebih spesifik), runbook/arsitektur terkait, Issue/PR/commit dan keputusan Owner relevan, checkpoint terakhir dan bukti pengujian. Untuk pekerjaan lintas repo, lakukan pada setiap repository sasaran. Baca historinya sebelum debugging, bukan setelah buntu. Jangan menganggap ringkasan percakapan atau cache sebagai sumber resmi.
+- **Verifikasi:** cocokkan job ID, repo, branch/base SHA, environment, scope, executor/lease dan checkpoint dengan state otoritatif. Catat versi, commit, path/blob dokumen yang benar-benar dibaca, waktu, ringkasan batasan dan bukti yang masih berlaku dalam `SOP_READ` existing. Catat juga referensi Issue/PR/checkpoint yang relevan pada evidence job existing. Jangan menyatakan dokumen dipahami hanya karena hash cocok atau agent mengatakan sudah membaca.
+- **Revalidasi sepanjang sesi:** lakukan pada awal task baru, resume/restart/compaction atau pergantian sesi/model/agent, perubahan base/policy/scope/lease/checkpoint, sebelum coding, setelah CI gagal, sebelum merge/deploy dan Final ACK. Periksa ulang referensi aktif dan scope; baca ulang dokumen yang berubah atau konteks yang tidak lagi tersedia. Pertahankan bukti PASS yang masih sah, tanpa mengulang uji historis hanya untuk memenuhi READ FIRST.
+- **Fail closed:** jika dokumen wajib tidak dapat dibaca, referensi sudah stale, scope tidak cocok, checkpoint tidak lengkap atau kepemilikan tidak sah, laporkan `BLOCKED_PRE_CODING` sebagai alasan tahap BLOCKED existing. Hanya audit read-only yang sah boleh diteruskan sampai gap diselesaikan. Jangan mengarang receipt, mengganti panduan dengan asumsi, atau menggunakan status tersebut untuk mengambil alih pekerjaan aktif.
+- **Enforcement:** Core AI, AI Task dan OpenClaw perlu memakai validasi `SOP_READ` existing pada batas izin tool/dispatch yang relevan dan readback durabel, mengikat policy, job, scope dan lease secara independen sebelum write/exec. Uji negatif missing/stale policy, wrong repo/base, stale/fenced lease, replay, handoff, resume dan percobaan coding tanpa bukti. Hasil source/fixture tidak membuktikan gate runtime atau kepatuhan ChatGPT yang bekerja di luar jalur terintegrasi.
+- **Adopsi:** validasi pilot Core AI, AI Task, GPT02 dan OpenClaw dahulu; setelah lulus, perbarui panduan `AGENTS.md` tiap proyek secara terkontrol dan verifikasi gate yang benar-benar berlaku pada setiap jalur. Jangan mengubah PR/consent aktif, status B001-06, otorisasi worker/dispatcher, OTP, database aktif, atau PROD. Tidak ada aktivasi otomatis dari perubahan dokumentasi ini.
 
 ### 2. LOCAL FIRST — audit, perbaiki, uji, baru integrasikan
 
