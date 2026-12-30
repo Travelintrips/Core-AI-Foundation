@@ -29,3 +29,32 @@ CREATE INDEX IF NOT EXISTS ai_automated_owner_review_receipts_target_idx
 
 COMMENT ON TABLE ai_platform.ai_automated_owner_review_receipts IS
   'Append-only replay ledger for signed automated Owner review receipts; nonce values are stored only as SHA-256 hashes.';
+
+-- The receipt ledger is append-only. Application roles must not mutate a
+-- previously consumed nonce or receipt digest to make a replay valid again.
+CREATE OR REPLACE FUNCTION ai_platform.reject_automated_owner_review_receipt_mutation()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  RAISE EXCEPTION 'automated Owner review receipt ledger is append-only'
+    USING ERRCODE = '55000';
+END;
+$$;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_trigger
+    WHERE tgname = 'ai_automated_owner_review_receipts_append_only'
+      AND tgrelid = 'ai_platform.ai_automated_owner_review_receipts'::regclass
+      AND NOT tgisinternal
+  ) THEN
+    CREATE TRIGGER ai_automated_owner_review_receipts_append_only
+      BEFORE UPDATE OR DELETE ON ai_platform.ai_automated_owner_review_receipts
+      FOR EACH ROW
+      EXECUTE FUNCTION ai_platform.reject_automated_owner_review_receipt_mutation();
+  END IF;
+END;
+$$;
