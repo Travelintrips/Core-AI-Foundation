@@ -4,7 +4,7 @@ import { PgDialect } from "drizzle-orm/pg-core";
 import type { SQL } from "drizzle-orm";
 import { nativeCheckpointAckPayload, type NativeCheckpointAckEvidence } from "../nativeCheckpointAckVerifier.js";
 const mocks=vi.hoisted(()=>({ executed:[] as Array<{ rows: unknown[] }>,failures:[] as unknown[],calls:0, directRows:[] as unknown[], issuerPass:true,publicKey:"",statements:[] as unknown[] }));
-vi.mock("@workspace/db",()=>({db:{execute:async()=>({rows:mocks.directRows}), transaction:async(fn:(tx:{execute:()=>Promise<unknown>})=>Promise<unknown>)=>fn({execute:async(query:unknown)=>{mocks.calls++;mocks.statements.push(query);if(mocks.failures.length)throw mocks.failures.shift();return mocks.executed.shift()??{rows:[]}}})}}));
+vi.mock("@workspace/db",()=>({db:{execute:async()=>({rows:mocks.directRows}), transaction:async(fn:(tx:{execute:()=>Promise<unknown>})=>Promise<unknown>)=>fn({execute:async(query:unknown)=>{mocks.calls++;mocks.statements.push(query);const queued=mocks.executed.shift();if(queued)return queued;if(mocks.failures.length)throw mocks.failures.shift();return {rows:[]}}})}}));
 vi.mock("../devSopCheckpointIssuer.js",()=>({verifyDevSopCheckpointReceipt:()=>mocks.issuerPass}));
 vi.mock("../devAssistantAttestation.js",()=>({devAssistantPublicKeyForWorker:()=>mocks.publicKey}));
 import { acknowledgeNativeCheckpoint, readNativeCheckpointAck } from "../nativeCheckpointAckService.js";
@@ -61,6 +61,7 @@ describe("DEV native checkpoint ACK admission and atomic update",()=>{
  });
  it("returns a retryable result when a prelocked row cannot be acquired without waiting",async()=>{
   const {req}=fixture();
+  mocks.executed=[{rows:[]}];
   mocks.failures=[Object.assign(new Error("could not obtain lock on row"),{code:"55P03"})];
   expect(await acknowledgeNativeCheckpoint(req)).toEqual({acknowledged:false,code:"CHECKPOINT_BUSY_RETRY"});
   expect(mocks.calls).toBe(2);
