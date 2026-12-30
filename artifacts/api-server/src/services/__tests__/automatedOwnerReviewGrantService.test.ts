@@ -3,6 +3,7 @@ import {
   AUTOMATED_OWNER_REVIEW_GRANT_TTL_MS,
   validateAutomatedOwnerReviewGrantBinding,
   isAutomatedOwnerReviewerDispatchEligible,
+  isAutomatedOwnerReviewGitHubEventEligible,
 } from "../automatedOwnerReviewGrantService.js";
 
 const valid = {
@@ -53,6 +54,42 @@ describe("Automated Owner reviewer readiness gate", () => {
       [{ clientId: "openclaw-vps-main", presenceState: "ACTIVE", reportedHealth: "healthy", eligible: true }],
     ]) {
       expect(isAutomatedOwnerReviewerDispatchEligible(snapshot)).toBe(false);
+    }
+  });
+});
+
+describe("automatic Owner review PR event policy", () => {
+  const event = {
+    action: "opened",
+    repository: "Travelintrips/Core-AI-Foundation",
+    baseBranch: "main",
+    draft: false,
+    headRepository: "Travelintrips/Core-AI-Foundation",
+    baseSha: "a".repeat(40),
+    headSha: "b".repeat(40),
+    pullRequestNumber: 2078,
+  };
+  const allowlist = ["Travelintrips/Core-AI-Foundation"];
+
+  it("permits eligible same-repository non-draft PRs after policy activation", () => {
+    expect(isAutomatedOwnerReviewGitHubEventEligible(event, allowlist)).toBe(true);
+    for (const action of ["reopened", "synchronize", "ready_for_review"]) {
+      expect(isAutomatedOwnerReviewGitHubEventEligible({ ...event, action }, allowlist)).toBe(true);
+    }
+  });
+
+  it("rejects untrusted forks, drafts, other repositories, and unsafe PR events", () => {
+    const rejected = [
+      { ...event, repository: "OtherOrg/repo" },
+      { ...event, headRepository: "attacker/fork" },
+      { ...event, draft: true },
+      { ...event, baseBranch: "release" },
+      { ...event, action: "closed" },
+      { ...event, headSha: "bad" },
+      { ...event, pullRequestNumber: 0 },
+    ];
+    for (const candidate of rejected) {
+      expect(isAutomatedOwnerReviewGitHubEventEligible(candidate, allowlist)).toBe(false);
     }
   });
 });
