@@ -189,7 +189,7 @@ describe("DEV bridge reconciliation service", () => {
       commandId, outcome: "CANCELLED_NOT_EXECUTED", fingerprint: preview.fingerprint,
     };
     await recordDevBridgeCommandReconciliation({ commandId, expectedFingerprint: preview.fingerprint, reason, actor });
-    expect(mocks.fetch.mock.calls).toHaveLength(2);
+    expect(mocks.fetch.mock.calls).toHaveLength(3);
     for (const [, init] of mocks.fetch.mock.calls) {
       expect((init as RequestInit).redirect).toBe("error");
     }
