@@ -86,7 +86,7 @@ ALTER FUNCTION public.preview_dev_bridge_command_reconciliation_rpc(uuid) OWNER 
 REVOKE ALL ON FUNCTION public.preview_dev_bridge_command_reconciliation_rpc(uuid) FROM PUBLIC, anon, authenticated, aicore_dev_runtime;
 GRANT EXECUTE ON FUNCTION public.preview_dev_bridge_command_reconciliation_rpc(uuid) TO service_role;
 
-DO $
+DO $acl$
 DECLARE
   v_function record;
   v_grantee record;
@@ -128,7 +128,7 @@ BEGIN
     RAISE EXCEPTION 'OWNER_RECONCILIATION_RPC_EFFECTIVE_EXECUTE_ALLOWLIST_VIOLATION';
   END IF;
 END;
-$;
+$acl$;
 
 COMMIT;
 
