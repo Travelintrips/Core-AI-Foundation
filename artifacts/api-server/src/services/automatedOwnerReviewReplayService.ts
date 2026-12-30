@@ -24,10 +24,14 @@ export interface AutomatedOwnerReviewReplayStore {
   insertIfAbsent(record: AutomatedOwnerReviewReplayRecord): Promise<boolean>;
 }
 
-const sha256 = (value: string): string =>
+export const sha256AutomatedOwnerReviewValue = (value: string): string =>
   createHash("sha256").update(value, "utf8").digest("hex");
 
-function canonicalReceiptDigest(receipt: AutomatedOwnerReviewReceipt): string {
+export function hashAutomatedOwnerReviewNonce(nonce: string): string {
+  return sha256AutomatedOwnerReviewValue(nonce);
+}
+
+export function canonicalAutomatedOwnerReviewReceiptDigest(receipt: AutomatedOwnerReviewReceipt): string {
   return sha256(JSON.stringify({
     policyVersion: receipt.policyVersion,
     reviewerPrincipal: receipt.reviewerPrincipal,
@@ -96,7 +100,7 @@ export async function consumeAutomatedOwnerReviewReceipt(input: {
   const record: AutomatedOwnerReviewReplayRecord = {
     reviewerPrincipal: payload.reviewerPrincipal,
     nonceHash: sha256(payload.nonce),
-    receiptDigest: canonicalReceiptDigest(receipt),
+    receiptDigest: canonicalAutomatedOwnerReviewReceiptDigest(receipt),
     repository: payload.repository,
     pullRequestNumber: payload.pullRequestNumber,
     baseSha: payload.baseSha,
