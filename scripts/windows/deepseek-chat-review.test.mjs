@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
-import { isDeepSeekChatReviewWork, isDeepSeekUserTurnRole, selectMarkedDeepSeekUserTurn } from "./deepseek-chat-review.mjs";
+import { isDeepSeekChatReviewWork, isDeepSeekUserTurnRole, selectMarkedDeepSeekUserTurn, selectBoundDeepSeekAssistantReply } from "./deepseek-chat-review.mjs";
 
 const taskId = "11111111-1111-4111-8111-111111111111";
 const work = (overrides = {}) => ({
@@ -25,6 +25,7 @@ const work = (overrides = {}) => ({
 test("classifies DeepSeek user turns without treating assistant wrappers as user messages", () => {
   assert.equal(isDeepSeekUserTurnRole({ dataMessageRole: "user" }), true);
   assert.equal(isDeepSeekUserTurnRole({ dataMessageRole: "user", hasAssistantContent: true }), false);
+  assert.equal(isDeepSeekUserTurnRole({ className: "ds-user-message", hasAssistantContent: true }), false);
   assert.equal(isDeepSeekUserTurnRole({ dataMessageRole: "", dataRole: "user" }), false);
   assert.equal(isDeepSeekUserTurnRole({ dataMessageRole: "user", dataRole: "" }), false);
   assert.equal(isDeepSeekUserTurnRole({ dataMessageRole: " user ", dataRole: "user" }), true);
@@ -54,6 +55,22 @@ test("selects the unique marked user turn when DeepSeek echoes the marker in its
   assert.equal(selectMarkedDeepSeekUserTurn([user], undefined, isUser), null);
   assert.equal(selectMarkedDeepSeekUserTurn([{ innerText: marker + "X", role: "user" }], marker, isUser), null);
   assert.equal(selectMarkedDeepSeekUserTurn([{ innerText: "X" + marker, role: "user" }], marker, isUser), null);
+});
+
+
+test("binds only the immediate assistant message to a marked user turn, including the last turn", () => {
+  const answer = {};
+  const duplicateAnswer = {};
+  const laterAnswer = {};
+  const user = { kind: "user" };
+  const assistant = { kind: "assistant", contains: node => node === answer || node === duplicateAnswer };
+  const laterAssistant = { kind: "assistant", contains: node => node === laterAnswer };
+  const isAssistant = message => message.kind === "assistant";
+  assert.equal(selectBoundDeepSeekAssistantReply([user, assistant], user, [answer], isAssistant), answer);
+  assert.equal(selectBoundDeepSeekAssistantReply([user], user, [laterAnswer], isAssistant), null);
+  assert.equal(selectBoundDeepSeekAssistantReply([user, { kind: "user" }], user, [answer], isAssistant), null);
+  assert.equal(selectBoundDeepSeekAssistantReply([user, assistant], user, [answer, duplicateAnswer], isAssistant), null);
+  assert.equal(selectBoundDeepSeekAssistantReply([user, assistant, laterAssistant], user, [answer, laterAnswer], isAssistant), answer);
 });
 
 test("accepts a strictly scoped DELL DeepSeek Chat review command", () => {
