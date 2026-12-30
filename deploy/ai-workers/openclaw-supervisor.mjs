@@ -46,7 +46,7 @@ function ensureGatewayControlUiOrigins() {
       throw new Error("AI Core provider token binding is unexpected; refusing to replace it");
     }
     aiCoreProvider.apiKey = "${AI_CORE_MODEL_CHAT_TOKEN}";
-    log("AI Core model provider bound to dedicated reviewer-scoped token");
+    log("AI Core model provider bound to dedicated model-chat-only token");
   } else if (aiCoreProvider?.apiKey === "${AI_CORE_MODEL_CHAT_TOKEN}") {
     aiCoreProvider.apiKey = "${AI_CORE_SCOPED_AGENT_TOKEN}";
     log("AI Core model provider reverted to main worker token binding");
