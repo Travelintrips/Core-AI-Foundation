@@ -4,7 +4,7 @@ import {afterAll,beforeAll,describe,expect,it,vi} from "vitest";
 
 // Explicit opt-in, hardcoded loopback and disposable DB only. No active project URL.
 vi.mock("@workspace/db",async()=>{
-  if(process.env.OWNER_REVIEW_MULTIPART_PG17_QA!=="true")return {db:{},aiCodingBridgeResponsesTable:{},automatedOwnerReviewReceiptsTable:{},aiAgentServiceTokensTable:{},aiAuditLogsTable:{},__pool:{}};
+  if(process.env.OWNER_REVIEW_MULTIPART_PG17_QA!=="true")return {db:{},aiCodingBridgeResponsesTable:{},automatedOwnerReviewReceiptsTable:{},aiAgentServiceTokensTable:{},aiAuditLogsTable:{},automatedOwnerReviewGrantsTable:{},aiCodingBridgeCommandsTable:{},__pool:{}};
   const {drizzle}=await import("drizzle-orm/node-postgres");
   const {createRequire}=await import("node:module");
   const pg=createRequire(new URL("../../../../../lib/db/package.json",import.meta.url))("pg");
@@ -13,9 +13,15 @@ vi.mock("@workspace/db",async()=>{
   const pool=new pg.Pool({connectionString:"postgresql://user@127.0.0.1:55491/cst_owner_review_multipart_disposable_qa",max:5,connectionTimeoutMillis:3000});
   const credentials=await import("../../../../../lib/db/src/schema/ai-agent-service-tokens.js");
   const audits=await import("../../../../../lib/db/src/schema/ai-audit-logs.js");
-  return {db:drizzle(pool),...bridge,...receipts,...credentials,...audits,__pool:pool};
+  const grants=await import("../../../../../lib/db/src/schema/automated-owner-review-grants.js");
+  return {db:drizzle(pool),...bridge,...receipts,...credentials,...audits,...grants,__pool:pool};
 });
+vi.mock("../aiEventBusService.js",()=>({publishSafe:vi.fn()}));
+vi.mock("../externalAgentRegistryService.js",()=>({getExternalAgentRegistrySnapshot:vi.fn(async()=>[
+  {clientId:"cst-owner-reviewer",presenceState:"ACTIVE",reportedHealth:"healthy",eligible:true},
+])}));
 import * as storage from "@workspace/db";
+import {createAutomatedOwnerReviewGrant,dispatchAutomatedOwnerReviewWithGrant} from "../automatedOwnerReviewGrantService.js";
 import * as github from "../automatedOwnerReviewGitHubDiffService.js";
 import {advanceOwnerReviewMultipart,chunkExternalId,reviewMultipartMetadata} from "../automatedOwnerReviewMultipartRuntime.js";
 import {buildOwnerReviewMultipartPlan} from "../automatedOwnerReviewMultipartService.js";
@@ -54,6 +60,7 @@ beforeAll(async()=>{
  await pool.query("CREATE SCHEMA ai_platform; CREATE ROLE service_role NOLOGIN; CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN; CREATE TABLE ai_platform.ai_coding_tasks(id uuid PRIMARY KEY)");
  await pool.query(await readFile(new URL("../../../../../scripts/migrations/ai-coding-control-bridge.sql",import.meta.url),"utf8"));
  await pool.query(await readFile(new URL("../../migrations/20261230_automated_owner_review_receipts.sql",import.meta.url),"utf8"));
+ await pool.query(await readFile(new URL("../../migrations/20261230_automated_owner_review_grants.sql",import.meta.url),"utf8"));
  await pool.query("INSERT INTO ai_platform.ai_coding_bridge_commands(id,external_command_id,source,command_type,instruction,authority_json,metadata_json,status) VALUES($1,$2,'automated-owner-review','EXTERNAL_AGENT_WORK','NATIVE_OWNER_REVIEW_MULTIPART_V1',$3::jsonb,$4::jsonb,'PROCESSING')",[root,external,JSON.stringify({principal:"cst-owner-reviewer",capability:"review:pr"}),JSON.stringify(meta)]);
 },15000);
 afterAll(async()=>{if(enabled){vi.unstubAllEnvs();vi.restoreAllMocks();await pool.end();}});
@@ -80,6 +87,29 @@ afterAll(async()=>{if(enabled){vi.unstubAllEnvs();vi.restoreAllMocks();await poo
  },15000);
 });
 
+
+(enabled?describe:describe.skip)("disposable PG17 grant dispatch transaction",()=>{
+ it("consumes a grant with exactly one command and ACK; duplicate command rolls back",async()=>{
+  const g=await createAutomatedOwnerReviewGrant({binding,createdBy:"synthetic-qa-owner"});
+  const races=await Promise.allSettled([
+   dispatchAutomatedOwnerReviewWithGrant({grantId:g.id,binding}),
+   dispatchAutomatedOwnerReviewWithGrant({grantId:g.id,binding}),
+  ]);
+  const won=races.filter(r=>r.status==="fulfilled");
+  expect(won).toHaveLength(1);
+  const dispatched=won[0];
+  if(dispatched.status!=="fulfilled")throw Error("DISPATCH_MISSING");
+  const commandId=dispatched.value.commandId;
+  const recorded=(await pool.query("SELECT command_id,consumed_at FROM ai_platform.ai_automated_owner_review_grants WHERE id=$1",[g.id])).rows[0];
+  expect(recorded.command_id).toBe(commandId);
+  expect(recorded.consumed_at).toBeInstanceOf(Date);
+  expect((await pool.query("SELECT count(*)::int AS count FROM ai_platform.ai_coding_bridge_commands WHERE id=$1 AND metadata_json->>'reviewGrantId'=$2",[commandId,g.id])).rows[0].count).toBe(1);
+  expect((await pool.query("SELECT count(*)::int AS count FROM ai_platform.ai_coding_bridge_responses WHERE command_id=$1 AND kind='ACK'",[commandId])).rows[0].count).toBe(1);
+  const next=await createAutomatedOwnerReviewGrant({binding,createdBy:"synthetic-qa-owner"});
+  await expect(dispatchAutomatedOwnerReviewWithGrant({grantId:next.id,binding,externalCommandId:dispatched.value.externalCommandId})).rejects.toThrow();
+  expect((await pool.query("SELECT command_id,consumed_at FROM ai_platform.ai_automated_owner_review_grants WHERE id=$1",[next.id])).rows[0]).toEqual({command_id:null,consumed_at:null});
+ },15000);
+});
 
 (enabled?describe:describe.skip)("disposable PG17 credential renewal transaction",()=>{
  it("extends only one active generation, rejects revoked/rotated tokens and rolls back on audit failure",async()=>{

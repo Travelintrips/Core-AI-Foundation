@@ -1,5 +1,5 @@
-import { and, eq, gt, isNull } from "drizzle-orm";
-import { createHash } from "node:crypto";
+import { and, eq, gt, isNull, sql } from "drizzle-orm";
+import { createHash, randomUUID } from "node:crypto";
 import {
   aiCodingBridgeCommandsTable,
   aiCodingBridgeResponsesTable,
@@ -144,9 +144,13 @@ export async function dispatchAutomatedOwnerReviewWithGrant(input: {
   if (!/^[A-Za-z0-9:_-]{1,180}$/.test(externalCommandId)) {
     throw new Error("AUTOMATED_OWNER_REVIEW_EXTERNAL_COMMAND_ID_INVALID");
   }
+  // Allocate the command ID before consuming the grant so the database
+  // consistency constraint is satisfied in one statement. The command insert
+  // and ACK are in the same transaction; any failure rolls back consumption.
+  const commandId = randomUUID();
   const result = await db.transaction(async (tx) => {
     const [grant] = await tx.update(automatedOwnerReviewGrantsTable)
-      .set({ consumedAt: now })
+      .set({ consumedAt: now, commandId })
       .where(and(
         eq(automatedOwnerReviewGrantsTable.id, input.grantId),
         eq(automatedOwnerReviewGrantsTable.repository, input.binding.repository),
@@ -156,6 +160,7 @@ export async function dispatchAutomatedOwnerReviewWithGrant(input: {
         eq(automatedOwnerReviewGrantsTable.diffSha256, input.binding.diffSha256),
         isNull(automatedOwnerReviewGrantsTable.consumedAt),
         gt(automatedOwnerReviewGrantsTable.expiresAt, now),
+        sql`${automatedOwnerReviewGrantsTable.expiresAt} > clock_timestamp()`,
       ))
       .returning({ id: automatedOwnerReviewGrantsTable.id });
     if (!grant) throw new Error("AUTOMATED_OWNER_REVIEW_GRANT_INVALID_EXPIRED_OR_CONSUMED");
@@ -182,6 +187,7 @@ export async function dispatchAutomatedOwnerReviewWithGrant(input: {
     const instruction = multipart ? "NATIVE_OWNER_REVIEW_MULTIPART_V1" : legacyInstruction;
     if (instruction.length > 20_000) throw new Error("OWNER_REVIEW_BROWSER_PROMPT_TOO_LARGE");
     const [command] = await tx.insert(aiCodingBridgeCommandsTable).values({
+      id: commandId,
       taskId: null,
       externalCommandId,
       source: "automated-owner-review",
@@ -227,10 +233,6 @@ export async function dispatchAutomatedOwnerReviewWithGrant(input: {
       checkpointJson: { status: command.status, reviewGrantId: grant.id },
       metadataJson: { principal: "cst-owner-reviewer", repository: input.binding.repository },
     });
-
-    await tx.update(automatedOwnerReviewGrantsTable)
-      .set({ commandId: command.id })
-      .where(eq(automatedOwnerReviewGrantsTable.id, grant.id));
 
     return { commandId: command.id, externalCommandId, assignedClientId: "cst-owner-reviewer" };
   });
