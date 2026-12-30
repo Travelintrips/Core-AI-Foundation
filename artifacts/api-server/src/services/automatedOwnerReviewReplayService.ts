@@ -99,7 +99,7 @@ export async function consumeAutomatedOwnerReviewReceipt(input: {
 
   const record: AutomatedOwnerReviewReplayRecord = {
     reviewerPrincipal: payload.reviewerPrincipal,
-    nonceHash: sha256(payload.nonce),
+    nonceHash: hashAutomatedOwnerReviewNonce(payload.nonce),
     receiptDigest: canonicalAutomatedOwnerReviewReceiptDigest(receipt),
     repository: payload.repository,
     pullRequestNumber: payload.pullRequestNumber,
