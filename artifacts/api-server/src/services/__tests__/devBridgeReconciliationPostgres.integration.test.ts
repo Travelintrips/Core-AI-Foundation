@@ -246,9 +246,10 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
         { name: "aicore_dev_runtime", sql: "CREATE ROLE aicore_dev_runtime NOLOGIN", bypassRls: false },
         { name: "legacy_bridge_rpc", sql: "CREATE ROLE legacy_bridge_rpc NOLOGIN", bypassRls: false, fixtureOnly: true },
         { name: "legacy_bridge_group", sql: "CREATE ROLE legacy_bridge_group NOLOGIN", bypassRls: false, fixtureOnly: true },
+        { name: "legacy_superuser", sql: "CREATE ROLE legacy_superuser NOLOGIN SUPERUSER", bypassRls: false, fixtureOnly: true, superuser: true },
       ]) {
         const existing = await adminPool!.query(
-          "SELECT oid, rolcanlogin, rolbypassrls FROM pg_roles WHERE rolname=$1",
+          "SELECT oid, rolcanlogin, rolbypassrls, rolsuper FROM pg_roles WHERE rolname=$1",
           [role.name],
         );
         if (existing.rowCount === 0) {
@@ -257,7 +258,8 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
         } else if ("fixtureOnly" in role && role.fixtureOnly) {
           throw new Error("PREEXISTING_FIXTURE_ONLY_ROLE:" + role.name);
         } else if (existing.rows[0]?.["rolcanlogin"] !== false ||
-                   existing.rows[0]?.["rolbypassrls"] !== role.bypassRls) {
+                   existing.rows[0]?.["rolbypassrls"] !== role.bypassRls ||
+                   existing.rows[0]?.["rolsuper"] !== ("superuser" in role && role.superuser === true)) {
           throw new Error("PREEXISTING_FIXTURE_ROLE_HAS_UNEXPECTED_ATTRIBUTES:" + role.name);
         }
       }
@@ -553,18 +555,19 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
         "has_function_privilege('aicore_dev_runtime', p.oid, 'EXECUTE') AS runtime_allowed, " +
         "has_function_privilege('legacy_bridge_rpc', p.oid, 'EXECUTE') AS legacy_allowed, " +
         "has_function_privilege('legacy_bridge_group', p.oid, 'EXECUTE') AS legacy_group_allowed, " +
+        "has_function_privilege('legacy_superuser', p.oid, 'EXECUTE') AS superuser_allowed, " +
         "pg_get_userbyid(p.proowner) AS owner_name " +
         "FROM pg_proc p WHERE p.oid = to_regprocedure($1)",
         [signature],
       );
       expect(acl.rowCount, signature).toBe(1);
-      console.log("ACL_DEBUG", signature, acl.rows[0]);
       expect(acl.rows[0]?.service_allowed, signature).toBe(true);
       expect(acl.rows[0]?.anon_allowed, signature).toBe(false);
       expect(acl.rows[0]?.authenticated_allowed, signature).toBe(false);
       expect(acl.rows[0]?.runtime_allowed, signature).toBe(false);
       expect(acl.rows[0]?.legacy_allowed, signature).toBe(false);
       expect(acl.rows[0]?.legacy_group_allowed, signature).toBe(false);
+      expect(acl.rows[0]?.superuser_allowed, signature).toBe(true);
       expect(acl.rows[0]?.owner_name, signature).toBe("postgres");
       const publicAcl = await pool.query(
         "SELECT coalesce(bool_or(x.grantee=0 AND x.privilege_type='EXECUTE'), false) AS allowed " +
