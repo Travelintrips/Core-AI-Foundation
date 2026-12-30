@@ -4,6 +4,8 @@ import {
   validateAutomatedOwnerReviewGrantBinding,
   isAutomatedOwnerReviewerDispatchEligible,
   isAutomatedOwnerReviewGitHubEventEligible,
+  isAutomatedOwnerReviewTriggerEligible,
+  verifyAutomatedOwnerReviewDeterministicGate,
 } from "../automatedOwnerReviewGrantService.js";
 
 const valid = {
@@ -60,6 +62,7 @@ describe("Automated Owner reviewer readiness gate", () => {
 
 describe("automatic Owner review PR event policy", () => {
   const event = {
+    eventName: "pull_request",
     action: "opened",
     repository: "Travelintrips/Core-AI-Foundation",
     baseBranch: "main",
@@ -91,5 +94,100 @@ describe("automatic Owner review PR event policy", () => {
     for (const candidate of rejected) {
       expect(isAutomatedOwnerReviewGitHubEventEligible(candidate, allowlist)).toBe(false);
     }
+  });
+});
+
+describe("automatic Owner review trigger ordering", () => {
+  it("accepts PR lifecycle events only as review candidates", () => {
+    for (const action of ["opened", "reopened", "synchronize", "ready_for_review"]) {
+      expect(isAutomatedOwnerReviewTriggerEligible({
+        eventName: "pull_request", action,
+      })).toBe(true);
+    }
+    expect(isAutomatedOwnerReviewTriggerEligible({
+      eventName: "pull_request", action: "closed",
+    })).toBe(false);
+  });
+
+  it("retries semantic review only on completed successful workflow/check events", () => {
+    for (const eventName of ["workflow_run", "check_run"]) {
+      expect(isAutomatedOwnerReviewTriggerEligible({
+        eventName, action: "completed", status: "completed", conclusion: "success",
+      })).toBe(true);
+      expect(isAutomatedOwnerReviewTriggerEligible({
+        eventName, action: "completed", status: "in_progress", conclusion: null,
+      })).toBe(false);
+      expect(isAutomatedOwnerReviewTriggerEligible({
+        eventName, action: "completed", status: "completed", conclusion: "failure",
+      })).toBe(false);
+    }
+  });
+});
+
+describe("deterministic CI gate before semantic review", () => {
+  const gateInput = {
+    repository: "Travelintrips/Core-AI-Foundation",
+    pullRequestNumber: 2078,
+    baseBranch: "main",
+    baseSha: "a".repeat(40),
+    headSha: "b".repeat(40),
+    changedFiles: ["src/a.ts"],
+  };
+
+  function gateClient(check: { status: string; conclusion: string | null }, headSha = gateInput.headSha) {
+    return {
+      async request(_method: string, path: string) {
+        if (path.endsWith("/branches/main")) return { commit: { sha: gateInput.baseSha } };
+        if (path.endsWith("/pulls/2078")) {
+          return {
+            state: "open",
+            merged: false,
+            draft: false,
+            base: { ref: "main", sha: gateInput.baseSha },
+            head: { sha: headSha },
+            mergeable: true,
+            mergeable_state: "clean",
+            html_url: "https://github.com/Travelintrips/Core-AI-Foundation/pull/2078",
+          };
+        }
+        if (path.endsWith("/pulls/2078/files?per_page=100")) {
+          return [{ filename: "src/a.ts", status: "modified" }];
+        }
+        if (path.includes("/check-runs?")) {
+          return { total_count: 1, check_runs: [{ name: "CI Verify", ...check }] };
+        }
+        if (path.endsWith("/status")) return { statuses: [] };
+        throw new Error("unexpected GitHub API path " + path);
+      },
+    } as never;
+  }
+
+  it("permits semantic review only after exact-head CI has completed green", async () => {
+    const result = await verifyAutomatedOwnerReviewDeterministicGate(
+      gateInput,
+      gateClient({ status: "completed", conclusion: "success" }),
+    );
+    expect(result.status).toBe("PASSED");
+  });
+
+  it("keeps semantic review blocked while CI is pending or failed", async () => {
+    const pending = await verifyAutomatedOwnerReviewDeterministicGate(
+      gateInput,
+      gateClient({ status: "in_progress", conclusion: null }),
+    );
+    expect(pending.status).toBe("PENDING");
+    const failed = await verifyAutomatedOwnerReviewDeterministicGate(
+      gateInput,
+      gateClient({ status: "completed", conclusion: "failure" }),
+    );
+    expect(failed.status).toBe("FAILED");
+  });
+
+  it("rejects a stale PR head before semantic review", async () => {
+    const stale = await verifyAutomatedOwnerReviewDeterministicGate(
+      gateInput,
+      gateClient({ status: "completed", conclusion: "success" }, "c".repeat(40)),
+    );
+    expect(stale.status).toBe("STALE");
   });
 });
