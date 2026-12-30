@@ -154,6 +154,53 @@ export type RecordDevBridgeCommandReconciliationResult =
   | { recorded: false; code: "NOT_FOUND" | "HOLD" | "STALE_SNAPSHOT" | "ALREADY_RECONCILED"; reasonCode?: string; fingerprint?: string }
   | { recorded: true; alreadyRecorded: boolean; ledgerEntryId: string; commandId: string; outcome: "CANCELLED_NOT_EXECUTED"; fingerprint: string };
 
+function parseRecordDevBridgeCommandReconciliationResult(
+  value: unknown,
+  expectedCommandId: string,
+  expectedFingerprint: string,
+): RecordDevBridgeCommandReconciliationResult {
+  if (!isRecord(value) || typeof value["recorded"] !== "boolean") {
+    throw new Error("DEV reconciliation RPC returned an invalid record response");
+  }
+  if (value["recorded"] === false) {
+    const code = value["code"];
+    if (code !== "NOT_FOUND" && code !== "HOLD" && code !== "STALE_SNAPSHOT" && code !== "ALREADY_RECONCILED") {
+      throw new Error("DEV reconciliation RPC returned an unknown record result code");
+    }
+    if (value["reasonCode"] !== undefined && typeof value["reasonCode"] !== "string") {
+      throw new Error("DEV reconciliation RPC returned an invalid reason code");
+    }
+    if (value["fingerprint"] !== undefined &&
+        (typeof value["fingerprint"] !== "string" || !/^[a-f0-9]{64}$/.test(value["fingerprint"]))) {
+      throw new Error("DEV reconciliation RPC returned an invalid fingerprint");
+    }
+    return {
+      recorded: false,
+      code,
+      ...(typeof value["reasonCode"] === "string" ? { reasonCode: value["reasonCode"] } : {}),
+      ...(typeof value["fingerprint"] === "string" ? { fingerprint: value["fingerprint"] } : {}),
+    };
+  }
+  if (value["alreadyRecorded"] !== true && value["alreadyRecorded"] !== false) {
+    throw new Error("DEV reconciliation RPC returned an invalid replay flag");
+  }
+  if (value["commandId"] !== expectedCommandId ||
+      value["outcome"] !== "CANCELLED_NOT_EXECUTED" ||
+      value["fingerprint"] !== expectedFingerprint ||
+      typeof value["ledgerEntryId"] !== "string" ||
+      !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value["ledgerEntryId"])) {
+    throw new Error("DEV reconciliation RPC returned an inconsistent record result");
+  }
+  return {
+    recorded: true,
+    alreadyRecorded: value["alreadyRecorded"],
+    ledgerEntryId: value["ledgerEntryId"],
+    commandId: expectedCommandId,
+    outcome: "CANCELLED_NOT_EXECUTED",
+    fingerprint: expectedFingerprint,
+  };
+}
+
 export async function recordDevBridgeCommandReconciliation(
   input: RecordDevBridgeCommandReconciliationInput,
 ): Promise<RecordDevBridgeCommandReconciliationResult> {
@@ -193,7 +240,7 @@ export async function recordDevBridgeCommandReconciliation(
     priorCommandWasMutated: false, executionClaimObserved: false,
   };
 
-  return callDevReconciliationRpc<RecordDevBridgeCommandReconciliationResult>(
+  const rawResult = await callDevReconciliationRpc<unknown>(
     "record_dev_bridge_command_reconciliation_rpc",
     {
       p_command_id: input.commandId,
@@ -204,6 +251,11 @@ export async function recordDevBridgeCommandReconciliation(
       p_actor_email: input.actor.email.trim(),
       p_evidence: evidence,
     },
+  );
+  return parseRecordDevBridgeCommandReconciliationResult(
+    rawResult,
+    input.commandId,
+    decision.fingerprint,
   );
 }
 
