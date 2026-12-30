@@ -27,7 +27,7 @@ import {
 } from "../services/automatedOwnerReviewerCredentialPolicy.js";
 import { fetchVerifiedOwnerReviewDiff } from "../services/automatedOwnerReviewGitHubDiffService.js";
 import { signAutomatedOwnerReviewCandidate } from "../services/automatedOwnerReviewReceiptSigningService.js";
-import { consumeAutomatedOwnerReviewReceipt } from "../services/automatedOwnerReviewReplayService.js";
+import { completeAutomatedOwnerReviewAtomically } from "../services/automatedOwnerReviewCompletionService.js";
 import { isAutomatedOwnerReviewEnabled } from "../services/automatedOwnerReviewReceipt.js";
 
 const router = Router();
@@ -809,17 +809,14 @@ router.post(
         });
         const publicKeyPem = process.env["CST_OWNER_REVIEWER_PUBLIC_KEY"];
         if (!publicKeyPem) throw new Error("AUTOMATED_OWNER_REVIEW_PUBLIC_KEY_MISSING");
-        const consumed = await consumeAutomatedOwnerReviewReceipt({
+        const result = await completeAutomatedOwnerReviewAtomically({
+          commandId: commandId.data,
+          clientId: parsed.data.clientId,
+          claimToken: parsed.data.claimToken,
           receipt: signed.receipt,
           expected,
           publicKeyPem,
-        });
-        if (!consumed.consumed) {
-          throw new Error("AUTOMATED_OWNER_REVIEW_RECEIPT_" + consumed.reason);
-        }
-        callback = {
-          ...parsed.data,
-          message: "Automated Owner Review " + signed.review.verdict + "; signed receipt independently verified and replay-protected.",
+          message: "Automated Owner Review " + signed.review.verdict + "; signed receipt verified and atomically replay-protected.",
           details: {
             ...(parsed.data.details ?? {}),
             automatedOwnerReview: {
@@ -831,8 +828,6 @@ router.post(
               reviewedFiles: signed.review.reviewedFiles,
               evidenceDigest: signed.receipt.findingsDigest,
               receipt: signed.receipt,
-              receiptConsumed: true,
-              receiptConsumedAt: new Date().toISOString(),
               repository: expected.repository,
               pullRequestNumber: expected.pullRequestNumber,
               baseSha: expected.baseSha,
@@ -840,7 +835,9 @@ router.post(
               diffSha256: expected.diffSha256,
             },
           },
-        };
+        });
+        res.json(result);
+        return;
       } catch (error) {
         const reason = error instanceof Error ? error.message : "OWNER_REVIEW_CALLBACK_INVALID";
         callback = {
