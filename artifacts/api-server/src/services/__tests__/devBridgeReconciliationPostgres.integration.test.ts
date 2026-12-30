@@ -58,8 +58,8 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
   const responseOwnerRpc = "77777777-7777-4777-8777-777777777778";
   let claimCodingBridgeCommand: ((input: { clientId: string; targetCommandId?: string }) => Promise<{ status: string; metadata: Record<string, unknown> } | null>) | null = null;
   let previewDevBridgeCommandReconciliation: ((commandId: string) => Promise<{ found: false; commandId: string } | { found: true; eligible: boolean; fingerprint: string; reasonCode: string }>) | null = null;
-  let recordDevBridgeCommandReconciliation: ((input: { commandId: string; expectedFingerprint: string; reason: string; actor: { id: number; email: string; role: string } }) => Promise<{ recorded: boolean; code?: string; reasonCode?: string }>) | null = null;
-  let servicePool: { end: () => Promise<void> } | null = null;
+  let recordDevBridgeCommandReconciliation: ((input: { commandId: string; expectedFingerprint: string; reason: string; actor: { id: number; email: string; role: string } }) => Promise<{ recorded: boolean; alreadyRecorded?: boolean; code?: string; reasonCode?: string; ledgerEntryId?: string; commandId?: string; outcome?: string; fingerprint?: string }>) | null = null;
+  let servicePool: Pool | null = null;
   let disposableTargetValidated = false;
   let fixtureSchemaCreated = false;
   let fixturePublicWrappersCreated = false;
@@ -751,9 +751,9 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
     }
     const preview = await previewDevBridgeCommandReconciliation(commandOwnerRpc);
     if (!preview.found || !preview.eligible) throw new Error("expected an eligible real Owner preview");
-    await pool.query("ALTER TABLE ai_platform.internal_users ALTER COLUMN role DROP NOT NULL");
-    await pool.query("UPDATE ai_platform.internal_users SET role=NULL WHERE id=7");
     try {
+      await pool.query("ALTER TABLE ai_platform.internal_users ALTER COLUMN role DROP NOT NULL");
+      await pool.query("UPDATE ai_platform.internal_users SET role=NULL WHERE id=7");
       const result = await recordDevBridgeCommandReconciliation({
         commandId: commandOwnerRpc,
         expectedFingerprint: preview.fingerprint,
