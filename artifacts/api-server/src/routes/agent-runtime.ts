@@ -196,7 +196,10 @@ router.post("/ai/agent-runtime/credentials", ...credentialAdmin, requireSameOrig
     if (active) { res.status(409).json({ error: "Revoke the active worker credential before reissuing." }); return; }
     const token = randomBytes(48).toString("base64url");
     const [row] = await db.update(aiAgentServiceTokensTable)
-      .set({ tokenHash: hashAgentServiceToken(token), scopes, isActive: true, expiresAt, updatedAt: new Date(), lastUsedAt: null,
+      .set({ tokenHash: hashAgentServiceToken(token), scopes, isActive: true, updatedAt: new Date(), lastUsedAt: null,
+        // Dedicated credentials have an explicit bounded lifecycle. Preserve
+        // existing expiry for generic workers exactly as before this integration.
+        ...(isReviewer || isModelService ? { expiresAt } : {}),
         ...(isReviewer ? { metadata: reviewerMetadata } : {}),
       })
       .where(and(
