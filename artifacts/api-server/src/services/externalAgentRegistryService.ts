@@ -29,6 +29,17 @@ export const EXTERNAL_AGENT_RULES = {
       productionDeploy: false,
     },
   },
+  "cst-owner-reviewer": {
+    source: "openclaw",
+    role: "automated_owner_technical_reviewer",
+    capabilities: ["review:pr"],
+    permissions: {
+      codingWorkspaceWrite: false,
+      gitCommit: false,
+      gitPush: false,
+      productionDeploy: false,
+    },
+  },
   "openclaw-pc-worker-dev": {
     source: "openclaw",
     role: "bounded_device_executor",
