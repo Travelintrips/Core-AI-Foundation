@@ -11,6 +11,37 @@ const { Pool } = pg;
 // path to our dedicated schema instead of "public".
 //
 const databaseUrl = resolveDatabaseUrl();
+const disposableBridgeTest = process.env["CST_DISPOSABLE_TEST_DATABASE"] === "true";
+
+function isLoopbackAddress(value: unknown): boolean {
+  if (typeof value !== "string") return false;
+  const host = value.trim().replace(/^\[|\]$/g, "").toLowerCase();
+  return host === "127.0.0.1" || host === "127.0.0.1/32" || host === "::1" || host === "::1/128" || host === "::ffff:127.0.0.1" || host === "::ffff:127.0.0.1/128";
+}
+
+function disposableBridgeTestPoolConfig(value: string) {
+  const parsed = new URL(value);
+  const database = decodeURIComponent(parsed.pathname.replace(/^\//, ""));
+  const host = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  if ((parsed.protocol !== "postgres:" && parsed.protocol !== "postgresql:") ||
+      !isLoopbackAddress(host) || parsed.search !== "" || parsed.hash !== "" ||
+      decodeURIComponent(parsed.username) !== "postgres" ||
+      !/^bridge_reconciliation_test_[0-9a-f]{32}$/.test(database)) {
+    throw new Error("CST_DISPOSABLE_TEST_DATABASE_URL_NOT_ALLOWED");
+  }
+  const port = parsed.port === "" ? 5432 : Number(parsed.port);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error("CST_DISPOSABLE_TEST_DATABASE_PORT_INVALID");
+  }
+  return {
+    host,
+    port,
+    database,
+    user: decodeURIComponent(parsed.username),
+    ...(parsed.password === "" ? {} : { password: decodeURIComponent(parsed.password) }),
+    ssl: false as const,
+  };
+}
 // Strict opt-in for one-job CST-DEV only. Disabled for all existing pools,
 // unless an approved dedicated pilot identity and fixed Unix transport exist.
 const oneJobSocketOptions = createCstDevOneJobSocketOptions(databaseUrl);
@@ -33,8 +64,8 @@ const poolMax = Number.isFinite(configuredPoolMax) && configuredPoolMax >= 1
   : isProduction ? 10 : 5;
 
 const poolConfig = {
-  connectionString: databaseUrl,
-  ...(oneJobSocketOptions ?? {}),
+  ...(disposableBridgeTest ? disposableBridgeTestPoolConfig(databaseUrl) : { connectionString: databaseUrl }),
+  ...(disposableBridgeTest ? {} : (oneJobSocketOptions ?? {})),
   // Production stays at 10 application connections by default, and can opt
   // into a smaller per-process maximum (1..10). No environment may exceed 10.
   max: poolMax,
@@ -42,10 +73,24 @@ const poolConfig = {
   connectionTimeoutMillis: isProduction ? 3_000 : 8_000,
   application_name: "core-ai-foundation",
   verify: (
-    client: { query: (sql: string) => Promise<unknown> },
+    client: { query: (sql: string) => Promise<unknown>; connection?: { stream?: { remoteAddress?: string } } },
     done: (err?: Error) => void,
   ) => {
     const initializeSession = async (): Promise<void> => {
+      if (disposableBridgeTest) {
+        if (!isLoopbackAddress(client.connection?.stream?.remoteAddress)) {
+          throw new Error("CST_DISPOSABLE_TEST_SOCKET_PEER_NOT_LOOPBACK");
+        }
+        const identity = await client.query(
+          "SELECT current_database() AS database_name, current_user AS current_user, inet_server_addr()::text AS server_address",
+        ) as { rows?: Array<Record<string, unknown>> };
+        const row = identity.rows?.[0];
+        await client.query("SET lock_timeout = '5s'");
+        if (!row || row["database_name"] !== new URL(databaseUrl).pathname.slice(1) ||
+            row["current_user"] !== "postgres" || !isLoopbackAddress(row["server_address"])) {
+          throw new Error("CST_DISPOSABLE_TEST_SERVER_IDENTITY_NOT_LOOPBACK");
+        }
+      }
       // The DEV Supabase role currently advertises default_transaction_read_only
       // = on even though the server is not in recovery. Queue lifecycle writes
       // and SELECT ... FOR UPDATE SKIP LOCKED require an explicit read-write

@@ -26,6 +26,8 @@ export async function acknowledgeNativeCheckpoint(input: {
   if (input.commandId !== input.evidence.commandId || input.responseId !== input.evidence.responseId)
     return { acknowledged: false, code: "TARGET_MISMATCH" };
   return db.transaction(async tx => {
+    // Acquire the bridge write gate before SELECT FOR UPDATE on command/response.
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(2075, 20261230)`);
     const result = await tx.execute(sql`
       SELECT c.id AS command_id, c.status, c.metadata_json AS command_metadata,
         r.id AS response_id, r.kind, r.checkpoint_json, r.metadata_json AS response_metadata,

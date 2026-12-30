@@ -4,24 +4,39 @@ import { describe, expect, it } from "vitest";
 const claimSource = readFileSync(new URL("../localCodingControlBridgeService.ts", import.meta.url), "utf8");
 const serviceSource = readFileSync(new URL("../devBridgeCommandReconciliationService.ts", import.meta.url), "utf8");
 const migrationSource = readFileSync(new URL("../../migrations/20261229_dev_bridge_reconciliation_ledger.sql", import.meta.url), "utf8");
-const ownerRpcMigrationSource = readFileSync(new URL("../../migrations/20261230_dev_bridge_reconciliation_owner_rpc.sql", import.meta.url), "utf8");
+const p1HardeningMigrationSource = readFileSync(new URL("../../migrations/20261230_dev_bridge_reconciliation_p1_hardening.sql", import.meta.url), "utf8");
 
 describe("DEV bridge reconciliation database fences", () => {
-  it("locks the command and all response rows inside the atomic Owner record RPC", () => {
-    const start = ownerRpcMigrationSource.indexOf("CREATE OR REPLACE FUNCTION ai_platform.record_dev_bridge_command_reconciliation(");
-    const end = ownerRpcMigrationSource.indexOf("ALTER FUNCTION ai_platform.record_dev_bridge_command_reconciliation", start);
+  it("takes the global write gate and fence lock without tuple-locking command or response rows", () => {
+    const start = p1HardeningMigrationSource.indexOf("CREATE OR REPLACE FUNCTION ai_platform.record_dev_bridge_command_reconciliation(");
+    const end = p1HardeningMigrationSource.indexOf("ALTER FUNCTION ai_platform.record_dev_bridge_command_reconciliation", start);
     expect(start).toBeGreaterThanOrEqual(0);
     expect(end).toBeGreaterThan(start);
-    const recordFunction = ownerRpcMigrationSource.slice(start, end);
-    expect(recordFunction).toContain("WHERE id = p_command_id");
+    const recordFunction = p1HardeningMigrationSource.slice(start, end);
+    expect(recordFunction).toContain("FROM ai_platform.ai_coding_bridge_commands");
+    expect(recordFunction).toContain("WHERE id = p_command_id;");
+    expect(recordFunction).toContain("pg_advisory_xact_lock(2075, 20261230)");
+    expect(recordFunction).toContain("FROM ai_platform.ai_coding_bridge_command_fence");
     expect(recordFunction).toContain("FOR UPDATE");
+    expect(recordFunction).toContain("OWNER_REQUIRES_READ_COMMITTED");
+    expect(recordFunction).not.toMatch(/FROM ai_platform\.ai_coding_bridge_commands\s+WHERE id = p_command_id\s+FOR UPDATE/);
+    expect(recordFunction).not.toMatch(/FROM ai_platform\.ai_coding_bridge_responses\s+WHERE command_id = p_command_id[\s\S]*?FOR UPDATE/);
+    expect(recordFunction).not.toMatch(/FROM ai_platform\.internal_users\s+WHERE id = p_actor_user_id\s+FOR SHARE/);
+    expect(recordFunction.indexOf("INSERT INTO ai_platform.ai_coding_bridge_reconciliation_ledger")).toBeLessThan(recordFunction.indexOf("UPDATE ai_platform.ai_coding_bridge_command_fence"));
     expect(recordFunction).toContain("WHERE command_id = p_command_id");
     expect(recordFunction).toContain("ORDER BY created_at, id");
     expect(recordFunction).toContain("IF v_snapshot IS DISTINCT FROM p_expected_snapshot");
   });
 
-  it("keeps the append-only ledger and command fence in the same migration", () => {
+  it("keeps the append-only ledger and fence state in separate, ordered DEV migrations", () => {
     expect(migrationSource).toContain("CREATE TABLE IF NOT EXISTS ai_platform.ai_coding_bridge_reconciliation_ledger");
+    expect(p1HardeningMigrationSource).toContain("CREATE TABLE IF NOT EXISTS ai_platform.ai_coding_bridge_command_fence");
+    expect(p1HardeningMigrationSource).toContain("INSERT INTO ai_platform.ai_coding_bridge_command_fence");
+    expect(p1HardeningMigrationSource).toContain("BRIDGE_COMMAND_FENCE_BACKFILL_INCOMPLETE");
+    expect(p1HardeningMigrationSource).toContain("DROP CONSTRAINT IF EXISTS ai_coding_bridge_reconciliation_ledger_command_id_fkey");
+    expect(p1HardeningMigrationSource).toContain("CREATE OR REPLACE FUNCTION ai_platform.assert_dev_bridge_reconciliation_command_exists()");
+    expect(p1HardeningMigrationSource).toContain("BRIDGE_RECONCILIATION_LEDGER_ORPHAN_PREFLIGHT_FAILED");
+    expect(p1HardeningMigrationSource).toContain("ENABLE ROW LEVEL SECURITY");
     expect(migrationSource).toContain("UNIQUE (command_id)");
     expect(migrationSource).toContain("ENABLE ROW LEVEL SECURITY");
     expect(migrationSource).toContain("GRANT SELECT, INSERT");
@@ -36,15 +51,45 @@ describe("DEV bridge reconciliation database fences", () => {
   });
 
   it("fences response INSERT, UPDATE and DELETE after reconciliation", () => {
-    expect(migrationSource).toContain("CREATE OR REPLACE FUNCTION ai_platform.reject_reconciled_bridge_response_mutation()");
-    expect(migrationSource).toContain("BEFORE INSERT OR UPDATE OR DELETE");
-    expect(migrationSource).toContain("BRIDGE_RESPONSE_RECONCILED_IMMUTABLE");
-    expect(migrationSource).toContain("BRIDGE_RESPONSE_COMMAND_ID_IMMUTABLE");
-    expect(migrationSource).toContain("WHERE command.id = target_command_id");
+    expect(p1HardeningMigrationSource).toContain("CREATE OR REPLACE FUNCTION ai_platform.reject_reconciled_bridge_response_mutation()");
+    expect(p1HardeningMigrationSource).toContain("BEFORE INSERT OR UPDATE OR DELETE");
+    expect(p1HardeningMigrationSource).toContain("BRIDGE_RESPONSE_RECONCILED_IMMUTABLE");
+    expect(p1HardeningMigrationSource).toContain("BRIDGE_RESPONSE_COMMAND_ID_IMMUTABLE");
+    expect(p1HardeningMigrationSource).toContain("WHERE command_id = target_command_id");
     expect(migrationSource).toContain("FOR UPDATE");
-    expect(migrationSource).toContain("ALTER FUNCTION ai_platform.reject_reconciled_bridge_response_mutation() OWNER TO postgres");
+    expect(p1HardeningMigrationSource).toContain("ALTER FUNCTION ai_platform.reject_reconciled_bridge_response_mutation() OWNER TO postgres");
+    expect(p1HardeningMigrationSource).toContain("BRIDGE_RECONCILIATION_REQUIRES_READ_COMMITTED");
+    expect(p1HardeningMigrationSource).toContain("ai_coding_bridge_response_reconciliation_write_gate");
   });
 
+  it("drains direct ledger INSERT privilege before the atomic lock/trigger transition", () => {
+    const revoke = p1HardeningMigrationSource.indexOf("REVOKE INSERT ON ai_platform.ai_coding_bridge_reconciliation_ledger");
+    const firstCommit = p1HardeningMigrationSource.indexOf("COMMIT;", revoke);
+    const secondBegin = p1HardeningMigrationSource.indexOf("BEGIN;", firstCommit);
+    const commandLock = p1HardeningMigrationSource.indexOf("LOCK TABLE ai_platform.ai_coding_bridge_commands");
+    const responseLock = p1HardeningMigrationSource.indexOf("LOCK TABLE ai_platform.ai_coding_bridge_responses");
+    const actorLock = p1HardeningMigrationSource.indexOf("LOCK TABLE ai_platform.internal_users");
+    const ledgerLock = p1HardeningMigrationSource.indexOf("LOCK TABLE ai_platform.ai_coding_bridge_reconciliation_ledger");
+    expect(revoke).toBeGreaterThanOrEqual(0);
+    expect(firstCommit).toBeGreaterThan(revoke);
+    expect(secondBegin).toBeGreaterThan(firstCommit);
+    expect(commandLock).toBeGreaterThan(secondBegin);
+    expect(responseLock).toBeGreaterThan(commandLock);
+    expect(actorLock).toBeGreaterThan(responseLock);
+    expect(ledgerLock).toBeGreaterThan(actorLock);
+    expect(p1HardeningMigrationSource).toContain("SET lock_timeout = '10s'");
+    expect(p1HardeningMigrationSource).toContain("BRIDGE_LEDGER_DIRECT_INSERT_PRIVILEGE_NOT_REVOKED");
+  });
+  it("serializes every protected DML statement before row locks and blocks TRUNCATE", () => {
+    expect(p1HardeningMigrationSource).toContain("pg_advisory_xact_lock(2075, 20261230)");
+    expect(p1HardeningMigrationSource).toContain("BEFORE INSERT OR UPDATE OR DELETE ON ai_platform.ai_coding_bridge_commands");
+    expect(p1HardeningMigrationSource).toContain("BEFORE INSERT OR UPDATE OR DELETE ON ai_platform.ai_coding_bridge_responses");
+    expect(p1HardeningMigrationSource).toContain("ENABLE ALWAYS TRIGGER ai_coding_bridge_reconciliation_write_gate");
+    expect(p1HardeningMigrationSource).toContain("ENABLE ALWAYS TRIGGER ai_coding_bridge_response_reconciliation_write_gate");
+    expect(p1HardeningMigrationSource).toContain("BRIDGE_COMMAND_RESPONSE_TRUNCATE_FORBIDDEN");
+    expect(p1HardeningMigrationSource).toContain("OWNER_REQUIRES_READ_COMMITTED");
+    expect(p1HardeningMigrationSource).toContain("REVOKE INSERT ON ai_platform.ai_coding_bridge_reconciliation_ledger");
+  });
   it("keeps the generic worker claim query fenced before row selection", () => {
     const start = claimSource.indexOf("export async function claimCodingBridgeCommand(");
     const end = claimSource.indexOf("const row = result.rows?.[0]", start);
