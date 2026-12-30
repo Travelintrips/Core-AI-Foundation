@@ -89,7 +89,7 @@ type OwnerPreviewRpcResult =
 
 function parseIsoTimestamp(value: unknown, field: string): string {
   if (typeof value !== "string" ||
-      !/^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$/.test(value) ||
+      !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value) ||
       !Number.isFinite(Date.parse(value)) ||
       new Date(Date.parse(value)).toISOString() !== value) {
     throw new Error("DEV Owner preview RPC returned invalid " + field);
