@@ -1,4 +1,5 @@
 import { and, eq, gt, isNull } from "drizzle-orm";
+import { createHash } from "node:crypto";
 import {
   aiCodingBridgeCommandsTable,
   aiCodingBridgeResponsesTable,
@@ -8,6 +9,7 @@ import {
 import { publishSafe } from "./aiEventBusService.js";
 import { getExternalAgentRegistrySnapshot } from "./externalAgentRegistryService.js";
 import { fetchVerifiedOwnerReviewDiff } from "./automatedOwnerReviewGitHubDiffService.js";
+import { isAutomatedOwnerReviewEnabled } from "./automatedOwnerReviewReceipt.js";
 
 export const AUTOMATED_OWNER_REVIEW_GRANT_TTL_MS = 10 * 60 * 1000;
 export const AUTOMATED_OWNER_REVIEW_GRANT_REPOSITORY_PREFIX = "Travelintrips/";
@@ -105,6 +107,7 @@ export async function createAutomatedOwnerReviewGrant(input: {
 export async function dispatchAutomatedOwnerReviewWithGrant(input: {
   grantId: string;
   binding: AutomatedOwnerReviewGrantBinding;
+  externalCommandId?: string;
   now?: number;
 }) {
   assertAutomatedOwnerReviewEnabled();
@@ -126,7 +129,11 @@ export async function dispatchAutomatedOwnerReviewWithGrant(input: {
     throw new Error("AUTOMATED_OWNER_REVIEWER_UNAVAILABLE");
   }
   const now = new Date(input.now ?? Date.now());
-  const externalCommandId = "owner-review-" + input.grantId;
+  const externalCommandId = input.externalCommandId?.trim() ||
+    "owner-review-" + input.grantId;
+  if (!/^[A-Za-z0-9:_-]{1,180}$/.test(externalCommandId)) {
+    throw new Error("AUTOMATED_OWNER_REVIEW_EXTERNAL_COMMAND_ID_INVALID");
+  }
   const result = await db.transaction(async (tx) => {
     const [grant] = await tx.update(automatedOwnerReviewGrantsTable)
       .set({ consumedAt: now })
@@ -222,4 +229,82 @@ export async function dispatchAutomatedOwnerReviewWithGrant(input: {
     },
   });
   return result;
+}
+
+
+/**
+ * One-time Owner policy activation (APP_ENV=development,
+ * CST_AUTOMATED_OWNER_REVIEW_ENABLED=true, signer key configured, and an
+ * explicit repository allowlist) authorizes automatic read-only reviews for
+ * eligible GitHub PR events. No per-PR human grant is required after activation.
+ */
+export async function dispatchAutomatedOwnerReviewForGitHubEvent(input: {
+  action: string;
+  repository: string;
+  pullRequestNumber: number;
+  baseBranch: string;
+  baseSha: string;
+  headSha: string;
+  draft: boolean;
+  headRepository: string;
+}) {
+  if (!isAutomatedOwnerReviewEnabled()) {
+    return { dispatched: false as const, reason: "POLICY_DISABLED" };
+  }
+  const allowedRepositories = (process.env["CST_AUTOMATED_OWNER_REVIEW_REPOSITORIES"] ?? "")
+    .split(",").map((value) => value.trim()).filter(Boolean);
+  if (!allowedRepositories.includes(input.repository)) {
+    return { dispatched: false as const, reason: "REPOSITORY_NOT_ALLOWLISTED" };
+  }
+  if (!["opened", "reopened", "synchronize", "ready_for_review"].includes(input.action) ||
+      input.draft || input.baseBranch !== "main" ||
+      input.headRepository !== input.repository ||
+      !/^[a-f0-9]{40}$/.test(input.baseSha) ||
+      !/^[a-f0-9]{40}$/.test(input.headSha) ||
+      !Number.isSafeInteger(input.pullRequestNumber) || input.pullRequestNumber <= 0) {
+    return { dispatched: false as const, reason: "PULL_REQUEST_EVENT_NOT_ELIGIBLE" };
+  }
+
+  const binding = await fetchVerifiedOwnerReviewDiff({
+    repository: input.repository,
+    pullRequestNumber: input.pullRequestNumber,
+    expectedBaseSha: input.baseSha,
+    expectedHeadSha: input.headSha,
+  });
+  const registry = await getExternalAgentRegistrySnapshot();
+  if (!isAutomatedOwnerReviewerDispatchEligible(registry)) {
+    throw new Error("AUTOMATED_OWNER_REVIEWER_UNAVAILABLE");
+  }
+
+  const key = createHash("sha256")
+    .update(input.repository + "#" + input.pullRequestNumber + "#" + binding.headSha, "utf8")
+    .digest("hex").slice(0, 40);
+  const externalCommandId = "owner-review-auto-" + key;
+  const [existing] = await db.select({
+    id: aiCodingBridgeCommandsTable.id,
+    status: aiCodingBridgeCommandsTable.status,
+  }).from(aiCodingBridgeCommandsTable).where(and(
+    eq(aiCodingBridgeCommandsTable.source, "automated-owner-review"),
+    eq(aiCodingBridgeCommandsTable.externalCommandId, externalCommandId),
+  )).limit(1);
+  if (existing) {
+    return {
+      dispatched: true as const,
+      duplicate: true as const,
+      commandId: existing.id,
+      status: existing.status,
+      externalCommandId,
+    };
+  }
+
+  const grant = await createAutomatedOwnerReviewGrant({
+    binding,
+    createdBy: "owner-policy:automatic-pr-review",
+  });
+  const result = await dispatchAutomatedOwnerReviewWithGrant({
+    grantId: grant.id,
+    binding,
+    externalCommandId,
+  });
+  return { dispatched: true as const, duplicate: false as const, ...result };
 }
