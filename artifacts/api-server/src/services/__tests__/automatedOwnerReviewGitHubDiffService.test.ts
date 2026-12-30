@@ -1,0 +1,108 @@
+import { describe, expect, it } from "vitest";
+import {
+  canonicalizeOwnerReviewDiff,
+  fetchVerifiedOwnerReviewDiff,
+  ownerReviewDiffSha256,
+} from "../automatedOwnerReviewGitHubDiffService.js";
+import type { GitHubApiClient } from "../localCodingGitHubPublisherService.js";
+
+function client(pr: Record<string, unknown>, files: unknown[]): GitHubApiClient {
+  return {
+    async request(_method, path) {
+      if (path.endsWith("/pulls/2078")) return pr as never;
+      if (path.endsWith("/pulls/2078/files?per_page=100")) return files as never;
+      throw new Error("unexpected path " + path);
+    },
+  };
+}
+
+const pr = {
+  state: "open",
+  merged: false,
+  base: { sha: "a".repeat(40) },
+  head: { sha: "b".repeat(40) },
+};
+const files = [
+  { filename: "src/a.ts", status: "modified", patch: "@@ -1,1 +1,2 @@\n+export const a = 1;" },
+  { filename: "src/b.ts", status: "modified", patch: "@@ -2,1 +2,2 @@\n+export const b = 2;" },
+];
+
+describe("verified Owner review GitHub diff", () => {
+  it("fetches and hashes a deterministic sorted diff", async () => {
+    const result = await fetchVerifiedOwnerReviewDiff({
+      repository: "Travelintrips/Core-AI-Foundation",
+      pullRequestNumber: 2078,
+      client: client(pr, files),
+    });
+    expect(result.changedFiles).toEqual(["src/a.ts", "src/b.ts"]);
+    expect(result.diffSha256).toBe(ownerReviewDiffSha256(canonicalizeOwnerReviewDiff(result.diffFiles)));
+  });
+
+  it("rejects a stale base, head, or diff digest", async () => {
+    await expect(fetchVerifiedOwnerReviewDiff({
+      repository: "Travelintrips/Core-AI-Foundation",
+      pullRequestNumber: 2078,
+      expectedBaseSha: "c".repeat(40),
+      client: client(pr, files),
+    })).rejects.toThrow("OWNER_REVIEW_BASE_SHA_STALE");
+    await expect(fetchVerifiedOwnerReviewDiff({
+      repository: "Travelintrips/Core-AI-Foundation",
+      pullRequestNumber: 2078,
+      expectedHeadSha: "c".repeat(40),
+      client: client(pr, files),
+    })).rejects.toThrow("OWNER_REVIEW_HEAD_SHA_STALE");
+    await expect(fetchVerifiedOwnerReviewDiff({
+      repository: "Travelintrips/Core-AI-Foundation",
+      pullRequestNumber: 2078,
+      expectedDiffSha256: "c".repeat(64),
+      client: client(pr, files),
+    })).rejects.toThrow("OWNER_REVIEW_DIFF_SHA_STALE");
+  });
+
+  it("supports added, removed, and renamed text files with unified patches", async () => {
+    const result = await fetchVerifiedOwnerReviewDiff({
+      repository: "Travelintrips/Core-AI-Foundation",
+      pullRequestNumber: 2078,
+      client: client(pr, [
+        { filename: "src/new.ts", status: "added", patch: "@@ -0,0 +1 @@\\n+export const x = 1;" },
+        { filename: "src/old.ts", status: "removed", patch: "@@ -1 +0,0 @@\\n-export const x = 1;" },
+        { filename: "src/renamed.ts", status: "renamed", patch: "@@ -1 +1 @@\\n-old\\n+new" },
+      ]),
+    });
+    expect(result.changedFiles).toEqual(["src/new.ts", "src/old.ts", "src/renamed.ts"]);
+  });
+
+  it("rejects unsafe paths and files without a textual patch", async () => {
+    for (const item of [
+      { filename: "../secrets", status: "modified", patch: "@@ -1 +1 @@\\n+x" },
+      { filename: "src/a.ts", status: "modified" },
+      { filename: "src\\\\escape.ts", status: "modified", patch: "@@ -1 +1 @@\\n+x" },
+    ]) {
+      await expect(fetchVerifiedOwnerReviewDiff({
+        repository: "Travelintrips/Core-AI-Foundation",
+        pullRequestNumber: 2078,
+        client: client(pr, [item]),
+      })).rejects.toThrow("OWNER_REVIEW_DIFF_FILE_UNSUPPORTED");
+    }
+  });
+
+  it("never falls back to the general coding or GitHub worker token", async () => {
+    await expect(fetchVerifiedOwnerReviewDiff({
+      repository: "Travelintrips/Core-AI-Foundation",
+      pullRequestNumber: 2078,
+      env: {
+        AI_CODING_GITHUB_TOKEN: "general-write-token",
+        GITHUB_TOKEN: "general-token",
+        GH_TOKEN: "general-token",
+      },
+    })).rejects.toThrow("OWNER_REVIEW_GITHUB_READ_TOKEN_MISSING");
+  });
+
+  it("rejects closed or merged pull requests", async () => {
+    await expect(fetchVerifiedOwnerReviewDiff({
+      repository: "Travelintrips/Core-AI-Foundation",
+      pullRequestNumber: 2078,
+      client: client({ ...pr, state: "closed" }, files),
+    })).rejects.toThrow("OWNER_REVIEW_PR_NOT_OPEN");
+  });
+});

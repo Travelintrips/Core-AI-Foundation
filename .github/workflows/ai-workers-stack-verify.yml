@@ -103,6 +103,35 @@ jobs:
           ! grep -q 'ADMIN_API_KEY' "$file"
           grep -q 'openclaw-supervisor.mjs:/app/openclaw-supervisor.mjs:ro' "$file"
           grep -q 'command: \["node", "/app/openclaw-supervisor.mjs"\]' "$file"
+          grep -q 'openclaw-reviewer-supervisor:' "$file"
+          grep -A4 '^  openclaw-reviewer-supervisor:' "$file" | grep -Fq 'profiles: ["automated-owner-review"]'
+          grep -q 'AI_CORE_REVIEWER_SCOPED_AGENT_TOKEN' "$file"
+          grep -q 'AI_CORE_MODEL_CHAT_TOKEN' "$file"
+          grep -q 'AI_CORE_MODEL_CHAT_TOKEN' deploy/ai-workers/openclaw-supervisor.mjs
+          grep -Fq 'process.env.APP_ENV === "development"' deploy/ai-workers/openclaw-supervisor.mjs
+          grep -Fq 'process.env.CST_AUTOMATED_OWNER_REVIEW_ENABLED === "true"' deploy/ai-workers/openclaw-supervisor.mjs
+          grep -q 'AI_CORE_DEV_BASE_URL' "$file"
+          grep -q 'AI_CORE_DEV_BASE_URL' deploy/ai-workers/openclaw-supervisor.mjs
+          grep -q 'ai-core-reviewer/ai-core-agent-chat' deploy/ai-workers/openclaw-supervisor.mjs
+          grep -q 'ai-core-reviewer' deploy/ai-workers/openclaw-supervisor.mjs
+          ! grep -q 'aiCoreProvider.apiKey' deploy/ai-workers/openclaw-supervisor.mjs
+          grep -Fq 'AI_CORE_BASE_URL: ${AI_CORE_DEV_BASE_URL:-http://core-ai-dev:3000/api}' "$file"
+          docker compose --env-file deploy/ai-workers/.env.example -f "$file" \
+            --profile legacy-openclaw-supervisor --profile automated-owner-review config --format json | python3 -c '
+          import json, sys
+          s = json.load(sys.stdin)["services"]
+          legacy = s["openclaw-work-supervisor"]["environment"]
+          reviewer = s["openclaw-reviewer-supervisor"]["environment"]
+          openclaw = s["openclaw"]["environment"]
+          assert openclaw["APP_ENV"] == "production"
+          assert openclaw["CST_AUTOMATED_OWNER_REVIEW_ENABLED"] == "false"
+          assert legacy.get("OPENCLAW_AGENT_ID", "main") == "main"
+          assert reviewer["OPENCLAW_AGENT_ID"] == "owner-review"
+          assert reviewer["AI_CORE_EXTERNAL_AGENT_CLIENT_ID"] == "cst-owner-reviewer"
+          assert reviewer["AI_CORE_BASE_URL"] == "http://core-ai-dev:3000/api"
+          '
+          grep -q 'OPENCLAW_AGENT_ID' deploy/ai-workers/external-agent-supervisor.py
+          grep -Fq 'deny: ["*"]' deploy/ai-workers/openclaw-supervisor.mjs
           grep -q 'ai-core-agent-chat' scripts/install-ai-workers.sh
           grep -q 'supportsTools.*false' scripts/install-ai-workers.sh
           grep -q 'chat-no-tools' deploy/ai-workers/openclaw-supervisor.mjs
@@ -124,12 +153,20 @@ jobs:
             N8N_ENCRYPTION_KEY \
             OPENHANDS_LOCAL_BACKEND_API_KEY \
             AI_CORE_SCOPED_AGENT_TOKEN \
+            AI_CORE_REVIEWER_SCOPED_AGENT_TOKEN \
+            AI_CORE_MODEL_CHAT_TOKEN \
+            CST_OWNER_REVIEW_GITHUB_READ_TOKEN \
+            GITHUB_CODING_WEBHOOK_SECRET \
+            CST_OWNER_REVIEWER_PRIVATE_KEY \
+            CST_OWNER_REVIEWER_PUBLIC_KEY \
+            CST_AUTOMATED_OWNER_REVIEW_REPOSITORIES \
             AI_CORE_TEMPORAL_CODING_TOKEN \
             OPENCLAW_GATEWAY_TOKEN
           do
             grep -q "^$key=$" "$file"
           done
 
+          grep -q '^CST_AUTOMATED_OWNER_REVIEW_ENABLED=false$' "$file"
           grep -q '^TEMPORAL_ADMINTOOLS_VERSION=1.32.0$' "$file"
           grep -q '^TEMPORAL_CODING_WORKER_VERSION=1.0.0$' "$file"
           ! grep -Eq '^(OPENAI_API_KEY|GEMINI_API_KEY|ANTHROPIC_API_KEY)=.+$' "$file"
