@@ -745,6 +745,33 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
     }
   });
 
+  it("fails closed when the persisted Owner role is NULL", async () => {
+    if (!previewDevBridgeCommandReconciliation || !recordDevBridgeCommandReconciliation) {
+      throw new Error("actual reconciliation service was not loaded against the disposable database");
+    }
+    const preview = await previewDevBridgeCommandReconciliation(commandOwnerRpc);
+    if (!preview.found || !preview.eligible) throw new Error("expected an eligible real Owner preview");
+    await pool.query("ALTER TABLE ai_platform.internal_users ALTER COLUMN role DROP NOT NULL");
+    await pool.query("UPDATE ai_platform.internal_users SET role=NULL WHERE id=7");
+    try {
+      const result = await recordDevBridgeCommandReconciliation({
+        commandId: commandOwnerRpc,
+        expectedFingerprint: preview.fingerprint,
+        reason: "Owner NULL-role rejection integration test.",
+        actor: { id: 7, email: "owner@example.test", role: "owner" },
+      });
+      expect(result).toMatchObject({ recorded: false, code: "HOLD", reasonCode: "OWNER_IDENTITY_REJECTED" });
+      const ledger = await pool.query(
+        "SELECT count(*)::int AS count FROM ai_platform.ai_coding_bridge_reconciliation_ledger WHERE command_id=$1",
+        [commandOwnerRpc],
+      );
+      expect(ledger.rows[0]?.count).toBe(0);
+    } finally {
+      await pool.query("UPDATE ai_platform.internal_users SET role='owner' WHERE id=7");
+      await pool.query("ALTER TABLE ai_platform.internal_users ALTER COLUMN role SET NOT NULL");
+    }
+  });
+
   it("executes the actual Owner preview-to-record-to-replay path with its returned fingerprint", async () => {
     if (!previewDevBridgeCommandReconciliation || !recordDevBridgeCommandReconciliation) {
       throw new Error("actual reconciliation service was not loaded against the disposable database");
