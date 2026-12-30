@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createOpenClawWorkLeaseHeartbeat } from '../../deploy/ai-workers/openclaw-work-lease.mjs';
+import {executeOwnerReviewMultipart} from './owner-review-multipart.mjs';
 import { executeDeepSeekChatReview, isDeepSeekChatReviewWork, OWNER_REVIEW_WORKER_ID } from './deepseek-chat-review.mjs';
 const ownerReviewerMode = process.env.AI_CORE_OWNER_REVIEWER_MODE === '1';
 const workerId = ownerReviewerMode ? OWNER_REVIEW_WORKER_ID : 'openclaw-pc-worker-dev';
@@ -72,6 +73,12 @@ function readCstDevelopmentSop(work) {
 
 async function execute(work, runtime = {}) {
  if (ownerReviewerMode) {
+  if(work?.metadata?.ownerReviewMultipart!==undefined){
+   return executeOwnerReviewMultipart(work,{request,isLeaseValid:runtime.isLeaseValid,
+    execute:step=>isDeepSeekChatReviewWork(step,workerId)
+     ? executeDeepSeekChatReview(step,{workerId,signal:runtime.signal,isLeaseValid:runtime.isLeaseValid,conversationUrl:settings.DEEPSEEK_REVIEW_CONVERSATION_URL})
+     : {ok:false,message:"OWNER_REVIEW_MULTIPART_TYPED_SCOPE_DENIED"}});
+  }
   if (!isDeepSeekChatReviewWork(work, workerId)) return {ok:false,message:'OWNER_REVIEW_SCOPE_DENIED',details:{reason:'typed_review_contract_mismatch'}};
   return executeDeepSeekChatReview(work, { workerId, signal:runtime.signal, isLeaseValid:runtime.isLeaseValid, conversationUrl:settings.DEEPSEEK_REVIEW_CONVERSATION_URL });
  }

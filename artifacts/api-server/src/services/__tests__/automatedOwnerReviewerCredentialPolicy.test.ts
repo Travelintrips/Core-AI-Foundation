@@ -93,7 +93,7 @@ describe("dedicated DEV principal endpoint boundaries", () => {
   it("permits only the reviewer heartbeat and lease lifecycle", () => {
     for (const route of ["/ai/agent-runtime/presence/:clientId/heartbeat",
       "/ai/agent-runtime/work/claim", "/ai/agent-runtime/work/:commandId/renew",
-      "/ai/agent-runtime/work/:commandId/result"]) {
+      "/ai/agent-runtime/work/:commandId/owner-review-step", "/ai/agent-runtime/work/:commandId/result"]) {
       expect(isDedicatedAgentServiceRequestAllowed({ ...reviewer, route })).toBe(true);
     }
     for (const route of ["/ai/agent-runtime/monitor/events", "/ai/agent-runtime/registry",

@@ -1,6 +1,9 @@
-import { generateKeyPairSync } from "node:crypto";
+import { createHash, generateKeyPairSync } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { signAutomatedOwnerReviewCandidate } from "../automatedOwnerReviewReceiptSigningService.js";
+
+import {canonicalizeOwnerReviewDiff,ownerReviewDiffSha256} from "../automatedOwnerReviewGitHubDiffService.js";
+import {buildOwnerReviewMultipartPlan} from "../automatedOwnerReviewMultipartService.js";
 
 const expected = {
   repository: "Travelintrips/Core-AI-Foundation",
@@ -67,5 +70,20 @@ describe("Automated Owner review receipt signing", () => {
       },
       expected, diffFiles, env, now: 1_800_000_000_000,
     })).toThrow(/AUTOMATED_OWNER_REVIEW_CANDIDATE_REJECTED/);
+  });
+});
+
+describe("multipart receipt binding",()=>{
+  it("requires complete chunk evidence and binds its digests to the signature",()=>{
+    const binding={...expected,diffSha256:ownerReviewDiffSha256(canonicalizeOwnerReviewDiff(diffFiles))};
+    const plan=buildOwnerReviewMultipartPlan(binding,diffFiles);
+    const response=JSON.stringify(modelOutput);
+    const outputs=plan.chunks.map(c=>({ordinal:c.ordinal,commitment:plan.commitment,digest:c.digest,response,responseSha256:createHash("sha256").update(response).digest("hex")}));
+    const input={modelOutput,expected:binding,diffFiles,env:{...env,CST_AUTOMATED_OWNER_REVIEW_MULTIPART_ENABLED:"true"},now:1_800_000_000_000};
+    const normal=signAutomatedOwnerReviewCandidate(input);
+    const multipart=signAutomatedOwnerReviewCandidate({...input,multipartOutputs:outputs});
+    expect(multipart.receipt.findingsDigest).not.toBe(normal.receipt.findingsDigest);
+    expect(()=>signAutomatedOwnerReviewCandidate({...input,multipartOutputs:[]})).toThrow("COVERAGE_INVALID");
+    expect(()=>signAutomatedOwnerReviewCandidate({...input,env,multipartOutputs:outputs})).toThrow("OWNER_REVIEW_MULTIPART_DISABLED");
   });
 });

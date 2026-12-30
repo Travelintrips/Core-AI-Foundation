@@ -24,6 +24,7 @@ export interface CompleteAutomatedOwnerReviewInput {
   publicKeyPem: string;
   message: string;
   details: Record<string, unknown>;
+  multipart?: {commitment:string;outputs: import("./automatedOwnerReviewMultipartService.js").ChunkOutput[]};
   now?: number;
 }
 
@@ -96,9 +97,23 @@ export async function completeAutomatedOwnerReviewAtomically(
           updated_at = NOW()
       WHERE id = ${input.commandId}::uuid
         AND status = 'PROCESSING'
+        AND source = 'automated-owner-review'
+        AND command_type = 'EXTERNAL_AGENT_WORK'
+        AND task_id IS NULL
+        AND metadata_json ->> 'repository' = ${input.expected.repository}::text
+        AND metadata_json ->> 'pullRequestNumber' = ${String(input.expected.pullRequestNumber)}::text
+        AND metadata_json ->> 'baseSha' = ${input.expected.baseSha}::text
+        AND metadata_json ->> 'headSha' = ${input.expected.headSha}::text
+        AND metadata_json ->> 'diffSha256' = ${input.expected.diffSha256}::text
+        AND metadata_json ->> 'environment' = 'development'
+        AND (metadata_json ? 'ownerReviewMultipart') = ${Boolean(input.multipart)}::boolean
+        AND (${!input.multipart}::boolean OR (
+          metadata_json #>> '{ownerReviewMultipart,commitment}' = ${input.multipart?.commitment ?? ""}::text
+          AND metadata_json -> 'ownerReviewMultipartOutputs' = ${JSON.stringify(input.multipart?.outputs ?? [])}::jsonb
+        ))
         AND metadata_json ->> 'assignedClientId' = ${input.clientId}::text
         AND metadata_json ->> 'claimToken' = ${input.claimToken}::text
-        AND NULLIF(metadata_json ->> 'claimLeaseExpiresAt', '')::timestamptz > ${now}
+        AND NULLIF(metadata_json ->> 'claimLeaseExpiresAt', '')::timestamptz > NOW()
       RETURNING id, task_id
     `);
     const command = updated.rows?.[0] as Record<string, unknown> | undefined;

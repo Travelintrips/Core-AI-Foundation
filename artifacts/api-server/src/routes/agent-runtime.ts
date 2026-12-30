@@ -40,6 +40,8 @@ import {
   isAutomatedOwnerReviewerClaimAllowed,
   validateOwnerReviewerBrowserEvidence,
 } from "../services/automatedOwnerReviewerCredentialPolicy.js";
+import {advanceOwnerReviewMultipart,isOwnerReviewMultipartEnabled,readMultipartOutputs,verifyMultipartMetadata} from "../services/automatedOwnerReviewMultipartRuntime.js";
+import {buildOwnerReviewMultipartPlan} from "../services/automatedOwnerReviewMultipartService.js";
 import { fetchVerifiedOwnerReviewDiff } from "../services/automatedOwnerReviewGitHubDiffService.js";
 import { signAutomatedOwnerReviewCandidate } from "../services/automatedOwnerReviewReceiptSigningService.js";
 import { completeAutomatedOwnerReviewAtomically } from "../services/automatedOwnerReviewCompletionService.js";
@@ -846,7 +848,7 @@ router.post("/ai/agent-runtime/owner-review/preview", ...ownerOnly, requireSameO
   }).strict().safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: "INVALID_OWNER_REVIEW_TARGET" }); return; }
   try {
-    const diff = await fetchVerifiedOwnerReviewDiff(parsed.data);
+    const diff = await fetchVerifiedOwnerReviewDiff({...parsed.data,allowMultipart:isOwnerReviewMultipartEnabled()});
     res.setHeader("Cache-Control", "no-store");
     res.json({
       binding: {
@@ -1839,6 +1841,23 @@ router.post(
 );
 
 router.post(
+  "/ai/agent-runtime/work/:commandId/owner-review-step",
+  requireAgentServiceScope("agent:work"),
+  async (req,res):Promise<void>=>{
+    const commandId=z.string().uuid().safeParse(req.params["commandId"]);
+    const parsed=z.object({clientId:z.literal(AUTOMATED_OWNER_REVIEWER_CLIENT_ID),claimToken:z.string().uuid(),
+      output:z.object({ordinal:z.number().int().min(1).max(44),message:z.string().min(1).max(16000),
+        details:z.record(z.string(),z.unknown())}).strict().optional()}).strict().safeParse(req.body);
+    if(!commandId.success||!parsed.success){res.status(400).json({error:"INVALID_OWNER_REVIEW_MULTIPART_STEP"});return;}
+    if(!enforceAutomatedOwnerReviewerIdentity(res,parsed.data.clientId))return;
+    try{
+      const result=await advanceOwnerReviewMultipart({commandId:commandId.data,...parsed.data});
+      res.setHeader("Cache-Control","no-store");res.json(result);
+    }catch(error){res.status(409).json({error:error instanceof Error?error.message.slice(0,200):"OWNER_REVIEW_MULTIPART_STEP_FAILED"});}
+  },
+);
+
+router.post(
   "/ai/agent-runtime/work/:commandId/result",
   requireAgentServiceScope("agent:work"),
   async (req, res): Promise<void> => {
@@ -1891,12 +1910,24 @@ router.post(
           expectedBaseSha: expected.baseSha,
           expectedHeadSha: expected.headSha,
           expectedDiffSha256: expected.diffSha256,
+          allowMultipart: isOwnerReviewMultipartEnabled(),
         });
         const modelOutput = JSON.parse(parsed.data.message);
+        let multipartOutputs;
+        let multipartCommitment: string | undefined;
+        if(metadata["ownerReviewMultipart"]!==undefined){
+          if(!isOwnerReviewMultipartEnabled())throw new Error("OWNER_REVIEW_MULTIPART_DISABLED");
+          if(Buffer.byteLength(parsed.data.message,"utf8")>16_000)throw new Error("OWNER_REVIEW_MULTIPART_SYNTHESIS_TOO_LARGE");
+          const plan=buildOwnerReviewMultipartPlan(expected,verifiedDiff.diffFiles);
+          verifyMultipartMetadata(metadata,plan);
+          multipartCommitment=plan.commitment;
+          multipartOutputs=readMultipartOutputs(metadata);
+        }
         const signed = signAutomatedOwnerReviewCandidate({
           modelOutput,
           expected,
           diffFiles: verifiedDiff.diffFiles,
+          ...(multipartOutputs ? {multipartOutputs} : {}),
         });
         const publicKeyPem = process.env["CST_OWNER_REVIEWER_PUBLIC_KEY"];
         if (!publicKeyPem) throw new Error("AUTOMATED_OWNER_REVIEW_PUBLIC_KEY_MISSING");
@@ -1907,6 +1938,7 @@ router.post(
           receipt: signed.receipt,
           expected,
           publicKeyPem,
+          ...(multipartCommitment && multipartOutputs ? {multipart:{commitment:multipartCommitment,outputs:multipartOutputs}} : {}),
           message: "Automated Owner Review " + signed.review.verdict + "; signed receipt verified and atomically replay-protected.",
           details: {
             ...(parsed.data.details ?? {}),

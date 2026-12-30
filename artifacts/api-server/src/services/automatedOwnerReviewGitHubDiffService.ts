@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import {isAutomatedOwnerReviewEnabled} from "./automatedOwnerReviewReceipt.js";
 import {
   createGitHubApiClient,
   parseGitHubRepository,
@@ -83,6 +84,7 @@ export async function fetchVerifiedOwnerReviewDiff(input: {
   expectedBaseSha?: string;
   expectedHeadSha?: string;
   expectedDiffSha256?: string;
+  allowMultipart?: boolean;
   client?: GitHubApiClient;
   env?: NodeJS.ProcessEnv;
 }): Promise<VerifiedOwnerReviewDiff> {
@@ -127,6 +129,8 @@ export async function fetchVerifiedOwnerReviewDiff(input: {
     throw new Error("OWNER_REVIEW_DIFF_FILE_COUNT_UNSUPPORTED");
   }
 
+  const multipartAllowed = input.allowMultipart === true && isAutomatedOwnerReviewEnabled(env) &&
+    env["CST_AUTOMATED_OWNER_REVIEW_MULTIPART_ENABLED"] === "true";
   const diffFiles: Array<{ path: string; diffText: string }> = [];
   for (const item of payload) {
     const row = asRecord(item);
@@ -138,6 +142,18 @@ export async function fetchVerifiedOwnerReviewDiff(input: {
         !patch.trim()) {
       throw new Error("OWNER_REVIEW_DIFF_FILE_UNSUPPORTED");
     }
+    if(multipartAllowed){
+      // GitHub may omit/truncate patches. Check reported line totals rather than
+      // accepting a large but incomplete textual response.
+      let adds=0, removes=0, inHunk=false;
+      for(const line of patch.split("\n")){
+        if(/^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/.test(line))inHunk=true;
+        else if(inHunk&&line.startsWith("+"))adds++;
+        else if(inHunk&&line.startsWith("-"))removes++;
+      }
+      if(!inHunk || !Number.isSafeInteger(row["additions"]) || !Number.isSafeInteger(row["deletions"]) ||
+        adds!==row["additions"] || removes!==row["deletions"])throw new Error("OWNER_REVIEW_DIFF_PATCH_INCOMPLETE");
+    }
     diffFiles.push({ path, diffText: patch });
   }
 
@@ -146,7 +162,7 @@ export async function fetchVerifiedOwnerReviewDiff(input: {
     throw new Error("OWNER_REVIEW_DIFF_DUPLICATE_PATH");
   }
   const canonicalDiff = canonicalizeOwnerReviewDiff(diffFiles);
-  if (Buffer.byteLength(canonicalDiff, "utf8") > MAX_DIFF_BYTES) {
+  if (Buffer.byteLength(canonicalDiff, "utf8") > (multipartAllowed ? 256_000 : MAX_DIFF_BYTES)) {
     throw new Error("OWNER_REVIEW_DIFF_TOO_LARGE");
   }
   const diffSha256 = ownerReviewDiffSha256(canonicalDiff);
@@ -154,6 +170,16 @@ export async function fetchVerifiedOwnerReviewDiff(input: {
     throw new Error("OWNER_REVIEW_DIFF_SHA_STALE");
   }
 
+  if (multipartAllowed) {
+    // Reject a PR that moved while the file snapshot was retrieved.
+    const current=asRecord(await client.request("GET",base+"/pulls/"+input.pullRequestNumber));
+    if(current["state"]!=="open" || current["merged"]===true ||
+      stringValue(asRecord(current["base"])["sha"]).toLowerCase()!==baseSha ||
+      stringValue(asRecord(current["head"])["sha"]).toLowerCase()!==headSha ||
+      Number(pr["changed_files"])!==diffFiles.length || Number(current["changed_files"])!==diffFiles.length) {
+      throw new Error("OWNER_REVIEW_PR_SNAPSHOT_CHANGED_OR_INCOMPLETE");
+    }
+  }
   return {
     repository: input.repository,
     pullRequestNumber: input.pullRequestNumber,

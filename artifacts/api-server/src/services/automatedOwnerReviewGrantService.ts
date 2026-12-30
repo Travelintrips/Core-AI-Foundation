@@ -9,6 +9,7 @@ import {
 import { publishSafe } from "./aiEventBusService.js";
 import { getExternalAgentRegistrySnapshot } from "./externalAgentRegistryService.js";
 import { fetchVerifiedOwnerReviewDiff } from "./automatedOwnerReviewGitHubDiffService.js";
+import {isOwnerReviewMultipartEnabled, reviewMultipartMetadata} from "./automatedOwnerReviewMultipartRuntime.js";
 import { isAutomatedOwnerReviewEnabled } from "./automatedOwnerReviewReceipt.js";
 import { AUTOMATED_OWNER_SEMANTIC_REVIEW_CONTRACT } from "./automatedOwnerSemanticReviewService.js";
 import { createGitHubApiClient, type GitHubApiClient } from "./localCodingGitHubPublisherService.js";
@@ -81,7 +82,9 @@ export async function createAutomatedOwnerReviewGrant(input: {
     expectedBaseSha: input.binding.baseSha,
     expectedHeadSha: input.binding.headSha,
     expectedDiffSha256: input.binding.diffSha256,
+    allowMultipart: isOwnerReviewMultipartEnabled(),
   });
+  if (isOwnerReviewMultipartEnabled()) reviewMultipartMetadata(verifiedDiff);
   const now = input.now ?? Date.now();
   const expiresAt = new Date(now + AUTOMATED_OWNER_REVIEW_GRANT_TTL_MS);
   const [grant] = await db.insert(automatedOwnerReviewGrantsTable).values({
@@ -129,6 +132,7 @@ export async function dispatchAutomatedOwnerReviewWithGrant(input: {
     expectedBaseSha: input.binding.baseSha,
     expectedHeadSha: input.binding.headSha,
     expectedDiffSha256: input.binding.diffSha256,
+    allowMultipart: isOwnerReviewMultipartEnabled(),
   });
   const registry = await getExternalAgentRegistrySnapshot();
   if (!isAutomatedOwnerReviewerDispatchEligible(registry)) {
@@ -156,7 +160,7 @@ export async function dispatchAutomatedOwnerReviewWithGrant(input: {
       .returning({ id: automatedOwnerReviewGrantsTable.id });
     if (!grant) throw new Error("AUTOMATED_OWNER_REVIEW_GRANT_INVALID_EXPIRED_OR_CONSUMED");
 
-    const instruction = [
+    const legacyInstruction = [
       "Perform a read-only technical Owner review. Do not push, commit, merge, deploy, or change repository settings.",
       "Repository: " + input.binding.repository,
       "Pull request: #" + input.binding.pullRequestNumber,
@@ -173,6 +177,9 @@ export async function dispatchAutomatedOwnerReviewWithGrant(input: {
       "END UNTRUSTED UNIFIED DIFF SNAPSHOT",
     ].join("\n");
 
+    const multipart = legacyInstruction.length > 20_000 && isOwnerReviewMultipartEnabled()
+      ? reviewMultipartMetadata(verifiedDiff) : null;
+    const instruction = multipart ? "NATIVE_OWNER_REVIEW_MULTIPART_V1" : legacyInstruction;
     if (instruction.length > 20_000) throw new Error("OWNER_REVIEW_BROWSER_PROMPT_TOO_LARGE");
     const [command] = await tx.insert(aiCodingBridgeCommandsTable).values({
       taskId: null,
@@ -206,6 +213,7 @@ export async function dispatchAutomatedOwnerReviewWithGrant(input: {
         diffSha256: verifiedDiff.diffSha256,
         changedFiles: verifiedDiff.changedFiles,
         reviewMode: "read-only",
+        ...(multipart ? {ownerReviewMultipart:multipart,ownerReviewMultipartOutputs:[]} : {}),
         createdAt: now.toISOString(),
       },
     }).returning();
@@ -333,6 +341,7 @@ export async function dispatchAutomatedOwnerReviewForGitHubEvent(input: {
   const binding = await fetchVerifiedOwnerReviewDiff({
     repository: input.repository,
     pullRequestNumber: input.pullRequestNumber,
+    allowMultipart: isOwnerReviewMultipartEnabled(),
   });
   const eventBinding = {
     ...input,

@@ -1,4 +1,4 @@
-import { createPrivateKey, randomBytes, sign } from "node:crypto";
+import { createHash, createPrivateKey, randomBytes, sign } from "node:crypto";
 import {
   AUTOMATED_OWNER_REVIEW_POLICY_VERSION,
   AUTOMATED_OWNER_REVIEWER_PRINCIPAL,
@@ -13,6 +13,8 @@ import {
   type AutomatedOwnerSemanticReview,
   type SemanticReviewDiffFile,
 } from "./automatedOwnerSemanticReviewService.js";
+
+import {validateOwnerReviewMultipartCandidate, buildOwnerReviewMultipartPlan, type ChunkOutput} from "./automatedOwnerReviewMultipartService.js";
 
 function canonicalPayload(payload: AutomatedOwnerReviewReceiptPayload): string {
   return JSON.stringify({
@@ -40,6 +42,7 @@ export function signAutomatedOwnerReviewCandidate(input: {
   modelOutput: unknown;
   expected: AutomatedOwnerReviewBinding;
   diffFiles: SemanticReviewDiffFile[];
+  multipartOutputs?: readonly ChunkOutput[];
   env?: Record<string, string | undefined>;
   now?: number;
 }): { review: AutomatedOwnerSemanticReview; receipt: AutomatedOwnerReviewReceipt } {
@@ -64,12 +67,19 @@ export function signAutomatedOwnerReviewCandidate(input: {
     throw new Error("AUTOMATED_OWNER_REVIEW_CANDIDATE_REJECTED:" + validation.reason);
   }
 
+  let findingsDigest=validation.evidenceDigest;
+  if(input.multipartOutputs!==undefined){
+    if(env["CST_AUTOMATED_OWNER_REVIEW_MULTIPART_ENABLED"]!=="true")throw new Error("OWNER_REVIEW_MULTIPART_DISABLED");
+    const multipart=validateOwnerReviewMultipartCandidate({binding:input.expected,files:input.diffFiles,outputs:input.multipartOutputs,synthesis:input.modelOutput});
+    const plan=buildOwnerReviewMultipartPlan(input.expected,input.diffFiles);
+    findingsDigest=createHash("sha256").update(JSON.stringify(["CST_OWNER_REVIEW_MULTIPART_EVIDENCE_V1",plan.commitment,multipart.chunkResponseDigests,multipart.evidenceDigest])).digest("hex");
+  }
   const payload: AutomatedOwnerReviewReceiptPayload = {
     policyVersion: AUTOMATED_OWNER_REVIEW_POLICY_VERSION,
     reviewerPrincipal: AUTOMATED_OWNER_REVIEWER_PRINCIPAL,
     ...input.expected,
     verdict: validation.review.verdict,
-    findingsDigest: validation.evidenceDigest,
+    findingsDigest,
     issuedAt: new Date(input.now ?? Date.now()).toISOString(),
     nonce: randomBytes(24).toString("base64url"),
   };

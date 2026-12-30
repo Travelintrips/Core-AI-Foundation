@@ -106,6 +106,7 @@ export function isDedicatedAgentServiceRequestAllowed(input: {
       "/ai/agent-runtime/presence/:clientId/heartbeat",
       "/ai/agent-runtime/work/claim",
       "/ai/agent-runtime/work/:commandId/renew",
+      "/ai/agent-runtime/work/:commandId/owner-review-step",
       "/ai/agent-runtime/work/:commandId/result",
     ].includes(input.route ?? "");
   }

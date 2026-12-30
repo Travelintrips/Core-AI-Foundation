@@ -4,7 +4,7 @@ import { canonicalOwnerReviewDiffWithRanges } from "./automatedOwnerReviewGitHub
 import { validateSemanticReviewCandidate, type AutomatedOwnerSemanticReview, type SemanticReviewDiffFile } from "./automatedOwnerSemanticReviewService.js";
 
 type Binding = Parameters<typeof createOwnerReviewChunkManifest>[0];
-type ChunkOutput = { commitment: string; ordinal: number; digest: string; responseSha256: string; response: string };
+export type ChunkOutput = { commitment: string; ordinal: number; digest: string; responseSha256: string; response: string };
 const MAX_RESPONSE_BYTES = 16_000;
 const MAX_SYNTHESIS_BYTES = 128_000;
 
@@ -73,6 +73,31 @@ function findingKey(f: AutomatedOwnerSemanticReview["findings"][number]): string
   return JSON.stringify([f.severity,f.category,f.file,f.lineStart,f.lineEnd,f.title,f.evidenceSnippet,f.explanation,f.recommendation]);
 }
 
+/** Validate an individual response before durable persistence. */
+export function validateOwnerReviewChunkOutput(plan: ReturnType<typeof buildOwnerReviewMultipartPlan>,
+    files: SemanticReviewDiffFile[], result: ChunkOutput): AutomatedOwnerSemanticReview {
+  if (!Number.isSafeInteger(result.ordinal) || result.ordinal < 1 || result.ordinal > plan.chunkCount ||
+      result.commitment !== plan.commitment || result.digest !== plan.chunks[result.ordinal-1].digest) fail("COVERAGE_INVALID");
+    if (typeof result.response !== "string" || Buffer.byteLength(result.response,"utf8") > MAX_RESPONSE_BYTES ||
+        !/^[a-f0-9]{64}$/.test(result.responseSha256) || hash(result.response) !== result.responseSha256 ||
+        Buffer.from(result.response,"utf8").toString("utf8") !== result.response) fail("RESPONSE_DIGEST_INVALID");
+    const chunk = plan.chunks[result.ordinal-1];
+    let modelOutput: unknown;
+    try { modelOutput = JSON.parse(result.response); } catch { fail("RESPONSE_JSON_INVALID"); }
+    const validation = validateSemanticReviewCandidate({
+      modelOutput, expectedChangedFiles: chunk.reviewedFiles,
+      diffFiles: files.filter(file => chunk.reviewedFiles.includes(file.path)),
+    });
+    if (!validation.accepted) fail("CHUNK_SEMANTIC_INVALID:" + validation.reason);
+    for (const f of validation.review.findings) {
+      const file = files.find(file=>file.path===f.file);
+      if (!file || !chunk.fragments.some(fragment => fragment.path === f.file && anchoredEvidence(file,fragment,f))) {
+        fail("FINDING_OUTSIDE_CHUNK");
+      }
+    }
+  return validation.review;
+}
+
 /**
  * Validate each bounded response against the exact independently computed
  * chunk and whole-file evidence, then validate the separate cross-file synthesis.
@@ -98,27 +123,11 @@ export function validateOwnerReviewMultipartCandidate(input: {
   const limitations = new Set<string>();
   let needsRevision = false, needsRejection = false;
   for (const result of ordered) {
-    if (typeof result.response !== "string" || Buffer.byteLength(result.response,"utf8") > MAX_RESPONSE_BYTES ||
-        !/^[a-f0-9]{64}$/.test(result.responseSha256) || hash(result.response) !== result.responseSha256 ||
-        Buffer.from(result.response,"utf8").toString("utf8") !== result.response) fail("RESPONSE_DIGEST_INVALID");
-    const chunk = plan.chunks[result.ordinal-1];
-    let modelOutput: unknown;
-    try { modelOutput = JSON.parse(result.response); } catch { fail("RESPONSE_JSON_INVALID"); }
-    const validation = validateSemanticReviewCandidate({
-      modelOutput, expectedChangedFiles: chunk.reviewedFiles,
-      diffFiles: input.files.filter(file => chunk.reviewedFiles.includes(file.path)),
-    });
-    if (!validation.accepted) fail("CHUNK_SEMANTIC_INVALID:" + validation.reason);
-    for (const f of validation.review.findings) {
-      const file = input.files.find(file=>file.path===f.file);
-      if (!file || !chunk.fragments.some(fragment => fragment.path === f.file && anchoredEvidence(file,fragment,f))) {
-        fail("FINDING_OUTSIDE_CHUNK");
-      }
-      findings.add(findingKey(f));
-    }
-    for (const limitation of validation.review.limitations) limitations.add(limitation);
-    needsRevision ||= validation.review.verdict === "REVISE";
-    needsRejection ||= validation.review.verdict === "REJECTED";
+    const review = validateOwnerReviewChunkOutput(plan,input.files,result);
+    for (const f of review.findings) findings.add(findingKey(f));
+    for (const limitation of review.limitations) limitations.add(limitation);
+    needsRevision ||= review.verdict === "REVISE";
+    needsRejection ||= review.verdict === "REJECTED";
   }
   const combined = validateSemanticReviewCandidate({
     modelOutput: JSON.parse(synthesisJson), expectedChangedFiles: input.files.map(f => f.path), diffFiles: input.files,

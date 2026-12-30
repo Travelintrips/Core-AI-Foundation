@@ -106,3 +106,25 @@ describe("verified Owner review GitHub diff", () => {
     })).rejects.toThrow("OWNER_REVIEW_PR_NOT_OPEN");
   });
 });
+
+describe("DEV multipart diff opt-in",()=>{
+  const env={APP_ENV:"development",CST_AUTOMATED_OWNER_REVIEW_ENABLED:"true",CST_OWNER_REVIEWER_PUBLIC_KEY:"BEGIN PUBLIC KEY",CST_AUTOMATED_OWNER_REVIEW_MULTIPART_ENABLED:"true"};
+  const patch="@@ -0,0 +1,4000 @@\n"+("+const content = 1234;\n").repeat(4000);
+  const large=[{filename:"src/large.ts",status:"added",patch,additions:4000,deletions:0}];
+  const args={repository:"Travelintrips/Core-AI-Foundation",pullRequestNumber:2078,allowMultipart:true,client:client({...pr,changed_files:1},large)};
+  it("raises the bound only with official DEV opt-in and validates reported coverage",async()=>{
+    const diff=await fetchVerifiedOwnerReviewDiff({...args,env});
+    expect(Buffer.byteLength(diff.canonicalDiff)).toBeGreaterThan(60000);
+    await expect(fetchVerifiedOwnerReviewDiff({...args,env:{...env,APP_ENV:"production"}})).rejects.toThrow("OWNER_REVIEW_DIFF_TOO_LARGE");
+    await expect(fetchVerifiedOwnerReviewDiff({...args,env,allowMultipart:false})).rejects.toThrow("OWNER_REVIEW_DIFF_TOO_LARGE");
+    await expect(fetchVerifiedOwnerReviewDiff({...args,env,client:client({...pr,changed_files:1},[{...large[0],additions:4001}])})).rejects.toThrow("OWNER_REVIEW_DIFF_PATCH_INCOMPLETE");
+  });
+  it("rejects moved or incomplete PR snapshots before dispatch",async()=>{
+    let reads=0;
+    const moving:GitHubApiClient={async request(_method,path){
+      if(path.endsWith("/pulls/2078"))return {...pr,changed_files:1,head:{sha:(++reads===1?"b":"c").repeat(40)}} as never;
+      return large as never;
+    }};
+    await expect(fetchVerifiedOwnerReviewDiff({...args,env,client:moving})).rejects.toThrow("OWNER_REVIEW_PR_SNAPSHOT_CHANGED");
+  });
+});
