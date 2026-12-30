@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { db, automatedOwnerReviewReceiptsTable } from "@workspace/db";
 import {
+  AUTOMATED_OWNER_REVIEW_MAX_AGE_MS,
   validateAutomatedOwnerReviewReceipt,
   type AutomatedOwnerReviewBinding,
   type AutomatedOwnerReviewReceipt,
@@ -92,7 +93,7 @@ export async function consumeAutomatedOwnerReviewReceipt(input: {
   const receipt = input.receipt as AutomatedOwnerReviewReceipt;
   const payload = validation.payload;
   const issuedAtMs = Date.parse(payload.issuedAt);
-  const expiresAtMs = issuedAtMs + 10 * 60 * 1000;
+  const expiresAtMs = issuedAtMs + AUTOMATED_OWNER_REVIEW_MAX_AGE_MS;
   if (!Number.isFinite(issuedAtMs) || expiresAtMs <= now) {
     return { consumed: false, reason: "EXPIRED" };
   }
