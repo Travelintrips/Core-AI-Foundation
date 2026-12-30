@@ -1,0 +1,31 @@
+-- Automated Owner Review receipt replay ledger.
+-- Source-only candidate migration: do not apply to a live database without
+-- the separately reviewed DEV migration/privilege plan.
+CREATE TABLE IF NOT EXISTS ai_platform.ai_automated_owner_review_receipts (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  reviewer_principal TEXT NOT NULL,
+  nonce_hash TEXT NOT NULL CHECK (nonce_hash ~ '^[a-f0-9]{64}$'),
+  receipt_digest TEXT NOT NULL CHECK (receipt_digest ~ '^[a-f0-9]{64}$'),
+  repository TEXT NOT NULL,
+  pull_request_number INTEGER NOT NULL CHECK (pull_request_number > 0),
+  base_sha TEXT NOT NULL CHECK (base_sha ~ '^[a-f0-9]{40}$'),
+  head_sha TEXT NOT NULL CHECK (head_sha ~ '^[a-f0-9]{40}$'),
+  diff_sha256 TEXT NOT NULL CHECK (diff_sha256 ~ '^[a-f0-9]{64}$'),
+  verdict TEXT NOT NULL CHECK (verdict IN ('APPROVED','REVISE','REJECTED')),
+  issued_at TIMESTAMPTZ NOT NULL,
+  expires_at TIMESTAMPTZ NOT NULL,
+  consumed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CONSTRAINT ai_automated_owner_review_receipts_expiry_check CHECK (expires_at > issued_at)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS ai_automated_owner_review_receipts_nonce_uidx
+  ON ai_platform.ai_automated_owner_review_receipts(reviewer_principal, nonce_hash);
+CREATE UNIQUE INDEX IF NOT EXISTS ai_automated_owner_review_receipts_digest_uidx
+  ON ai_platform.ai_automated_owner_review_receipts(receipt_digest);
+CREATE INDEX IF NOT EXISTS ai_automated_owner_review_receipts_expiry_idx
+  ON ai_platform.ai_automated_owner_review_receipts(expires_at);
+CREATE INDEX IF NOT EXISTS ai_automated_owner_review_receipts_target_idx
+  ON ai_platform.ai_automated_owner_review_receipts(repository, pull_request_number, head_sha);
+
+COMMENT ON TABLE ai_platform.ai_automated_owner_review_receipts IS
+  'Append-only replay ledger for signed automated Owner review receipts; nonce values are stored only as SHA-256 hashes.';
