@@ -12,11 +12,37 @@ import { upsertCategory, upsertMaterial, countMaterials } from "./materialLibrar
 import { DEFAULT_CATEGORIES } from "@workspace/db/schema";
 import { ALL_MATERIALS } from "./seedData.js";
 
+async function hasMaterialLibrarySeedDmlPrivileges(): Promise<boolean> {
+  const privileges = await db.execute(sql`
+    SELECT
+      has_table_privilege(current_user, 'ai_platform.material_categories', 'INSERT') AS categories_insert,
+      has_table_privilege(current_user, 'ai_platform.material_categories', 'UPDATE') AS categories_update,
+      has_table_privilege(current_user, 'ai_platform.materials', 'INSERT') AS materials_insert,
+      has_table_privilege(current_user, 'ai_platform.materials', 'UPDATE') AS materials_update
+  `);
+  const grantState = privileges.rows?.[0] as
+    | {
+        categories_insert?: boolean;
+        categories_update?: boolean;
+        materials_insert?: boolean;
+        materials_update?: boolean;
+      }
+    | undefined;
+  return grantState?.categories_insert === true &&
+    grantState.categories_update === true &&
+    grantState.materials_insert === true &&
+    grantState.materials_update === true;
+}
+
 export async function seedMaterialLibrary(): Promise<{
   categories: number;
   materials: number;
   total: number;
 }> {
+  if (!(await hasMaterialLibrarySeedDmlPrivileges())) {
+    throw new Error("MATERIAL_LIBRARY_SEED_DML_PRIVILEGES_MISSING");
+  }
+
   let categoriesSeeded = 0;
   let materialsSeeded = 0;
 
@@ -83,27 +109,7 @@ export async function seedMaterialLibraryIfEmpty(): Promise<void> {
     return;
   }
 
-  const privileges = await db.execute(sql`
-    SELECT
-      has_table_privilege(current_user, 'ai_platform.material_categories', 'INSERT') AS categories_insert,
-      has_table_privilege(current_user, 'ai_platform.material_categories', 'UPDATE') AS categories_update,
-      has_table_privilege(current_user, 'ai_platform.materials', 'INSERT') AS materials_insert,
-      has_table_privilege(current_user, 'ai_platform.materials', 'UPDATE') AS materials_update
-  `);
-  const grantState = privileges.rows?.[0] as
-    | {
-        categories_insert?: boolean;
-        categories_update?: boolean;
-        materials_insert?: boolean;
-        materials_update?: boolean;
-      }
-    | undefined;
-  if (
-    grantState?.categories_insert !== true ||
-    grantState.categories_update !== true ||
-    grantState.materials_insert !== true ||
-    grantState.materials_update !== true
-  ) {
+  if (!(await hasMaterialLibrarySeedDmlPrivileges())) {
     logger.warn(
       { domain: "material-library-seed", currentCount: current, baseline: SEED_BASELINE },
       "Material library seed skipped — runtime role lacks explicit DML grants",

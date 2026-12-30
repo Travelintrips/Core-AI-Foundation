@@ -72,5 +72,7 @@ describe("Seed data integrity", () => {
     expect(source).toContain("has_table_privilege(current_user, 'ai_platform.materials', 'INSERT')");
     expect(source).toContain("has_table_privilege(current_user, 'ai_platform.materials', 'UPDATE')");
     expect(source).toContain("Material library seed skipped — runtime role lacks explicit DML grants");
+    expect(source).toContain("MATERIAL_LIBRARY_SEED_DML_PRIVILEGES_MISSING");
+    expect(source).toContain("if (!(await hasMaterialLibrarySeedDmlPrivileges()))");
   });
 });
