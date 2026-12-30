@@ -5,6 +5,7 @@
  * Safe to run multiple times; does not delete existing data.
  */
 
+import { sql } from "drizzle-orm";
 import { db } from "@workspace/db";
 import { logger } from "../../lib/logger.js";
 import { upsertCategory, upsertMaterial, countMaterials } from "./materialLibraryRepository.js";
@@ -89,49 +90,19 @@ export async function seedMaterialLibraryIfEmpty(): Promise<void> {
 }
 
 /**
- * ensureMaterialLibraryTables — run DDL idempotently at startup.
- * This prevents the service from crashing if the tables don't exist yet.
+ * Verifies the migration-owned Material Library schema.
+ * Runtime database credentials are DML-only and must never create tables or indexes.
  */
 export async function ensureMaterialLibraryTables(): Promise<void> {
-  await db.execute(`
-    CREATE TABLE IF NOT EXISTS ai_platform.material_categories (
-      id            SERIAL PRIMARY KEY,
-      name          TEXT NOT NULL UNIQUE,
-      icon          TEXT NOT NULL DEFAULT '',
-      display_order INTEGER NOT NULL DEFAULT 0,
-      created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    );
-
-    CREATE TABLE IF NOT EXISTS ai_platform.materials (
-      id               SERIAL PRIMARY KEY,
-      material_code    TEXT NOT NULL UNIQUE,
-      name             TEXT NOT NULL,
-      slug             TEXT NOT NULL UNIQUE,
-      category         TEXT NOT NULL,
-      subcategory      TEXT,
-      brand            TEXT,
-      material_type    TEXT,
-      color            TEXT,
-      finish           TEXT,
-      texture          TEXT,
-      pattern          TEXT,
-      description      TEXT,
-      price_tier       TEXT NOT NULL DEFAULT 'Standard',
-      thumbnail_url    TEXT,
-      preview_images   JSONB,
-      technical_data   JSONB,
-      search_keywords  JSONB,
-      status           TEXT NOT NULL DEFAULT 'active',
-      created_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      updated_at       TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    );
-
-    CREATE INDEX IF NOT EXISTS idx_materials_category   ON ai_platform.materials (category);
-    CREATE INDEX IF NOT EXISTS idx_materials_brand      ON ai_platform.materials (brand);
-    CREATE INDEX IF NOT EXISTS idx_materials_price_tier ON ai_platform.materials (price_tier);
-    CREATE INDEX IF NOT EXISTS idx_materials_status     ON ai_platform.materials (status);
-    CREATE INDEX IF NOT EXISTS idx_materials_finish     ON ai_platform.materials (finish);
-    CREATE INDEX IF NOT EXISTS idx_materials_color      ON ai_platform.materials (color);
-    CREATE INDEX IF NOT EXISTS idx_materials_name_lower ON ai_platform.materials (LOWER(name));
+  const schema = await db.execute(sql`
+    SELECT
+      to_regclass('ai_platform.material_categories') AS categories_table,
+      to_regclass('ai_platform.materials') AS materials_table
   `);
+  const schemaRow = schema.rows?.[0] as
+    | { categories_table?: string | null; materials_table?: string | null }
+    | undefined;
+  if (!schemaRow?.categories_table || !schemaRow.materials_table) {
+    throw new Error("MATERIAL_LIBRARY_SCHEMA_NOT_MIGRATED");
+  }
 }

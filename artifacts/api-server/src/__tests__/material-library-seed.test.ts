@@ -9,6 +9,7 @@
  * These run in the existing vitest node environment without a live DB.
  */
 
+import { readFileSync } from "node:fs";
 import { describe, it, expect } from "vitest";
 import { ALL_MATERIALS } from "../domains/material-library/seedData.js";
 
@@ -45,5 +46,18 @@ describe("Seed data integrity", () => {
     const allowed = new Set(["Budget", "Standard", "Premium", "Luxury"]);
     const bad = ALL_MATERIALS.filter((m) => !allowed.has(m.priceTier));
     expect(bad).toHaveLength(0);
+  });
+
+  it("verifies migration-owned tables without running runtime DDL", () => {
+    const source = readFileSync(
+      new URL("../domains/material-library/seed.ts", import.meta.url),
+      "utf8",
+    );
+    expect(source).toContain("to_regclass('ai_platform.material_categories')");
+    expect(source).toContain("to_regclass('ai_platform.materials')");
+    expect(source).toContain("MATERIAL_LIBRARY_SCHEMA_NOT_MIGRATED");
+    expect(source).not.toContain("CREATE TABLE IF NOT EXISTS ai_platform.material_categories");
+    expect(source).not.toContain("CREATE TABLE IF NOT EXISTS ai_platform.materials");
+    expect(source).not.toContain("CREATE INDEX IF NOT EXISTS idx_materials_category");
   });
 });

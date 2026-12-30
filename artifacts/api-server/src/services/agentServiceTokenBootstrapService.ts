@@ -64,10 +64,9 @@ async function ensureInternal(): Promise<void> {
       )
   `);
 
-  // The same scoped token can already exist under the legacy ai-workers stack
-  // name. The credential hash is the stable identity, so make bootstrap
-  // idempotent on token_hash instead of failing on a second descriptive name.
-  await db.execute(sql`
+  // A token-hash conflict may only update the same canonical service row.
+  // Never widen scopes on a different named service that happens to share a hash.
+  const workerToken = await db.execute(sql`
     INSERT INTO ai_platform.ai_agent_service_tokens (
       name, token_hash, scopes, is_active, metadata, created_at, updated_at
     )
@@ -87,7 +86,12 @@ async function ensureInternal(): Promise<void> {
           metadata =
             ai_agent_service_tokens.metadata || EXCLUDED.metadata,
           updated_at = NOW()
+      WHERE ai_agent_service_tokens.name = EXCLUDED.name
+    RETURNING id
   `);
+  if (!workerToken.rows?.length) {
+    throw new Error("AI_CORE_WORKER_TOKEN_HASH_OWNED_BY_OTHER_SERVICE");
+  }
 
   const pc2TokenHash = devPc2TokenHash();
   if (pc2TokenHash) {
@@ -111,7 +115,7 @@ async function ensureInternal(): Promise<void> {
         )
     `);
 
-    await db.execute(sql`
+    const pc2Token = await db.execute(sql`
       INSERT INTO ai_platform.ai_agent_service_tokens (
         name, token_hash, scopes, is_active, expires_at, metadata, created_at, updated_at
       )
@@ -131,7 +135,12 @@ async function ensureInternal(): Promise<void> {
             expires_at = NULL,
             metadata = ai_agent_service_tokens.metadata || EXCLUDED.metadata,
             updated_at = NOW()
+        WHERE ai_agent_service_tokens.name = EXCLUDED.name
+      RETURNING id
     `);
+    if (!pc2Token.rows?.length) {
+      throw new Error("AI_CORE_DEV_PC2_TOKEN_HASH_OWNED_BY_OTHER_SERVICE");
+    }
     logger.info({ name: DEV_PC2_TOKEN_NAME }, "[agent-runtime] DEV PC2 token hash bootstrap ensured");
   }
 

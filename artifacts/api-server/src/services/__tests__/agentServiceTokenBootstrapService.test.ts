@@ -38,4 +38,16 @@ describe("agent service token bootstrap idempotency", () => {
     expect(source).not.toContain("CREATE UNIQUE INDEX IF NOT EXISTS ai_agent_service_tokens_name_uidx");
     expect(source).not.toContain("CREATE UNIQUE INDEX IF NOT EXISTS ai_agent_service_tokens_hash_uidx");
   });
+
+  it("never widens scopes when a token hash belongs to a different service", () => {
+    const source = readFileSync(
+      new URL("../agentServiceTokenBootstrapService.ts", import.meta.url),
+      "utf8",
+    );
+
+    expect(source.match(/WHERE ai_agent_service_tokens\.name = EXCLUDED\.name/g)).toHaveLength(2);
+    expect(source).toContain("AI_CORE_WORKER_TOKEN_HASH_OWNED_BY_OTHER_SERVICE");
+    expect(source).toContain("AI_CORE_DEV_PC2_TOKEN_HASH_OWNED_BY_OTHER_SERVICE");
+    expect(source.match(/RETURNING id/g)).toHaveLength(2);
+  });
 });

@@ -36,29 +36,30 @@ export interface IdempotencyClaimResult {
 }
 
 /**
- * Idempotent DDL: creates ai_submit_idempotency table + index if absent.
+ * Verifies migration-owned idempotency schema and performs DML-only cleanup.
  * Called once at server startup inside app.listen(). Never throws.
  */
 export async function ensureSubmitIdempotencyTable(): Promise<void> {
   try {
-    await db.execute(sql`
-      CREATE TABLE IF NOT EXISTS ai_platform.ai_submit_idempotency (
-        fingerprint   TEXT PRIMARY KEY,
-        project_id    TEXT,
-        response_data JSONB NOT NULL DEFAULT '{}'::jsonb,
-        created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-        expires_at    TIMESTAMPTZ NOT NULL
-      )
+    // The table and index are provisioned by migrations. The runtime database
+    // role has DML access but is not the owner, so startup must never run DDL.
+    const schema = await db.execute(sql`
+      SELECT
+        to_regclass('ai_platform.ai_submit_idempotency') AS table_name,
+        to_regclass('ai_platform.ai_submit_idempotency_expires_at_idx') AS expires_index
     `);
-    await db.execute(sql`
-      CREATE INDEX IF NOT EXISTS ai_submit_idempotency_expires_at_idx
-        ON ai_platform.ai_submit_idempotency (expires_at)
-    `);
-    // Purge expired rows on startup (best-effort)
+    const schemaRow = schema.rows?.[0] as
+      | { table_name?: string | null; expires_index?: string | null }
+      | undefined;
+    if (!schemaRow?.table_name || !schemaRow.expires_index) {
+      throw new Error("AI_SUBMIT_IDEMPOTENCY_SCHEMA_NOT_MIGRATED");
+    }
+
+    // Purge expired rows on startup (best-effort DML only).
     await db.execute(sql`
       DELETE FROM ai_platform.ai_submit_idempotency WHERE expires_at < NOW()
     `);
-    logger.info("[submit-idempotency] Table ensured");
+    logger.info("[submit-idempotency] Migration-owned table verified");
   } catch (err) {
     logger.warn({ err }, "[submit-idempotency] Startup table ensure failed (non-blocking)");
   }
