@@ -11,6 +11,38 @@ function quoteIdentifier(value: string): string {
   return "\"" + value.replace(/"/g, "\"\"") + "\"";
 }
 
+async function acquireTwoClients(
+  connect: () => Promise<PoolClient>,
+): Promise<[PoolClient, PoolClient]> {
+  const acquired: PoolClient[] = [];
+  try {
+    const first = await connect();
+    acquired.push(first);
+    const second = await connect();
+    acquired.push(second);
+    return [first, second];
+  } catch (error) {
+    // A failed second checkout must not strand the first checked-out client.
+    for (const client of acquired.reverse()) client.release();
+    throw error;
+  }
+}
+
+describe("disposable PostgreSQL fixture client acquisition", () => {
+  it("releases the first client when the second checkout fails", async () => {
+    const release = vi.fn();
+    const first = { release } as unknown as PoolClient;
+    const connect = vi.fn()
+      .mockResolvedValueOnce(first)
+      .mockRejectedValueOnce(new Error("SECOND_CHECKOUT_FAILED"));
+
+    await expect(acquireTwoClients(connect)).rejects.toThrow("SECOND_CHECKOUT_FAILED");
+    expect(connect).toHaveBeenCalledTimes(2);
+    expect(release).toHaveBeenCalledOnce();
+  });
+});
+
+
 function databaseUrlFor(value: string, database: string): string {
   const parsed = new URL(value);
   parsed.pathname = "/" + encodeURIComponent(database);
@@ -1209,11 +1241,8 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
   it("real native ACK service returns retry and releases the gate when command/response rows are pre-locked", async () => {
     const commandId = commandRCLockWait;
     const responseId = responseRCLockWait;
-    let prelocker: PoolClient | null = null;
-    let probe: PoolClient | null = null;
+    const [prelocker, probe] = await acquireTwoClients(() => pool.connect());
     try {
-      prelocker = await pool.connect();
-      probe = await pool.connect();
       await prelocker.query("BEGIN");
       await prelocker.query(
         "SELECT c.id, r.id FROM ai_platform.ai_coding_bridge_commands c " +
@@ -1244,14 +1273,12 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
       await probe.query("ROLLBACK");
       await prelocker.query("ROLLBACK");
     } catch (error) {
-      if (probe) await probe.query("ROLLBACK").catch(() => undefined);
-      if (prelocker) await prelocker.query("ROLLBACK").catch(() => undefined);
+      await probe.query("ROLLBACK").catch(() => undefined);
+      await prelocker.query("ROLLBACK").catch(() => undefined);
       throw error;
     } finally {
-      // Each successful checkout is released independently. If the second
-      // checkout fails, the first client still cannot escape this finally.
-      probe?.release();
-      prelocker?.release();
+      probe.release();
+      prelocker.release();
     }
   });
 
