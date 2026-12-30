@@ -1,25 +1,50 @@
+import { generateKeyPairSync, sign } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
   consumeAutomatedOwnerReviewReceipt,
   type AutomatedOwnerReviewReplayRecord,
   type AutomatedOwnerReviewReplayStore,
 } from "../automatedOwnerReviewReplayService.js";
-import type { AutomatedOwnerReviewReceiptPayload } from "../automatedOwnerReviewReceipt.js";
 
 const now = 1_800_000_000_000;
-const payload: AutomatedOwnerReviewReceiptPayload = {
-  policyVersion: "1",
-  reviewerPrincipal: "cst-owner-reviewer",
+const expected = {
   repository: "Travelintrips/Core-AI-Foundation",
   pullRequestNumber: 2077,
   baseSha: "a".repeat(40),
   headSha: "b".repeat(40),
   diffSha256: "c".repeat(64),
-  verdict: "APPROVED",
-  findingsDigest: "d".repeat(64),
-  issuedAt: new Date(now - 1000).toISOString(),
-  nonce: "nonce_12345678901234567890",
 };
+const keys = generateKeyPairSync("ed25519");
+const publicKeyPem = keys.publicKey.export({ type: "spki", format: "pem" }).toString();
+
+function signedReceipt(nonce: string, issuedAt = new Date(now - 1000).toISOString()) {
+  const payload = {
+    policyVersion: "1",
+    reviewerPrincipal: "cst-owner-reviewer",
+    ...expected,
+    verdict: "APPROVED" as const,
+    findingsDigest: "d".repeat(64),
+    issuedAt,
+    nonce,
+  };
+  const canonical = JSON.stringify({
+    policyVersion: payload.policyVersion,
+    reviewerPrincipal: payload.reviewerPrincipal,
+    repository: payload.repository,
+    pullRequestNumber: payload.pullRequestNumber,
+    baseSha: payload.baseSha,
+    headSha: payload.headSha,
+    diffSha256: payload.diffSha256,
+    verdict: payload.verdict,
+    findingsDigest: payload.findingsDigest,
+    issuedAt: payload.issuedAt,
+    nonce: payload.nonce,
+  });
+  return {
+    ...payload,
+    signature: sign(null, Buffer.from(canonical), keys.privateKey).toString("base64url"),
+  };
+}
 
 function memoryStore(): AutomatedOwnerReviewReplayStore {
   const keys = new Set<string>();
@@ -36,13 +61,14 @@ function memoryStore(): AutomatedOwnerReviewReplayStore {
 }
 
 describe("automated Owner review replay consumption", () => {
-  it("consumes one verified receipt once", async () => {
+  it("verifies and consumes one signed receipt once", async () => {
     const store = memoryStore();
+    const receipt = signedReceipt("nonce_12345678901234567890");
     expect(await consumeAutomatedOwnerReviewReceipt({
-      payload, signature: "signature", store, now,
+      receipt, expected, publicKeyPem, store, now,
     })).toEqual({ consumed: true, reason: "CONSUMED" });
     expect(await consumeAutomatedOwnerReviewReceipt({
-      payload, signature: "signature", store, now,
+      receipt, expected, publicKeyPem, store, now,
     })).toEqual({ consumed: false, reason: "REPLAY_OR_DUPLICATE" });
   });
 
@@ -52,27 +78,56 @@ describe("automated Owner review replay consumption", () => {
       async insertIfAbsent() { writes += 1; return true; },
     };
     expect(await consumeAutomatedOwnerReviewReceipt({
-      payload: { ...payload, issuedAt: new Date(now - 11 * 60_000).toISOString() },
-      signature: "signature", store, now,
+      receipt: signedReceipt("nonce_12345678901234567890", new Date(now - 11 * 60_000).toISOString()),
+      expected, publicKeyPem, store, now,
     })).toEqual({ consumed: false, reason: "EXPIRED" });
     expect(writes).toBe(0);
   });
 
   it("allows only one winner under concurrent duplicate submissions", async () => {
     const store = memoryStore();
+    const receipt = signedReceipt("nonce_12345678901234567890");
     const results = await Promise.all(Array.from({ length: 20 }, () =>
-      consumeAutomatedOwnerReviewReceipt({ payload, signature: "signature", store, now }),
+      consumeAutomatedOwnerReviewReceipt({ receipt, expected, publicKeyPem, store, now }),
     ));
     expect(results.filter((result) => result.consumed)).toHaveLength(1);
   });
 
-  it("treats a different signature over the same nonce as replay", async () => {
-    const store = memoryStore();
+  it("rejects a forged signature without touching the store", async () => {
+    let writes = 0;
+    const store: AutomatedOwnerReviewReplayStore = {
+      async insertIfAbsent() { writes += 1; return true; },
+    };
+    const receipt = signedReceipt("nonce_12345678901234567890");
     expect(await consumeAutomatedOwnerReviewReceipt({
-      payload, signature: "signature-a", store, now,
+      receipt: { ...receipt, signature: "A".repeat(86) },
+      expected, publicKeyPem, store, now,
+    })).toEqual({ consumed: false, reason: "INVALID_RECEIPT" });
+    expect(writes).toBe(0);
+  });
+
+  it("rejects a changed PR head without touching the store", async () => {
+    let writes = 0;
+    const store: AutomatedOwnerReviewReplayStore = {
+      async insertIfAbsent() { writes += 1; return true; },
+    };
+    expect(await consumeAutomatedOwnerReviewReceipt({
+      receipt: signedReceipt("nonce_12345678901234567890"),
+      expected: { ...expected, headSha: "e".repeat(40) },
+      publicKeyPem, store, now,
+    })).toEqual({ consumed: false, reason: "INVALID_RECEIPT" });
+    expect(writes).toBe(0);
+  });
+
+  it("treats a different valid signature over the same nonce as replay", async () => {
+    const store = memoryStore();
+    const first = signedReceipt("nonce_12345678901234567890");
+    const second = signedReceipt("nonce_12345678901234567890", new Date(now - 2000).toISOString());
+    expect(await consumeAutomatedOwnerReviewReceipt({
+      receipt: first, expected, publicKeyPem, store, now,
     })).toEqual({ consumed: true, reason: "CONSUMED" });
     expect(await consumeAutomatedOwnerReviewReceipt({
-      payload, signature: "signature-b", store, now,
+      receipt: second, expected, publicKeyPem, store, now,
     })).toEqual({ consumed: false, reason: "REPLAY_OR_DUPLICATE" });
   });
 });
