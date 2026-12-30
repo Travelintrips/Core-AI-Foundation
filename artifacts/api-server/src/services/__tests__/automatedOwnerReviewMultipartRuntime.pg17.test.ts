@@ -24,7 +24,8 @@ import {completeAutomatedOwnerReviewAtomically} from "../automatedOwnerReviewCom
 import {renewDelegatedOwnerReviewerCredential} from "../automatedOwnerReviewerCredentialRenewalService.js";
 import {ownerReviewerRenewalDelegation} from "../automatedOwnerReviewerCredentialPolicy.js";
 const enabled=process.env.OWNER_REVIEW_MULTIPART_PG17_QA==="true";
-const pool=(storage as unknown as {__pool:{query:(sql:string,args?:unknown[])=>Promise<{rows:Record<string,unknown>[]}>;end:()=>Promise<void>}}).__pool;
+type QaQuery = (sql:string,args?:unknown[])=>Promise<{rows:Record<string,unknown>[]}>;
+const pool=(storage as unknown as {__pool:{query:QaQuery;connect:()=>Promise<{query:QaQuery;release:()=>void}>;end:()=>Promise<void>}}).__pool;
 const sha=(s:string)=>createHash("sha256").update(s,"utf8").digest("hex");
 const files=[{path:"src/a.ts",diffText:"@@ -0,0 +1,1200 @@\n"+("+const test = true;\n").repeat(1200)}];
 const canonicalDiff=github.canonicalizeOwnerReviewDiff(files);
@@ -100,15 +101,45 @@ afterAll(async()=>{if(enabled){vi.unstubAllEnvs();vi.restoreAllMocks();await poo
   await pool.query("INSERT INTO ai_platform.ai_agent_service_tokens(id,name,token_hash,scopes,expires_at,metadata) VALUES($1,'cst-owner-reviewer',$2,ARRAY['agent:presence','agent:work'],$3,$4::jsonb)",[id,tokenHash,expiration,JSON.stringify(metadata)]);
   const caller={id,name:"cst-owner-reviewer",authenticatedTokenHash:tokenHash,expiresAt:expiration};
   const count=async()=>Number((await pool.query("SELECT count(*)::int AS count FROM ai_platform.ai_audit_logs")).rows[0].count);
-  await Promise.all([renewDelegatedOwnerReviewerCredential(caller),renewDelegatedOwnerReviewerCredential(caller)]);
+  expect((await Promise.all([renewDelegatedOwnerReviewerCredential(caller),renewDelegatedOwnerReviewerCredential(caller)])).sort()).toEqual(["cas_lost","renewed"]);
   expect(await count()).toBe(1);
   await pool.query("UPDATE ai_platform.ai_agent_service_tokens SET expires_at=$1,is_active=false WHERE id=$2",[expiration,id]);
-  await renewDelegatedOwnerReviewerCredential(caller);
+  expect(await renewDelegatedOwnerReviewerCredential(caller)).toBe("cas_lost");
   expect(await count()).toBe(1);
   await pool.query("UPDATE ai_platform.ai_agent_service_tokens SET is_active=true,token_hash=$1 WHERE id=$2",[sha("new-generation"),id]);
-  await renewDelegatedOwnerReviewerCredential(caller);
+  expect(await renewDelegatedOwnerReviewerCredential(caller)).toBe("cas_lost");
   expect(await count()).toBe(1);
   await pool.query("UPDATE ai_platform.ai_agent_service_tokens SET token_hash=$1 WHERE id=$2",[tokenHash,id]);
+  await pool.query("UPDATE ai_platform.ai_agent_service_tokens SET metadata=$1::jsonb WHERE id=$2",[JSON.stringify({}),id]);
+  expect(await renewDelegatedOwnerReviewerCredential(caller)).toBe("denied");
+  expect(await count()).toBe(1);
+  await pool.query("UPDATE ai_platform.ai_agent_service_tokens SET metadata=$1::jsonb WHERE id=$2",[JSON.stringify(metadata),id]);
+  expect(await renewDelegatedOwnerReviewerCredential({...caller,expiresAt:new Date(Date.now()+8*86_400_000)})).toBe("not_applicable");
+  // An authenticated token expiring while queued on the same row must not
+  // be revived. Observe the lock waiter before allowing the clock to pass it.
+  const shortExpiry=new Date(Date.now()+2000);
+  await pool.query("UPDATE ai_platform.ai_agent_service_tokens SET expires_at=$1 WHERE id=$2",[shortExpiry,id]);
+  const blocker=await pool.connect();
+  let queued:Promise<unknown>|undefined;
+  try {
+    await blocker.query("BEGIN");
+    await blocker.query("SELECT id FROM ai_platform.ai_agent_service_tokens WHERE id=$1 FOR UPDATE",[id]);
+    queued=renewDelegatedOwnerReviewerCredential({...caller,expiresAt:shortExpiry});
+    let waiting=false;
+    for(let i=0;i<40&&!waiting;i++){
+      waiting=(await pool.query("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query ILIKE '%ai_agent_service_tokens%' AND pid<>pg_backend_pid()) AS waiting")).rows[0].waiting===true;
+      if(!waiting)await new Promise(resolve=>setTimeout(resolve,25));
+    }
+    expect(waiting).toBe(true);
+    await new Promise(resolve=>setTimeout(resolve,Math.max(0,shortExpiry.getTime()-Date.now()+50)));
+  } finally {
+    await blocker.query("ROLLBACK");
+    blocker.release();
+  }
+  expect(await queued).toBe("cas_lost");
+  expect(((await pool.query("SELECT expires_at FROM ai_platform.ai_agent_service_tokens WHERE id=$1",[id])).rows[0].expires_at as Date).getTime()).toBe(shortExpiry.getTime());
+  expect(await count()).toBe(1);
+  await pool.query("UPDATE ai_platform.ai_agent_service_tokens SET expires_at=$1 WHERE id=$2",[expiration,id]);
   await pool.query("ALTER TABLE ai_platform.ai_audit_logs ADD CONSTRAINT reject_test_audit CHECK (false) NOT VALID");
   await expect(renewDelegatedOwnerReviewerCredential(caller)).rejects.toThrow();
   expect(((await pool.query("SELECT expires_at FROM ai_platform.ai_agent_service_tokens WHERE id=$1",[id])).rows[0].expires_at as Date).getTime()).toBe(expiration.getTime());

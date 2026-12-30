@@ -1607,8 +1607,16 @@ router.post(
     try {
       const result = await heartbeatExternalAgent({ clientId, ...body.data });
       if (clientId === AUTOMATED_OWNER_REVIEWER_CLIENT_ID && body.data.health === "healthy") {
-        try { await renewDelegatedOwnerReviewerCredential(caller); }
-        catch { logger.warn("[agent-runtime] delegated reviewer credential renewal not confirmed"); }
+        try {
+          const outcome = await renewDelegatedOwnerReviewerCredential(caller);
+          // Denied/CAS-lost attempts are observable without appending a database
+          // audit row on every heartbeat. Successful mutations are audited atomically.
+          if (outcome === "cas_lost" || outcome === "denied") {
+            logger.warn({ outcome, clientId, credentialId: caller?.id }, "[agent-runtime] delegated reviewer credential renewal not confirmed");
+          }
+        } catch {
+          logger.warn({ clientId, credentialId: caller?.id }, "[agent-runtime] delegated reviewer credential renewal failed");
+        }
       }
       res.json(result);
     } catch (error) {
