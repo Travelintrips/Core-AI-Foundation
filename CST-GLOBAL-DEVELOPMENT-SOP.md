@@ -46,3 +46,26 @@ Simpan dalam penyimpanan job persisten Core AI melalui API atau konektor yang di
 Jalankan satu job baca-saja melalui GPT02 DEV. Buktikan klasifikasi, pembacaan versi SOP, dan konektivitas normal. Simulasikan gangguan sementara di DEV, verifikasi klasifikasi, kirim handoff ke OpenClaw yang terautentikasi dan periksa hasil kembali ke GPT02. Buktikan pemulihan dari checkpoint, deduplikasi request, penyimpanan bukti, pembacaan lintas sesi berizin dan penolakan tanpa izin. Catat target DEV dan bukti bahwa alur uji tidak melakukan mutasi PROD.
 
 Bedakan uji unit, verifikasi source, simulasi, CI, dan E2E runtime. Status selesai memerlukan bukti untuk seluruh kriteria job. Ketika akses benar-benar terblokir, simpan penyebab, hasil pemeriksaan dan satu tindakan yang dibutuhkan untuk melanjutkan.
+
+## Automated Owner Review — Human-last (Owner directive, 2026-12-30)
+
+### Policy
+- Routine pull-request review SHOULD be performed by the existing automated review control plane, without waiting for a routine manual review from bizportal or another human reviewer, where the repository's effective rules and permissions permit this.
+- The automated reviewer MUST use a distinct, attributable machine identity (for example, `cst-owner-reviewer`). It MUST NOT impersonate the Owner, bizportal, or any human account, and MUST NOT manufacture a human approval, signature, or receipt.
+- The review result MUST be bound to the exact repository, pull-request number, head commit SHA, reviewer identity/version, policy version, timestamp, and evidence references. A changed head SHA invalidates the prior review result and requires a fresh review of the new commit.
+- The review MUST cover the diff and relevant surrounding implementation, architecture/dependencies, security/privacy, data integrity, regression risk, tests/CI, and applicable repository policy. Routine checks SHOULD be deterministic; model reasoning is supplementary and cannot override failed deterministic gates.
+- Allowed verdicts are `APPROVED`, `REVISE`, and `REJECT`. Missing, stale, contradictory, unverifiable, or incomplete evidence MUST produce `BLOCKED` / `UNKNOWN_UNVERIFIED`, never an inferred approval.
+- The result and its provenance MUST be persisted as an auditable, integrity-protected receipt. The verifier MUST independently validate receipt integrity, reviewer identity, commit binding, and evidence references. A narrative response or GitHub comment alone is not proof of a valid review.
+
+### Authority boundaries
+- Automated Owner Review is a technical/policy review result. It is NOT a human GitHub approval and MUST NOT be represented as one.
+- Do not weaken or bypass branch protection, rulesets, required status checks, code-owner requirements, security gates, or any human approval that is explicitly required by the effective repository policy or by law/contract.
+- Routine manual review may be removed from a repository's required-review configuration ONLY through a separately authorized repository-administration change, after verifying that the automated review is enforced as a required, non-spoofable check and that critical-path human approvals remain intact. Until then, the existing required approval remains a hard gate.
+- Automated review MUST NOT merge, deploy, authorize production access, approve destructive database changes, or grant credentials merely because its verdict is `APPROVED`. Those actions retain their independent authorization and verification gates.
+- Critical changes (including authentication/authorization, secrets, security controls, database migrations/data deletion, billing/payments, production infrastructure, and workflow/branch-protection policy) MUST retain the applicable independent review and explicit human authorization required by repository policy.
+
+### Implementation and adoption
+- Extend existing reviewer, CI, receipt, and OpenClaw/Core AI components; do not create duplicate review pipelines or rerun checks that remain valid for the same commit and configuration.
+- Adopt and validate this policy first in Core AI Foundation / AI Task Hub DEV. Each application repository must be checked for its actual workflows, branch protection/rulesets, required checks, and critical paths before enabling enforcement there.
+- Until a repository-specific enforcement check is implemented, tested, and made required under its existing protection model, this document is a governing policy but does not claim that automatic review is already active in that repository.
+- Acceptance requires tests for valid and invalid receipts, stale-SHA rejection, identity/provenance validation, duplicate-event idempotency, fail-closed behavior, critical-path escalation, and proof that merge/deployment gates are unchanged.
