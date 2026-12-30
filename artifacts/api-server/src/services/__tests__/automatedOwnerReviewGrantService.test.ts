@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   AUTOMATED_OWNER_REVIEW_GRANT_TTL_MS,
   validateAutomatedOwnerReviewGrantBinding,
+  isAutomatedOwnerReviewerDispatchEligible,
 } from "../automatedOwnerReviewGrantService.js";
 
 const valid = {
@@ -31,5 +32,27 @@ describe("Automated Owner review grant binding", () => {
 
   it("uses a short ten-minute grant lifetime", () => {
     expect(AUTOMATED_OWNER_REVIEW_GRANT_TTL_MS).toBe(600_000);
+  });
+});
+
+describe("Automated Owner reviewer readiness gate", () => {
+  it("permits dispatch only for an active healthy registered reviewer", () => {
+    expect(isAutomatedOwnerReviewerDispatchEligible([{
+      clientId: "cst-owner-reviewer",
+      presenceState: "ACTIVE",
+      reportedHealth: "healthy",
+      eligible: true,
+    }])).toBe(true);
+  });
+
+  it("fails closed when reviewer is absent, stale, degraded, or ineligible", () => {
+    for (const snapshot of [
+      [],
+      [{ clientId: "cst-owner-reviewer", presenceState: "UNAVAILABLE", reportedHealth: "healthy", eligible: false }],
+      [{ clientId: "cst-owner-reviewer", presenceState: "ACTIVE", reportedHealth: "degraded", eligible: false }],
+      [{ clientId: "openclaw-vps-main", presenceState: "ACTIVE", reportedHealth: "healthy", eligible: true }],
+    ]) {
+      expect(isAutomatedOwnerReviewerDispatchEligible(snapshot)).toBe(false);
+    }
   });
 });
