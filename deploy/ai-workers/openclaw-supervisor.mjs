@@ -62,7 +62,6 @@ function ensureGatewayControlUiOrigins() {
     workspace: reviewerWorkspace,
     agentDir: reviewerAgentDir,
     model: "ai-core/ai-core-agent",
-    newSessionPermissionMode: "read-only",
     subagents: { ...(reviewerEntry.subagents || {}), allowAgents: [] },
     tools: {
       ...(reviewerEntry.tools || {}),
