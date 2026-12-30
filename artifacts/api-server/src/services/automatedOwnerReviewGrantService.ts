@@ -232,6 +232,27 @@ export async function dispatchAutomatedOwnerReviewWithGrant(input: {
 }
 
 
+export function isAutomatedOwnerReviewGitHubEventEligible(input: {
+  action: string;
+  repository: string;
+  baseBranch: string;
+  draft: boolean;
+  headRepository: string;
+  baseSha: string;
+  headSha: string;
+  pullRequestNumber: number;
+}, allowedRepositories: string[]): boolean {
+  return allowedRepositories.includes(input.repository) &&
+    ["opened", "reopened", "synchronize", "ready_for_review"].includes(input.action) &&
+    !input.draft &&
+    input.baseBranch === "main" &&
+    input.headRepository === input.repository &&
+    /^[a-f0-9]{40}$/.test(input.baseSha) &&
+    /^[a-f0-9]{40}$/.test(input.headSha) &&
+    Number.isSafeInteger(input.pullRequestNumber) &&
+    input.pullRequestNumber > 0;
+}
+
 /**
  * One-time Owner policy activation (APP_ENV=development,
  * CST_AUTOMATED_OWNER_REVIEW_ENABLED=true, signer key configured, and an
@@ -256,13 +277,11 @@ export async function dispatchAutomatedOwnerReviewForGitHubEvent(input: {
   if (!allowedRepositories.includes(input.repository)) {
     return { dispatched: false as const, reason: "REPOSITORY_NOT_ALLOWLISTED" };
   }
-  if (!["opened", "reopened", "synchronize", "ready_for_review"].includes(input.action) ||
-      input.draft || input.baseBranch !== "main" ||
-      input.headRepository !== input.repository ||
-      !/^[a-f0-9]{40}$/.test(input.baseSha) ||
-      !/^[a-f0-9]{40}$/.test(input.headSha) ||
-      !Number.isSafeInteger(input.pullRequestNumber) || input.pullRequestNumber <= 0) {
+  if (!isAutomatedOwnerReviewGitHubEventEligible(input, allowedRepositories)) {
     return { dispatched: false as const, reason: "PULL_REQUEST_EVENT_NOT_ELIGIBLE" };
+  }
+  if (!process.env["CST_OWNER_REVIEWER_PRIVATE_KEY"]?.includes("PRIVATE KEY")) {
+    throw new Error("AUTOMATED_OWNER_REVIEW_SIGNING_KEY_NOT_CONFIGURED");
   }
 
   const binding = await fetchVerifiedOwnerReviewDiff({
