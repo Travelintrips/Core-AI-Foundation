@@ -23,6 +23,7 @@ import {
   AUTOMATED_OWNER_REVIEWER_TOKEN_SCOPE,
   automatedOwnerReviewerCredentialExpiry,
   validateAutomatedOwnerReviewerCredentialRequest,
+  isAutomatedOwnerReviewerIdentityAllowed,
 } from "../services/automatedOwnerReviewerCredentialPolicy.js";
 
 const router = Router();
@@ -302,6 +303,18 @@ const ExternalAgentWorkRenewRequest = z.object({
   claimToken: z.string().uuid(),
   leaseSeconds: z.number().int().min(30).max(300).optional(),
 }).strict();
+
+function enforceAutomatedOwnerReviewerIdentity(
+  res: import("express").Response,
+  requestedClientId: string,
+): boolean {
+  const service = res.locals["aiAgentService"] as { name?: string } | undefined;
+  if (!isAutomatedOwnerReviewerIdentityAllowed(service?.name, requestedClientId)) {
+    res.status(403).json({ error: "AGENT_SERVICE_PRINCIPAL_MISMATCH" });
+    return false;
+  }
+  return true;
+}
 
 const ChatCompletionRequest = z.object({
   model: z.string().min(1).max(200),
@@ -658,6 +671,7 @@ router.post(
       res.status(400).json({ error: parsed.error.message });
       return;
     }
+    if (!enforceAutomatedOwnerReviewerIdentity(res, parsed.data.clientId)) return;
     const rule = (await import("../services/externalAgentRegistryService.js")).getExternalAgentRule(parsed.data.clientId);
     if (!rule) {
       res.status(404).json({ error: "Unknown external agent client ID" });
@@ -696,6 +710,7 @@ router.post(
       res.status(400).json({ error: parsed.error.message });
       return;
     }
+    if (!enforceAutomatedOwnerReviewerIdentity(res, parsed.data.clientId)) return;
     const renewed = await renewCodingBridgeCommandClaim({
       commandId: commandId.data,
       ...parsed.data,
@@ -718,6 +733,7 @@ router.post(
       res.status(400).json({ error: parsed.error.message });
       return;
     }
+    if (!enforceAutomatedOwnerReviewerIdentity(res, parsed.data.clientId)) return;
     const result = await completeCodingBridgeCommand({
       commandId: commandId.data,
       ...parsed.data,
