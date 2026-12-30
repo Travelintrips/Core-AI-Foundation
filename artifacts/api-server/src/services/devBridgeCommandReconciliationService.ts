@@ -117,10 +117,17 @@ function commandSnapshotFromRpc(value: unknown, expectedCommandId: string): Brid
     return { id: item["id"], kind: item["kind"], acknowledgedAt: null };
   });
   return {
-    id: value["id"], externalCommandId: value["externalCommandId"], source: value["source"],
-    commandType: value["commandType"], status: value["status"], taskId: value["taskId"],
-    instruction: value["instruction"], createdAt: parseIsoTimestamp(value["createdAt"], "createdAt"),
-    metadata: value["metadata"], authority: value["authority"], responses,
+    id: value["id"] as string,
+    externalCommandId: value["externalCommandId"] as string,
+    source: value["source"] as string,
+    commandType: value["commandType"] as string,
+    status: value["status"] as string,
+    taskId: value["taskId"] as string | null,
+    instruction: value["instruction"] as string,
+    createdAt: parseIsoTimestamp(value["createdAt"], "createdAt"),
+    metadata: value["metadata"] as Record<string, unknown>,
+    authority: value["authority"] as Record<string, unknown>,
+    responses,
   };
 }
 
@@ -128,7 +135,7 @@ async function loadOwnerPreview(commandId: string): Promise<
   | { found: false; commandId: string }
   | { found: true; command: BridgeReconciliationCommandSnapshot; ledgerEntryId: string | null }
 > {
-  const result = await callDevReconciliationRpc<OwnerPreviewRpcResult>(
+  const result: unknown = await callDevReconciliationRpc<unknown>(
     "preview_dev_bridge_command_reconciliation_rpc",
     { p_command_id: commandId },
   );
