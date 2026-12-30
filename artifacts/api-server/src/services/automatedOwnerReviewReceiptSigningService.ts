@@ -47,6 +47,8 @@ export function signAutomatedOwnerReviewCandidate(input: {
   if (!isAutomatedOwnerReviewEnabled(env)) {
     throw new Error("AUTOMATED_OWNER_REVIEW_DISABLED");
   }
+  // This is a dedicated non-human reviewer-service key, never the Owner private signing key.
+  // Provision it only through the Owner-authorized reviewer secret workflow.
   const privateKeyPem = env["CST_OWNER_REVIEWER_PRIVATE_KEY"];
   const publicKeyPem = env["CST_OWNER_REVIEWER_PUBLIC_KEY"];
   if (!privateKeyPem || !publicKeyPem) {
