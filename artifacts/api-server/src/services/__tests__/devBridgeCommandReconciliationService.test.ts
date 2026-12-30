@@ -162,6 +162,39 @@ describe("DEV bridge reconciliation service", () => {
     expect(JSON.parse(String(init.body))).toEqual({ p_command_id: commandId });
   });
 
+  it("rejects malformed nested response UUIDs and empty response kinds", async () => {
+    mocks.fetch.mockResolvedValueOnce(new Response(JSON.stringify({
+      found: true, commandId, snapshot: { ...rpcSnapshot(), responses: [{ id: "", kind: "ACK", acknowledgedAt: null }] },
+      ledgerEntryId: null,
+    }), { status: 200 }));
+    await expect(previewDevBridgeCommandReconciliation(commandId))
+      .rejects.toThrow("DEV Owner preview RPC returned invalid response 0");
+  });
+
+  it("rejects malformed SQL wire timestamps instead of normalizing them", async () => {
+    mocks.fetch.mockResolvedValueOnce(new Response(JSON.stringify({
+      found: true, commandId, snapshot: { ...rpcSnapshot(), createdAt: "December 2, 2026" },
+      ledgerEntryId: null,
+    }), { status: 200 }));
+    await expect(previewDevBridgeCommandReconciliation(commandId))
+      .rejects.toThrow("DEV Owner preview RPC returned invalid createdAt");
+  });
+
+  it("sets redirect:error on both preview and record RPC requests", async () => {
+    const preview = await previewDevBridgeCommandReconciliation(commandId);
+    if (!preview.found) throw new Error("expected command preview");
+    mocks.rpcResult = {
+      recorded: true, alreadyRecorded: false,
+      ledgerEntryId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      commandId, outcome: "CANCELLED_NOT_EXECUTED", fingerprint: preview.fingerprint,
+    };
+    await recordDevBridgeCommandReconciliation({ commandId, expectedFingerprint: preview.fingerprint, reason, actor });
+    expect(mocks.fetch.mock.calls).toHaveLength(2);
+    for (const [, init] of mocks.fetch.mock.calls) {
+      expect((init as RequestInit).redirect).toBe("error");
+    }
+  });
+
   it("rejects preview envelopes whose command ID does not match the request", async () => {
     mocks.fetch.mockResolvedValueOnce(new Response(JSON.stringify({
       found: true, commandId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
