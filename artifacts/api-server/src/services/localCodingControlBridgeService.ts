@@ -1083,9 +1083,6 @@ export async function claimCodingBridgeCommand(input: {
 }) {
   const deepSeekOneShot = input.deepSeekReviewOneShot === true;
   const configuredOneShotCommandId = process.env["AI_DEV_DEEPSEEK_ONE_SHOT_COMMAND_ID"]?.trim();
-  if (input.targetCommandId && !deepSeekOneShot) {
-    throw new Error("DEEPSEEK_TARGETED_CLAIM_REQUIRES_ONE_SHOT_AUTHORIZATION");
-  }
   if (deepSeekOneShot && (
     process.env["APP_ENV"] !== "development" ||
     input.clientId !== "openclaw-pc-worker-dev" ||

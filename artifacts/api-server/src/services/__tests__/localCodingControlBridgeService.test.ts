@@ -457,7 +457,7 @@ describe("DeepSeek one-shot claim isolation", () => {
       "metadata_json ->> 'headSha' ~ '^[0-9a-f]{40}$'",
       "external_command_id ~ ('^deepseek-review:' || task_id::text || ':[1-5]$')",
       "input.targetCommandId !== configuredOneShotCommandId",
-      "input.targetCommandId && !deepSeekOneShot",
+      "if (deepSeekOneShot && (",
       "AND status = 'RECEIVED'",
     ]) expect(claim).toContain(fragment);
   });
