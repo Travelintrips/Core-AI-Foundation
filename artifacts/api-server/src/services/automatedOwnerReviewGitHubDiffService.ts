@@ -75,9 +75,10 @@ export async function fetchVerifiedOwnerReviewDiff(input: {
   }
 
   const env = input.env ?? process.env;
-  const token = env["AI_CODING_GITHUB_TOKEN"]?.trim() ||
-    env["GITHUB_TOKEN"]?.trim() ||
-    env["GH_TOKEN"]?.trim() || "";
+  const token = env["CST_OWNER_REVIEW_GITHUB_READ_TOKEN"]?.trim() || "";
+  if (!input.client && !token) {
+    throw new Error("OWNER_REVIEW_GITHUB_READ_TOKEN_MISSING");
+  }
   const client = input.client ?? createGitHubApiClient(token);
   const { owner, repo } = parseGitHubRepository(input.repository);
   const base = "/repos/" + encodeURIComponent(owner) + "/" + encodeURIComponent(repo);
