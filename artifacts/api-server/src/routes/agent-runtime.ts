@@ -70,6 +70,9 @@ router.post("/ai/agent-runtime/credentials", ...credentialAdmin, requireSameOrig
   const parsed = CredentialCreate.safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: "Invalid worker name or scopes" }); return; }
   const isReviewer = parsed.data.name === AUTOMATED_OWNER_REVIEWER_CLIENT_ID;
+  if (isReviewer && req.internalUser?.role !== "owner") {
+    res.status(403).json({ error: "OWNER_ROLE_REQUIRED_FOR_REVIEWER_CREDENTIAL" }); return;
+  }
   if (isReviewer && !validateAutomatedOwnerReviewerCredentialRequest(parsed.data).valid) {
     res.status(400).json({ error: "REVIEWER_CREDENTIAL_SCOPE_INVALID" }); return;
   }
@@ -155,6 +158,10 @@ router.post("/ai/agent-runtime/credentials/:id/revoke", ...credentialAdmin, requ
   if (!candidate?.name.startsWith("openclaw-pc-worker-") &&
       candidate?.name !== AUTOMATED_OWNER_REVIEWER_CLIENT_ID) {
     res.status(404).json({ error: "Worker credential not found" }); return;
+  }
+  if (candidate.name === AUTOMATED_OWNER_REVIEWER_CLIENT_ID &&
+      req.internalUser?.role !== "owner") {
+    res.status(403).json({ error: "OWNER_ROLE_REQUIRED_FOR_REVIEWER_CREDENTIAL" }); return;
   }
   const [row] = await db.update(aiAgentServiceTokensTable)
     .set({ isActive: false, updatedAt: new Date() })
