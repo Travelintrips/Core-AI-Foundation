@@ -23,7 +23,7 @@ PROD baseline and post-deployment SHA: `1539dea1bdb833dcb28c6fd9ad03a4120320a9ec
 - An Owner internal session with role `owner`, re-read from the user database by `requireAuth`, completed password-change gate, exact DEV host and same-origin POST is required to append the ledger row.
 - The worker claim query excludes commands present in the ledger. The database command trigger rejects every UPDATE/DELETE to a reconciled command, including claim/status changes.
 - The reconciliation transaction locks the command and its response rows before evaluating the ACK snapshot. A response trigger serializes new response inserts on the parent command row and rejects all response INSERT/UPDATE/DELETE after reconciliation.
-- Duplicate recording is idempotent for the same command and snapshot fingerprint, including a concurrent same-fingerprint insert. A changed snapshot requires a new preview and is never silently accepted.
+- Duplicate recording is idempotent only when command, snapshot fingerprint, outcome, reason, Owner user ID, and normalized Owner email all match the existing ledger row, including a concurrent same-fingerprint insert. A replay with a different reason or actor returns `ALREADY_RECONCILED`; a changed snapshot requires a new preview and is never silently accepted.
 
 ## Migration handling — DEV ONLY
 
