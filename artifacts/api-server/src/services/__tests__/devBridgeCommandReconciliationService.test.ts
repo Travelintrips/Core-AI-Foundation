@@ -153,6 +153,24 @@ describe("DEV bridge reconciliation service", () => {
     expect(mocks.fetch).toHaveBeenCalledTimes(1);
   });
 
+  it("normalizes uppercase command UUIDs before preview RPC and response validation", async () => {
+    const upper = commandId.toUpperCase();
+    const result = await previewDevBridgeCommandReconciliation(upper);
+    expect(result).toMatchObject({ found: true, commandId });
+    expect(String(mocks.fetch.mock.calls[0]?.[0])).toContain("preview_dev_bridge_command_reconciliation_rpc");
+    const init = mocks.fetch.mock.calls[0]?.[1] as RequestInit;
+    expect(JSON.parse(String(init.body))).toEqual({ p_command_id: commandId });
+  });
+
+  it("rejects preview envelopes whose command ID does not match the request", async () => {
+    mocks.fetch.mockResolvedValueOnce(new Response(JSON.stringify({
+      found: true, commandId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      snapshot: rpcSnapshot(), ledgerEntryId: null,
+    }), { status: 200 }));
+    await expect(previewDevBridgeCommandReconciliation(commandId))
+      .rejects.toThrow("DEV Owner preview RPC returned an invalid response envelope");
+  });
+
   it("rejects an HTTP 200 RPC response that is not valid JSON", async () => {
     mocks.fetch.mockResolvedValueOnce(new Response("not-json", { status: 200 }));
     await expect(previewDevBridgeCommandReconciliation(commandId))
