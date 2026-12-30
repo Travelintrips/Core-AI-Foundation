@@ -23,6 +23,7 @@ OPENCLAW_URL = os.environ.get(
     "http://openclaw:18789",
 ).rstrip("/")
 OPENCLAW_TOKEN = os.environ.get("OPENCLAW_GATEWAY_TOKEN", "").strip()
+OPENCLAW_AGENT_ID = os.environ.get("OPENCLAW_AGENT_ID", "main").strip() or "main"
 REGISTER_PRESENCE = os.environ.get("AI_CORE_AGENT_REGISTER_PRESENCE", "false").strip().lower() == "true"
 HEARTBEAT_SECONDS = max(15, min(120, int(os.environ.get("AI_CORE_AGENT_HEARTBEAT_SECONDS", "60"))))
 
@@ -246,13 +247,13 @@ def run_openclaw(work):
         "POST",
         OPENCLAW_URL + "/v1/responses",
         {
-            "model": "openclaw/main",
+            "model": "openclaw/" + OPENCLAW_AGENT_ID,
             "input": str(work["instruction"]),
             "user": "ai-core-external-agent",
         },
         headers={
             "authorization": "Bearer " + OPENCLAW_TOKEN,
-            "x-openclaw-agent-id": "main",
+            "x-openclaw-agent-id": OPENCLAW_AGENT_ID,
         },
         timeout=TIMEOUT_SECONDS,
     )
@@ -278,7 +279,7 @@ def run_openclaw(work):
             ("OpenClaw returned HTTP " + str(status) + (": " + detail if detail else ""))[:3000],
             {
                 "runtime": "openclaw-responses",
-                "agentId": "main",
+                "agentId": OPENCLAW_AGENT_ID,
                 "httpStatus": status,
                 "upstreamError": upstream_error,
             },
@@ -288,7 +289,7 @@ def run_openclaw(work):
         message = json.dumps(result, ensure_ascii=False)[:20000]
     return message[:20000], {
         "runtime": "openclaw-responses",
-        "agentId": "main",
+        "agentId": OPENCLAW_AGENT_ID,
     }
 
 
