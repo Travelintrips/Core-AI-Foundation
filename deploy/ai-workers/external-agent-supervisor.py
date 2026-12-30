@@ -34,6 +34,9 @@ OPENCLAW_URL = os.environ.get(
     "http://openclaw:18789",
 ).rstrip("/")
 OPENCLAW_TOKEN = os.environ.get("OPENCLAW_GATEWAY_TOKEN", "").strip()
+OPENCLAW_AGENT_ID = os.environ.get("OPENCLAW_AGENT_ID", "main").strip() or "main"
+REGISTER_PRESENCE = os.environ.get("AI_CORE_AGENT_REGISTER_PRESENCE", "false").strip().lower() == "true"
+HEARTBEAT_SECONDS = max(15, min(120, int(os.environ.get("AI_CORE_AGENT_HEARTBEAT_SECONDS", "60"))))
 STATE_DIR = os.environ.get("AI_CORE_AGENT_STATE_DIR", "").strip()
 
 
@@ -154,6 +157,19 @@ def _ai_core(method, path, body=None):
         headers={"authorization": "Bearer " + TOKEN},
         timeout=30,
     )
+
+
+def heartbeat_presence():
+    if not REGISTER_PRESENCE:
+        return
+    status, payload = _ai_core(
+        "POST",
+        "/ai/agent-runtime/presence/" + CLIENT_ID + "/heartbeat",
+        {"health": "healthy", "version": "external-agent-supervisor",
+         "details": {"runtime": RUNTIME, "workerMode": "bounded"}},
+    )
+    if status < 200 or status >= 300:
+        raise RuntimeError("AI Core presence heartbeat HTTP " + str(status))
 
 
 def claim_work():
@@ -338,13 +354,13 @@ def run_openclaw(work):
         "POST",
         OPENCLAW_URL + "/v1/responses",
         {
-            "model": "openclaw/main",
+            "model": "openclaw/" + OPENCLAW_AGENT_ID,
             "input": str(work["instruction"]),
             "user": "ai-core-external-agent",
         },
         headers={
             "authorization": "Bearer " + OPENCLAW_TOKEN,
-            "x-openclaw-agent-id": "main",
+            "x-openclaw-agent-id": OPENCLAW_AGENT_ID,
         },
         timeout=TIMEOUT_SECONDS,
     )
@@ -370,7 +386,7 @@ def run_openclaw(work):
             ("OpenClaw returned HTTP " + str(status) + (": " + detail if detail else ""))[:3000],
             {
                 "runtime": "openclaw-responses",
-                "agentId": "main",
+                "agentId": OPENCLAW_AGENT_ID,
                 "httpStatus": status,
                 "upstreamError": upstream_error,
             },
@@ -384,7 +400,7 @@ def run_openclaw(work):
         )
     return message[:20000], {
         "runtime": "openclaw-responses",
-        "agentId": "main",
+        "agentId": OPENCLAW_AGENT_ID,
         "responseId": result.get("id"),
         "responseStatus": response_status,
         "commandId": str(work["commandId"]),
@@ -1024,7 +1040,18 @@ def canonical_publication_loop():
         time.sleep(15)
 
 
+def validate_runtime_route():
+    if CLIENT_ID == "cst-owner-reviewer":
+        if (RUNTIME != "openclaw" or OPENCLAW_AGENT_ID != "owner-review"
+                or API_BASE != "http://core-ai-dev:3000/api"
+                or OPENCLAW_URL != "http://openclaw:18789"):
+            raise RuntimeError("OWNER_REVIEWER_ROUTE_MISMATCH")
+    elif OPENCLAW_AGENT_ID == "owner-review":
+        raise RuntimeError("OWNER_REVIEWER_PRINCIPAL_MISMATCH")
+
+
 def main():
+    validate_runtime_route()
     if not TOKEN:
         raise RuntimeError("AI_CORE_SCOPED_AGENT_TOKEN is required")
 
@@ -1033,19 +1060,24 @@ def main():
     if canonical_publication_enabled():
         threading.Thread(target=canonical_publication_loop, name="gpt02-dev-canonical-publication", daemon=True).start()
     idle_streak = 0
+    last_heartbeat = 0.0
+    reviewer = CLIENT_ID == "cst-owner-reviewer"
     pending = load_pending()
     events = None
     draining = False
     while True:
         work = None
         try:
+            if REGISTER_PRESENCE and time.monotonic() - last_heartbeat >= HEARTBEAT_SECONDS:
+                heartbeat_presence()
+                last_heartbeat = time.monotonic()
             if pending:
                 mark_health("delivery_pending")
                 deliver_pending(pending)
                 pending = None
                 mark_health("ready")
                 continue
-            if not draining:
+            if not reviewer and not draining:
                 if events is None:
                     events = work_events()
                 next(events)
@@ -1055,6 +1087,9 @@ def main():
             work = claim_work()
             if not work:
                 draining = False
+                if reviewer:
+                    # The reviewer token intentionally has no event-stream or monitor access.
+                    time.sleep(RECONNECT_BASE_SECONDS)
                 continue
             idle_streak = 0
             print("claimed work client=" + CLIENT_ID + " command=" + str(work.get("commandId")), flush=True)

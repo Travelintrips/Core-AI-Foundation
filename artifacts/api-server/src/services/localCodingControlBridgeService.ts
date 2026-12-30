@@ -1071,7 +1071,11 @@ export async function claimCodingBridgeCommand(input: {
   targetCommandId?: string;
   leaseSeconds?: number;
   deepSeekReviewOneShot?: boolean;
+  ownerReviewClaim?: boolean;
 }) {
+  if ((input.clientId === "cst-owner-reviewer") !== (input.ownerReviewClaim === true)) {
+    return null;
+  }
   await ensureCodingControlBridgeTables();
   const leaseSeconds = boundedLeaseSeconds(
     input.leaseSeconds,
@@ -1103,6 +1107,20 @@ export async function claimCodingBridgeCommand(input: {
             AND metadata_json ->> 'noApi' = 'true'
             AND metadata_json ->> 'taskId' = task_id::text
             AND external_command_id ~ ('^deepseek-review:' || task_id::text || ':[1-2]$')
+          )
+        )
+        AND (
+          ${input.ownerReviewClaim !== true}::boolean
+          OR (
+            source = 'automated-owner-review'
+            AND command_type = 'EXTERNAL_AGENT_WORK'
+            AND task_id IS NULL
+            AND metadata_json ->> 'assignedClientId' = 'cst-owner-reviewer'
+            AND metadata_json ->> 'environment' = 'development'
+            AND metadata_json ->> 'reviewMode' = 'read-only'
+            AND metadata_json ->> 'reviewGrantId' ~ '^[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}$'
+            AND authority_json ->> 'principal' = 'cst-owner-reviewer'
+            AND authority_json ->> 'capability' = 'review:pr'
           )
         )
         AND command_type <> 'DEV_CONTINUITY_WATCH'

@@ -3,6 +3,7 @@ import { and, eq } from "drizzle-orm";
 import type { Request, Response, NextFunction } from "express";
 import { aiAgentServiceTokensTable, db, withTransientDatabaseRetry } from "@workspace/db";
 import { logger } from "../lib/logger.js";
+import { isDedicatedAgentServiceRequestAllowed } from "../services/automatedOwnerReviewerCredentialPolicy.js";
 
 const MAX_TOKEN_LENGTH = 512;
 const TOKEN_USAGE_UPDATE_INTERVAL_MS = 60_000;
@@ -111,6 +112,17 @@ export function requireAgentServiceScope(requiredScope: string, credentialBindin
       const scopes = Array.isArray(record.scopes) ? record.scopes : [];
       if (!scopes.includes("*") && !scopes.includes(requiredScope)) {
         res.status(403).json({ error: "AI agent service token scope is insufficient" });
+        return;
+      }
+
+      if (!isDedicatedAgentServiceRequestAllowed({
+        principal: record.name,
+        environment: process.env["APP_ENV"],
+        method: req.method,
+        route: typeof req.route?.path === "string" ? req.route.path : undefined,
+        model: req.body?.model,
+      })) {
+        res.status(403).json({ error: "DEDICATED_AGENT_SERVICE_ROUTE_DENIED" });
         return;
       }
 

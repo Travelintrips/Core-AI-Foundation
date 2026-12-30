@@ -20,6 +20,7 @@ export interface PullRequestVerificationInput {
   expectedBaseSha: string;
   expectedHeadSha: string;
   expectedFiles: string[];
+  allowNonModifiedFiles?: boolean;
 }
 
 export interface PullRequestVerificationResult {
@@ -190,7 +191,9 @@ export async function verifyPublishedPullRequest(
     const file = asRecord(item);
     const filename = stringValue(file.filename);
     const status = stringValue(file.status);
-    if (!filename || status !== "modified") {
+    const supportedStatus = status === "modified" ||
+      (input.allowNonModifiedFiles === true && ["added", "removed", "renamed"].includes(status));
+    if (!filename || !supportedStatus) {
       return verificationResult(
         { ...baseSnapshot, changedFiles },
         "FAILED",

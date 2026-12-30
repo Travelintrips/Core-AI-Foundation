@@ -97,6 +97,28 @@ describe("Local Coding GitHub Pull Request verification", () => {
     expect(result.reason).toMatch(/Base branch moved/i);
   });
 
+  it("supports added, removed, and renamed files only when the caller opts in", async () => {
+    const client = passingClient({
+      files: [
+        { filename: "src/new.ts", status: "added" },
+        { filename: "src/old.ts", status: "removed" },
+        { filename: "src/moved.ts", status: "renamed" },
+      ],
+    });
+    const defaultResult = await verifyPublishedPullRequest({
+      ...input(),
+      expectedFiles: ["src/new.ts", "src/old.ts", "src/moved.ts"],
+    }, client);
+    expect(defaultResult.status).toBe("FAILED");
+
+    const optedIn = await verifyPublishedPullRequest({
+      ...input(),
+      expectedFiles: ["src/new.ts", "src/old.ts", "src/moved.ts"],
+      allowNonModifiedFiles: true,
+    }, client);
+    expect(optedIn.status).toBe("PASSED");
+  });
+
   it("rejects an altered PR head or changed-file set", async () => {
     const changedHead = await verifyPublishedPullRequest(
       input(),
