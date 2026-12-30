@@ -1,0 +1,68 @@
+import { describe, expect, it } from "vitest";
+import { canonicalizeOwnerReviewDiff, ownerReviewDiffSha256 } from "../automatedOwnerReviewGitHubDiffService.js";
+import { createOwnerReviewChunkManifest, verifyOwnerReviewChunkCoverage } from "../automatedOwnerReviewChunkManifest.js";
+
+const sample = [
+  { path: "src/b.ts", diffText: "@@ -1 +1 @@\n" + "+漢字\n".repeat(3000) },
+  { path: "src/a.ts", diffText: "@@ -1 +1 @@\n" + "+alpha\n".repeat(12000) },
+];
+const binding = {
+  repository: "Travelintrips/Core-AI-Foundation", pullRequestNumber: 2078,
+  baseSha: "a".repeat(40), headSha: "b".repeat(40),
+  diffSha256: ownerReviewDiffSha256(canonicalizeOwnerReviewDiff(sample)),
+};
+describe("Owner review chunk manifest (source only)", () => {
+  it("deterministically covers the entire over-60k UTF-8 diff without gaps or byte splitting", () => {
+    const plan = createOwnerReviewChunkManifest(binding, sample);
+    expect(plan.totalBytes).toBeGreaterThan(60_000);
+    expect(plan.chunks.map(c => c.text).join("")).toBe(canonicalizeOwnerReviewDiff(sample));
+    expect(plan).toEqual(createOwnerReviewChunkManifest(binding, [...sample].reverse()));
+    let offset = 0;
+    for (const [i, chunk] of plan.chunks.entries()) {
+      expect(chunk.ordinal).toBe(i + 1);
+      expect(chunk.startByte).toBe(offset);
+      const bytes = Buffer.byteLength(chunk.text);
+      expect(bytes).toBeLessThanOrEqual(12_000);
+      expect(chunk.endByte).toBe(offset + bytes);
+      offset = chunk.endByte;
+    }
+    expect(offset).toBe(plan.totalBytes);
+  });
+  it("binds chunk digests to the exact head and base", () => {
+    const a = createOwnerReviewChunkManifest(binding, sample);
+    const b = createOwnerReviewChunkManifest({ ...binding, headSha: "c".repeat(40) }, sample);
+    expect(a.commitment).not.toBe(b.commitment);
+    expect(a.chunks.map(c => c.digest)).not.toEqual(b.chunks.map(c => c.digest));
+  });
+  it("rejects stale diff digest and duplicate paths", () => {
+    expect(() => createOwnerReviewChunkManifest({ ...binding, diffSha256: "f".repeat(64) }, sample)).toThrow("OWNER_REVIEW_CHUNK_DIFF_MISMATCH");
+    expect(() => createOwnerReviewChunkManifest(binding, [sample[0], sample[0]])).toThrow("OWNER_REVIEW_CHUNK_SCOPE_INVALID");
+  });
+  it("fails closed on one oversized line or oversized total", () => {
+    for (const [text, error] of [
+      ["x".repeat(12_001), "OWNER_REVIEW_CHUNK_LINE_TOO_LARGE"],
+      ["x\n".repeat(130_000), "OWNER_REVIEW_CHUNK_TOTAL_TOO_LARGE"],
+    ]) {
+      const files = [{ path: "src/a.ts", diffText: text }];
+      expect(() => createOwnerReviewChunkManifest({ ...binding,
+        diffSha256: ownerReviewDiffSha256(canonicalizeOwnerReviewDiff(files)) }, files)).toThrow(error);
+    }
+  });
+});
+
+describe("Owner review chunk coverage identity", () => {
+  const plan = createOwnerReviewChunkManifest(binding, sample);
+  const results = plan.chunks.map(c => ({ commitment: plan.commitment, ordinal: c.ordinal, digest: c.digest }));
+  it("accepts complete unique results even when callbacks arrive out of order", () => {
+    expect(verifyOwnerReviewChunkCoverage(binding, sample, [...results].reverse())).toBe(true);
+  });
+  it("rejects missing, repeated, invalid ordinal and forged chunk digests", () => {
+    expect(verifyOwnerReviewChunkCoverage(binding, sample, results.slice(1))).toBe(false);
+    expect(verifyOwnerReviewChunkCoverage(binding, sample, [results[1], ...results.slice(1)])).toBe(false);
+    expect(verifyOwnerReviewChunkCoverage(binding, sample, [{ ...results[0], ordinal: 0 }, ...results.slice(1)])).toBe(false);
+    expect(verifyOwnerReviewChunkCoverage(binding, sample, [{ ...results[0], digest: "0".repeat(64) }, ...results.slice(1)])).toBe(false);
+  });
+  it("rejects evidence replayed for a different head", () => {
+    expect(verifyOwnerReviewChunkCoverage({ ...binding, headSha: "c".repeat(40) }, sample, results)).toBe(false);
+  });
+});
