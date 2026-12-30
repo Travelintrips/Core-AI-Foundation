@@ -25,7 +25,7 @@ export function validateAutomatedOwnerReviewerCredentialRequest(
   return {
     valid: true,
     name: AUTOMATED_OWNER_REVIEWER_CLIENT_ID,
-    scopes: ["agent:presence", "agent:work"],
+    scopes: ["agent:presence", "agent:work", "model:chat"],
   };
 }
 
