@@ -112,7 +112,9 @@ export async function fetchVerifiedOwnerReviewDiff(input: {
     const path = stringValue(row["filename"]);
     const status = stringValue(row["status"]);
     const patch = stringValue(row["patch"]);
-    if (!safePath(path) || status !== "modified" || !patch.trim()) {
+    if (!safePath(path) ||
+        !["added", "modified", "removed", "renamed"].includes(status) ||
+        !patch.trim()) {
       throw new Error("OWNER_REVIEW_DIFF_FILE_UNSUPPORTED");
     }
     diffFiles.push({ path, diffText: patch });
