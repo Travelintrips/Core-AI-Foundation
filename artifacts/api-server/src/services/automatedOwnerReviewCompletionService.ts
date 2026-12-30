@@ -65,6 +65,10 @@ export async function completeAutomatedOwnerReviewAtomically(
   const nonceHash = hashAutomatedOwnerReviewNonce(payload.nonce);
   const receiptDigest = canonicalAutomatedOwnerReviewReceiptDigest(receipt);
   return db.transaction(async (tx) => {
+    // Evaluate the real expiry only after securing the command row.
+    const locked = await tx.execute(sql`SELECT id FROM ai_platform.ai_coding_bridge_commands WHERE id = ${input.commandId}::uuid FOR UPDATE`);
+    if (!locked.rows?.length) throw new Error("AUTOMATED_OWNER_REVIEW_CLAIM_EXPIRED_OR_NOT_OWNED");
+    if (expiresAtMs <= Date.now() && input.now === undefined) throw new Error("AUTOMATED_OWNER_REVIEW_RECEIPT_EXPIRED");
     const [inserted] = await tx.insert(automatedOwnerReviewReceiptsTable).values({
       reviewerPrincipal: payload.reviewerPrincipal,
       nonceHash,
@@ -116,7 +120,7 @@ export async function completeAutomatedOwnerReviewAtomically(
         AND metadata_json ->> 'assignedClientId' = ${input.clientId}::text
         AND metadata_json ->> 'claimToken' = ${input.claimToken}::text
         -- The DB clock is authoritative for the live lease; now is only for receipt validation.
-        AND NULLIF(metadata_json ->> 'claimLeaseExpiresAt', '')::timestamptz > NOW()
+        AND NULLIF(metadata_json ->> 'claimLeaseExpiresAt', '')::timestamptz > clock_timestamp()
       RETURNING id, task_id
     `);
     const command = updated.rows?.[0] as Record<string, unknown> | undefined;

@@ -149,6 +149,8 @@ export async function dispatchAutomatedOwnerReviewWithGrant(input: {
   // and ACK are in the same transaction; any failure rolls back consumption.
   const commandId = randomUUID();
   const result = await db.transaction(async (tx) => {
+    const locked = await tx.execute(sql`SELECT id FROM ai_platform.ai_automated_owner_review_grants WHERE id=${input.grantId}::uuid FOR UPDATE`);
+    if (!locked.rows?.length) throw new Error("AUTOMATED_OWNER_REVIEW_GRANT_INVALID_EXPIRED_OR_CONSUMED");
     const [grant] = await tx.update(automatedOwnerReviewGrantsTable)
       .set({ consumedAt: now, commandId })
       .where(and(

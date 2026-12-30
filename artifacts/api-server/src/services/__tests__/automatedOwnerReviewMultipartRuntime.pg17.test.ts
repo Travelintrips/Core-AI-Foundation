@@ -51,6 +51,27 @@ function evidence(ordinal:number,message=response){
  return {ordinal,message,details:{runtime:"deepseek-chat-browser-cdp",workerId:"cst-owner-reviewer",capability:"review:pr",reviewType:"AUTOMATED_OWNER_REVIEW",browserProfile:"deepseek-dev",commandId:root,externalCommandId:chunkExternalId(root,plan.commitment,ordinal),reviewGrantId:grant,taskId:null,conversationMode:"ONE_TAB_MANY_CONVERSATIONS",browserTargetId:"QA_FIXTURE_ONLY",browserObservedSubmission:true,browserObservedAssistantReply:true,apiUsed:false,searchUsed:false,responseChars:message.length,responseSha256:sha(message)}};
 }
 const input={commandId:root,clientId:"cst-owner-reviewer",claimToken};
+async function withExpiringLockedRow(table:"ai_coding_bridge_commands"|"ai_automated_owner_review_grants",id:string,expiry:Date,operation:()=>Promise<unknown>){
+ const lock=await pool.connect();
+ let pending:Promise<PromiseSettledResult<unknown>>|undefined;
+ try{
+  await lock.query("BEGIN");
+  await lock.query("SELECT id FROM ai_platform."+table+" WHERE id=$1 FOR UPDATE",[id]);
+  pending=operation().then(value=>({status:"fulfilled",value} as const),reason=>({status:"rejected",reason} as const));
+  let waiting=false;
+  for(let i=0;i<60&&!waiting;i++){
+   waiting=(await pool.query("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query ILIKE $1 AND pid<>pg_backend_pid()) AS waiting",["%"+table+"%"])).rows[0].waiting===true;
+   if(!waiting)await new Promise(resolve=>setTimeout(resolve,25));
+  }
+  expect(waiting).toBe(true);
+  await new Promise(resolve=>setTimeout(resolve,Math.max(0,expiry.getTime()-Date.now()+50)));
+ }finally{await lock.query("ROLLBACK");lock.release();}
+ expect((await pending)?.status).toBe("rejected");
+}
+async function setClaimExpiry(expiry:Date){
+ await pool.query("UPDATE ai_platform.ai_coding_bridge_commands SET metadata_json=jsonb_set(metadata_json,'{claimLeaseExpiresAt}',to_jsonb($1::text)) WHERE id=$2",[expiry.toISOString(),root]);
+}
+
 beforeAll(async()=>{
  if(!enabled)return;
  for(const [k,v] of Object.entries(env))vi.stubEnv(k,v);
@@ -68,6 +89,11 @@ afterAll(async()=>{if(enabled){vi.unstubAllEnvs();vi.restoreAllMocks();await poo
  it("persists one winner per ordinal, rejects wrong lease and conflicting duplicate, completes one receipt",async()=>{
   expect((await advanceOwnerReviewMultipart(input)).ordinal).toBe(1);
   await expect(advanceOwnerReviewMultipart({...input,claimToken:randomUUID(),output:evidence(1)})).rejects.toThrow("CLAIM_INVALID");
+  const nearExpiry=new Date(Date.now()+2000);
+  await setClaimExpiry(nearExpiry);
+  await withExpiringLockedRow("ai_coding_bridge_commands",root,nearExpiry,()=>advanceOwnerReviewMultipart({...input,output:evidence(1)}));
+  expect((await pool.query("SELECT count(*)::int AS count FROM ai_platform.ai_coding_bridge_responses WHERE kind='PROGRESS'")).rows[0].count).toBe(0);
+  await setClaimExpiry(new Date(Date.now()+600_000));
   const race=await Promise.allSettled([advanceOwnerReviewMultipart({...input,output:evidence(1)}),advanceOwnerReviewMultipart({...input,output:evidence(1)})]);
   expect(race.some(r=>r.status==="fulfilled")).toBe(true);
   expect((await advanceOwnerReviewMultipart({...input,output:evidence(1)})).ordinal).toBe(2);
@@ -79,6 +105,11 @@ afterAll(async()=>{if(enabled){vi.unstubAllEnvs();vi.restoreAllMocks();await poo
   const completion={...input,receipt:signed.receipt,expected:binding,publicKeyPem,message:"synthetic QA",details:{},multipart:{commitment:plan.commitment,chunkCount:plan.chunkCount,outputs:[...outputs!]}};
   await expect(completeAutomatedOwnerReviewAtomically({...completion,multipart:{...completion.multipart,outputs:[]}})).rejects.toThrow("CLAIM_EXPIRED_OR_NOT_OWNED");
   expect((await pool.query("SELECT count(*)::int AS count FROM ai_platform.ai_automated_owner_review_receipts")).rows[0].count).toBe(0);
+  const completionExpiry=new Date(Date.now()+2000);
+  await setClaimExpiry(completionExpiry);
+  await withExpiringLockedRow("ai_coding_bridge_commands",root,completionExpiry,()=>completeAutomatedOwnerReviewAtomically(completion));
+  expect((await pool.query("SELECT count(*)::int AS count FROM ai_platform.ai_automated_owner_review_receipts")).rows[0].count).toBe(0);
+  await setClaimExpiry(new Date(Date.now()+600_000));
   const done=await completeAutomatedOwnerReviewAtomically(completion);
   expect(done.receiptConsumed).toBe(true);
   await expect(completeAutomatedOwnerReviewAtomically(completion)).rejects.toThrow("RECEIPT_REPLAY");
@@ -108,6 +139,11 @@ afterAll(async()=>{if(enabled){vi.unstubAllEnvs();vi.restoreAllMocks();await poo
   const next=await createAutomatedOwnerReviewGrant({binding,createdBy:"synthetic-qa-owner"});
   await expect(dispatchAutomatedOwnerReviewWithGrant({grantId:next.id,binding,externalCommandId:dispatched.value.externalCommandId})).rejects.toThrow();
   expect((await pool.query("SELECT command_id,consumed_at FROM ai_platform.ai_automated_owner_review_grants WHERE id=$1",[next.id])).rows[0]).toEqual({command_id:null,consumed_at:null});
+  const expiry=new Date(Date.now()+2000);
+  await pool.query("UPDATE ai_platform.ai_automated_owner_review_grants SET expires_at=$1 WHERE id=$2",[expiry,next.id]);
+  await withExpiringLockedRow("ai_automated_owner_review_grants",next.id,expiry,()=>dispatchAutomatedOwnerReviewWithGrant({grantId:next.id,binding}));
+  expect((await pool.query("SELECT command_id,consumed_at FROM ai_platform.ai_automated_owner_review_grants WHERE id=$1",[next.id])).rows[0]).toEqual({command_id:null,consumed_at:null});
+
  },15000);
 });
 

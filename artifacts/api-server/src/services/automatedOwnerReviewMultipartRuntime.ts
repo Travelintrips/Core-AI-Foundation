@@ -106,7 +106,7 @@ export async function advanceOwnerReviewMultipart(input:{commandId:string;client
     AND authority_json->>'principal'='cst-owner-reviewer' AND authority_json->>'capability'='review:pr'
     AND metadata_json->>'claimedBy'='cst-owner-reviewer'
     AND metadata_json->>'claimToken'=${input.claimToken}::text
-    AND NULLIF(metadata_json->>'claimLeaseExpiresAt','')::timestamptz > NOW()`;
+    AND NULLIF(metadata_json->>'claimLeaseExpiresAt','')::timestamptz > clock_timestamp()`;
   const selected=await db.execute(sql`SELECT metadata_json,external_command_id FROM ai_platform.ai_coding_bridge_commands WHERE ${claimWhere}`);
   const row=selected.rows?.[0] as {metadata_json:Metadata;external_command_id:string}|undefined;
   if(!row)fail("CLAIM_INVALID");
@@ -132,6 +132,8 @@ export async function advanceOwnerReviewMultipart(input:{commandId:string;client
     }else{
       const next=[...outputs,result];
       await db.transaction(async tx=>{
+        const locked=await tx.execute(sql`SELECT id FROM ai_platform.ai_coding_bridge_commands WHERE id=${input.commandId}::uuid FOR UPDATE`);
+        if(!locked.rows?.length)fail("CLAIM_OR_SEQUENCE_CHANGED");
         const changed=await tx.execute(sql`UPDATE ai_platform.ai_coding_bridge_commands
           SET metadata_json=jsonb_set(metadata_json,'{ownerReviewMultipartOutputs}',${JSON.stringify(next)}::jsonb),updated_at=NOW()
           WHERE ${claimWhere} AND metadata_json->'ownerReviewMultipartOutputs'=${JSON.stringify(outputs)}::jsonb RETURNING id`);
