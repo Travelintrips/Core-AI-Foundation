@@ -53,6 +53,8 @@ function makeCdpMocks(pageUrl = "https://chat.deepseek.com/a/chat/mock-conversat
         value = JSON.stringify({ found: false, url: target.url });
       } else if (expr.includes("composer:")) {
         value = JSON.stringify({ url: target.url, title: "DeepSeek", composer: true });
+      } else if (expr.includes("sendReady:")) {
+        value = { sendReady: true };
       } else if (expr.includes("search_state_changed_or_unknown")) {
         target.url = "https://chat.deepseek.com/a/chat/mock-conversation";
         value = { clicked: true, searchOffVerified: true };
@@ -253,5 +255,29 @@ test("does not inspect unrelated stale DeepSeek tabs", async () => {
  try {
   const result=await executeDeepSeekChatReview(makeOwnerWork(),{...mocks,fetchImpl,WebSocketImpl:PinnedOnlySocket,attemptStorePath:dir,workerId:"cst-owner-reviewer"});
   assert.equal(result.ok,true,result.message);
+ } finally {rmSync(dir,{recursive:true,force:true});}
+});
+
+test("disabled composer button does not reserve or click submission", async () => {
+ const mocks=makeCdpMocks(undefined,semantic);
+ const dir=mkdtempSync(join(tmpdir(),"deepseek-owner-disabled-"));
+ class DisabledSocket extends mocks.WebSocketImpl {
+   send(raw) {
+     const m=JSON.parse(raw);
+     if(m.params?.expression?.includes("sendReady:")) {
+       mocks.sent.push(m);
+       queueMicrotask(()=>{for(const fn of this.listeners.message||[])fn({data:JSON.stringify({id:m.id,result:{result:{value:{sendReady:false}}}})})});
+       return;
+     }
+     super.send(raw);
+   }
+ }
+ try {
+  const result=await executeDeepSeekChatReview(makeOwnerWork(),{...mocks,WebSocketImpl:DisabledSocket,attemptStorePath:dir,workerId:"cst-owner-reviewer"});
+  assert.equal(result.ok,false);
+  assert.match(result.message,/DEEPSEEK_SEND_BUTTON_NOT_READY/);
+  assert.equal(result.details.browserObservedSubmission,false);
+  assert.equal(mocks.sent.some(m=>String(m.params?.expression||"").includes("search_state_changed_or_unknown")),false);
+  assert.equal((await import("node:fs")).readdirSync(dir).length,0);
  } finally {rmSync(dir,{recursive:true,force:true});}
 });

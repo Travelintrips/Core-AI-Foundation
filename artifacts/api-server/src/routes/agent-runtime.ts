@@ -1779,7 +1779,7 @@ router.post(
         return;
       }
     }
-    const work = await claimCodingBridgeCommand({ ...parsed.data, deepSeekReviewOneShot: deepSeekOneShotClaim, ownerReviewClaim });
+    const work = await claimCodingBridgeCommand({ ...parsed.data, deepSeekReviewOneShot: deepSeekOneShotClaim, ...(ownerReviewClaim ? { ownerReviewClaim: true } : {}) });
     if (!work) {
       res.status(204).end();
       return;

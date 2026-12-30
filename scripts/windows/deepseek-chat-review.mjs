@@ -418,6 +418,7 @@ export async function executeDeepSeekChatReview(work, options = {}) {
   let submissionReserved = false;
   let activeConversationUrl = null;
   let activeBrowserTargetId = null;
+  let sendClicked = false;
   let browserObservedSubmission = false;
   let browserObservedAssistantReply = false;
   const startedAt = new Date().toISOString();
@@ -502,11 +503,20 @@ export async function executeDeepSeekChatReview(work, options = {}) {
       if (!fill?.marker || fill.length !== prompt.length) throw new Error("DEEPSEEK_PROMPT_FILL_NOT_VERIFIED");
       if (!isLeaseValid()) throw new Error("DEEPSEEK_REVIEW_LEASE_LOST");
 
+      let sendReady = false;
+      for (let attempt = 0; attempt < 20; attempt += 1) {
+        if (!isLeaseValid()) throw new Error("DEEPSEEK_REVIEW_LEASE_LOST");
+        const readiness = await page.evaluate(`(()=>{const t=document.querySelector('textarea[placeholder="Message DeepSeek"]');const buttons=[...document.querySelectorAll('[role="button"].ds-button--primary')];const b=buttons.length===1?buttons[0]:null;return {sendReady:!!(t&&t.value.includes(${JSON.stringify(marker)})&&b&&!b.classList.contains('ds-button--disabled')&&b.getAttribute('aria-disabled')!=='true'&&!b.hasAttribute('disabled'))}})()`);
+        if (readiness?.sendReady === true) { sendReady = true; break; }
+        await sleep(150, signal);
+      }
+      if (!sendReady) throw new Error("DEEPSEEK_SEND_BUTTON_NOT_READY");
+      if (!isLeaseValid()) throw new Error("DEEPSEEK_REVIEW_LEASE_LOST");
       reserveSubmissionAttempt(work, marker, options.attemptStorePath);
       submissionReserved = true;
-      const submitted = await page.evaluate(`(()=>{const search=[...document.querySelectorAll('[role="button"],.ds-toggle-button')].find(x=>(x.innerText||'').trim()==='Search');if(!search||search.getAttribute('aria-pressed')!=='false')throw new Error('search_state_changed_or_unknown');const t=document.querySelector('textarea[placeholder="Message DeepSeek"]');const b=[...document.querySelectorAll('[role="button"].ds-button--primary')].pop();if(!t||!t.value.includes(${JSON.stringify(marker)}))throw new Error('prompt_missing');if(!b||b.getAttribute('aria-disabled')==='true')throw new Error('send_button_unavailable');b.click();return {clicked:true,searchOffVerified:true}})()`);
+      const submitted = await page.evaluate(`(()=>{const search=[...document.querySelectorAll('[role="button"],.ds-toggle-button')].find(x=>(x.innerText||'').trim()==='Search');if(!search||search.getAttribute('aria-pressed')!=='false')throw new Error('search_state_changed_or_unknown');const t=document.querySelector('textarea[placeholder="Message DeepSeek"]');const buttons=[...document.querySelectorAll('[role="button"].ds-button--primary')];const b=buttons.length===1?buttons[0]:null;if(!t||!t.value.includes(${JSON.stringify(marker)}))throw new Error('prompt_missing');if(!b||b.classList.contains('ds-button--disabled')||b.hasAttribute('disabled')||b.getAttribute('aria-disabled')==='true')throw new Error('send_button_unavailable');b.click();return {clicked:true,searchOffVerified:true}})()`);
       if (!submitted?.clicked) throw new Error("DEEPSEEK_SEND_NOT_CONFIRMED");
-      browserObservedSubmission = true;
+      sendClicked = true;
     }
 
     let previous = "";
@@ -516,6 +526,8 @@ export async function executeDeepSeekChatReview(work, options = {}) {
       if (!isLeaseValid()) throw new Error("DEEPSEEK_REVIEW_LEASE_LOST");
       const snapshot = await page.evaluate(buildDeepSeekSnapshotExpression(marker));
       const state = JSON.parse(snapshot || "{}");
+      if (state.bodyHasMarker && state.userHasMarker && state.composerLength === 0) browserObservedSubmission = true;
+      if (!browserObservedSubmission && attempt >= 14) throw new Error("DEEPSEEK_SUBMISSION_NOT_VERIFIED");
       if (state.bodyHasMarker && state.userHasMarker && state.replyBoundToMarkedTurn === true && state.composerLength === 0 &&
           typeof state.answer === "string" && state.answer.trim().length >= 30) {
         if (state.answer === previous) stable += 1;
@@ -566,7 +578,8 @@ export async function executeDeepSeekChatReview(work, options = {}) {
         recoveredExistingConversation,
         browserTargetId: activeBrowserTargetId,
         conversationMode: "ONE_TAB_MANY_CONVERSATIONS",
-        browserObservedSubmission: true,
+        sendClicked,
+        browserObservedSubmission,
         browserObservedAssistantReply: true,
         apiUsed: false,
         searchUsed: false,
@@ -585,6 +598,7 @@ export async function executeDeepSeekChatReview(work, options = {}) {
         browserProfile: DEEPSEEK_REVIEW_PROFILE,
         verified: false,
         conversationUrl: activeConversationUrl,
+        sendClicked,
         browserObservedSubmission,
         browserObservedAssistantReply,
         apiUsed: false,
