@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { z } from "zod";
 
 const SafeRelativePath = z.string().min(1).max(500).refine(
@@ -62,16 +63,19 @@ export interface SemanticReviewDiffFile {
   diffText: string;
 }
 
+function lineIsInChangedHunk(diffText: string, lineStart: number, lineEnd: number): boolean {
+  const ranges = [...diffText.matchAll(/^@@ -\\d+(?:,\\d+)? \\+(\\d+)(?:,(\\d+))? @@/gm)]
+    .map((match) => {
+      const start = Number(match[1]);
+      const count = match[2] === undefined ? 1 : Number(match[2]);
+      return { start, end: start + Math.max(count, 1) - 1 };
+    });
+  return ranges.some((range) => lineStart >= range.start && lineEnd <= range.end);
+}
+
 function stableJson(value: unknown): string {
   return JSON.stringify(value);
 }
-
-function sha256(value: string): string {
-  // Hashing is supplied by Node's crypto module in the API runtime.
-  return createHash(value);
-}
-
-import { createHash } from "node:crypto";
 
 /**
  * Parse untrusted model output as a candidate semantic review.
