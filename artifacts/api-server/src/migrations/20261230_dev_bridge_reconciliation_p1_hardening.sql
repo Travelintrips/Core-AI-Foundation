@@ -51,43 +51,10 @@ BEGIN
     END LOOP;
   END LOOP;
 
-  IF EXISTS (
-    SELECT 1 FROM pg_roles r
-    WHERE r.rolname NOT IN ('postgres', 'pg_write_all_data') AND NOT r.rolsuper
-      AND (
-        has_table_privilege(r.oid, v_table, 'INSERT')
-        OR EXISTS (
-          SELECT 1 FROM pg_attribute a
-          WHERE a.attrelid = v_table AND a.attnum > 0 AND NOT a.attisdropped
-            AND has_column_privilege(r.oid, v_table, a.attnum, 'INSERT')
-        )
-        OR pg_has_role(r.oid, 'pg_write_all_data', 'MEMBER')
-      )
-  ) OR EXISTS (
-    SELECT 1
-    FROM pg_class c
-    CROSS JOIN LATERAL aclexplode(coalesce(c.relacl, acldefault('r', c.relowner))) acl
-    WHERE c.oid = v_table AND acl.grantee = 0 AND acl.privilege_type = 'INSERT'
-  ) OR EXISTS (
-    SELECT 1
-    FROM pg_attribute a
-    CROSS JOIN LATERAL aclexplode(a.attacl) acl
-    WHERE a.attrelid = v_table AND a.attnum > 0 AND NOT a.attisdropped
-      AND acl.grantee = 0 AND acl.privilege_type = 'INSERT'
-  ) THEN
-    RAISE EXCEPTION 'BRIDGE_LEDGER_EFFECTIVE_INSERT_PRIVILEGE_NOT_REVOKED_PHASE1: %',
-      (SELECT string_agg(r.rolname, ',')
-       FROM pg_roles r
-       WHERE r.rolname <> 'postgres' AND NOT r.rolsuper
-         AND (
-           has_table_privilege(r.oid, v_table, 'INSERT')
-           OR EXISTS (
-             SELECT 1 FROM pg_attribute a
-             WHERE a.attrelid = v_table AND a.attnum > 0 AND NOT a.attisdropped
-               AND has_column_privilege(r.oid, v_table, a.attnum, 'INSERT')
-           )
-         ));
-  END IF;
+  -- Commit direct ACL revocations even if phase 2 detects a residual
+  -- predefined-role capability such as pg_write_all_data. The second
+  -- transaction performs that fail-closed preflight before any DDL.
+
 END;
 $privilege$;
 COMMIT;
