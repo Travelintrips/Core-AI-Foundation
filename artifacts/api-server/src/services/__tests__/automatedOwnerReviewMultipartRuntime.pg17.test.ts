@@ -4,14 +4,16 @@ import {afterAll,beforeAll,describe,expect,it,vi} from "vitest";
 
 // Explicit opt-in, hardcoded loopback and disposable DB only. No active project URL.
 vi.mock("@workspace/db",async()=>{
-  if(process.env.OWNER_REVIEW_MULTIPART_PG17_QA!=="true")return {db:{},aiCodingBridgeResponsesTable:{},automatedOwnerReviewReceiptsTable:{},__pool:{}};
+  if(process.env.OWNER_REVIEW_MULTIPART_PG17_QA!=="true")return {db:{},aiCodingBridgeResponsesTable:{},automatedOwnerReviewReceiptsTable:{},aiAgentServiceTokensTable:{},aiAuditLogsTable:{},__pool:{}};
   const {drizzle}=await import("drizzle-orm/node-postgres");
   const {createRequire}=await import("node:module");
   const pg=createRequire(new URL("../../../../../lib/db/package.json",import.meta.url))("pg");
   const bridge=await import("../../../../../lib/db/src/schema/ai-coding-control-bridge.js");
   const receipts=await import("../../../../../lib/db/src/schema/automated-owner-review-receipts.js");
   const pool=new pg.Pool({connectionString:"postgresql://user@127.0.0.1:55491/cst_owner_review_multipart_disposable_qa",max:5,connectionTimeoutMillis:3000});
-  return {db:drizzle(pool),...bridge,...receipts,__pool:pool};
+  const credentials=await import("../../../../../lib/db/src/schema/ai-agent-service-tokens.js");
+  const audits=await import("../../../../../lib/db/src/schema/ai-audit-logs.js");
+  return {db:drizzle(pool),...bridge,...receipts,...credentials,...audits,__pool:pool};
 });
 import * as storage from "@workspace/db";
 import * as github from "../automatedOwnerReviewGitHubDiffService.js";
@@ -19,6 +21,8 @@ import {advanceOwnerReviewMultipart,chunkExternalId,reviewMultipartMetadata} fro
 import {buildOwnerReviewMultipartPlan} from "../automatedOwnerReviewMultipartService.js";
 import {signAutomatedOwnerReviewCandidate} from "../automatedOwnerReviewReceiptSigningService.js";
 import {completeAutomatedOwnerReviewAtomically} from "../automatedOwnerReviewCompletionService.js";
+import {renewDelegatedOwnerReviewerCredential} from "../automatedOwnerReviewerCredentialRenewalService.js";
+import {ownerReviewerRenewalDelegation} from "../automatedOwnerReviewerCredentialPolicy.js";
 const enabled=process.env.OWNER_REVIEW_MULTIPART_PG17_QA==="true";
 const pool=(storage as unknown as {__pool:{query:(sql:string,args?:unknown[])=>Promise<{rows:Record<string,unknown>[]}>;end:()=>Promise<void>}}).__pool;
 const sha=(s:string)=>createHash("sha256").update(s,"utf8").digest("hex");
@@ -75,3 +79,39 @@ afterAll(async()=>{if(enabled){vi.unstubAllEnvs();vi.restoreAllMocks();await poo
  },15000);
 });
 
+
+(enabled?describe:describe.skip)("disposable PG17 credential renewal transaction",()=>{
+ it("extends only one active generation, rejects revoked/rotated tokens and rolls back on audit failure",async()=>{
+  vi.stubEnv("CST_AUTOMATED_OWNER_REVIEW_CREDENTIAL_RENEWAL_ENABLED","true");
+  // Minimal tables matching the actual Drizzle columns used by this transaction.
+  await pool.query(`CREATE TABLE ai_platform.ai_agent_service_tokens(
+    id uuid PRIMARY KEY, name text NOT NULL UNIQUE, token_hash text NOT NULL UNIQUE,
+    scopes text[] NOT NULL, is_active boolean NOT NULL DEFAULT true,
+    expires_at timestamptz, metadata jsonb NOT NULL DEFAULT '{}',
+    created_at timestamptz DEFAULT now(), updated_at timestamptz DEFAULT now(), last_used_at timestamptz);
+    CREATE TABLE ai_platform.ai_audit_logs(
+    id serial PRIMARY KEY, module text NOT NULL, action text NOT NULL, resource_id text,
+    resource_type text, actor_id text, tenant_id text, actor_type text, details jsonb,
+    status text NOT NULL DEFAULT 'success', ip_address text, duration integer, created_at timestamptz DEFAULT now());`);
+  const id=randomUUID(), tokenHash=sha("synthetic-credential");
+  const expiration=new Date(Date.now()+5*86_400_000);
+  const delegation=ownerReviewerRenewalDelegation(Date.now()-25*86_400_000);
+  const metadata={source:"workspace-admin",principal:"cst-owner-reviewer",purpose:"automated-owner-pr-review",policyVersion:"1",...delegation};
+  await pool.query("INSERT INTO ai_platform.ai_agent_service_tokens(id,name,token_hash,scopes,expires_at,metadata) VALUES($1,'cst-owner-reviewer',$2,ARRAY['agent:presence','agent:work'],$3,$4::jsonb)",[id,tokenHash,expiration,JSON.stringify(metadata)]);
+  const caller={id,name:"cst-owner-reviewer",authenticatedTokenHash:tokenHash,expiresAt:expiration};
+  const count=async()=>Number((await pool.query("SELECT count(*)::int AS count FROM ai_platform.ai_audit_logs")).rows[0].count);
+  await Promise.all([renewDelegatedOwnerReviewerCredential(caller),renewDelegatedOwnerReviewerCredential(caller)]);
+  expect(await count()).toBe(1);
+  await pool.query("UPDATE ai_platform.ai_agent_service_tokens SET expires_at=$1,is_active=false WHERE id=$2",[expiration,id]);
+  await renewDelegatedOwnerReviewerCredential(caller);
+  expect(await count()).toBe(1);
+  await pool.query("UPDATE ai_platform.ai_agent_service_tokens SET is_active=true,token_hash=$1 WHERE id=$2",[sha("new-generation"),id]);
+  await renewDelegatedOwnerReviewerCredential(caller);
+  expect(await count()).toBe(1);
+  await pool.query("UPDATE ai_platform.ai_agent_service_tokens SET token_hash=$1 WHERE id=$2",[tokenHash,id]);
+  await pool.query("ALTER TABLE ai_platform.ai_audit_logs ADD CONSTRAINT reject_test_audit CHECK (false) NOT VALID");
+  await expect(renewDelegatedOwnerReviewerCredential(caller)).rejects.toThrow();
+  expect(((await pool.query("SELECT expires_at FROM ai_platform.ai_agent_service_tokens WHERE id=$1",[id])).rows[0].expires_at as Date).getTime()).toBe(expiration.getTime());
+  expect(await count()).toBe(1);
+ },15000);
+});

@@ -4,6 +4,9 @@ import {
   AUTOMATED_OWNER_REVIEWER_CLIENT_ID,
   AUTOMATED_OWNER_REVIEWER_TOKEN_TTL_MS,
   automatedOwnerReviewerCredentialExpiry,
+  ownerReviewerRenewalDelegation,
+  ownerReviewerRenewalExpiry,
+  OWNER_REVIEWER_MAX_DELEGATION_MS,
   validateAutomatedOwnerReviewerCredentialRequest,
   isAutomatedOwnerReviewerIdentityAllowed,
   isAutomatedOwnerReviewerClaimAllowed,
@@ -150,5 +153,48 @@ describe("Owner reviewer browser callback evidence", () => {
       { browserObservedAssistantReply: false }, { browserTargetId: null }, { workerId: "openclaw-pc-worker-dev" }]) {
       expect(validateOwnerReviewerBrowserEvidence({ ...input, details: { ...details, ...changed } })).toBe(false);
     }
+  });
+});
+
+
+describe("bounded Owner-authorized reviewer credential renewal", () => {
+  const day = 86_400_000;
+  const issued = 1_800_000_000_000;
+  const env = { APP_ENV: "development", CST_AUTOMATED_OWNER_REVIEW_ENABLED: "true",
+    CST_AUTOMATED_OWNER_REVIEW_CREDENTIAL_RENEWAL_ENABLED: "true" };
+  const metadata = { source: "workspace-admin", principal: AUTOMATED_OWNER_REVIEWER_CLIENT_ID,
+    purpose: "automated-owner-pr-review", policyVersion: "1",
+    ...ownerReviewerRenewalDelegation(issued, env) };
+  const base = { principal: AUTOMATED_OWNER_REVIEWER_CLIENT_ID, scopes: ["agent:presence", "agent:work"],
+    expiresAt: new Date(issued + 30 * day), metadata, now: issued + 25 * day };
+
+  it("is default-off and requires DEV plus the parent policy", () => {
+    expect(ownerReviewerRenewalDelegation(issued, {})).toEqual({});
+    for (const e of [{ ...env, APP_ENV: "production" },
+      { ...env, CST_AUTOMATED_OWNER_REVIEW_ENABLED: "false" },
+      { ...env, CST_AUTOMATED_OWNER_REVIEW_CREDENTIAL_RENEWAL_ENABLED: "false" }]) {
+      expect(ownerReviewerRenewalDelegation(issued, e)).toEqual({});
+      expect(ownerReviewerRenewalExpiry(base, e)).toBeNull();
+    }
+  });
+  it("extends only near expiry and keeps the same credential inside the fixed ceiling", () => {
+    expect(ownerReviewerRenewalExpiry(base, env)?.getTime()).toBe(issued + 55 * day);
+    expect(ownerReviewerRenewalExpiry({ ...base, now: issued + 20 * day }, env)).toBeNull();
+    expect(ownerReviewerRenewalExpiry({ ...base, now: issued + 78 * day, expiresAt: new Date(issued + 81 * day) }, env)?.getTime())
+      .toBe(issued + OWNER_REVIEWER_MAX_DELEGATION_MS);
+    expect(ownerReviewerRenewalExpiry({ ...base, now: issued + 88 * day, expiresAt: new Date(issued + 90 * day) }, env)).toBeNull();
+  });
+  it("rejects expired, missing, malformed, out-of-scope, or unauthorized delegation", () => {
+    for (const invalid of [
+      { ...base, expiresAt: new Date(base.now) },
+      { ...base, expiresAt: null },
+      { ...base, principal: "openclaw-pc-worker-dev" },
+      { ...base, scopes: ["*"] },
+      { ...base, scopes: ["agent:presence", "agent:work", "model:chat"] },
+      { ...base, metadata: {} },
+      { ...base, metadata: { ...metadata, source: "worker" } },
+      { ...base, metadata: { ...metadata, renewalAuthorizedUntil: new Date(issued + 91 * day).toISOString() } },
+      { ...base, metadata: { ...metadata, renewalAuthorizedAt: "invalid" } },
+    ]) expect(ownerReviewerRenewalExpiry(invalid, env)).toBeNull();
   });
 });

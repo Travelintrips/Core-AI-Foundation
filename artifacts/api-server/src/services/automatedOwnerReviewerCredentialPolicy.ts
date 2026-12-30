@@ -33,6 +33,50 @@ export function validateAutomatedOwnerReviewerCredentialRequest(
   };
 }
 
+const OWNER_REVIEWER_RENEWAL_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+export const OWNER_REVIEWER_MAX_DELEGATION_MS = 90 * 24 * 60 * 60 * 1000;
+
+function renewalPolicyEnabled(env: NodeJS.ProcessEnv): boolean {
+  return env["APP_ENV"] === "development" &&
+    env["CST_AUTOMATED_OWNER_REVIEW_ENABLED"] === "true" &&
+    env["CST_AUTOMATED_OWNER_REVIEW_CREDENTIAL_RENEWAL_ENABLED"] === "true";
+}
+
+/** Called only by the existing authenticated Owner issuer, never by a worker. */
+export function ownerReviewerRenewalDelegation(now: number, env: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  if (!renewalPolicyEnabled(env)) return {};
+  return {
+    renewalAuthorizedAt: new Date(now).toISOString(),
+    renewalAuthorizedUntil: new Date(now + OWNER_REVIEWER_MAX_DELEGATION_MS).toISOString(),
+  };
+}
+
+/** Renew the existing credential only; no new token, privilege or delegation. */
+export function ownerReviewerRenewalExpiry(input: {
+  principal: string;
+  scopes: unknown;
+  expiresAt: Date | null;
+  metadata: unknown;
+  now: number;
+}, env: NodeJS.ProcessEnv = process.env): Date | null {
+  if (!renewalPolicyEnabled(env) ||
+      !validateAutomatedOwnerReviewerCredentialRequest({ name: input.principal, scopes: input.scopes }).valid ||
+      !(input.expiresAt instanceof Date) || !Number.isFinite(input.expiresAt.getTime()) ||
+      input.expiresAt.getTime() <= input.now ||
+      input.expiresAt.getTime() - input.now > OWNER_REVIEWER_RENEWAL_WINDOW_MS ||
+      !input.metadata || typeof input.metadata !== "object" || Array.isArray(input.metadata)) return null;
+  const metadata = input.metadata as Record<string, unknown>;
+  if (metadata.source !== "workspace-admin" || metadata.principal !== AUTOMATED_OWNER_REVIEWER_CLIENT_ID ||
+      metadata.purpose !== "automated-owner-pr-review" || metadata.policyVersion !== "1" ||
+      typeof metadata.renewalAuthorizedAt !== "string" || typeof metadata.renewalAuthorizedUntil !== "string") return null;
+  const issued = Date.parse(metadata.renewalAuthorizedAt);
+  const ceiling = Date.parse(metadata.renewalAuthorizedUntil);
+  if (!Number.isFinite(issued) || !Number.isFinite(ceiling) ||
+      issued > input.now || ceiling !== issued + OWNER_REVIEWER_MAX_DELEGATION_MS) return null;
+  const next = Math.min(input.now + AUTOMATED_OWNER_REVIEWER_TOKEN_TTL_MS, ceiling);
+  return next > input.expiresAt.getTime() ? new Date(next) : null;
+}
+
 export function automatedOwnerReviewerCredentialExpiry(now = Date.now()): Date {
   return new Date(now + AUTOMATED_OWNER_REVIEWER_TOKEN_TTL_MS);
 }

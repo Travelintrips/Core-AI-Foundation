@@ -33,6 +33,7 @@ import {
   AUTOMATED_OWNER_REVIEWER_TOKEN_SCOPES,
   OPENCLAW_MODEL_SERVICE_CLIENT_ID,
   automatedOwnerReviewerCredentialExpiry,
+  ownerReviewerRenewalDelegation,
   openClawModelServiceCredentialExpiry,
   validateAutomatedOwnerReviewerCredentialRequest,
   validateOpenClawModelServiceCredentialRequest,
@@ -46,6 +47,7 @@ import { fetchVerifiedOwnerReviewDiff } from "../services/automatedOwnerReviewGi
 import { signAutomatedOwnerReviewCandidate } from "../services/automatedOwnerReviewReceiptSigningService.js";
 import { completeAutomatedOwnerReviewAtomically } from "../services/automatedOwnerReviewCompletionService.js";
 import { isAutomatedOwnerReviewEnabled } from "../services/automatedOwnerReviewReceipt.js";
+import { renewDelegatedOwnerReviewerCredential } from "../services/automatedOwnerReviewerCredentialRenewalService.js";
 
 const router = Router();
 router.use(createGpt02ReaderCustodyWorkerIssuerRouter());
@@ -165,8 +167,14 @@ router.post("/ai/agent-runtime/credentials", ...credentialAdmin, requireSameOrig
     res.status(400).json({ error: "OPENCLAW_MODEL_CREDENTIAL_SCOPE_INVALID" }); return;
   }
   const scopes = [...new Set(parsed.data.scopes)];
+  const issuanceTime = Date.now();
+  const reviewerMetadata = {
+    source: "workspace-admin", principal: AUTOMATED_OWNER_REVIEWER_CLIENT_ID,
+    purpose: "automated-owner-pr-review", policyVersion: "1",
+    ...ownerReviewerRenewalDelegation(issuanceTime),
+  };
   const expiresAt = isReviewer
-    ? automatedOwnerReviewerCredentialExpiry()
+    ? automatedOwnerReviewerCredentialExpiry(issuanceTime)
     : isModelService
       ? openClawModelServiceCredentialExpiry()
       : null;
@@ -188,7 +196,9 @@ router.post("/ai/agent-runtime/credentials", ...credentialAdmin, requireSameOrig
     if (active) { res.status(409).json({ error: "Revoke the active worker credential before reissuing." }); return; }
     const token = randomBytes(48).toString("base64url");
     const [row] = await db.update(aiAgentServiceTokensTable)
-      .set({ tokenHash: hashAgentServiceToken(token), scopes, isActive: true, expiresAt, updatedAt: new Date(), lastUsedAt: null })
+      .set({ tokenHash: hashAgentServiceToken(token), scopes, isActive: true, expiresAt, updatedAt: new Date(), lastUsedAt: null,
+        ...(isReviewer ? { metadata: reviewerMetadata } : {}),
+      })
       .where(and(
         eq(aiAgentServiceTokensTable.id, existing[0].id),
         eq(aiAgentServiceTokensTable.name, existing[0].name),
@@ -209,7 +219,7 @@ router.post("/ai/agent-runtime/credentials", ...credentialAdmin, requireSameOrig
     metadata: {
       source: "workspace-admin",
       principal: parsed.data.name,
-      ...(isReviewer ? { purpose: "automated-owner-pr-review", policyVersion: "1" } : {}),
+      ...(isReviewer ? reviewerMetadata : {}),
       ...(isModelService ? { purpose: "openclaw-model-chat", policyVersion: "1" } : {}),
     },
   }).returning({ id: aiAgentServiceTokensTable.id, name: aiAgentServiceTokensTable.name });
@@ -1582,7 +1592,7 @@ router.post(
     if (!enforceAutomatedOwnerReviewerIdentity(res, clientId)) return;
     // A least-privilege PCHP presence credential is diagnostic-only. Keep
     // the existing heartbeat endpoint and scope; do not grant work authority.
-    const caller = res.locals["aiAgentService"] as { name?: string; scopes?: unknown } | undefined;
+    const caller = res.locals["aiAgentService"] as { id?: string; name?: string; scopes?: unknown; expiresAt?: Date | null; authenticatedTokenHash?: string } | undefined;
     const scopes = caller?.scopes;
     const presenceOnly = Array.isArray(scopes) && scopes.length > 0 &&
       scopes.every((scope: unknown) => scope === "agent:presence");
@@ -1595,7 +1605,12 @@ router.post(
       }
     }
     try {
-      res.json(await heartbeatExternalAgent({ clientId, ...body.data }));
+      const result = await heartbeatExternalAgent({ clientId, ...body.data });
+      if (clientId === AUTOMATED_OWNER_REVIEWER_CLIENT_ID && body.data.health === "healthy") {
+        try { await renewDelegatedOwnerReviewerCredential(caller); }
+        catch { logger.warn("[agent-runtime] delegated reviewer credential renewal not confirmed"); }
+      }
+      res.json(result);
     } catch (error) {
       if (error instanceof ExternalAgentRegistryError) {
         res.status(error.code === "UNKNOWN_AGENT" ? 404 : 400).json({ error: error.message, code: error.code });
