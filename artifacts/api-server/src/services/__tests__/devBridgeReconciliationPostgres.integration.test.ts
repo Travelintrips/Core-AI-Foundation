@@ -27,6 +27,7 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
   let fixtureDatabaseCreated = false;
   let fixtureOwnershipVerified = false;
   const createdRoles = new Set<string>();
+  const createdMemberships: Array<{ role: string; member: string }> = [];
   const migration = readFileSync(
     new URL("../../migrations/20261229_dev_bridge_reconciliation_ledger.sql", import.meta.url),
     "utf8",
@@ -110,6 +111,16 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
           await adminPool!.query("DROP DATABASE " + quoteIdentifier(fixtureDatabaseName));
           fixtureDatabaseCreated = false;
         }
+        for (const membership of createdMemberships) {
+          const role = await adminPool!.query("SELECT 1 FROM pg_roles WHERE rolname=$1", [membership.role]);
+          const member = await adminPool!.query("SELECT 1 FROM pg_roles WHERE rolname=$1", [membership.member]);
+          if (role.rows[0] && member.rows[0]) {
+            await adminPool!.query(
+              "REVOKE " + quoteIdentifier(membership.role) + " FROM " + quoteIdentifier(membership.member),
+            );
+          }
+        }
+        createdMemberships.length = 0;
         for (const roleName of createdRoles) {
           const role = await adminPool!.query("SELECT oid FROM pg_roles WHERE rolname=$1", [roleName]);
           if (role.rows[0]) {
@@ -233,8 +244,8 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
         { name: "service_role", sql: "CREATE ROLE service_role NOLOGIN BYPASSRLS", bypassRls: true },
         { name: "limited_runtime", sql: "CREATE ROLE limited_runtime NOLOGIN", bypassRls: false },
         { name: "aicore_dev_runtime", sql: "CREATE ROLE aicore_dev_runtime NOLOGIN", bypassRls: false },
-        { name: "legacy_bridge_rpc", sql: "CREATE ROLE legacy_bridge_rpc NOLOGIN", bypassRls: false },
-        { name: "legacy_bridge_group", sql: "CREATE ROLE legacy_bridge_group NOLOGIN", bypassRls: false },
+        { name: "legacy_bridge_rpc", sql: "CREATE ROLE legacy_bridge_rpc NOLOGIN", bypassRls: false, fixtureOnly: true },
+        { name: "legacy_bridge_group", sql: "CREATE ROLE legacy_bridge_group NOLOGIN", bypassRls: false, fixtureOnly: true },
       ]) {
         const existing = await adminPool!.query(
           "SELECT oid, rolcanlogin, rolbypassrls FROM pg_roles WHERE rolname=$1",
@@ -243,6 +254,8 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
         if (existing.rowCount === 0) {
           await adminPool!.query(role.sql);
           createdRoles.add(role.name);
+        } else if ("fixtureOnly" in role && role.fixtureOnly) {
+          throw new Error("PREEXISTING_FIXTURE_ONLY_ROLE:" + role.name);
         } else if (existing.rows[0]?.["rolcanlogin"] !== false ||
                    existing.rows[0]?.["rolbypassrls"] !== role.bypassRls) {
           throw new Error("PREEXISTING_FIXTURE_ROLE_HAS_UNEXPECTED_ATTRIBUTES:" + role.name);
@@ -359,7 +372,17 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
     await pool.query("CREATE FUNCTION ai_platform.preview_dev_bridge_command_reconciliation(uuid) RETURNS jsonb LANGUAGE sql STABLE AS 'SELECT NULL::jsonb'");
     await pool.query("CREATE FUNCTION public.preview_dev_bridge_command_reconciliation_rpc(uuid) RETURNS jsonb LANGUAGE sql STABLE AS 'SELECT NULL::jsonb'");
     await pool.query("GRANT EXECUTE ON FUNCTION ai_platform.read_dev_bridge_reconciliation_entry(uuid), public.read_dev_bridge_reconciliation_entry(uuid), ai_platform.record_dev_bridge_command_reconciliation(uuid,jsonb,text,text,integer,text,jsonb), public.record_dev_bridge_command_reconciliation_rpc(uuid,jsonb,text,text,integer,text,jsonb), ai_platform.preview_dev_bridge_command_reconciliation(uuid), public.preview_dev_bridge_command_reconciliation_rpc(uuid) TO aicore_dev_runtime, legacy_bridge_group");
-    await pool.query("GRANT legacy_bridge_group TO legacy_bridge_rpc");
+    const membershipExists = await adminPool!.query(
+      "SELECT 1 FROM pg_auth_members m " +
+      "JOIN pg_roles granted_role ON granted_role.oid=m.roleid " +
+      "JOIN pg_roles member_role ON member_role.oid=m.member " +
+      "WHERE granted_role.rolname=$1 AND member_role.rolname=$2",
+      ["legacy_bridge_group", "legacy_bridge_rpc"],
+    );
+    if (membershipExists.rowCount === 0) {
+      await adminPool!.query("GRANT legacy_bridge_group TO legacy_bridge_rpc");
+      createdMemberships.push({ role: "legacy_bridge_group", member: "legacy_bridge_rpc" });
+    }
     await pool.query(ownerRpcMigration);
     await pool.query(ownerPreviewRpcMigration);
     // Install the actual existing GPT02 recovery reservation, lineage and
@@ -1038,7 +1061,7 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
     }
   });
 
-  it("rechecks the committed fence after a READ COMMITTED writer waits on the global gate", async () => {
+  it("fails fast instead of deadlocking when a pre-locked writer reaches a held global gate", async () => {
     const commandId = commandRCLockWait;
     const owner = await pool.connect();
     const mutator = await pool.connect();
@@ -1046,23 +1069,26 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
       await owner.query("BEGIN");
       await owner.query("SELECT pg_advisory_xact_lock(2075, 20261230)");
 
-      const mutatorPid = Number((await mutator.query("SELECT pg_backend_pid() AS pid")).rows[0]?.["pid"]);
-      const pendingMutation = mutator.query(
+      await mutator.query("BEGIN");
+      await mutator.query("SELECT id FROM ai_platform.ai_coding_bridge_commands WHERE id=$1 FOR UPDATE", [commandId]);
+      const blockedMutation = await mutator.query(
         "UPDATE ai_platform.ai_coding_bridge_commands SET status='PROCESSING' WHERE id=$1",
         [commandId],
-      ).then(
-        () => ({ error: null as unknown }),
-        error => ({ error }),
-      );
-      await waitForLockWait(mutatorPid);
+      ).then(() => ({ error: null as unknown }), error => ({ error }));
 
-      // This models the Owner's atomic ledger + fence transition while holding
-      // the same gate. The waiting DML statement began before this commit.
+      expect(blockedMutation.error).toMatchObject({
+        message: "BRIDGE_RECONCILIATION_WRITE_GATE_BUSY",
+        code: "55P03",
+      });
+      await mutator.query("ROLLBACK");
+
+      // The pre-locked writer fails and releases its row lock immediately, so
+      // the gate owner can complete without a lock-order cycle.
       await owner.query(
         "INSERT INTO ai_platform.ai_coding_bridge_reconciliation_ledger " +
         "(command_id, external_command_id, snapshot_fingerprint, outcome, reason_code, reason, actor_user_id, actor_email, actor_role, evidence_json) " +
         "VALUES ($1, 'dev-chatgpt-wake:rc-gate-wait', $2, 'CANCELLED_NOT_EXECUTED', 'STALE_UNCLAIMED_DEV_WAKE', " +
-        "'READ COMMITTED global gate snapshot regression test', 7, 'owner@example.test', 'owner', '{}'::jsonb)",
+        "'READ COMMITTED global gate fail-fast regression test', 7, 'owner@example.test', 'owner', '{}'::jsonb)",
         [commandId, "9".repeat(64)],
       );
       await owner.query(
@@ -1072,8 +1098,6 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
       );
       await owner.query("COMMIT");
 
-      const result = await pendingMutation;
-      expect(result.error).toMatchObject({ message: "BRIDGE_COMMAND_RECONCILED_IMMUTABLE" });
       const state = await pool.query(
         "SELECT c.status, f.state FROM ai_platform.ai_coding_bridge_commands c " +
         "JOIN ai_platform.ai_coding_bridge_command_fence f ON f.command_id=c.id WHERE c.id=$1",
@@ -1082,6 +1106,7 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
       expect(state.rows[0]).toEqual({ status: "RECEIVED", state: "committed" });
     } catch (error) {
       await owner.query("ROLLBACK").catch(() => undefined);
+      await mutator.query("ROLLBACK").catch(() => undefined);
       throw error;
     } finally {
       owner.release();
