@@ -273,6 +273,7 @@ services:
       AI_CORE_AGENT_WORK_TIMEOUT_SECONDS: ${OPENCLAW_WORK_TIMEOUT_SECONDS:-180}
       OPENCLAW_INTERNAL_URL: http://openclaw:18789
       OPENCLAW_GATEWAY_TOKEN: ${OPENCLAW_GATEWAY_TOKEN:?set OPENCLAW_GATEWAY_TOKEN}
+      OPENCLAW_AGENT_ID: owner-review
     volumes:
       - ./external-agent-supervisor.py:/app/external-agent-supervisor.py:ro
     command: ["python", "/app/external-agent-supervisor.py"]
