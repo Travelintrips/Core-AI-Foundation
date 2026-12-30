@@ -131,10 +131,10 @@ BEGIN
   -- Recheck the core eligibility invariants under the same command/response locks.
   IF v_command.source <> 'ai-core' OR v_command.command_type <> 'EXTERNAL_AGENT_WORK' OR
      v_command.status <> 'RECEIVED' OR v_command.task_id IS NOT NULL OR
-     v_command.metadata_json->>'assignedClientId' <> 'openclaw-dell-chatgpt-wake-dev' OR
-     v_command.metadata_json->>'capability' <> 'chatgpt:wake' OR
-     v_command.metadata_json->>'devOnly' <> 'true' OR
-     v_command.metadata_json->>'explicitWorkerTarget' <> 'true' OR
+     v_command.metadata_json->>'assignedClientId' IS DISTINCT FROM 'openclaw-dell-chatgpt-wake-dev' OR
+     v_command.metadata_json->>'capability' IS DISTINCT FROM 'chatgpt:wake' OR
+     v_command.metadata_json->'devOnly' IS DISTINCT FROM 'true'::jsonb OR
+     v_command.metadata_json->'explicitWorkerTarget' IS DISTINCT FROM 'true'::jsonb OR
      v_command.metadata_json ? 'claimToken' OR
      v_command.metadata_json ? 'claimLeaseExpiresAt' OR
      v_command.metadata_json ? 'claimedBy' OR
