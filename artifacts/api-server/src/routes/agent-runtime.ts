@@ -14,6 +14,12 @@ import { OPENCLAW_PC_CLIENT_IDS } from "../services/openClawFailoverSelectionSer
 import { chooseActivePc } from "../services/openClawPcLeaderService.js";
 import { submitCodingBridgeCommand } from "../services/localCodingControlBridgeService.js";
 import { getExternalAgentRule } from "../services/externalAgentRegistryService.js";
+import {
+  AUTOMATED_OWNER_REVIEWER_CLIENT_ID,
+  AUTOMATED_OWNER_REVIEWER_TOKEN_SCOPE,
+  automatedOwnerReviewerCredentialExpiry,
+  validateAutomatedOwnerReviewerCredentialRequest,
+} from "../services/automatedOwnerReviewerCredentialPolicy.js";
 
 const router = Router();
 
@@ -29,10 +35,15 @@ function requireSameOrigin(req: import("express").Request, res: import("express"
   next();
 }
 const credentialAdmin = [requireAuth, requireInternalRole("owner", "admin")];
-const CredentialCreate = z.object({
+const PcWorkerCredentialCreate = z.object({
   name: z.string().regex(/^openclaw-pc-worker-[1-9][0-9]*$/).max(100),
   scopes: z.array(z.enum(["agent:presence", "agent:work", "model:chat"])).min(1).max(3),
 }).strict();
+const ReviewerCredentialCreate = z.object({
+  name: z.literal(AUTOMATED_OWNER_REVIEWER_CLIENT_ID),
+  scopes: z.tuple([z.literal(AUTOMATED_OWNER_REVIEWER_TOKEN_SCOPE)]),
+}).strict();
+const CredentialCreate = z.union([PcWorkerCredentialCreate, ReviewerCredentialCreate]);
 
 router.get("/ai/agent-runtime/credentials", ...credentialAdmin, async (_req, res): Promise<void> => {
   const rows = await db.select({
@@ -44,12 +55,21 @@ router.get("/ai/agent-runtime/credentials", ...credentialAdmin, async (_req, res
     lastUsedAt: aiAgentServiceTokensTable.lastUsedAt,
   }).from(aiAgentServiceTokensTable).orderBy(desc(aiAgentServiceTokensTable.createdAt));
   res.setHeader("Cache-Control", "no-store");
-  res.json({ credentials: rows.filter(row => row.name.startsWith("openclaw-pc-worker-")) });
+  res.json({ credentials: rows.filter(row =>
+    row.name.startsWith("openclaw-pc-worker-") ||
+    row.name === AUTOMATED_OWNER_REVIEWER_CLIENT_ID
+  ) });
 });
 
 router.post("/ai/agent-runtime/credentials", ...credentialAdmin, requireSameOrigin, async (req, res): Promise<void> => {
   const parsed = CredentialCreate.safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: "Invalid worker name or scopes" }); return; }
+  const isReviewer = parsed.data.name === AUTOMATED_OWNER_REVIEWER_CLIENT_ID;
+  if (isReviewer && !validateAutomatedOwnerReviewerCredentialRequest(parsed.data).valid) {
+    res.status(400).json({ error: "REVIEWER_CREDENTIAL_SCOPE_INVALID" }); return;
+  }
+  const scopes = [...new Set(parsed.data.scopes)];
+  const expiresAt = isReviewer ? automatedOwnerReviewerCredentialExpiry() : null;
   const existing = await db.select({ id: aiAgentServiceTokensTable.id })
     .from(aiAgentServiceTokensTable).where(eq(aiAgentServiceTokensTable.name, parsed.data.name)).limit(1);
   if (existing.length) {
@@ -59,7 +79,7 @@ router.post("/ai/agent-runtime/credentials", ...credentialAdmin, requireSameOrig
     if (active) { res.status(409).json({ error: "Revoke the active worker credential before reissuing." }); return; }
     const token = randomBytes(48).toString("base64url");
     const [row] = await db.update(aiAgentServiceTokensTable)
-      .set({ tokenHash: hashAgentServiceToken(token), scopes: [...new Set(parsed.data.scopes)], isActive: true, updatedAt: new Date(), lastUsedAt: null })
+      .set({ tokenHash: hashAgentServiceToken(token), scopes, isActive: true, expiresAt, updatedAt: new Date(), lastUsedAt: null })
       .where(and(eq(aiAgentServiceTokensTable.id, existing[0].id), eq(aiAgentServiceTokensTable.isActive, false)))
       .returning({ id: aiAgentServiceTokensTable.id, name: aiAgentServiceTokensTable.name });
     if (!row) { res.status(409).json({ error: "Credential changed; refresh and retry." }); return; }
@@ -71,8 +91,13 @@ router.post("/ai/agent-runtime/credentials", ...credentialAdmin, requireSameOrig
   const [row] = await db.insert(aiAgentServiceTokensTable).values({
     name: parsed.data.name,
     tokenHash: hashAgentServiceToken(token),
-    scopes: [...new Set(parsed.data.scopes)],
-    metadata: { source: "workspace-admin" },
+    scopes,
+    expiresAt,
+    metadata: {
+      source: "workspace-admin",
+      principal: parsed.data.name,
+      ...(isReviewer ? { purpose: "automated-owner-pr-review", policyVersion: "1" } : {}),
+    },
   }).returning({ id: aiAgentServiceTokensTable.id, name: aiAgentServiceTokensTable.name });
   res.setHeader("Cache-Control", "no-store");
   res.status(201).json({ ...row, token });
@@ -82,7 +107,10 @@ router.post("/ai/agent-runtime/credentials/:id/revoke", ...credentialAdmin, requ
   const id = z.string().uuid().safeParse(req.params["id"]);
   if (!id.success) { res.status(400).json({ error: "Invalid credential ID" }); return; }
   const [candidate] = await db.select({ name: aiAgentServiceTokensTable.name }).from(aiAgentServiceTokensTable).where(eq(aiAgentServiceTokensTable.id, id.data)).limit(1);
-  if (!candidate?.name.startsWith("openclaw-pc-worker-")) { res.status(404).json({ error: "Worker credential not found" }); return; }
+  if (!candidate?.name.startsWith("openclaw-pc-worker-") &&
+      candidate?.name !== AUTOMATED_OWNER_REVIEWER_CLIENT_ID) {
+    res.status(404).json({ error: "Worker credential not found" }); return;
+  }
   const [row] = await db.update(aiAgentServiceTokensTable)
     .set({ isActive: false, updatedAt: new Date() })
     .where(and(eq(aiAgentServiceTokensTable.id, id.data), eq(aiAgentServiceTokensTable.isActive, true)))
