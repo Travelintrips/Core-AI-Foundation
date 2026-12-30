@@ -3,8 +3,8 @@ import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { PgDialect } from "drizzle-orm/pg-core";
 import type { SQL } from "drizzle-orm";
 import { nativeCheckpointAckPayload, type NativeCheckpointAckEvidence } from "../nativeCheckpointAckVerifier.js";
-const mocks=vi.hoisted(()=>({ executed:[] as Array<{ rows: unknown[] }>,calls:0, directRows:[] as unknown[], issuerPass:true,publicKey:"",statements:[] as unknown[] }));
-vi.mock("@workspace/db",()=>({db:{execute:async()=>({rows:mocks.directRows}), transaction:async(fn:(tx:{execute:()=>Promise<unknown>})=>Promise<unknown>)=>fn({execute:async(query:unknown)=>{mocks.calls++;mocks.statements.push(query);return mocks.executed.shift()??{rows:[]}}})}}));
+const mocks=vi.hoisted(()=>({ executed:[] as Array<{ rows: unknown[] }>,failures:[] as unknown[],calls:0, directRows:[] as unknown[], issuerPass:true,publicKey:"",statements:[] as unknown[] }));
+vi.mock("@workspace/db",()=>({db:{execute:async()=>({rows:mocks.directRows}), transaction:async(fn:(tx:{execute:()=>Promise<unknown>})=>Promise<unknown>)=>fn({execute:async(query:unknown)=>{mocks.calls++;mocks.statements.push(query);if(mocks.failures.length)throw mocks.failures.shift();return mocks.executed.shift()??{rows:[]}}})}}));
 vi.mock("../devSopCheckpointIssuer.js",()=>({verifyDevSopCheckpointReceipt:()=>mocks.issuerPass}));
 vi.mock("../devAssistantAttestation.js",()=>({devAssistantPublicKeyForWorker:()=>mocks.publicKey}));
 import { acknowledgeNativeCheckpoint, readNativeCheckpointAck } from "../nativeCheckpointAckService.js";
@@ -34,7 +34,7 @@ function fixture(){
    requestHostname:"dev.cstlogistic.co.id",enabled:true};
  return {req,row};
 }
-beforeEach(()=>{mocks.calls=0;mocks.executed=[];mocks.directRows=[];mocks.statements=[];mocks.issuerPass=true;
+beforeEach(()=>{mocks.calls=0;mocks.executed=[];mocks.failures=[];mocks.directRows=[];mocks.statements=[];mocks.issuerPass=true;
  mocks.publicKey=keys.publicKey.export({format:"der",type:"spki"}).toString("base64")});
 describe("DEV native checkpoint ACK admission and atomic update",()=>{
  it("fails closed without flag, DEV hostname or owner worker, without reading database",async()=>{
@@ -58,6 +58,15 @@ describe("DEV native checkpoint ACK admission and atomic update",()=>{
   expect((rendered[2].match(/::text/g) ?? []).length).toBe(5);
   expect(rendered[2]).toContain("::jsonb");
   expect(rendered.every(q=>!q.includes("UPDATE ai_platform.ai_coding_bridge_commands"))).toBe(true);
+ });
+ it("returns a retryable result when a prelocked row cannot be acquired without waiting",async()=>{
+  const {req}=fixture();
+  mocks.failures=[Object.assign(new Error("could not obtain lock on row"),{code:"55P03"})];
+  expect(await acknowledgeNativeCheckpoint(req)).toEqual({acknowledged:false,code:"CHECKPOINT_BUSY_RETRY"});
+  expect(mocks.calls).toBe(2);
+  const rendered=mocks.statements.map(q=>new PgDialect().sqlToQuery(q as SQL).sql);
+  expect(rendered[0]).toContain("pg_advisory_xact_lock(2075, 20261230)");
+  expect(rendered[1]).toContain("FOR UPDATE OF c, r NOWAIT");
  });
  it("never rewrites a previously ACKed response",async()=>{
   const {req,row}=fixture();mocks.executed=[{rows:[]},{rows:[{...row,acknowledged_at:new Date().toISOString()}]}];
