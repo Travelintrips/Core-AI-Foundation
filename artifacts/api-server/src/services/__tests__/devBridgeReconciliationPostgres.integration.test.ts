@@ -303,7 +303,8 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
         "processed_at timestamptz, updated_at timestamptz NOT NULL DEFAULT now()); " +
         "CREATE TABLE ai_platform.ai_coding_bridge_responses (" +
         "id uuid PRIMARY KEY DEFAULT gen_random_uuid(), command_id uuid NOT NULL REFERENCES ai_platform.ai_coding_bridge_commands(id), " +
-        "kind text NOT NULL, acknowledged_at timestamptz, metadata_json jsonb NOT NULL DEFAULT '{}'::jsonb, created_at timestamptz NOT NULL DEFAULT now());",
+        "kind text NOT NULL, acknowledged_at timestamptz, checkpoint_json jsonb, message text, " +
+        "metadata_json jsonb NOT NULL DEFAULT '{}'::jsonb, created_at timestamptz NOT NULL DEFAULT now());",
       );
       await pool.query(
         "INSERT INTO ai_platform.ai_coding_bridge_commands(id) VALUES ($1),($2),($3),($4),($5),($6),($7),($8),($9),($10)",
