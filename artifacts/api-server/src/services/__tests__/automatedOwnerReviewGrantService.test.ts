@@ -134,9 +134,14 @@ describe("deterministic CI gate before semantic review", () => {
     changedFiles: ["src/a.ts"],
   };
 
-  function gateClient(check: { status: string; conclusion: string | null }, headSha = gateInput.headSha) {
+  function gateClient(
+    check: { status: string; conclusion: string | null },
+    headSha = gateInput.headSha,
+    calls: string[] = [],
+  ) {
     return {
-      async request(_method: string, path: string) {
+      async request(method: string, path: string) {
+        calls.push(method + " " + path);
         if (path.endsWith("/branches/main")) return { commit: { sha: gateInput.baseSha } };
         if (path.endsWith("/pulls/2078")) {
           return {
@@ -181,6 +186,18 @@ describe("deterministic CI gate before semantic review", () => {
       gateClient({ status: "completed", conclusion: "failure" }),
     );
     expect(failed.status).toBe("FAILED");
+  });
+
+  it("uses read-only GitHub GETs and never publishes a review or merges", async () => {
+    const calls: string[] = [];
+    const result = await verifyAutomatedOwnerReviewDeterministicGate(
+      gateInput,
+      gateClient({ status: "completed", conclusion: "success" }, gateInput.headSha, calls),
+    );
+    expect(result.status).toBe("PASSED");
+    expect(calls.length).toBeGreaterThan(0);
+    expect(calls.every((call) => call.startsWith("GET "))).toBe(true);
+    expect(calls.some((call) => /\\/reviews|\\/merge/.test(call))).toBe(false);
   });
 
   it("rejects a stale PR head before semantic review", async () => {
