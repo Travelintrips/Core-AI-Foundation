@@ -106,22 +106,30 @@ export function createOpenClawWorkLeaseHeartbeat(input) {
         const elapsedSeconds = Math.max(0, Math.floor((now() - startedAt) / 1_000));
         const claimMarker = String(work.metadata?.claimedAt ?? work.receivedAt ?? startedAt);
         const progressMessage = `OpenClaw execution active; claim=${claimMarker}; elapsed=${elapsedSeconds}s; heartbeat=${sequence}.`;
-        const progressResponse = await request(
-          `/ai/agent-runtime/work/${encodeURIComponent(commandId)}/progress`,
-          {
-            method: 'POST',
-            body: JSON.stringify({ clientId, claimToken, message: progressMessage }),
-          },
-        );
-        if (progressResponse.status === 409) {
-          loseLease('PROGRESS_REJECTED');
-          return { status: 'lost' };
-        }
-        if (progressResponse.status === 404) {
+        try {
+          const progressResponse = await request(
+            `/ai/agent-runtime/work/${encodeURIComponent(commandId)}/progress`,
+            {
+              method: 'POST',
+              body: JSON.stringify({ clientId, claimToken, message: progressMessage }),
+            },
+          );
+          if (progressResponse.status === 409) {
+            loseLease('PROGRESS_REJECTED');
+            return { status: 'lost' };
+          }
+          if (progressResponse.status === 404) {
+            progressUnavailable = true;
+            try { onError(new Error('progress endpoint is not available on the connected API version')); } catch { /* no-op */ }
+          } else if (!progressResponse.ok) {
+            progressUnavailable = true;
+            try { onError(new Error(`progress report HTTP ${progressResponse.status}; lease renewal remains valid`)); } catch { /* no-op */ }
+          }
+        } catch (progressError) {
+          // Progress is advisory. A successful claim renewal remains authoritative;
+          // do not block a read-only review because the progress write timed out.
           progressUnavailable = true;
-          try { onError(new Error('progress endpoint is not available on the connected API version')); } catch { /* no-op */ }
-        } else if (!progressResponse.ok) {
-          throw new Error(`progress report HTTP ${progressResponse.status}`);
+          try { onError(progressError); } catch { /* no-op */ }
         }
       }
       return { status: 'renewed' };
