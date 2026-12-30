@@ -8,7 +8,7 @@ import { executeDeepSeekChatReview, isDeepSeekUserTurnRole } from "./deepseek-ch
 const taskId = "66666666-6666-4666-8666-666666666666";
 const reply = "decision=REVISE finding=UNCONDITIONAL_ALLOW. The function permits deletion by every caller; require authenticated owner authorization and deny by default.";
 
-function makeWork() {
+function makeWork(browserProfile = "deepseek-dev") {
   return {
     commandId: "77777777-7777-4777-8777-777777777777",
     taskId,
@@ -20,7 +20,7 @@ function makeWork() {
       capability: "deepseek:review",
       devOnly: true,
       reviewType: "ADVISORY_READ_ONLY",
-      browserProfile: "deepseek-dev",
+      browserProfile,
       noTools: true,
       noApi: true,
       taskId,
@@ -28,13 +28,14 @@ function makeWork() {
   };
 }
 
-function makeCdpMocks(pageUrl = "https://chat.deepseek.com/a/chat/mock-conversation") {
+function makeCdpMocks(pageUrl = "https://chat.deepseek.com/a/chat/mock-conversation", cdpOrigin = "http://127.0.0.1:18805") {
   const sent = [];
+  const requestedUrls = [];
   let answerPolls = 0;
   const target = {
     type: "page",
     url: pageUrl,
-    webSocketDebuggerUrl: "ws://127.0.0.1:18805/devtools/page/mock",
+    webSocketDebuggerUrl: cdpOrigin.replace("http", "ws") + "/devtools/page/mock",
   };
   class MockWebSocket {
     constructor(url) { this.url = url; this.readyState = 1; this.listeners = {}; }
@@ -87,7 +88,7 @@ function makeCdpMocks(pageUrl = "https://chat.deepseek.com/a/chat/mock-conversat
     if (String(url).includes("/json/new?")) return { ok: true, json: async () => target };
     throw new Error("unexpected mock fetch route");
   };
-  return { sent, fetchImpl, WebSocketImpl: MockWebSocket, get answerPolls() { return answerPolls; } };
+  return { sent, requestedUrls, fetchImpl, WebSocketImpl: MockWebSocket, get answerPolls() { return answerPolls; } };
 }
 
 test("full DeepSeek browser adapter completes isolated CDP send, stable reply, and receipt evidence", async () => {
@@ -111,6 +112,18 @@ test("full DeepSeek browser adapter completes isolated CDP send, stable reply, a
   assert.match(result.details.responseSha256, /^[a-f0-9]{64}$/);
   assert.ok(mocks.answerPolls >= 3);
   assert.ok(mocks.sent.length >= 6);
+});
+
+test("VPS profile uses the fixed private loopback endpoint and retains DELL worker identity", async () => {
+  const mocks = makeCdpMocks("https://chat.deepseek.com/a/chat/vps-mock-conversation", "http://127.0.0.1:18806");
+  const attemptStorePath = mkdtempSync(join(tmpdir(), "deepseek-vps-attempt-"));
+  const result = await executeDeepSeekChatReview(makeWork("deepseek-vps-dev"), { ...mocks, attemptStorePath });
+  assert.equal(result.ok, true, result.message);
+  assert.equal(result.details.workerId, "openclaw-pc-worker-dev");
+  assert.equal(result.details.browserProfile, "deepseek-vps-dev");
+  assert.ok(mocks.requestedUrls.every(url => url.startsWith("http://127.0.0.1:18806/")));
+  assert.equal(result.details.apiUsed, false);
+  rmSync(attemptStorePath, { recursive: true, force: true });
 });
 
 test("full DeepSeek browser adapter refuses a login page in isolated CDP mode", async () => {

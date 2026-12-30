@@ -35,17 +35,26 @@ import { codingBridgeTerminalEventPredicate, codingBridgeSignedCheckpointCandida
 
 const DEFAULT_LEASE_SECONDS = 180;
 
+const DEEPSEEK_DELL_WORKER_ID = "openclaw-pc-worker-dev";
+const DEEPSEEK_BROWSER_PROFILES = ["deepseek-dev", "deepseek-vps-dev"] as const;
+
+function isSupportedDeepSeekBrowserProfile(value: unknown): boolean {
+  return typeof value === "string" &&
+    (DEEPSEEK_BROWSER_PROFILES as readonly string[]).includes(value);
+}
+
 function isDedicatedDeepSeekChatReview(input: {
   assignedClientId?: string | null;
   commandType?: string;
   metadata?: Record<string, unknown>;
 }): boolean {
-  return input.assignedClientId === "openclaw-pc-worker-dev" &&
+  return input.assignedClientId === DEEPSEEK_DELL_WORKER_ID &&
+    input.metadata?.["assignedClientId"] === DEEPSEEK_DELL_WORKER_ID &&
     input.commandType === "EXTERNAL_AGENT_WORK" &&
     input.metadata?.["capability"] === "deepseek:review" &&
     input.metadata?.["devOnly"] === true &&
     input.metadata?.["reviewType"] === "ADVISORY_READ_ONLY" &&
-    input.metadata?.["browserProfile"] === "deepseek-dev" &&
+    isSupportedDeepSeekBrowserProfile(input.metadata?.["browserProfile"]) &&
     input.metadata?.["noTools"] === true &&
     input.metadata?.["noApi"] === true;
 }
@@ -55,7 +64,7 @@ function isDeepSeekReviewResponse(metadata?: Record<string, unknown>): boolean {
     metadata?.["capability"] === "deepseek:review" &&
     metadata?.["reviewType"] === "ADVISORY_READ_ONLY" &&
     metadata?.["apiUsed"] === false &&
-    metadata?.["browserProfile"] === "deepseek-dev";
+    isSupportedDeepSeekBrowserProfile(metadata?.["browserProfile"]);
 }
 const MAX_LEASE_SECONDS = 300;
 const DEFAULT_COMMAND_LEASE_SECONDS = 300;
@@ -374,7 +383,7 @@ export async function submitCodingBridgeCommand(input: {
     }
     // A typed, read-only DeepSeek browser review runs on its assigned DELL worker.
     // Do not start a GCP coding VM for this bounded local reviewer command.
-    if (!isDedicatedDeepSeekChatReview(input)) {
+    if (!isDedicatedDeepSeekChatReview({ ...input, metadata: metadataJson })) {
       void ensureGcpCodingWorkerStarted().catch(() => undefined);
     }
   }
@@ -562,7 +571,7 @@ async function publishPersistedCodingBridgeResponse(response: typeof aiCodingBri
   const responseHintsDeepSeekReview =
     input.metadata?.["capability"] === "deepseek:review" ||
     input.metadata?.["reviewType"] === "ADVISORY_READ_ONLY" ||
-    input.metadata?.["browserProfile"] === "deepseek-dev" ||
+    isSupportedDeepSeekBrowserProfile(input.metadata?.["browserProfile"]) ||
     input.metadata?.["workerId"] === "openclaw-pc-worker-dev";
   const persistedRecord = typeof persistedMetadata === "object" && persistedMetadata !== null &&
     !Array.isArray(persistedMetadata) ? persistedMetadata as Record<string, unknown> : {};
@@ -570,14 +579,14 @@ async function publishPersistedCodingBridgeResponse(response: typeof aiCodingBri
     persistedRecord["assignedClientId"] === "openclaw-pc-worker-dev" ||
     persistedRecord["capability"] === "deepseek:review" ||
     persistedRecord["reviewType"] === "ADVISORY_READ_ONLY" ||
-    persistedRecord["browserProfile"] === "deepseek-dev";
+    isSupportedDeepSeekBrowserProfile(persistedRecord["browserProfile"]);
   const isPersistedDeepSeekReview = persistedCommand.source === "ai-core" &&
     persistedCommand.commandType === "EXTERNAL_AGENT_WORK" &&
     persistedRecord["assignedClientId"] === "openclaw-pc-worker-dev" &&
     persistedRecord["capability"] === "deepseek:review" &&
     persistedRecord["devOnly"] === true &&
     persistedRecord["reviewType"] === "ADVISORY_READ_ONLY" &&
-    persistedRecord["browserProfile"] === "deepseek-dev" &&
+    isSupportedDeepSeekBrowserProfile(persistedRecord["browserProfile"]) &&
     persistedRecord["noTools"] === true &&
     persistedRecord["noApi"] === true;
   if (isPersistedDeepSeekReview || hasPersistedDeepSeekReviewHint || responseHintsDeepSeekReview) {
@@ -1098,7 +1107,7 @@ export async function claimCodingBridgeCommand(input: {
             AND metadata_json ->> 'capability' = 'deepseek:review'
             AND metadata_json ->> 'devOnly' = 'true'
             AND metadata_json ->> 'reviewType' = 'ADVISORY_READ_ONLY'
-            AND metadata_json ->> 'browserProfile' = 'deepseek-dev'
+            AND metadata_json ->> 'browserProfile' IN ('deepseek-dev', 'deepseek-vps-dev')
             AND metadata_json ->> 'noTools' = 'true'
             AND metadata_json ->> 'noApi' = 'true'
             AND metadata_json ->> 'taskId' = task_id::text

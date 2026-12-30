@@ -314,7 +314,8 @@ describe("coding bridge transaction owner context", () => {
     expect(source).toContain("function isDedicatedDeepSeekChatReview");
     expect(source).toContain('input.metadata?.["capability"] === "deepseek:review"');
     expect(source).toContain('input.metadata?.["devOnly"] === true');
-    expect(source).toContain("if (!isDedicatedDeepSeekChatReview(input))");
+    expect(source).toContain("metadata: metadataJson");
+    expect(source).toContain("if (!isDedicatedDeepSeekChatReview({ ...input, metadata: metadataJson }))");
     expect(source).toContain("void ensureGcpCodingWorkerStarted().catch(() => undefined)");
     expect(source).toContain("function isDeepSeekReviewResponse");
     expect(source).toContain("if (!isDeepSeekReviewResponse(input.metadata))");
@@ -386,6 +387,35 @@ describe("bridge terminal callback atomicity contract", () => {
   });
 });
 
+describe("DeepSeek VPS profile routing gate", () => {
+  it("keeps the DELL worker identity while accepting only the two isolated browser profiles", async () => {
+    const { readFileSync } = await import("node:fs");
+    const source = readFileSync(
+      new URL("../localCodingControlBridgeService.ts", import.meta.url),
+      "utf8",
+    );
+    expect(source).toContain('const DEEPSEEK_DELL_WORKER_ID = "openclaw-pc-worker-dev"');
+    expect(source).toContain('const DEEPSEEK_BROWSER_PROFILES = ["deepseek-dev", "deepseek-vps-dev"] as const');
+    expect(source).toContain('isSupportedDeepSeekBrowserProfile(input.metadata?.["browserProfile"])');
+    expect(source).not.toContain('input.assignedClientId === "openclaw-vps-main"');
+  });
+
+  it("binds one-shot claim to the exact two profile values and preserves read-only controls", async () => {
+    const { readFileSync } = await import("node:fs");
+    const source = readFileSync(
+      new URL("../localCodingControlBridgeService.ts", import.meta.url),
+      "utf8",
+    );
+    const start = source.indexOf("export async function claimCodingBridgeCommand");
+    const end = source.indexOf("// Only a worker holding the active command claim", start);
+    const claim = source.slice(start, end);
+    expect(claim).toContain("browserProfile' IN ('deepseek-dev', 'deepseek-vps-dev')");
+    expect(claim).toContain("noTools' = 'true'");
+    expect(claim).toContain("noApi' = 'true'");
+    expect(claim).toContain("task_id IS NOT NULL");
+  });
+});
+
 describe("DeepSeek one-shot claim isolation", () => {
   it("requires the explicit DEV one-shot flag and exact configured command id", async () => {
     const { readFileSync } = await import("node:fs");
@@ -418,7 +448,7 @@ describe("DeepSeek one-shot claim isolation", () => {
       "capability' = 'deepseek:review'",
       "devOnly' = 'true'",
       "reviewType' = 'ADVISORY_READ_ONLY'",
-      "browserProfile' = 'deepseek-dev'",
+      "browserProfile' IN ('deepseek-dev', 'deepseek-vps-dev')",
       "noTools' = 'true'",
       "noApi' = 'true'",
       "metadata_json ->> 'taskId' = task_id::text",

@@ -112,6 +112,14 @@ test("serializes and executes the exact production page.evaluate snapshot with J
   assert.throws(() => buildDeepSeekSnapshotExpression("  "), /DEEPSEEK_MARKER_REQUIRED/);
 });
 
+test("routes DELL and VPS browser profiles to fixed loopback CDP endpoints", async () => {
+  const { resolveDeepSeekCdpOrigin } = await import("./deepseek-chat-review.mjs");
+  assert.equal(resolveDeepSeekCdpOrigin("deepseek-dev"), "http://127.0.0.1:18805");
+  assert.equal(resolveDeepSeekCdpOrigin("deepseek-vps-dev"), "http://127.0.0.1:18806");
+  assert.equal(resolveDeepSeekCdpOrigin("openclaw-vps-main"), null);
+  assert.equal(resolveDeepSeekCdpOrigin(""), null);
+});
+
 test("accepts a strictly scoped DELL DeepSeek Chat review command", () => {
   assert.equal(isDeepSeekChatReviewWork(work()), true);
 });

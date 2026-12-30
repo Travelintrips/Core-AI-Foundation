@@ -5,6 +5,11 @@ import { join } from "node:path";
 export const DEEPSEEK_CDP_ORIGIN = "http://127.0.0.1:18805";
 export const DEEPSEEK_REVIEW_CAPABILITY = "deepseek:review";
 export const DEEPSEEK_REVIEW_PROFILE = "deepseek-dev";
+export function resolveDeepSeekCdpOrigin(profile) {
+  if (profile === DEEPSEEK_REVIEW_PROFILE) return DEEPSEEK_CDP_ORIGIN;
+  if (profile === "deepseek-vps-dev") return "http://127.0.0.1:18806";
+  return null;
+}
 
 export function isDeepSeekUserTurnRole(roleAttributes = {}) {
   if (roleAttributes.hasAssistantContent === true) return false;
@@ -39,7 +44,7 @@ export function isDeepSeekChatReviewWork(work, expectedWorkerId = "openclaw-pc-w
     metadata.capability === DEEPSEEK_REVIEW_CAPABILITY &&
     metadata.devOnly === true &&
     metadata.reviewType === "ADVISORY_READ_ONLY" &&
-    metadata.browserProfile === DEEPSEEK_REVIEW_PROFILE &&
+    resolveDeepSeekCdpOrigin(metadata.browserProfile) !== null &&
     metadata.noTools === true &&
     metadata.noApi === true &&
     typeof work.externalCommandId === "string" &&
@@ -156,8 +161,8 @@ class CdpPage {
   }
 }
 
-async function createDeepSeekTarget(fetchImpl) {
-  const response = await fetchImpl(DEEPSEEK_CDP_ORIGIN + "/json/new?https://chat.deepseek.com/", {
+async function createDeepSeekTarget(fetchImpl, cdpOrigin) {
+  const response = await fetchImpl(cdpOrigin + "/json/new?https://chat.deepseek.com/", {
     method: "PUT",
     signal: AbortSignal.timeout(8_000),
   });
@@ -170,8 +175,8 @@ async function createDeepSeekTarget(fetchImpl) {
   return target;
 }
 
-async function findExistingReviewTarget(fetchImpl, WebSocketImpl, marker, signal) {
-  const response = await fetchImpl(DEEPSEEK_CDP_ORIGIN + "/json/list", { signal: AbortSignal.timeout(8_000) });
+async function findExistingReviewTarget(fetchImpl, WebSocketImpl, marker, signal, cdpOrigin) {
+  const response = await fetchImpl(cdpOrigin + "/json/list", { signal: AbortSignal.timeout(8_000) });
   if (!response.ok) throw new Error("DEEPSEEK_TARGET_LIST_HTTP_" + response.status);
   const targets = await response.json();
   for (const target of targets) {
@@ -231,6 +236,8 @@ export async function executeDeepSeekChatReview(work, options = {}) {
     return { ok: false, message: "DEEPSEEK_REVIEW_SCOPE_DENIED", details: { reason: "typed_review_contract_mismatch" } };
   }
 
+  const browserProfile = work.metadata.browserProfile;
+  const cdpOrigin = resolveDeepSeekCdpOrigin(browserProfile);
   const fetchImpl = options.fetchImpl || fetch;
   const WebSocketImpl = options.WebSocketImpl || globalThis.WebSocket;
   const signal = options.signal;
@@ -254,7 +261,7 @@ export async function executeDeepSeekChatReview(work, options = {}) {
   const startedMs = Date.now();
   try {
     if (!isLeaseValid()) throw new Error("DEEPSEEK_REVIEW_LEASE_LOST");
-    const existing = await findExistingReviewTarget(fetchImpl, WebSocketImpl, marker, signal);
+    const existing = await findExistingReviewTarget(fetchImpl, WebSocketImpl, marker, signal, cdpOrigin);
     if (!isLeaseValid()) throw new Error("DEEPSEEK_REVIEW_LEASE_LOST");
     let recoveredExistingConversation = Boolean(existing);
     if (existing) {
@@ -262,7 +269,7 @@ export async function executeDeepSeekChatReview(work, options = {}) {
       throw new Error("DEEPSEEK_EXISTING_REVIEW_REQUIRES_MANUAL_RECONCILIATION");
     } else {
       const submissionAttemptPath = reserveSubmissionAttempt(work, marker, options.attemptStorePath);
-      const target = await createDeepSeekTarget(fetchImpl);
+      const target = await createDeepSeekTarget(fetchImpl, cdpOrigin);
       page = new CdpPage(WebSocketImpl, target.webSocketDebuggerUrl, 12_000);
       await page.connect();
 
@@ -333,7 +340,7 @@ export async function executeDeepSeekChatReview(work, options = {}) {
         reviewer: "DeepSeek Chat",
         capability: DEEPSEEK_REVIEW_CAPABILITY,
         reviewType: "ADVISORY_READ_ONLY",
-        browserProfile: DEEPSEEK_REVIEW_PROFILE,
+        browserProfile,
         commandId: work.commandId,
         taskId: work.taskId ?? null,
         externalCommandId: work.externalCommandId,
@@ -362,7 +369,7 @@ export async function executeDeepSeekChatReview(work, options = {}) {
         reviewer: "DeepSeek Chat",
         capability: DEEPSEEK_REVIEW_CAPABILITY,
         reviewType: "ADVISORY_READ_ONLY",
-        browserProfile: DEEPSEEK_REVIEW_PROFILE,
+        browserProfile,
         verified: false,
         apiUsed: false,
         errorType: error?.name || "Error",
