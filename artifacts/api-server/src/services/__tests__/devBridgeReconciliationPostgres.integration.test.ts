@@ -62,6 +62,7 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
   let servicePool: { end: () => Promise<void> } | null = null;
   let disposableTargetValidated = false;
   let fixtureSchemaCreated = false;
+  let fixturePublicWrappersCreated = false;
   const previousAppEnv = process.env["APP_ENV"];
   const previousNodeEnv = process.env["NODE_ENV"];
   const previousProdDatabaseUrl = process.env["SUPABASE_PROD_DATABASE_URL"];
@@ -116,6 +117,7 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
       current_user: "postgres",
     });
     expect(identity.rows[0]?.server_address).toMatch(/^(127\.0\.0\.1(?:\/32)?|::1|10(?:\.\d{1,3}){3}(?:\/32)?|172\.(?:1[6-9]|2[0-9]|3[01])(?:\.\d{1,3}){2}(?:\/32)?|192\.168(?:\.\d{1,3}){2}(?:\/32)?)$/);
+    disposableTargetValidated = true;
 
     for (const role of [
       { name: "anon", sql: "CREATE ROLE anon NOLOGIN" },
@@ -231,6 +233,7 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
     await pool.query("GRANT EXECUTE ON FUNCTION ai_platform.read_dev_bridge_reconciliation_entry(uuid), public.read_dev_bridge_reconciliation_entry(uuid), ai_platform.record_dev_bridge_command_reconciliation(uuid,jsonb,text,text,integer,text,jsonb), public.record_dev_bridge_command_reconciliation_rpc(uuid,jsonb,text,text,integer,text,jsonb) TO aicore_dev_runtime");
     await pool.query(ownerRpcMigration);
     await pool.query(ownerPreviewRpcMigration);
+    fixturePublicWrappersCreated = true;
     // Install the actual existing GPT02 recovery reservation, lineage and
     // generic-claim barrier migrations on this disposable PostgreSQL fixture.
     // Keep the explicit authorization setting and all three migrations on one
@@ -318,20 +321,27 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
   }, 30_000);
 
   afterAll(async () => {
-    await servicePool?.end().catch(() => undefined);
-    if (disposableTargetValidated && fixtureSchemaCreated) {
-      await pool.query("DROP SCHEMA ai_platform CASCADE");
+    try {
+      await servicePool?.end().catch(() => undefined);
+      if (disposableTargetValidated && fixturePublicWrappersCreated) {
+        await pool.query("DROP FUNCTION IF EXISTS public.preview_dev_bridge_command_reconciliation_rpc(uuid)");
+        await pool.query("DROP FUNCTION IF EXISTS public.record_dev_bridge_command_reconciliation_rpc(uuid,jsonb,text,text,integer,text,jsonb)");
+        await pool.query("DROP FUNCTION IF EXISTS public.read_dev_bridge_reconciliation_entry(uuid)");
+      }
+      if (disposableTargetValidated && fixtureSchemaCreated) {
+        await pool.query("DROP SCHEMA IF EXISTS ai_platform CASCADE");
+      }
+    } finally {
+      await pool.end();
+      if (previousAppEnv === undefined) delete process.env["APP_ENV"]; else process.env["APP_ENV"] = previousAppEnv;
+      if (previousNodeEnv === undefined) delete process.env["NODE_ENV"]; else process.env["NODE_ENV"] = previousNodeEnv;
+      if (previousProdDatabaseUrl === undefined) delete process.env["SUPABASE_PROD_DATABASE_URL"]; else process.env["SUPABASE_PROD_DATABASE_URL"] = previousProdDatabaseUrl;
+      if (previousDevDatabaseUrl === undefined) delete process.env["SUPABASE_DEV_DATABASE_URL"]; else process.env["SUPABASE_DEV_DATABASE_URL"] = previousDevDatabaseUrl;
+      if (previousDevUrl === undefined) delete process.env["SUPABASE_URL_DEV"]; else process.env["SUPABASE_URL_DEV"] = previousDevUrl;
+      if (previousDevServiceKey === undefined) delete process.env["SUPABASE_SERVICE_ROLE_KEY_DEV"]; else process.env["SUPABASE_SERVICE_ROLE_KEY_DEV"] = previousDevServiceKey;
+      vi.unstubAllGlobals();
     }
-    await pool.end();
-    if (previousAppEnv === undefined) delete process.env["APP_ENV"]; else process.env["APP_ENV"] = previousAppEnv;
-    if (previousNodeEnv === undefined) delete process.env["NODE_ENV"]; else process.env["NODE_ENV"] = previousNodeEnv;
-    if (previousProdDatabaseUrl === undefined) delete process.env["SUPABASE_PROD_DATABASE_URL"]; else process.env["SUPABASE_PROD_DATABASE_URL"] = previousProdDatabaseUrl;
-    if (previousDevDatabaseUrl === undefined) delete process.env["SUPABASE_DEV_DATABASE_URL"]; else process.env["SUPABASE_DEV_DATABASE_URL"] = previousDevDatabaseUrl;
-    if (previousDevUrl === undefined) delete process.env["SUPABASE_URL_DEV"]; else process.env["SUPABASE_URL_DEV"] = previousDevUrl;
-    if (previousDevServiceKey === undefined) delete process.env["SUPABASE_SERVICE_ROLE_KEY_DEV"]; else process.env["SUPABASE_SERVICE_ROLE_KEY_DEV"] = previousDevServiceKey;
-    vi.unstubAllGlobals();
   });
-
   it("allows only service_role to execute both Owner preview RPC layers", async () => {
     for (const role of ["anon", "authenticated", "aicore_dev_runtime"]) {
       const publicAcl = await pool.query(
