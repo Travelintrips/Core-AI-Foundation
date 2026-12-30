@@ -3,7 +3,7 @@ import { canonicalizeOwnerReviewDiff, ownerReviewDiffSha256 } from "./automatedO
 
 const CHUNK_BYTES = 12_000;
 const TOTAL_BYTES = 256_000;
-const MAX_CHUNKS = 32;
+const MAX_CHUNKS = 44; // Greedy line packing may require almost twice the ideal chunk count.
 
 type Binding = { repository: string; pullRequestNumber: number; baseSha: string; headSha: string; diffSha256: string };
 type DiffFile = { path: string; diffText: string };
@@ -26,18 +26,22 @@ export function createOwnerReviewChunkManifest(binding: Binding, files: DiffFile
     throw new Error("OWNER_REVIEW_CHUNK_BINDING_INVALID");
   }
   const paths = files.map((f) => f.path);
+  const wellFormed = (s: string) => !s.includes("\0") && Buffer.from(s, "utf8").toString("utf8") === s;
   if (!paths.length || paths.length >= 100 || new Set(paths).size !== paths.length ||
+      new Set(paths.map((path) => path.normalize("NFC").toLowerCase())).size !== paths.length ||
       files.some((f) => !f.path || f.path.length > 500 || f.path.startsWith("/") ||
         /[\\\0\r\n]/.test(f.path) || f.path.split("/").some((p) => !p || p === "." || p === "..") ||
-        typeof f.diffText !== "string" || !f.diffText.trim())) {
+        typeof f.diffText !== "string" || !f.diffText.trim() || !wellFormed(f.path) || !wellFormed(f.diffText))) {
     throw new Error("OWNER_REVIEW_CHUNK_SCOPE_INVALID");
   }
-  const canonical = canonicalizeOwnerReviewDiff(files);
+  // Preserve the existing GitHub binding format. Stable code-unit ordering before
+  // the legacy locale comparator removes input-order dependence for comparator ties.
+  // A host with a different legacy ordering fails the exact digest check below.
+  const canonical = canonicalizeOwnerReviewDiff([...files].sort((a, b) =>
+    a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   const totalBytes = Buffer.byteLength(canonical, "utf8");
   if (totalBytes > TOTAL_BYTES) throw new Error("OWNER_REVIEW_CHUNK_TOTAL_TOO_LARGE");
   if (ownerReviewDiffSha256(canonical) !== binding.diffSha256) throw new Error("OWNER_REVIEW_CHUNK_DIFF_MISMATCH");
-  const commitment = digest(JSON.stringify(["CST_OWNER_REVIEW_CHUNKS_V1", binding.repository,
-    binding.pullRequestNumber, binding.baseSha, binding.headSha, binding.diffSha256]));
   const slices: string[] = [];
   let pending = "";
   let pendingBytes = 0;
@@ -56,6 +60,9 @@ export function createOwnerReviewChunkManifest(binding: Binding, files: DiffFile
   if (!slices.length || slices.length > MAX_CHUNKS || slices.join("") !== canonical) {
     throw new Error("OWNER_REVIEW_CHUNK_COVERAGE_INVALID");
   }
+  const commitment = digest(JSON.stringify(["CST_OWNER_REVIEW_CHUNKS_V1", binding.repository,
+    binding.pullRequestNumber, binding.baseSha, binding.headSha, binding.diffSha256,
+    CHUNK_BYTES, TOTAL_BYTES, MAX_CHUNKS, totalBytes, slices.length]));
   let offset = 0;
   const chunks: Chunk[] = slices.map((text, index) => {
     const startByte = offset;
@@ -78,7 +85,9 @@ export function verifyOwnerReviewChunkCoverage(
   files: DiffFile[],
   submitted: readonly { commitment: string; ordinal: number; digest: string }[],
 ): boolean {
-  const plan = createOwnerReviewChunkManifest(binding, files);
+  let plan: ReturnType<typeof createOwnerReviewChunkManifest>;
+  try { plan = createOwnerReviewChunkManifest(binding, files); }
+  catch { return false; }
   if (submitted.length !== plan.chunkCount) return false;
   const seen = new Set<number>();
   for (const item of submitted) {

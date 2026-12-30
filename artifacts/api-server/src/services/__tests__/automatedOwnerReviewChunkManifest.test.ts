@@ -66,3 +66,38 @@ describe("Owner review chunk coverage identity", () => {
     expect(verifyOwnerReviewChunkCoverage({ ...binding, headSha: "c".repeat(40) }, sample, results)).toBe(false);
   });
 });
+
+describe("reviewer hardening regressions", () => {
+  it("fails closed without throwing on stale or malformed candidate validation", () => {
+    expect(verifyOwnerReviewChunkCoverage({...binding, diffSha256: "0".repeat(64)}, sample, [])).toBe(false);
+    expect(verifyOwnerReviewChunkCoverage(binding, [sample[0],sample[0]], [])).toBe(false);
+    expect(verifyOwnerReviewChunkCoverage({...binding, headSha: "invalid"}, sample, [])).toBe(false);
+  });
+  it("rejects NUL, lone surrogate and normalized or case-ambiguous paths", () => {
+    for (const files of [
+      [{path:"a.ts", diffText:"bad\0text"}],
+      [{path:"a.ts", diffText:"bad\uD800text"}],
+      [{path:"A.ts",diffText:"text"},{path:"a.ts",diffText:"text"}],
+      [{path:"caf\u00e9.ts",diffText:"text"},{path:"cafe\u0301.ts",diffText:"text"}],
+    ]) {
+      expect(() => createOwnerReviewChunkManifest({...binding,
+        diffSha256:ownerReviewDiffSha256(canonicalizeOwnerReviewDiff(files))},files)).toThrow("OWNER_REVIEW_CHUNK_SCOPE_INVALID");
+    }
+  });
+  it("handles pathological bounded line packing without losing coverage", () => {
+    const files = [{path:"a.ts",diffText:("x".repeat(7_000)+"\n").repeat(35)}];
+    const canonical=canonicalizeOwnerReviewDiff(files);
+    const plan=createOwnerReviewChunkManifest({...binding,diffSha256:ownerReviewDiffSha256(canonical)},files);
+    expect(plan.chunkCount).toBeGreaterThan(32);
+    expect(plan.chunkCount).toBeLessThanOrEqual(44);
+    expect(plan.chunks.map(c=>c.text).join("")).toBe(canonical);
+  });
+  it("rejects malformed ordinals and digest/ordinal mismatch", () => {
+    const plan=createOwnerReviewChunkManifest(binding,sample);
+    const results=plan.chunks.map(c=>({commitment:plan.commitment,ordinal:c.ordinal,digest:c.digest}));
+    for(const ordinal of [1.5,NaN,Infinity]) {
+      expect(verifyOwnerReviewChunkCoverage(binding,sample,[{...results[0],ordinal},...results.slice(1)])).toBe(false);
+    }
+    expect(verifyOwnerReviewChunkCoverage(binding,sample,[{...results[0],digest:results[1].digest},...results.slice(1)])).toBe(false);
+  });
+});
