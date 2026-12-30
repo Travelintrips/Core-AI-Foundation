@@ -118,6 +118,7 @@ describe("DEV multipart diff opt-in",()=>{
     await expect(fetchVerifiedOwnerReviewDiff({...args,env:{...env,APP_ENV:"production"}})).rejects.toThrow("OWNER_REVIEW_DIFF_TOO_LARGE");
     await expect(fetchVerifiedOwnerReviewDiff({...args,env,allowMultipart:false})).rejects.toThrow("OWNER_REVIEW_DIFF_TOO_LARGE");
     await expect(fetchVerifiedOwnerReviewDiff({...args,env,client:client({...pr,changed_files:1},[{...large[0],additions:4001}])})).rejects.toThrow("OWNER_REVIEW_DIFF_PATCH_INCOMPLETE");
+    await expect(fetchVerifiedOwnerReviewDiff({...args,env,client:client({...pr,changed_files:1},[{...large[0],patch:patch.replace("+1,4000","+1,4001")}])})).rejects.toThrow("OWNER_REVIEW_DIFF_PATCH_INCOMPLETE");
   });
   it("rejects moved or incomplete PR snapshots before dispatch",async()=>{
     let reads=0;

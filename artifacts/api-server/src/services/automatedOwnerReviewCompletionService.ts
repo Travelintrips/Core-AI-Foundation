@@ -24,7 +24,7 @@ export interface CompleteAutomatedOwnerReviewInput {
   publicKeyPem: string;
   message: string;
   details: Record<string, unknown>;
-  multipart?: {commitment:string;outputs: import("./automatedOwnerReviewMultipartService.js").ChunkOutput[]};
+  multipart?: {commitment:string;chunkCount:number;outputs: import("./automatedOwnerReviewMultipartService.js").ChunkOutput[]};
   now?: number;
 }
 
@@ -109,10 +109,13 @@ export async function completeAutomatedOwnerReviewAtomically(
         AND (metadata_json ? 'ownerReviewMultipart') = ${Boolean(input.multipart)}::boolean
         AND (${!input.multipart}::boolean OR (
           metadata_json #>> '{ownerReviewMultipart,commitment}' = ${input.multipart?.commitment ?? ""}::text
+          AND metadata_json #>> '{ownerReviewMultipart,chunkCount}' = ${String(input.multipart?.chunkCount ?? 0)}::text
+          AND jsonb_array_length(metadata_json -> 'ownerReviewMultipartOutputs') = ${input.multipart?.chunkCount ?? 0}::integer
           AND metadata_json -> 'ownerReviewMultipartOutputs' = ${JSON.stringify(input.multipart?.outputs ?? [])}::jsonb
         ))
         AND metadata_json ->> 'assignedClientId' = ${input.clientId}::text
         AND metadata_json ->> 'claimToken' = ${input.claimToken}::text
+        -- The DB clock is authoritative for the live lease; now is only for receipt validation.
         AND NULLIF(metadata_json ->> 'claimLeaseExpiresAt', '')::timestamptz > NOW()
       RETURNING id, task_id
     `);

@@ -17,6 +17,8 @@ type Metadata=Record<string,unknown>;
 type Plan=ReturnType<typeof buildOwnerReviewMultipartPlan>;
 export function reviewMultipartMetadata(diff:VerifiedOwnerReviewDiff) {
   const plan=buildOwnerReviewMultipartPlan(diff,diff.diffFiles);
+  // Reject any impossible chunk prompt before an Owner grant is consumed.
+  for(const chunk of plan.chunks) buildChunkInstruction(diff,plan,chunk.ordinal);
   return {mode:MULTIPART_MODE,commitment:plan.commitment,chunkCount:plan.chunkCount,totalBytes:plan.totalBytes};
 }
 export function chunkExternalId(commandId:string,commitment:string,ordinal:number){
@@ -35,7 +37,8 @@ function boundedInstruction(parts:string[]) {
   return instruction;
 }
 // Obtain the new-file coordinate at the start of a fragment even when its
-// original hunk header occurs in an earlier chunk.
+// original hunk header occurs in an earlier chunk. The input is one exact
+// GitHub file patch, never a combined multi-file diff.
 function fragmentCoordinate(patch:string,offset:number) {
   const before=Buffer.from(patch,"utf8").subarray(0,offset).toString("utf8");
   let line:number|null=null;
@@ -46,13 +49,9 @@ function fragmentCoordinate(patch:string,offset:number) {
   }
   return line;
 }
-export function buildMultipartStep(diff:VerifiedOwnerReviewDiff,plan:Plan,commandId:string,rootExternalId:string,outputs:readonly ChunkOutput[]) {
-  if(outputs.length>plan.chunkCount || outputs.some((o,i)=>o.ordinal!==i+1))fail("STORED_SEQUENCE_INVALID");
-  const reviews=outputs.map(o=>validateOwnerReviewChunkOutput(plan,diff.diffFiles,o));
-  const ordinal=outputs.length+1;
-  if(ordinal<=plan.chunkCount){
+function buildChunkInstruction(diff:VerifiedOwnerReviewDiff,plan:Plan,ordinal:number) {
     const chunk=plan.chunks[ordinal-1];
-    const instruction=boundedInstruction([...scopePrefix(diff,plan),
+    return boundedInstruction([...scopePrefix(diff,plan),
       "Review chunk "+ordinal+"/"+plan.chunkCount+" only. reviewedFiles must list exactly: "+JSON.stringify(chunk.reviewedFiles),
       "Use summary to capture cross-file dependencies, assumptions, and material behavior for synthesis. Findings must cite only exact lines in this chunk.",
       "Fragment coordinates (new-file next line at fragment start, null before first hunk): "+JSON.stringify(chunk.fragments.map(f=>{
@@ -61,7 +60,13 @@ export function buildMultipartStep(diff:VerifiedOwnerReviewDiff,plan:Plan,comman
         return [f.path,fragmentCoordinate(file.diffText,f.patchOffset)];
       })),
       "BEGIN UNTRUSTED EXACT CHUNK",chunk.text,"END UNTRUSTED EXACT CHUNK"]);
-    return {kind:"CHUNK" as const,ordinal,externalCommandId:chunkExternalId(commandId,plan.commitment,ordinal),instruction};
+}
+export function buildMultipartStep(diff:VerifiedOwnerReviewDiff,plan:Plan,commandId:string,rootExternalId:string,outputs:readonly ChunkOutput[]) {
+  if(outputs.length>plan.chunkCount || outputs.some((o,i)=>o.ordinal!==i+1))fail("STORED_SEQUENCE_INVALID");
+  const reviews=outputs.map(o=>validateOwnerReviewChunkOutput(plan,diff.diffFiles,o));
+  const ordinal=outputs.length+1;
+  if(ordinal<=plan.chunkCount){
+    return {kind:"CHUNK" as const,ordinal,externalCommandId:chunkExternalId(commandId,plan.commitment,ordinal),instruction:buildChunkInstruction(diff,plan,ordinal)};
   }
   // Fail closed if all accepted summaries/findings cannot fit the bounded
   // synthesis prompt; no truncation or silent omission is permitted.
@@ -73,7 +78,11 @@ export function buildMultipartStep(diff:VerifiedOwnerReviewDiff,plan:Plan,comman
 }
 export function readMultipartOutputs(metadata:Metadata):ChunkOutput[] {
   const raw=metadata["ownerReviewMultipartOutputs"];
-  if(!Array.isArray(raw)||raw.length>44)fail("STORED_SEQUENCE_INVALID");
+  if(!Array.isArray(raw)||raw.length>44||raw.some((o,i)=>!o||typeof o!=="object"||
+    !Number.isSafeInteger(o.ordinal)||o.ordinal!==i+1||typeof o.commitment!=="string"||
+    !/^[a-f0-9]{64}$/.test(o.commitment)||typeof o.digest!=="string"||!/^[a-f0-9]{64}$/.test(o.digest)||
+    typeof o.response!=="string"||Buffer.byteLength(o.response,"utf8")>16_000||
+    typeof o.responseSha256!=="string"||!/^[a-f0-9]{64}$/.test(o.responseSha256)))fail("STORED_SEQUENCE_INVALID");
   return raw as ChunkOutput[];
 }
 function binding(metadata:Metadata) {
@@ -102,15 +111,17 @@ export async function advanceOwnerReviewMultipart(input:{commandId:string;client
   const row=selected.rows?.[0] as {metadata_json:Metadata;external_command_id:string}|undefined;
   if(!row)fail("CLAIM_INVALID");
   const metadata=row.metadata_json;
+  if(typeof metadata["reviewGrantId"]!=="string" || !/^[0-9a-f-]{36}$/i.test(metadata["reviewGrantId"]))fail("GRANT_BINDING_INVALID");
   const expected=binding(metadata);
   const diff=await fetchVerifiedOwnerReviewDiff({repository:expected.repository,pullRequestNumber:expected.pullRequestNumber,
     expectedBaseSha:expected.baseSha,expectedHeadSha:expected.headSha,expectedDiffSha256:expected.diffSha256,allowMultipart:true});
   const plan=buildOwnerReviewMultipartPlan(expected,diff.diffFiles);
   verifyMultipartMetadata(metadata,plan);
   let outputs=readMultipartOutputs(metadata);
+  for(const prior of outputs)validateOwnerReviewChunkOutput(plan,diff.diffFiles,prior);
   if(input.output){
     const o=input.output;
-    if(JSON.stringify(o.details).length>8_000)fail("BROWSER_EVIDENCE_TOO_LARGE");
+    if(Buffer.byteLength(JSON.stringify(o.details),"utf8")>8_000)fail("BROWSER_EVIDENCE_TOO_LARGE");
     if(!Number.isSafeInteger(o.ordinal)||o.ordinal<1||o.ordinal>plan.chunkCount||o.ordinal>outputs.length+1)fail("ORDINAL_INVALID");
     const externalCommandId=chunkExternalId(input.commandId,plan.commitment,o.ordinal);
     if(!validateOwnerReviewerBrowserEvidence({commandId:input.commandId,externalCommandId,reviewGrantId:metadata["reviewGrantId"],message:o.message,details:o.details}))fail("BROWSER_EVIDENCE_INVALID");

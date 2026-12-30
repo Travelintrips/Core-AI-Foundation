@@ -1,9 +1,10 @@
 import test from "node:test";
+import {createHash} from "node:crypto";
 import assert from "node:assert/strict";
 import {executeOwnerReviewMultipart} from "./owner-review-multipart.mjs";
 const commitment="a".repeat(64),root="owner-review-root";
 const work={commandId:"root-id",externalCommandId:root,claimToken:"claim",instruction:"NATIVE_OWNER_REVIEW_MULTIPART_V1",metadata:{ownerReviewMultipart:{mode:"OWNER_REVIEW_MULTIPART_V1",commitment,chunkCount:2}}};
-const step=(ordinal)=>({commandId:work.commandId,commitment,chunkCount:2,ordinal,kind:ordinal===3?"SYNTHESIS":"CHUNK",externalCommandId:ordinal===3?root:"owner-review-auto-"+String(ordinal).repeat(40),instruction:"Perform a read-only technical Owner review. "+ordinal});
+const step=(ordinal)=>({commandId:work.commandId,commitment,chunkCount:2,ordinal,kind:ordinal===3?"SYNTHESIS":"CHUNK",externalCommandId:ordinal===3?root:"owner-review-auto-"+createHash("sha256").update(JSON.stringify(["OWNER_REVIEW_MULTIPART_V1",work.commandId,commitment,ordinal]),"utf8").digest("hex").slice(0,40),instruction:"Perform a read-only technical Owner review. "+ordinal});
 test("executes bounded chunks then root synthesis under one lease",async()=>{
  const seen=[],calls=[];
  const answer=await executeOwnerReviewMultipart(work,{isLeaseValid:()=>true,request:async(route,payload)=>{
@@ -31,3 +32,9 @@ test("retries a lost callback without resubmitting the browser work",async()=>{
  assert.equal(answer.ok,true);assert.equal(execs,3);assert.equal(calls,4);
 });
 
+
+test("rejects a cross-session chunk identity even if its syntax is valid",async()=>{
+ let executed=false;
+ const answer=await executeOwnerReviewMultipart(work,{isLeaseValid:()=>true,request:async()=>({...step(1),externalCommandId:"owner-review-auto-"+"f".repeat(40)}),execute:async()=>{executed=true;}});
+ assert.equal(answer.ok,false);assert.equal(executed,false);
+});

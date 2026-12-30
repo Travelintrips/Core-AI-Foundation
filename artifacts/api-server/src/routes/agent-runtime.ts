@@ -1853,7 +1853,7 @@ router.post(
     try{
       const result=await advanceOwnerReviewMultipart({commandId:commandId.data,...parsed.data});
       res.setHeader("Cache-Control","no-store");res.json(result);
-    }catch(error){res.status(409).json({error:error instanceof Error?error.message.slice(0,200):"OWNER_REVIEW_MULTIPART_STEP_FAILED"});}
+    }catch{res.status(409).json({error:"OWNER_REVIEW_MULTIPART_STEP_REJECTED"});}
   },
 );
 
@@ -1912,17 +1912,19 @@ router.post(
           expectedDiffSha256: expected.diffSha256,
           allowMultipart: isOwnerReviewMultipartEnabled(),
         });
-        const modelOutput = JSON.parse(parsed.data.message);
         let multipartOutputs;
         let multipartCommitment: string | undefined;
+        let multipartChunkCount: number | undefined;
         if(metadata["ownerReviewMultipart"]!==undefined){
           if(!isOwnerReviewMultipartEnabled())throw new Error("OWNER_REVIEW_MULTIPART_DISABLED");
           if(Buffer.byteLength(parsed.data.message,"utf8")>16_000)throw new Error("OWNER_REVIEW_MULTIPART_SYNTHESIS_TOO_LARGE");
           const plan=buildOwnerReviewMultipartPlan(expected,verifiedDiff.diffFiles);
           verifyMultipartMetadata(metadata,plan);
           multipartCommitment=plan.commitment;
+          multipartChunkCount=plan.chunkCount;
           multipartOutputs=readMultipartOutputs(metadata);
         }
+        const modelOutput = JSON.parse(parsed.data.message);
         const signed = signAutomatedOwnerReviewCandidate({
           modelOutput,
           expected,
@@ -1938,7 +1940,7 @@ router.post(
           receipt: signed.receipt,
           expected,
           publicKeyPem,
-          ...(multipartCommitment && multipartOutputs ? {multipart:{commitment:multipartCommitment,outputs:multipartOutputs}} : {}),
+          ...(multipartCommitment && multipartChunkCount && multipartOutputs ? {multipart:{commitment:multipartCommitment,chunkCount:multipartChunkCount,outputs:multipartOutputs}} : {}),
           message: "Automated Owner Review " + signed.review.verdict + "; signed receipt verified and atomically replay-protected.",
           details: {
             ...(parsed.data.details ?? {}),

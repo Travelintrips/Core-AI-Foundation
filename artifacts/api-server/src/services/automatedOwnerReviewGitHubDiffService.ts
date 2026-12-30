@@ -145,14 +145,26 @@ export async function fetchVerifiedOwnerReviewDiff(input: {
     if(multipartAllowed){
       // GitHub may omit/truncate patches. Check reported line totals rather than
       // accepting a large but incomplete textual response.
-      let adds=0, removes=0, inHunk=false;
-      for(const line of patch.split("\n")){
-        if(/^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/.test(line))inHunk=true;
-        else if(inHunk&&line.startsWith("+"))adds++;
-        else if(inHunk&&line.startsWith("-"))removes++;
+      if(!Number.isSafeInteger(row["additions"]) || !Number.isSafeInteger(row["deletions"]))
+        throw new Error("OWNER_REVIEW_DIFF_PATCH_STATS_MISSING");
+      let adds=0,removes=0,oldRemaining=0,newRemaining=0,inHunk=false;
+      const lines=patch.split("\n");
+      for(let i=0;i<lines.length;i++){
+        const line=lines[i];
+        if(i===lines.length-1&&line==="")continue;
+        const h=/^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/.exec(line);
+        if(h){
+          if(inHunk&&(oldRemaining!==0||newRemaining!==0))throw new Error("OWNER_REVIEW_DIFF_PATCH_INCOMPLETE");
+          inHunk=true;oldRemaining=Number(h[1]??1);newRemaining=Number(h[2]??1);
+        }else if(inHunk&&line.startsWith("+")){adds++;newRemaining--;}
+        else if(inHunk&&line.startsWith("-")){removes++;oldRemaining--;}
+        else if(inHunk&&line.startsWith(" ")){oldRemaining--;newRemaining--;}
+        else if(inHunk&&line==="\\ No newline at end of file")continue;
+        else throw new Error("OWNER_REVIEW_DIFF_PATCH_INCOMPLETE");
+        if(oldRemaining<0||newRemaining<0)throw new Error("OWNER_REVIEW_DIFF_PATCH_INCOMPLETE");
       }
-      if(!inHunk || !Number.isSafeInteger(row["additions"]) || !Number.isSafeInteger(row["deletions"]) ||
-        adds!==row["additions"] || removes!==row["deletions"])throw new Error("OWNER_REVIEW_DIFF_PATCH_INCOMPLETE");
+      if(!inHunk||oldRemaining!==0||newRemaining!==0||adds!==row["additions"]||removes!==row["deletions"])
+        throw new Error("OWNER_REVIEW_DIFF_PATCH_INCOMPLETE");
     }
     diffFiles.push({ path, diffText: patch });
   }

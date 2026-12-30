@@ -2,7 +2,7 @@ import {createHash} from "node:crypto";
 import {describe,expect,it} from "vitest";
 import {canonicalizeOwnerReviewDiff,ownerReviewDiffSha256,type VerifiedOwnerReviewDiff} from "../automatedOwnerReviewGitHubDiffService.js";
 import {buildOwnerReviewMultipartPlan} from "../automatedOwnerReviewMultipartService.js";
-import {buildMultipartStep,chunkExternalId,isOwnerReviewMultipartEnabled,reviewMultipartMetadata,verifyMultipartMetadata} from "../automatedOwnerReviewMultipartRuntime.js";
+import {buildMultipartStep,chunkExternalId,isOwnerReviewMultipartEnabled,reviewMultipartMetadata,verifyMultipartMetadata,readMultipartOutputs} from "../automatedOwnerReviewMultipartRuntime.js";
 const files=[{path:"src/a.ts",diffText:"@@ -1 +1,1200 @@\n"+("+const value = true;\n").repeat(1200)}];
 const canonicalDiff=canonicalizeOwnerReviewDiff(files);
 const diff:VerifiedOwnerReviewDiff={repository:"Travelintrips/Core-AI-Foundation",pullRequestNumber:2078,
@@ -38,6 +38,12 @@ describe("native multipart protocol (offline)",()=>{
   expect(synthesis.instruction).toContain("Preserve every finding");
   expect(()=>buildMultipartStep(diff,plan,root,ext,[output(2)])).toThrow("STORED_SEQUENCE_INVALID");
   expect(()=>buildMultipartStep(diff,plan,root,ext,[{...output(1),response:"tampered"}])).toThrow("RESPONSE_DIGEST_INVALID");
+ });
+ it("rejects corrupt stored response shapes before reuse",()=>{
+  for(const outputs of [[null],[{...output(1),ordinal:"1"}],[{...output(1),responseSha256:"bad"}],[output(2)]]){
+   expect(()=>readMultipartOutputs({ownerReviewMultipartOutputs:outputs})).toThrow("STORED_SEQUENCE_INVALID");
+  }
+  expect(readMultipartOutputs({ownerReviewMultipartOutputs:[output(1)]})).toEqual([output(1)]);
  });
  it("validates stored manifest commitment before steps",()=>{
   const session=reviewMultipartMetadata(diff);

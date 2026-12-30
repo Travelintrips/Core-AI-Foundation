@@ -74,6 +74,11 @@ function readCstDevelopmentSop(work) {
 async function execute(work, runtime = {}) {
  if (ownerReviewerMode) {
   if(work?.metadata?.ownerReviewMultipart!==undefined){
+   // Check all root provenance/authority fields using the existing typed
+   // reviewer contract; only the multipart sentinel instruction differs.
+   if(work.instruction!=="NATIVE_OWNER_REVIEW_MULTIPART_V1" ||
+      !isDeepSeekChatReviewWork({...work,instruction:"Perform a read-only technical Owner review."},workerId))
+     return {ok:false,message:"OWNER_REVIEW_MULTIPART_ROOT_SCOPE_DENIED"};
    return executeOwnerReviewMultipart(work,{request,isLeaseValid:runtime.isLeaseValid,
     execute:step=>isDeepSeekChatReviewWork(step,workerId)
      ? executeDeepSeekChatReview(step,{workerId,signal:runtime.signal,isLeaseValid:runtime.isLeaseValid,conversationUrl:settings.DEEPSEEK_REVIEW_CONVERSATION_URL})

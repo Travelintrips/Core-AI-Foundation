@@ -1,3 +1,4 @@
+import {createHash} from "node:crypto";
 // All steps use the root AI Core lease. Browser work receives a server-issued
 // bounded instruction and unique per-chunk external identity. No local receipt.
 export async function executeOwnerReviewMultipart(work,{request,execute,isLeaseValid}) {
@@ -7,6 +8,7 @@ export async function executeOwnerReviewMultipart(work,{request,execute,isLeaseV
     !/^[a-f0-9]{64}$/.test(session.commitment||"") ||
     !Number.isSafeInteger(session.chunkCount)||session.chunkCount<1||session.chunkCount>44 ||
     work.instruction!=="NATIVE_OWNER_REVIEW_MULTIPART_V1")return fail("OWNER_REVIEW_MULTIPART_SCOPE_INVALID");
+ const chunkId=ordinal=>"owner-review-auto-"+createHash("sha256").update(JSON.stringify([session.mode,work.commandId,session.commitment,ordinal]),"utf8").digest("hex").slice(0,40);
  const route="/ai/agent-runtime/work/"+encodeURIComponent(work.commandId)+"/owner-review-step";
  const payload={clientId:"cst-owner-reviewer",claimToken:work.claimToken};
  let step;
@@ -30,7 +32,7 @@ export async function executeOwnerReviewMultipart(work,{request,execute,isLeaseV
       !step.instruction.startsWith("Perform a read-only technical Owner review."))return fail("OWNER_REVIEW_MULTIPART_STEP_INVALID");
    const synthesis=step.kind==="SYNTHESIS";
    if(synthesis ? step.ordinal!==session.chunkCount+1 || step.externalCommandId!==work.externalCommandId :
-     step.kind!=="CHUNK" || step.ordinal>session.chunkCount || !/^owner-review-auto-[a-f0-9]{40}$/.test(step.externalCommandId) ||
+     step.kind!=="CHUNK" || step.ordinal>session.chunkCount || step.externalCommandId!==chunkId(step.ordinal) ||
      step.externalCommandId===work.externalCommandId)return fail("OWNER_REVIEW_MULTIPART_STEP_ID_INVALID");
    const answer=await execute({...work,instruction:step.instruction,externalCommandId:step.externalCommandId});
    if(!isLeaseValid())return fail("OWNER_REVIEW_MULTIPART_LEASE_LOST");
@@ -39,7 +41,7 @@ export async function executeOwnerReviewMultipart(work,{request,execute,isLeaseV
    previous=step.ordinal;
    step=await fetchStep({ordinal:previous,message:answer.message,details:answer.details});
   }
- }catch{return fail("OWNER_REVIEW_MULTIPART_STEP_FAILED");}
+ }catch{return fail(isLeaseValid()?"OWNER_REVIEW_MULTIPART_STEP_FAILED":"OWNER_REVIEW_MULTIPART_LEASE_LOST");}
  return fail("OWNER_REVIEW_MULTIPART_STEP_LIMIT");
 }
 
