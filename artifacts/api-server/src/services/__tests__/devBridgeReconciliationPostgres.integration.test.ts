@@ -427,6 +427,40 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
       // Simulate legacy table-level, column-level, and inherited ledger writers.
       await migrationClient.query("GRANT INSERT ON ai_platform.ai_coding_bridge_reconciliation_ledger TO service_role, aicore_dev_runtime, legacy_bridge_group");
       await migrationClient.query("GRANT INSERT (reason) ON ai_platform.ai_coding_bridge_reconciliation_ledger TO legacy_bridge_group, legacy_bridge_rpc");
+
+      // A member of pg_write_all_data is a residual effective capability that
+      // cannot be revoked by editing the ledger's direct ACLs. The migration
+      // must commit those direct revokes before phase-two preflight fails.
+      await migrationClient.query("GRANT pg_write_all_data TO legacy_bridge_rpc");
+      createdMemberships.push({ role: "pg_write_all_data", member: "legacy_bridge_rpc" });
+      const residualPrivilegeFailure = await migrationClient.query(p1HardeningMigration).then(
+        () => null,
+        error => error,
+      );
+      expect(residualPrivilegeFailure).toMatchObject({
+        message: expect.stringContaining("BRIDGE_LEDGER_EFFECTIVE_INSERT_PRIVILEGE_NOT_REVOKED_PHASE2"),
+      });
+      await migrationClient.query("ROLLBACK").catch(() => undefined);
+
+      const committedRevocations = await adminPool!.query(
+        "SELECT has_table_privilege('service_role', 'ai_platform.ai_coding_bridge_reconciliation_ledger', 'INSERT') AS service_insert, " +
+        "has_column_privilege('service_role', 'ai_platform.ai_coding_bridge_reconciliation_ledger', 'reason', 'INSERT') AS service_column_insert, " +
+        "has_table_privilege('legacy_bridge_rpc', 'ai_platform.ai_coding_bridge_reconciliation_ledger', 'INSERT') AS legacy_effective_insert",
+      );
+      expect(committedRevocations.rows[0]).toEqual({
+        service_insert: false,
+        service_column_insert: false,
+        legacy_effective_insert: true,
+      });
+
+      await adminPool!.query("REVOKE pg_write_all_data FROM legacy_bridge_rpc");
+      const membershipIndex = createdMemberships.findIndex(
+        item => item.role === "pg_write_all_data" && item.member === "legacy_bridge_rpc",
+      );
+      if (membershipIndex >= 0) createdMemberships.splice(membershipIndex, 1);
+
+      // Reapply after the out-of-scope predefined capability is removed. The
+      // first phase is idempotent; phase two can now install the hardening.
       await migrationClient.query(p1HardeningMigration);
     } finally {
       migrationClient.release();
