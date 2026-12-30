@@ -2,15 +2,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
-  transaction: vi.fn(),
-  execute: vi.fn(),
   fetch: vi.fn(),
   rpcResult: null as unknown,
   ledgerEntryId: null as string | null,
-}));
-vi.mock("@workspace/db", () => ({ db: { transaction: mocks.transaction } }));
-vi.mock("drizzle-orm", () => ({
-  sql: (strings: TemplateStringsArray, ...values: unknown[]) => ({ strings: [...strings], values }),
 }));
 vi.mock("../../lib/supabaseStorage.js", () => ({
   getSupabaseProjectUrl: () => "https://xssrfshdrtdfupgqwfdw.supabase.co",
@@ -56,28 +50,40 @@ function commandRow() {
     },
   };
 }
-function setQueue(acknowledgedAt: Date | null = null) {
-  mocks.execute.mockReset();
-  mocks.execute
-    .mockResolvedValueOnce({ rows: [commandRow()] })
-    .mockResolvedValueOnce({ rows: [{ id: "5de26213-b847-4a67-951a-8b0cb8910579", kind: "ACK", acknowledged_at: acknowledgedAt }] });
+function rpcSnapshot(acknowledgedAt: Date | null = null) {
+  const row = commandRow();
+  return {
+    id: row.id,
+    externalCommandId: row.external_command_id,
+    source: row.source,
+    commandType: row.command_type,
+    status: row.status,
+    taskId: row.task_id,
+    instruction: row.instruction,
+    createdAt: createdAt.toISOString(),
+    metadata: row.metadata_json,
+    authority: row.authority_json,
+    responses: [{ id: "5de26213-b847-4a67-951a-8b0cb8910579", kind: "ACK",
+      acknowledgedAt: acknowledgedAt?.toISOString() ?? null }],
+  };
 }
 
 beforeEach(() => {
   vi.clearAllMocks();
   vi.stubEnv("APP_ENV", "development");
   vi.stubEnv("NODE_ENV", "development");
-  mocks.ledgerEntryId = null;
   mocks.rpcResult = {
     recorded: true, alreadyRecorded: false, ledgerEntryId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
     commandId, outcome: "CANCELLED_NOT_EXECUTED", fingerprint: "a".repeat(64),
   };
-  mocks.transaction.mockImplementation(async (operation: (tx: { execute: typeof mocks.execute }) => Promise<unknown>) =>
-    operation({ execute: mocks.execute }));
-  mocks.fetch.mockImplementation(async (input: string | URL | Request) => {
+  mocks.fetch.mockImplementation(async (input: string | URL | Request, init?: RequestInit) => {
     const url = String(input);
-    if (url.includes("read_dev_bridge_reconciliation_entry")) {
-      return new Response(JSON.stringify(mocks.ledgerEntryId), { status: 200 });
+    if (url.includes("preview_dev_bridge_command_reconciliation_rpc")) {
+      return new Response(JSON.stringify({
+        found: true, commandId,
+        snapshot: rpcSnapshot(),
+        ledgerEntryId: null,
+      }), { status: 200 });
     }
     return new Response(JSON.stringify(mocks.rpcResult), { status: 200 });
   });
@@ -86,14 +92,13 @@ beforeEach(() => {
 
 describe("DEV bridge reconciliation service", () => {
   it("previews the stale command and reads ledger id through the server-only RPC", async () => {
-    setQueue();
     const result = await previewDevBridgeCommandReconciliation(commandId);
     expect(result).toMatchObject({ found: true, eligible: true, outcome: "CANCELLED_NOT_EXECUTED",
       reasonCode: "STALE_UNCLAIMED_DEV_WAKE", commandId, status: "RECEIVED",
       workerId: "openclaw-dell-chatgpt-wake-dev", responseKinds: ["ACK"], ledgerEntryId: null });
     expect(result.found && result.fingerprint).toMatch(/^[a-f0-9]{64}$/);
     expect(mocks.fetch).toHaveBeenCalledWith(
-      "https://xssrfshdrtdfupgqwfdw.supabase.co/rest/v1/rpc/read_dev_bridge_reconciliation_entry",
+      "https://xssrfshdrtdfupgqwfdw.supabase.co/rest/v1/rpc/preview_dev_bridge_command_reconciliation_rpc",
       expect.objectContaining({ method: "POST", headers: expect.objectContaining({
         apikey: "server-only-test-service-key", Authorization: "Bearer server-only-test-service-key", "Content-Profile": "public",
       }) }),
@@ -101,10 +106,8 @@ describe("DEV bridge reconciliation service", () => {
   });
 
   it("records through the owner-validated atomic RPC with the exact snapshot and evidence", async () => {
-    setQueue();
     const preview = await previewDevBridgeCommandReconciliation(commandId);
     if (!preview.found) throw new Error("expected command preview");
-    setQueue();
     const result = await recordDevBridgeCommandReconciliation({ commandId, expectedFingerprint: preview.fingerprint, reason, actor });
     expect(result).toMatchObject({ recorded: true, alreadyRecorded: false, commandId, outcome: "CANCELLED_NOT_EXECUTED" });
     const call = mocks.fetch.mock.calls.at(-1);
@@ -118,10 +121,8 @@ describe("DEV bridge reconciliation service", () => {
   });
 
   it("returns deterministic idempotent success from the database RPC", async () => {
-    setQueue();
     const preview = await previewDevBridgeCommandReconciliation(commandId);
     if (!preview.found) throw new Error("expected command preview");
-    setQueue();
     mocks.rpcResult = { recorded: true, alreadyRecorded: true, ledgerEntryId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
       commandId, outcome: "CANCELLED_NOT_EXECUTED", fingerprint: preview.fingerprint };
     const result = await recordDevBridgeCommandReconciliation({ commandId, expectedFingerprint: preview.fingerprint, reason, actor });
@@ -129,24 +130,28 @@ describe("DEV bridge reconciliation service", () => {
   });
 
   it("rejects a stale preview fingerprint before invoking the write RPC", async () => {
-    setQueue();
     const result = await recordDevBridgeCommandReconciliation({ commandId, expectedFingerprint: "f".repeat(64), reason, actor });
     expect(result).toMatchObject({ recorded: false, code: "STALE_SNAPSHOT" });
-    expect(mocks.fetch).not.toHaveBeenCalled();
+    expect(mocks.fetch).toHaveBeenCalledTimes(1);
+    expect(String(mocks.fetch.mock.calls[0]?.[0])).toContain("preview_dev_bridge_command_reconciliation_rpc");
   });
 
   it("rejects an ACK already acknowledged by a receiver", async () => {
-    setQueue(new Date("2026-12-02T21:24:00.000Z"));
+    mocks.fetch.mockImplementation(async (input: string | URL | Request) => {
+      if (String(input).includes("preview_dev_bridge_command_reconciliation_rpc")) {
+        return new Response(JSON.stringify({ found: true, commandId, snapshot: rpcSnapshot(new Date("2026-12-02T21:24:00.000Z")), ledgerEntryId: null }), { status: 200 });
+      }
+      return new Response(JSON.stringify(mocks.rpcResult), { status: 200 });
+    });
     const result = await recordDevBridgeCommandReconciliation({ commandId, expectedFingerprint: "f".repeat(64), reason, actor });
     expect(result).toMatchObject({ recorded: false, code: "HOLD", reasonCode: "ACK_ALREADY_CONSUMED" });
-    expect(mocks.fetch).not.toHaveBeenCalled();
+    expect(mocks.fetch).toHaveBeenCalledTimes(1);
   });
 
   it("rejects non-owner or malformed actor input before database access", async () => {
     const result = await recordDevBridgeCommandReconciliation({ commandId, expectedFingerprint: "a".repeat(64), reason,
       actor: { id: 7, email: "staff@example.test", role: "internal_staff" } });
     expect(result).toMatchObject({ recorded: false, code: "HOLD", reasonCode: "OWNER_INPUT_INVALID" });
-    expect(mocks.transaction).not.toHaveBeenCalled();
     expect(mocks.fetch).not.toHaveBeenCalled();
   });
 });
