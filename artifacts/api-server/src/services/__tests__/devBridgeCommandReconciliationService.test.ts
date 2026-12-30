@@ -171,6 +171,36 @@ describe("DEV bridge reconciliation service", () => {
       .rejects.toThrow("DEV Owner preview RPC returned invalid response 0");
   });
 
+  it("rejects a NULL response UUID from the preview RPC", async () => {
+    mocks.fetch.mockResolvedValueOnce(new Response(JSON.stringify({
+      found: true, commandId,
+      snapshot: { ...rpcSnapshot(), responses: [{ id: null, kind: "ACK", acknowledgedAt: null }] },
+      ledgerEntryId: null,
+    }), { status: 200 }));
+    await expect(previewDevBridgeCommandReconciliation(commandId))
+      .rejects.toThrow("DEV Owner preview RPC returned invalid response 0");
+  });
+
+  it("rejects an empty response kind when the response UUID is valid", async () => {
+    mocks.fetch.mockResolvedValueOnce(new Response(JSON.stringify({
+      found: true, commandId,
+      snapshot: { ...rpcSnapshot(), responses: [{ id: "5de26213-b847-4a67-951a-8b0cb8910579", kind: "", acknowledgedAt: null }] },
+      ledgerEntryId: null,
+    }), { status: 200 }));
+    await expect(previewDevBridgeCommandReconciliation(commandId))
+      .rejects.toThrow("DEV Owner preview RPC returned invalid response 0");
+  });
+
+  it("rejects malformed acknowledgedAt SQL wire timestamps", async () => {
+    mocks.fetch.mockResolvedValueOnce(new Response(JSON.stringify({
+      found: true, commandId,
+      snapshot: { ...rpcSnapshot(), responses: [{ id: "5de26213-b847-4a67-951a-8b0cb8910579", kind: "ACK", acknowledgedAt: "yesterday" }] },
+      ledgerEntryId: null,
+    }), { status: 200 }));
+    await expect(previewDevBridgeCommandReconciliation(commandId))
+      .rejects.toThrow("DEV Owner preview RPC returned invalid responses[0].acknowledgedAt");
+  });
+
   it("rejects malformed SQL wire timestamps instead of normalizing them", async () => {
     mocks.fetch.mockResolvedValueOnce(new Response(JSON.stringify({
       found: true, commandId, snapshot: { ...rpcSnapshot(), createdAt: "December 2, 2026" },
