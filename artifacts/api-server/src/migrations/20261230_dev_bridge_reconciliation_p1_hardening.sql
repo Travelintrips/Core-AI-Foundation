@@ -74,7 +74,18 @@ BEGIN
     WHERE a.attrelid = v_table AND a.attnum > 0 AND NOT a.attisdropped
       AND acl.grantee = 0 AND acl.privilege_type = 'INSERT'
   ) THEN
-    RAISE EXCEPTION 'BRIDGE_LEDGER_EFFECTIVE_INSERT_PRIVILEGE_NOT_REVOKED';
+    RAISE EXCEPTION 'BRIDGE_LEDGER_EFFECTIVE_INSERT_PRIVILEGE_NOT_REVOKED_PHASE1: %',
+      (SELECT string_agg(r.rolname, ',')
+       FROM pg_roles r
+       WHERE r.rolname <> 'postgres' AND NOT r.rolsuper
+         AND (
+           has_table_privilege(r.oid, v_table, 'INSERT')
+           OR EXISTS (
+             SELECT 1 FROM pg_attribute a
+             WHERE a.attrelid = v_table AND a.attnum > 0 AND NOT a.attisdropped
+               AND has_column_privilege(r.oid, v_table, a.attnum, 'INSERT')
+           )
+         ));
   END IF;
 END;
 $privilege$;
@@ -112,7 +123,7 @@ BEGIN
     WHERE a.attrelid = v_table AND a.attnum > 0 AND NOT a.attisdropped
       AND acl.grantee = 0 AND acl.privilege_type = 'INSERT'
   ) THEN
-    RAISE EXCEPTION 'BRIDGE_LEDGER_EFFECTIVE_INSERT_PRIVILEGE_NOT_REVOKED';
+    RAISE EXCEPTION 'BRIDGE_LEDGER_EFFECTIVE_INSERT_PRIVILEGE_NOT_REVOKED_PHASE2';
   END IF;
 END;
 $preflight$;
