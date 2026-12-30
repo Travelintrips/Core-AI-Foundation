@@ -20,7 +20,7 @@ import {
 } from "../services/automatedOwnerReviewGrantService.js";
 import {
   AUTOMATED_OWNER_REVIEWER_CLIENT_ID,
-  AUTOMATED_OWNER_REVIEWER_TOKEN_SCOPE,
+  AUTOMATED_OWNER_REVIEWER_TOKEN_SCOPES,
   automatedOwnerReviewerCredentialExpiry,
   validateAutomatedOwnerReviewerCredentialRequest,
   isAutomatedOwnerReviewerIdentityAllowed,
@@ -47,7 +47,10 @@ const PcWorkerCredentialCreate = z.object({
 }).strict();
 const ReviewerCredentialCreate = z.object({
   name: z.literal(AUTOMATED_OWNER_REVIEWER_CLIENT_ID),
-  scopes: z.tuple([z.literal(AUTOMATED_OWNER_REVIEWER_TOKEN_SCOPE)]),
+  scopes: z.tuple([
+    z.literal(AUTOMATED_OWNER_REVIEWER_TOKEN_SCOPES[0]),
+    z.literal(AUTOMATED_OWNER_REVIEWER_TOKEN_SCOPES[1]),
+  ]),
 }).strict();
 const CredentialCreate = z.union([PcWorkerCredentialCreate, ReviewerCredentialCreate]);
 
@@ -588,6 +591,7 @@ router.post(
       res.status(400).json({ error: body.success ? "Invalid clientId" : body.error.message });
       return;
     }
+    if (!enforceAutomatedOwnerReviewerIdentity(res, clientId)) return;
     try {
       res.json(await heartbeatExternalAgent({ clientId, ...body.data }));
     } catch (error) {
