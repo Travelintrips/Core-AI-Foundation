@@ -225,16 +225,25 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
     await pool.query("GRANT SELECT, INSERT, UPDATE, DELETE ON ai_platform.ai_coding_bridge_commands TO service_role");
     await pool.query("GRANT SELECT, INSERT, UPDATE, DELETE ON ai_platform.ai_coding_bridge_responses TO service_role");
     await pool.query(migration);
+    // The disposable database must not contain pre-existing public RPCs: cleanup
+    // owns only signatures proven absent before this fixture creates them.
+    const preexistingWrappers = await pool.query(
+      "SELECT to_regprocedure('public.read_dev_bridge_reconciliation_entry(uuid)') AS read_rpc, " +
+      "to_regprocedure('public.record_dev_bridge_command_reconciliation_rpc(uuid,jsonb,text,text,integer,text,jsonb)') AS record_rpc, " +
+      "to_regprocedure('public.preview_dev_bridge_command_reconciliation_rpc(uuid)') AS preview_rpc",
+    );
+    expect(preexistingWrappers.rows[0]).toEqual({ read_rpc: null, record_rpc: null, preview_rpc: null });
+    // Set cleanup ownership before the first DDL. The RPC migrations are
+    // transactional, and IF EXISTS cleanup handles a partial fixture setup.
+    fixturePublicWrappersCreated = true;
     // Simulate legacy direct grants preserved by CREATE OR REPLACE FUNCTION.
     await pool.query("CREATE FUNCTION ai_platform.read_dev_bridge_reconciliation_entry(uuid) RETURNS text LANGUAGE sql AS 'SELECT NULL::text'");
     await pool.query("CREATE FUNCTION public.read_dev_bridge_reconciliation_entry(uuid) RETURNS text LANGUAGE sql AS 'SELECT NULL::text'");
     await pool.query("CREATE FUNCTION ai_platform.record_dev_bridge_command_reconciliation(uuid,jsonb,text,text,integer,text,jsonb) RETURNS jsonb LANGUAGE sql AS 'SELECT ''{}''::jsonb'");
     await pool.query("CREATE FUNCTION public.record_dev_bridge_command_reconciliation_rpc(uuid,jsonb,text,text,integer,text,jsonb) RETURNS jsonb LANGUAGE sql AS 'SELECT ''{}''::jsonb'");
     await pool.query("GRANT EXECUTE ON FUNCTION ai_platform.read_dev_bridge_reconciliation_entry(uuid), public.read_dev_bridge_reconciliation_entry(uuid), ai_platform.record_dev_bridge_command_reconciliation(uuid,jsonb,text,text,integer,text,jsonb), public.record_dev_bridge_command_reconciliation_rpc(uuid,jsonb,text,text,integer,text,jsonb) TO aicore_dev_runtime");
-    fixturePublicWrappersCreated = true;
     await pool.query(ownerRpcMigration);
     await pool.query(ownerPreviewRpcMigration);
-    fixturePublicWrappersCreated = true;
     // Install the actual existing GPT02 recovery reservation, lineage and
     // generic-claim barrier migrations on this disposable PostgreSQL fixture.
     // Keep the explicit authorization setting and all three migrations on one
