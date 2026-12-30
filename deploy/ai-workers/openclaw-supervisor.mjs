@@ -50,7 +50,7 @@ function ensureGatewayControlUiOrigins() {
     "Do not use tools, execute commands, access external systems, modify files, commit, push, merge, or deploy.",
     "Return only the requested semantic review JSON contract. Cite exact changed-line evidence for every finding.",
     "Do not claim a PASS when evidence is incomplete. Prefer REVISE or REJECTED when a blocking issue is found.",
-  ].join("\\n") + "\\n";
+  ].join("\n") + "\n";
   const reviewerInstructionsPath = reviewerWorkspace + "/AGENTS.md";
   if (!existsSync(reviewerInstructionsPath)) {
     writeFileSync(reviewerInstructionsPath, reviewerInstructions, { mode: 0o600, flag: "wx" });
