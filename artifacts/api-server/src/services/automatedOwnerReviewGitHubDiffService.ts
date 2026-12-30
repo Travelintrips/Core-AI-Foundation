@@ -11,6 +11,9 @@ export interface VerifiedOwnerReviewDiff {
   baseSha: string;
   headSha: string;
   diffSha256: string;
+  baseBranch: string;
+  headRepository: string;
+  draft: boolean;
   changedFiles: string[];
   diffFiles: Array<{ path: string; diffText: string }>;
   canonicalDiff: string;
@@ -139,6 +142,9 @@ export async function fetchVerifiedOwnerReviewDiff(input: {
     baseSha,
     headSha,
     diffSha256,
+    baseBranch: stringValue(asRecord(pr["base"])["ref"]),
+    headRepository: stringValue(asRecord(asRecord(pr["head"])["repo"])["full_name"]),
+    draft: pr["draft"] === true,
     changedFiles,
     diffFiles,
     canonicalDiff,
