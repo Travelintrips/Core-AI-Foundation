@@ -287,6 +287,39 @@ services:
       - no-new-privileges:true
 
 
+  openclaw-reviewer-supervisor:
+    # Dedicated read-only reviewer worker. Disabled by default until Owner
+    # issues its separate least-privilege AI Core token and DEV E2E is approved.
+    profiles: ["automated-owner-review"]
+    image: python:3.13-slim
+    restart: unless-stopped
+    depends_on:
+      openclaw:
+        condition: service_healthy
+    environment:
+      AI_CORE_BASE_URL: ${AI_CORE_BASE_URL:-https://aicore.cstlogistic.co.id/api}
+      AI_CORE_SCOPED_AGENT_TOKEN: ${AI_CORE_REVIEWER_SCOPED_AGENT_TOKEN:-}
+      AI_CORE_EXTERNAL_AGENT_CLIENT_ID: cst-owner-reviewer
+      AI_CORE_EXTERNAL_AGENT_RUNTIME: openclaw
+      AI_CORE_AGENT_WORK_POLL_SECONDS: ${AI_CORE_REVIEWER_POLL_SECONDS:-5}
+      AI_CORE_AGENT_WORK_LEASE_SECONDS: ${AI_CORE_REVIEWER_LEASE_SECONDS:-180}
+      AI_CORE_AGENT_WORK_TIMEOUT_SECONDS: ${AI_CORE_REVIEWER_TIMEOUT_SECONDS:-180}
+      OPENCLAW_INTERNAL_URL: http://openclaw:18789
+      OPENCLAW_GATEWAY_TOKEN: ${OPENCLAW_GATEWAY_TOKEN:?set OPENCLAW_GATEWAY_TOKEN}
+    volumes:
+      - ./external-agent-supervisor.py:/app/external-agent-supervisor.py:ro
+    command: ["python", "/app/external-agent-supervisor.py"]
+    networks:
+      - control
+    read_only: true
+    tmpfs:
+      - /tmp
+    mem_limit: 96m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
   openhands-work-supervisor:
     image: python:3.13-slim
     restart: unless-stopped
