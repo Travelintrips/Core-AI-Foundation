@@ -30,7 +30,7 @@ describe("Automated Owner Reviewer credential policy", () => {
     }
   });
 
-  it("expires the reviewer credential after a bounded 30-minute lease", () => {
+  it("expires the dedicated least-privilege reviewer service token after 30 days", () => {
     const now = 1_800_000_000_000;
     expect(automatedOwnerReviewerCredentialExpiry(now).getTime() - now)
       .toBe(AUTOMATED_OWNER_REVIEWER_TOKEN_TTL_MS);
