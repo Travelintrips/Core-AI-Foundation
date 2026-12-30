@@ -10,7 +10,7 @@
  */
 import jwt from "jsonwebtoken";
 import { eq } from "drizzle-orm";
-import { db, internalUsersTable, type InternalUser } from "@workspace/db";
+import { db, internalUsersTable, type InternalUser, withTransientDatabaseRetry } from "@workspace/db";
 
 const COOKIE_NAME = "internal_session";
 const SESSION_TTL_SECONDS = 12 * 60 * 60; // 12h
@@ -62,13 +62,19 @@ export const SESSION_COOKIE_MAX_AGE_MS = SESSION_TTL_SECONDS * 1000;
 
 /** Always re-fetches from the DB — never trust a cached/decoded role. */
 export async function getInternalUserById(id: number): Promise<InternalUser | null> {
-  const [row] = await db.select().from(internalUsersTable).where(eq(internalUsersTable.id, id)).limit(1);
+  const [row] = await withTransientDatabaseRetry(
+    () => db.select().from(internalUsersTable).where(eq(internalUsersTable.id, id)).limit(1),
+    { attempts: 3, baseDelayMs: 150 },
+  );
   return row ?? null;
 }
 
 export async function getInternalUserByEmail(email: string): Promise<InternalUser | null> {
   const normalized = email.trim().toLowerCase();
-  const [row] = await db.select().from(internalUsersTable).where(eq(internalUsersTable.email, normalized)).limit(1);
+  const [row] = await withTransientDatabaseRetry(
+    () => db.select().from(internalUsersTable).where(eq(internalUsersTable.email, normalized)).limit(1),
+    { attempts: 3, baseDelayMs: 150 },
+  );
   return row ?? null;
 }
 
