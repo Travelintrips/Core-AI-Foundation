@@ -72,9 +72,9 @@ BEGIN
   FROM ai_platform.internal_users
   WHERE id = p_actor_user_id
   FOR SHARE;
-  IF NOT FOUND OR v_actor.role <> 'owner' OR v_actor.account_type <> 'internal' OR
-     v_actor.status <> 'active' OR v_actor.must_change_password OR
-     lower(btrim(v_actor.email)) <> lower(btrim(p_actor_email)) THEN
+  IF NOT FOUND OR v_actor.role IS DISTINCT FROM 'owner' OR v_actor.account_type IS DISTINCT FROM 'internal' OR
+     v_actor.status IS DISTINCT FROM 'active' OR v_actor.must_change_password IS DISTINCT FROM false OR
+     v_actor.email IS NULL OR lower(btrim(v_actor.email)) <> lower(btrim(p_actor_email)) THEN
     RETURN jsonb_build_object('recorded', false, 'code', 'HOLD', 'reasonCode', 'OWNER_IDENTITY_REJECTED');
   END IF;
 
@@ -129,8 +129,8 @@ BEGIN
   END IF;
 
   -- Recheck the core eligibility invariants under the same command/response locks.
-  IF v_command.source <> 'ai-core' OR v_command.command_type <> 'EXTERNAL_AGENT_WORK' OR
-     v_command.status <> 'RECEIVED' OR v_command.task_id IS NOT NULL OR
+  IF v_command.source IS DISTINCT FROM 'ai-core' OR v_command.command_type IS DISTINCT FROM 'EXTERNAL_AGENT_WORK' OR
+     v_command.status IS DISTINCT FROM 'RECEIVED' OR v_command.task_id IS NOT NULL OR
      v_command.metadata_json->>'assignedClientId' IS DISTINCT FROM 'openclaw-dell-chatgpt-wake-dev' OR
      v_command.metadata_json->>'capability' IS DISTINCT FROM 'chatgpt:wake' OR
      v_command.metadata_json->'devOnly' IS DISTINCT FROM 'true'::jsonb OR
