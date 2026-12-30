@@ -1,13 +1,9 @@
-﻿import { db } from "@workspace/db";
-import { sql, type SQL } from "drizzle-orm";
-import { getSupabaseProjectUrl, getSupabaseServiceRoleKey } from "../lib/supabaseStorage.js";
+﻿import { getSupabaseProjectUrl, getSupabaseServiceRoleKey } from "../lib/supabaseStorage.js";
 import {
   assessDevBridgeCommandReconciliation,
   fingerprintDevBridgeReconciliationSnapshot,
   type BridgeReconciliationCommandSnapshot,
 } from "./devBridgeCommandReconciliationPolicy.js";
-
-type QueryExecutor = { execute(query: SQL): Promise<{ rows: unknown[] }> };
 
 export type DevBridgeReconciliationActor = { id: number; email: string; role: string };
 export type DevBridgeReconciliationPreview =
@@ -78,44 +74,50 @@ async function callDevReconciliationRpc<T>(name: string, args: Record<string, un
   return await response.json() as T;
 }
 
-async function loadCommandSnapshot(
-  executor: QueryExecutor, commandId: string, lock: boolean,
-): Promise<BridgeReconciliationCommandSnapshot | null> {
-  const commandResult = await executor.execute(sql`
-    SELECT id, external_command_id, source, command_type, status, task_id,
-           instruction, created_at, metadata_json, authority_json
-    FROM ai_platform.ai_coding_bridge_commands
-    WHERE id = ${commandId}::uuid
-    ${lock ? sql`FOR UPDATE` : sql``}
-  `);
-  const row = commandResult.rows[0];
-  if (!isRecord(row)) return null;
-  const responseResult = await executor.execute(sql`
-    SELECT id, kind, acknowledged_at
-    FROM ai_platform.ai_coding_bridge_responses
-    WHERE command_id = ${commandId}::uuid
-    ORDER BY created_at ASC, id ASC
-    ${lock ? sql`FOR UPDATE` : sql``}
-  `);
-  const metadata = isRecord(row["metadata_json"]) ? row["metadata_json"] : {};
-  const authority = isRecord(row["authority_json"]) ? row["authority_json"] : {};
-  const responses = responseResult.rows.flatMap(value => {
-    if (!isRecord(value)) return [];
+type OwnerPreviewRpcResult =
+  | { found: false; commandId: string }
+  | { found: true; snapshot: Record<string, unknown>; ledgerEntryId: string | null };
+
+function commandSnapshotFromRpc(value: Record<string, unknown>): BridgeReconciliationCommandSnapshot {
+  const metadata = isRecord(value["metadata"]) ? value["metadata"] : {};
+  const authority = isRecord(value["authority"]) ? value["authority"] : {};
+  const responses = Array.isArray(value["responses"]) ? value["responses"].flatMap(item => {
+    if (!isRecord(item)) return [];
     return [{
-      id: asString(value["id"]),
-      kind: asString(value["kind"]),
-      acknowledgedAt: value["acknowledged_at"] instanceof Date
-        ? value["acknowledged_at"]
-        : typeof value["acknowledged_at"] === "string" ? value["acknowledged_at"] : null,
+      id: asString(item["id"]),
+      kind: asString(item["kind"]),
+      acknowledgedAt: typeof item["acknowledgedAt"] === "string" ? item["acknowledgedAt"] : null,
     }];
-  });
+  }) : [];
   return {
-    id: asString(row["id"]), externalCommandId: asString(row["external_command_id"]),
-    source: asString(row["source"]), commandType: asString(row["command_type"]),
-    status: asString(row["status"]), taskId: typeof row["task_id"] === "string" ? row["task_id"] : null,
-    instruction: asString(row["instruction"]),
-    createdAt: row["created_at"] instanceof Date ? row["created_at"] : asString(row["created_at"]),
-    metadata, authority, responses,
+    id: asString(value["id"]),
+    externalCommandId: asString(value["externalCommandId"]),
+    source: asString(value["source"]),
+    commandType: asString(value["commandType"]),
+    status: asString(value["status"]),
+    taskId: typeof value["taskId"] === "string" ? value["taskId"] : null,
+    instruction: asString(value["instruction"]),
+    createdAt: asString(value["createdAt"]),
+    metadata,
+    authority,
+    responses,
+  };
+}
+
+async function loadOwnerPreview(commandId: string): Promise<
+  | { found: false; commandId: string }
+  | { found: true; command: BridgeReconciliationCommandSnapshot; ledgerEntryId: string | null }
+> {
+  const result = await callDevReconciliationRpc<OwnerPreviewRpcResult>(
+    "preview_dev_bridge_command_reconciliation_rpc",
+    { p_command_id: commandId },
+  );
+  if (!result.found) return { found: false, commandId };
+  if (!isRecord(result.snapshot)) throw new Error("DEV Owner preview RPC returned an invalid snapshot");
+  return {
+    found: true,
+    command: commandSnapshotFromRpc(result.snapshot),
+    ledgerEntryId: typeof result.ledgerEntryId === "string" ? result.ledgerEntryId : null,
   };
 }
 function buildPreview(
@@ -135,13 +137,10 @@ function buildPreview(
 }
 
 export async function previewDevBridgeCommandReconciliation(commandId: string): Promise<DevBridgeReconciliationPreview> {
-  const command = await db.transaction(tx => loadCommandSnapshot(tx, commandId, false));
-  if (!command) return { found: false, commandId };
-  const decision = assessDevBridgeCommandReconciliation({ command });
-  const ledgerEntryId = await callDevReconciliationRpc<string | null>(
-    "read_dev_bridge_reconciliation_entry", { p_command_id: commandId },
-  );
-  return buildPreview(command, decision, ledgerEntryId);
+  const loaded = await loadOwnerPreview(commandId);
+  if (!loaded.found) return { found: false, commandId };
+  const decision = assessDevBridgeCommandReconciliation({ command: loaded.command });
+  return buildPreview(loaded.command, decision, loaded.ledgerEntryId);
 }
 
 export type RecordDevBridgeCommandReconciliationInput = {
@@ -160,8 +159,9 @@ export async function recordDevBridgeCommandReconciliation(
     return { recorded: false, code: "HOLD", reasonCode: "OWNER_INPUT_INVALID" };
   }
 
-  const command = await db.transaction(tx => loadCommandSnapshot(tx, input.commandId, false));
-  if (!command) return { recorded: false, code: "NOT_FOUND" };
+  const loaded = await loadOwnerPreview(input.commandId);
+  if (!loaded.found) return { recorded: false, code: "NOT_FOUND" };
+  const command = loaded.command;
   const decision = assessDevBridgeCommandReconciliation({ command });
   if (!decision.eligible) {
     return { recorded: false, code: "HOLD", reasonCode: decision.reasonCode, fingerprint: decision.fingerprint };
