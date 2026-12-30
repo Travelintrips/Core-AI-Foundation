@@ -25,6 +25,9 @@ import {
   validateAutomatedOwnerReviewerCredentialRequest,
   isAutomatedOwnerReviewerIdentityAllowed,
 } from "../services/automatedOwnerReviewerCredentialPolicy.js";
+import { fetchVerifiedOwnerReviewDiff } from "../services/automatedOwnerReviewGitHubDiffService.js";
+import { signAutomatedOwnerReviewCandidate } from "../services/automatedOwnerReviewReceiptSigningService.js";
+import { consumeAutomatedOwnerReviewReceipt } from "../services/automatedOwnerReviewReplayService.js";
 
 const router = Router();
 
@@ -739,9 +742,91 @@ router.post(
       return;
     }
     if (!enforceAutomatedOwnerReviewerIdentity(res, parsed.data.clientId)) return;
+    let callback = { ...parsed.data };
+    if (parsed.data.clientId === AUTOMATED_OWNER_REVIEWER_CLIENT_ID &&
+        parsed.data.status === "COMPLETED") {
+      try {
+        const state = await getCodingBridgeCommandExecutionState(commandId.data);
+        const command = state?.command;
+        const metadata = command?.metadataJson && typeof command.metadataJson === "object"
+          ? command.metadataJson as Record<string, unknown>
+          : {};
+        if (!command || command.source !== "automated-owner-review" ||
+            command.status !== "PROCESSING" ||
+            metadata["assignedClientId"] !== AUTOMATED_OWNER_REVIEWER_CLIENT_ID ||
+            metadata["environment"] !== "development") {
+          throw new Error("OWNER_REVIEW_COMMAND_PROVENANCE_INVALID");
+        }
+        const expected = {
+          repository: String(metadata["repository"] ?? ""),
+          pullRequestNumber: Number(metadata["pullRequestNumber"]),
+          baseSha: String(metadata["baseSha"] ?? ""),
+          headSha: String(metadata["headSha"] ?? ""),
+          diffSha256: String(metadata["diffSha256"] ?? ""),
+        };
+        const verifiedDiff = await fetchVerifiedOwnerReviewDiff({
+          ...expected,
+        });
+        const modelOutput = JSON.parse(parsed.data.message);
+        const signed = signAutomatedOwnerReviewCandidate({
+          modelOutput,
+          expected,
+          diffFiles: verifiedDiff.diffFiles,
+        });
+        const publicKeyPem = process.env["CST_OWNER_REVIEWER_PUBLIC_KEY"];
+        if (!publicKeyPem) throw new Error("AUTOMATED_OWNER_REVIEW_PUBLIC_KEY_MISSING");
+        const consumed = await consumeAutomatedOwnerReviewReceipt({
+          receipt: signed.receipt,
+          expected,
+          publicKeyPem,
+        });
+        if (!consumed.consumed) {
+          throw new Error("AUTOMATED_OWNER_REVIEW_RECEIPT_" + consumed.reason);
+        }
+        callback = {
+          ...parsed.data,
+          message: "Automated Owner Review " + signed.review.verdict + "; signed receipt independently verified and replay-protected.",
+          details: {
+            ...(parsed.data.details ?? {}),
+            automatedOwnerReview: {
+              verdict: signed.review.verdict,
+              summary: signed.review.summary,
+              findings: signed.review.findings,
+              limitations: signed.review.limitations,
+              policyChecks: signed.review.policyChecks,
+              reviewedFiles: signed.review.reviewedFiles,
+              evidenceDigest: signed.receipt.findingsDigest,
+              receipt: signed.receipt,
+              receiptConsumed: true,
+              receiptConsumedAt: new Date().toISOString(),
+              repository: expected.repository,
+              pullRequestNumber: expected.pullRequestNumber,
+              baseSha: expected.baseSha,
+              headSha: expected.headSha,
+              diffSha256: expected.diffSha256,
+            },
+          },
+        };
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : "OWNER_REVIEW_CALLBACK_INVALID";
+        callback = {
+          ...parsed.data,
+          status: "FAILED",
+          message: "Automated Owner Review rejected: " + reason.slice(0, 1000),
+          details: {
+            ...(parsed.data.details ?? {}),
+            automatedOwnerReview: {
+              verdict: "NO_GO",
+              validationError: reason.slice(0, 1000),
+              receiptConsumed: false,
+            },
+          },
+        };
+      }
+    }
     const result = await completeCodingBridgeCommand({
       commandId: commandId.data,
-      ...parsed.data,
+      ...callback,
     });
     if (!result) {
       res.status(409).json({ error: "Work claim is missing, expired, or owned by another agent" });
