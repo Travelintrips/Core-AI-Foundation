@@ -104,7 +104,7 @@ wait_http "openhands" "http://127.0.0.1:${openhands_port}/server_info" \
 wait_http "openclaw" "http://127.0.0.1:${openclaw_port}/healthz" || status=1
 
 scoped_agent_token="$(env_value AI_CORE_SCOPED_AGENT_TOKEN)"
-reviewer_scoped_token="$(env_value AI_CORE_REVIEWER_SCOPED_AGENT_TOKEN)"
+model_chat_token="$(env_value AI_CORE_MODEL_CHAT_TOKEN)"
 temporal_coding_token="$(env_value AI_CORE_TEMPORAL_CODING_TOKEN)"
 temporal_coding_enabled="$(env_default AI_WORKERS_ENABLE_TEMPORAL_CODING false)"
 ai_core_base_url="$(env_default AI_CORE_BASE_URL https://aicore.cstlogistic.co.id/api)"
@@ -112,11 +112,11 @@ if [ -n "$scoped_agent_token" ]; then
   wait_http "ai-core-agent-registry" "${ai_core_base_url%/}/ai/agent-runtime/registry/health" \
     "Authorization" "Bearer $scoped_agent_token" || status=1
 fi
-if [ -n "$reviewer_scoped_token" ]; then
+if [ -n "$model_chat_token" ]; then
   wait_http "ai-core-agent-runtime" "${ai_core_base_url%/}/ai/agent-runtime/health" \
-    "Authorization" "Bearer $reviewer_scoped_token" || status=1
+    "Authorization" "Bearer $model_chat_token" || status=1
 else
-  log "ai-core-agent-runtime=SKIP reason=dedicated_reviewer_model_token_not_issued"
+  log "ai-core-agent-runtime=SKIP reason=dedicated_model_chat_token_not_issued"
 fi
 
 if [ "$temporal_coding_enabled" = "true" ]; then
