@@ -1,3 +1,5 @@
+BEGIN;
+
 -- DEV-only owner reconciliation RPC. The exposed public wrappers are SECURITY INVOKER;
 -- privileged reads/writes remain in non-exposed ai_platform SECURITY DEFINER functions.
 -- Only the server-side service_role may execute the wrappers.
@@ -196,5 +198,7 @@ AS $$
 $$;
 REVOKE ALL ON FUNCTION public.record_dev_bridge_command_reconciliation_rpc(uuid, jsonb, text, text, integer, text, jsonb) FROM PUBLIC, anon, authenticated, aicore_dev_runtime;
 GRANT EXECUTE ON FUNCTION public.record_dev_bridge_command_reconciliation_rpc(uuid, jsonb, text, text, integer, text, jsonb) TO service_role;
+
+COMMIT;
 
 NOTIFY pgrst, 'reload schema';
