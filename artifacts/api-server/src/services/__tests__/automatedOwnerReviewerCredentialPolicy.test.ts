@@ -8,19 +8,21 @@ import {
 } from "../automatedOwnerReviewerCredentialPolicy.js";
 
 describe("Automated Owner Reviewer credential policy", () => {
-  it("accepts only the dedicated reviewer principal and agent:work scope", () => {
+  it("accepts only the dedicated reviewer principal with presence and work scopes", () => {
     expect(validateAutomatedOwnerReviewerCredentialRequest({
       name: AUTOMATED_OWNER_REVIEWER_CLIENT_ID,
-      scopes: ["agent:work"],
-    })).toEqual({ valid: true, name: "cst-owner-reviewer", scopes: ["agent:work"] });
+      scopes: ["agent:presence", "agent:work"],
+    })).toEqual({ valid: true, name: "cst-owner-reviewer", scopes: ["agent:presence", "agent:work"] });
   });
 
   it("rejects PC worker identity, broad scopes, wildcard, and extra fields", () => {
     for (const input of [
       { name: "openclaw-pc-worker-2", scopes: ["agent:work"] },
       { name: "cst-owner-reviewer", scopes: ["*"] },
-      { name: "cst-owner-reviewer", scopes: ["agent:work", "model:chat"] },
-      { name: "cst-owner-reviewer", scopes: ["agent:work"], expiresAt: null },
+      { name: "cst-owner-reviewer", scopes: ["agent:work"] },
+      { name: "cst-owner-reviewer", scopes: ["agent:presence"] },
+      { name: "cst-owner-reviewer", scopes: ["agent:presence", "agent:work", "model:chat"] },
+      { name: "cst-owner-reviewer", scopes: ["agent:presence", "agent:work"], expiresAt: null },
       null,
     ]) {
       expect(validateAutomatedOwnerReviewerCredentialRequest(input).valid).toBe(false);
