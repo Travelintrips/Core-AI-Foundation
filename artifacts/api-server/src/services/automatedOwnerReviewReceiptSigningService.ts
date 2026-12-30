@@ -10,6 +10,7 @@ import {
 } from "./automatedOwnerReviewReceipt.js";
 import {
   validateSemanticReviewCandidate,
+  type AutomatedOwnerSemanticReview,
   type SemanticReviewDiffFile,
 } from "./automatedOwnerSemanticReviewService.js";
 
@@ -41,7 +42,7 @@ export function signAutomatedOwnerReviewCandidate(input: {
   diffFiles: SemanticReviewDiffFile[];
   env?: Record<string, string | undefined>;
   now?: number;
-}): { review: ReturnType<typeof validateSemanticReviewCandidate> extends { accepted: true; review: infer R } ? R : never; receipt: AutomatedOwnerReviewReceipt } {
+}): { review: AutomatedOwnerSemanticReview; receipt: AutomatedOwnerReviewReceipt } {
   const env = input.env ?? process.env;
   if (!isAutomatedOwnerReviewEnabled(env)) {
     throw new Error("AUTOMATED_OWNER_REVIEW_DISABLED");
