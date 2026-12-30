@@ -1,11 +1,14 @@
 """Offline regression tests. No real Docker, cloud credentials or LLM requests."""
 import json
 import os
+import re
+import runpy
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 SOURCE = Path(__file__).resolve().parents[1] / 'connect-ai-workers-to-aicore.sh'
 
@@ -142,6 +145,60 @@ sys.exit(98)
         for component in ['openhands', 'n8n', 'temporal']:
             self.assertIn(component + '=HEALTH_ONLY', result.stdout)
         self.assertIn('commit/deploy automation not verified', result.stdout)
+
+
+class OwnerReviewerRouteTests(unittest.TestCase):
+    repo = SOURCE.parent.parent
+
+    def test_reviewer_worker_rejects_route_and_principal_mismatch_before_work(self):
+        base = dict(AI_CORE_EXTERNAL_AGENT_CLIENT_ID="cst-owner-reviewer",
+                    AI_CORE_EXTERNAL_AGENT_RUNTIME="openclaw",
+                    AI_CORE_BASE_URL="http://core-ai-dev:3000/api",
+                    OPENCLAW_INTERNAL_URL="http://openclaw:18789",
+                    OPENCLAW_AGENT_ID="owner-review",
+                    AI_CORE_SCOPED_AGENT_TOKEN="synthetic")
+        cases = [
+            ({}, True),
+            ({"OPENCLAW_AGENT_ID": "main"}, False),
+            ({"OPENCLAW_AGENT_ID": ""}, False),
+            ({"AI_CORE_BASE_URL": "https://example.invalid/api"}, False),
+            ({"OPENCLAW_INTERNAL_URL": "https://example.invalid"}, False),
+            ({"AI_CORE_EXTERNAL_AGENT_RUNTIME": "n8n"}, False),
+            ({"AI_CORE_EXTERNAL_AGENT_CLIENT_ID": "gcp-openclaw-main"}, False),
+            ({"AI_CORE_EXTERNAL_AGENT_CLIENT_ID": "gcp-openclaw-main", "OPENCLAW_AGENT_ID": "main"}, True),
+        ]
+        for overrides, expected in cases:
+            with self.subTest(overrides=overrides), patch.dict(os.environ, base | overrides, clear=True):
+                check = runpy.run_path(str(self.repo / "deploy/ai-workers/external-agent-supervisor.py"))["validate_runtime_route"]
+                if expected:
+                    check()
+                else:
+                    with self.assertRaises(RuntimeError):
+                        check()
+
+    def test_model_health_sends_synthetic_token_only_to_dev_no_redirect(self):
+        script = (SOURCE.parent / "ai-workers-healthcheck.sh").read_text()
+        body = re.search(r"if compose exec -T openclaw node -e '([\s\S]*?)' >/dev/null", script).group(1)
+        cases = [
+            ("http://core-ai-dev:3000/api", "synthetic", 200, 0),
+            ("https://example.invalid/api", "synthetic", 200, 1),
+            ("http://core-ai-dev:3000/api", "", 200, 1),
+            ("http://core-ai-dev:3000/api", "synthetic", 401, 1),
+            ("http://core-ai-dev:3000/api", "synthetic", 302, 1),
+        ]
+        for base, token, status, expected in cases:
+            with self.subTest(base=base, status=status, token_present=bool(token)):
+                stub = """
+global.fetch = async (url, options) => {
+  if (url !== "http://core-ai-dev:3000/api/ai/agent-runtime/health") process.exit(99);
+  if (options.redirect !== "error" || options.headers.authorization !== "Bearer synthetic") process.exit(99);
+  return {ok: STATUS === 200, json: async () => ({status:"ok",upstreamConfigured:true})};
+};
+""".replace("STATUS", str(status))
+                result = subprocess.run(["node", "-e", stub + body],
+                    env=os.environ | {"AI_CORE_DEV_BASE_URL": base, "AI_CORE_MODEL_CHAT_TOKEN": token},
+                    capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, expected, result.stderr.decode())
 
 
 if __name__ == '__main__':

@@ -303,7 +303,18 @@ def execute(work):
     raise RuntimeError("Unsupported external agent runtime: " + RUNTIME)
 
 
+def validate_runtime_route():
+    if CLIENT_ID == "cst-owner-reviewer":
+        if (RUNTIME != "openclaw" or OPENCLAW_AGENT_ID != "owner-review"
+                or API_BASE != "http://core-ai-dev:3000/api"
+                or OPENCLAW_URL != "http://openclaw:18789"):
+            raise RuntimeError("OWNER_REVIEWER_ROUTE_MISMATCH")
+    elif OPENCLAW_AGENT_ID == "owner-review":
+        raise RuntimeError("OWNER_REVIEWER_PRINCIPAL_MISMATCH")
+
+
 def main():
+    validate_runtime_route()
     if not TOKEN:
         raise RuntimeError("AI_CORE_SCOPED_AGENT_TOKEN is required")
 

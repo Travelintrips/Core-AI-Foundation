@@ -91,6 +91,9 @@ router.post("/ai/agent-runtime/credentials", ...credentialAdmin, requireSameOrig
   if (!parsed.success) { res.status(400).json({ error: "Invalid worker name or scopes" }); return; }
   const isReviewer = parsed.data.name === AUTOMATED_OWNER_REVIEWER_CLIENT_ID;
   const isModelService = parsed.data.name === OPENCLAW_MODEL_SERVICE_CLIENT_ID;
+  if ((isReviewer || isModelService) && process.env["APP_ENV"] !== "development") {
+    res.status(403).json({ error: "SCOPED_REVIEWER_CREDENTIAL_DEV_ONLY" }); return;
+  }
   if ((isReviewer || isModelService) && req.internalUser?.role !== "owner") {
     res.status(403).json({ error: "OWNER_ROLE_REQUIRED_FOR_SCOPED_OPENCLAW_CREDENTIAL" }); return;
   }

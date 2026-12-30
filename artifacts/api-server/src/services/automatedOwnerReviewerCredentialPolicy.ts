@@ -74,3 +74,33 @@ export function validateOpenClawModelServiceCredentialRequest(
 export function openClawModelServiceCredentialExpiry(now = Date.now()): Date {
   return new Date(now + OPENCLAW_MODEL_SERVICE_TOKEN_TTL_MS);
 }
+
+
+/** Scope names alone are too broad for the two dedicated DEV principals. */
+export function isDedicatedAgentServiceRequestAllowed(input: {
+  principal: string;
+  environment: string | undefined;
+  method: string;
+  route: string | undefined;
+  model?: unknown;
+}): boolean {
+  if (input.principal !== AUTOMATED_OWNER_REVIEWER_CLIENT_ID &&
+      input.principal !== OPENCLAW_MODEL_SERVICE_CLIENT_ID) return true;
+  if (input.environment !== "development") return false;
+  if (input.principal === AUTOMATED_OWNER_REVIEWER_CLIENT_ID) {
+    return input.method === "POST" && [
+      "/ai/agent-runtime/presence/:clientId/heartbeat",
+      "/ai/agent-runtime/work/claim",
+      "/ai/agent-runtime/work/:commandId/renew",
+      "/ai/agent-runtime/work/:commandId/result",
+    ].includes(input.route ?? "");
+  }
+  if (input.method === "GET") {
+    return ["/ai/agent-runtime/health", "/ai/agent-runtime/v1/models"].includes(input.route ?? "");
+  }
+  return input.method === "POST" &&
+    input.route === "/ai/agent-runtime/v1/chat/completions" &&
+    typeof input.model === "string" &&
+    ["ai-core-agent-chat", "openai/ai-core-agent-chat", "ai-core/ai-core-agent-chat"]
+      .includes(input.model.trim().toLowerCase());
+}

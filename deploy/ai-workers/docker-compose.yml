@@ -274,7 +274,6 @@ services:
       AI_CORE_AGENT_WORK_TIMEOUT_SECONDS: ${OPENCLAW_WORK_TIMEOUT_SECONDS:-180}
       OPENCLAW_INTERNAL_URL: http://openclaw:18789
       OPENCLAW_GATEWAY_TOKEN: ${OPENCLAW_GATEWAY_TOKEN:?set OPENCLAW_GATEWAY_TOKEN}
-      OPENCLAW_AGENT_ID: owner-review
     volumes:
       - ./external-agent-supervisor.py:/app/external-agent-supervisor.py:ro
     command: ["python", "/app/external-agent-supervisor.py"]
@@ -304,6 +303,7 @@ services:
       AI_CORE_BASE_URL: ${AI_CORE_DEV_BASE_URL:-http://core-ai-dev:3000/api}
       AI_CORE_SCOPED_AGENT_TOKEN: ${AI_CORE_REVIEWER_SCOPED_AGENT_TOKEN:-}
       AI_CORE_EXTERNAL_AGENT_CLIENT_ID: cst-owner-reviewer
+      OPENCLAW_AGENT_ID: owner-review
       AI_CORE_EXTERNAL_AGENT_RUNTIME: openclaw
       AI_CORE_AGENT_REGISTER_PRESENCE: "true"
       AI_CORE_AGENT_HEARTBEAT_SECONDS: ${AI_CORE_REVIEWER_HEARTBEAT_SECONDS:-30}

@@ -5,6 +5,7 @@ import {
   automatedOwnerReviewerCredentialExpiry,
   validateAutomatedOwnerReviewerCredentialRequest,
   isAutomatedOwnerReviewerIdentityAllowed,
+  isDedicatedAgentServiceRequestAllowed,
   OPENCLAW_MODEL_SERVICE_CLIENT_ID,
   validateOpenClawModelServiceCredentialRequest,
   openClawModelServiceCredentialExpiry,
@@ -79,5 +80,32 @@ describe("OpenClaw model service credential policy", () => {
     const now = 1_800_000_000_000;
     expect(openClawModelServiceCredentialExpiry(now).getTime() - now)
       .toBe(30 * 24 * 60 * 60 * 1000);
+  });
+});
+
+describe("dedicated DEV principal endpoint boundaries", () => {
+  const reviewer = { principal: "cst-owner-reviewer", environment: "development", method: "POST" };
+  const model = { principal: "cst-openclaw-model", environment: "development", method: "POST",
+    route: "/ai/agent-runtime/v1/chat/completions" };
+  it("permits only the reviewer heartbeat and lease lifecycle", () => {
+    for (const route of ["/ai/agent-runtime/presence/:clientId/heartbeat",
+      "/ai/agent-runtime/work/claim", "/ai/agent-runtime/work/:commandId/renew",
+      "/ai/agent-runtime/work/:commandId/result"]) {
+      expect(isDedicatedAgentServiceRequestAllowed({ ...reviewer, route })).toBe(true);
+    }
+    for (const route of ["/ai/agent-runtime/monitor/events", "/ai/agent-runtime/registry",
+      "/ai/agent-runtime/v1/chat/completions", undefined]) {
+      expect(isDedicatedAgentServiceRequestAllowed({ ...reviewer, route })).toBe(false);
+    }
+  });
+  it("restricts the dedicated model token to no-tools chat and DEV", () => {
+    expect(isDedicatedAgentServiceRequestAllowed({ ...model, model: "ai-core-agent-chat" })).toBe(true);
+    expect(isDedicatedAgentServiceRequestAllowed({ ...model, model: "ai-core-agent" })).toBe(false);
+    expect(isDedicatedAgentServiceRequestAllowed({ ...model, environment: "production", model: "ai-core-agent-chat" })).toBe(false);
+    expect(isDedicatedAgentServiceRequestAllowed({ ...reviewer, environment: "production", route: "/ai/agent-runtime/work/claim" })).toBe(false);
+    expect(isDedicatedAgentServiceRequestAllowed({ ...model, method: "GET", route: "/ai/agent-runtime/health" })).toBe(true);
+  });
+  it("does not modify the existing worker principal policy", () => {
+    expect(isDedicatedAgentServiceRequestAllowed({ ...reviewer, principal: "openclaw-vps-main", route: "/ai/agent-runtime/monitor/events" })).toBe(true);
   });
 });

@@ -113,8 +113,25 @@ if [ -n "$scoped_agent_token" ]; then
     "Authorization" "Bearer $scoped_agent_token" || status=1
 fi
 if [ -n "$model_chat_token" ]; then
-  wait_http "ai-core-agent-runtime" "${ai_core_base_url%/}/ai/agent-runtime/health" \
-    "Authorization" "Bearer $model_chat_token" || status=1
+  # The reviewer token must never be sent to the primary AI_CORE_BASE_URL.
+  # Use the existing Gateway's DEV Docker network and its scoped model token.
+  if compose exec -T openclaw node -e '
+    const token = (process.env.AI_CORE_MODEL_CHAT_TOKEN || "").trim();
+    const base = (process.env.AI_CORE_DEV_BASE_URL || "http://core-ai-dev:3000/api").replace(/\/$/, "");
+    if (!token || base !== "http://core-ai-dev:3000/api") process.exit(1);
+    fetch(base + "/ai/agent-runtime/health", {
+      headers: { authorization: "Bearer " + token },
+      redirect: "error", signal: AbortSignal.timeout(5000)
+    }).then(async r => {
+      const payload = r.ok ? await r.json() : null;
+      process.exit(payload?.status === "ok" && payload.upstreamConfigured === true ? 0 : 1);
+    }).catch(() => process.exit(1));
+  ' >/dev/null 2>&1; then
+    log "ai-core-agent-runtime=PASS"
+  else
+    log "ai-core-agent-runtime=FAIL reason=dev_model_health_or_route_invalid"
+    status=1
+  fi
 else
   log "ai-core-agent-runtime=SKIP reason=dedicated_model_chat_token_not_issued"
 fi
