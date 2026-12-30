@@ -5,6 +5,7 @@ const claimSource = readFileSync(new URL("../localCodingControlBridgeService.ts"
 const serviceSource = readFileSync(new URL("../devBridgeCommandReconciliationService.ts", import.meta.url), "utf8");
 const migrationSource = readFileSync(new URL("../../migrations/20261229_dev_bridge_reconciliation_ledger.sql", import.meta.url), "utf8");
 const p1HardeningMigrationSource = readFileSync(new URL("../../migrations/20261230_dev_bridge_reconciliation_p1_hardening.sql", import.meta.url), "utf8");
+const claimReadRpcMigrationSource = readFileSync(new URL("../../migrations/20261231_dev_bridge_reconciliation_claim_read_rpc.sql", import.meta.url), "utf8");
 
 describe("DEV bridge reconciliation database fences", () => {
   it("takes the global write gate and fence lock without tuple-locking command or response rows", () => {
@@ -103,11 +104,22 @@ describe("DEV bridge reconciliation database fences", () => {
     expect(start).toBeGreaterThanOrEqual(0);
     expect(end).toBeGreaterThan(start);
     const claim = claimSource.slice(start, end);
-    expect(claim).toContain("NOT EXISTS");
-    expect(claim).toContain("ai_platform.ai_coding_bridge_reconciliation_ledger");
-    expect(claim).toContain("reconciliation.command_id = ai_coding_bridge_commands.id");
-    expect(claim.indexOf("NOT EXISTS")).toBeLessThan(claim.indexOf("FOR UPDATE SKIP LOCKED"));
+    expect(claim).toContain("NOT ai_platform.is_dev_bridge_command_reconciled(ai_coding_bridge_commands.id)");
+    expect(claim).not.toContain("ai_platform.ai_coding_bridge_reconciliation_ledger");
+    expect(claim.indexOf("is_dev_bridge_command_reconciled")).toBeLessThan(claim.indexOf("FOR UPDATE SKIP LOCKED"));
     expect(claim).toContain("SET status = 'PROCESSING'");
+  });
+
+
+  it("uses a narrow SECURITY DEFINER predicate instead of granting runtime SELECT on the evidence ledger", () => {
+    expect(claimReadRpcMigrationSource).toContain("CREATE OR REPLACE FUNCTION ai_platform.is_dev_bridge_command_reconciled(");
+    expect(claimReadRpcMigrationSource).toContain("RETURNS boolean");
+    expect(claimReadRpcMigrationSource).toContain("SECURITY DEFINER");
+    expect(claimReadRpcMigrationSource).toContain("SET search_path = pg_catalog, ai_platform");
+    expect(claimReadRpcMigrationSource).toContain("ALTER FUNCTION ai_platform.is_dev_bridge_command_reconciled(uuid) OWNER TO postgres");
+    expect(claimReadRpcMigrationSource).toContain("REVOKE ALL ON FUNCTION ai_platform.is_dev_bridge_command_reconciled(uuid)");
+    expect(claimReadRpcMigrationSource).toContain("GRANT EXECUTE ON FUNCTION ai_platform.is_dev_bridge_command_reconciled(uuid)");
+    expect(claimReadRpcMigrationSource).not.toMatch(/GRANT SELECT[^;]*ai_coding_bridge_reconciliation_ledger/i);
   });
 
   it("documents the manual DEV-only migration and non-destructive rollback", () => {

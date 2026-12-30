@@ -77,6 +77,10 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
     new URL("../../migrations/20261230_dev_bridge_reconciliation_p1_hardening.sql", import.meta.url),
     "utf8",
   );
+  const claimReadRpcMigration = readFileSync(
+    new URL("../../migrations/20261231_dev_bridge_reconciliation_claim_read_rpc.sql", import.meta.url),
+    "utf8",
+  );
   const recoveryReservationMigration = readFileSync(
     new URL("../../../../../scripts/migrations/20261108_gpt02_dev_recovery_reservations.sql", import.meta.url),
     "utf8",
@@ -411,7 +415,7 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
         ],
       );
     }
-    await pool.query("GRANT USAGE ON SCHEMA ai_platform TO service_role, limited_runtime");
+    await pool.query("GRANT USAGE ON SCHEMA ai_platform TO service_role, limited_runtime, aicore_dev_runtime");
     await pool.query("GRANT SELECT, INSERT, UPDATE, DELETE ON ai_platform.ai_coding_bridge_commands TO service_role");
     await pool.query("GRANT SELECT, INSERT, UPDATE, DELETE ON ai_platform.ai_coding_bridge_responses TO service_role");
     await pool.query(migration);
@@ -494,10 +498,14 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
       // Reapply after the out-of-scope predefined capability is removed. The
       // first phase is idempotent; phase two can now install the hardening.
       await migrationClient.query(p1HardeningMigration);
+      // Runtime claim needs only a boolean answer, never direct ledger rows.
+      await migrationClient.query(claimReadRpcMigration);
     } finally {
       migrationClient.release();
     }
     await pool.query("GRANT SELECT, INSERT ON ai_platform.ai_coding_bridge_reconciliation_ledger TO limited_runtime");
+
+
 
     // Bind the actual production claim function to this disposable loopback DB.
     // The schema verifier is stubbed only because this fixture intentionally
@@ -1300,4 +1308,42 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
     } finally {
       client.release();
     }
-  });});
+  });
+
+  it("lets the API runtime query reconciliation through a boolean RPC without direct ledger SELECT", async () => {
+    const commandId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    await pool.query(
+      "INSERT INTO ai_platform.ai_coding_bridge_commands (id, external_command_id, source, command_type, instruction, status) " +
+      "VALUES ($1, 'test:reconciliation-read-rpc', 'test', 'INSTRUCTION', 'fixture', 'RECEIVED')",
+      [commandId],
+    );
+    await pool.query(
+      "INSERT INTO ai_platform.ai_coding_bridge_reconciliation_ledger " +
+      "(command_id, external_command_id, snapshot_fingerprint, outcome, reason_code, reason, actor_user_id, actor_email, actor_role, evidence_json) " +
+      "VALUES ($1, 'test:reconciliation-read-rpc', repeat('b',64), 'CANCELLED_NOT_EXECUTED', 'STALE_UNCLAIMED_DEV_WAKE', 'integration fixture reconciliation', 7, 'owner@example.test', 'owner', '{}'::jsonb)",
+      [commandId],
+    );
+    const access = await pool.query(
+      "SELECT has_table_privilege('aicore_dev_runtime', 'ai_platform.ai_coding_bridge_reconciliation_ledger', 'SELECT') AS direct_select, " +
+      "has_function_privilege('aicore_dev_runtime', 'ai_platform.is_dev_bridge_command_reconciled(uuid)', 'EXECUTE') AS predicate_execute",
+    );
+    expect(access.rows[0]).toEqual({ direct_select: false, predicate_execute: true });
+
+    const runtimeClient = await pool.connect();
+    try {
+      await runtimeClient.query("SET ROLE aicore_dev_runtime");
+      const result = await runtimeClient.query(
+        "SELECT ai_platform.is_dev_bridge_command_reconciled($1) AS reconciled",
+        [commandId],
+      );
+      expect(result.rows[0]?.reconciled).toBe(true);
+      await expect(runtimeClient.query(
+        "SELECT command_id FROM ai_platform.ai_coding_bridge_reconciliation_ledger LIMIT 1",
+      )).rejects.toMatchObject({ code: "42501" });
+    } finally {
+      await runtimeClient.query("RESET ROLE").catch(() => undefined);
+      runtimeClient.release();
+    }
+  });
+
+});
