@@ -15,7 +15,7 @@ AS $$
   LIMIT 1;
 $$;
 ALTER FUNCTION ai_platform.read_dev_bridge_reconciliation_entry(uuid) OWNER TO postgres;
-REVOKE ALL ON FUNCTION ai_platform.read_dev_bridge_reconciliation_entry(uuid) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION ai_platform.read_dev_bridge_reconciliation_entry(uuid) FROM PUBLIC, anon, authenticated, aicore_dev_runtime;
 GRANT EXECUTE ON FUNCTION ai_platform.read_dev_bridge_reconciliation_entry(uuid) TO service_role;
 
 CREATE OR REPLACE FUNCTION public.read_dev_bridge_reconciliation_entry(p_command_id uuid)
@@ -27,7 +27,7 @@ SET search_path = pg_catalog, public
 AS $$
   SELECT ai_platform.read_dev_bridge_reconciliation_entry(p_command_id);
 $$;
-REVOKE ALL ON FUNCTION public.read_dev_bridge_reconciliation_entry(uuid) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.read_dev_bridge_reconciliation_entry(uuid) FROM PUBLIC, anon, authenticated, aicore_dev_runtime;
 GRANT EXECUTE ON FUNCTION public.read_dev_bridge_reconciliation_entry(uuid) TO service_role;
 
 CREATE OR REPLACE FUNCTION ai_platform.record_dev_bridge_command_reconciliation(
@@ -172,7 +172,7 @@ BEGIN
 END;
 $$;
 ALTER FUNCTION ai_platform.record_dev_bridge_command_reconciliation(uuid, jsonb, text, text, integer, text, jsonb) OWNER TO postgres;
-REVOKE ALL ON FUNCTION ai_platform.record_dev_bridge_command_reconciliation(uuid, jsonb, text, text, integer, text, jsonb) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION ai_platform.record_dev_bridge_command_reconciliation(uuid, jsonb, text, text, integer, text, jsonb) FROM PUBLIC, anon, authenticated, aicore_dev_runtime;
 GRANT EXECUTE ON FUNCTION ai_platform.record_dev_bridge_command_reconciliation(uuid, jsonb, text, text, integer, text, jsonb) TO service_role;
 
 CREATE OR REPLACE FUNCTION public.record_dev_bridge_command_reconciliation_rpc(
@@ -194,7 +194,7 @@ AS $$
     p_reason, p_actor_user_id, p_actor_email, p_evidence
   );
 $$;
-REVOKE ALL ON FUNCTION public.record_dev_bridge_command_reconciliation_rpc(uuid, jsonb, text, text, integer, text, jsonb) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.record_dev_bridge_command_reconciliation_rpc(uuid, jsonb, text, text, integer, text, jsonb) FROM PUBLIC, anon, authenticated, aicore_dev_runtime;
 GRANT EXECUTE ON FUNCTION public.record_dev_bridge_command_reconciliation_rpc(uuid, jsonb, text, text, integer, text, jsonb) TO service_role;
 
 NOTIFY pgrst, 'reload schema';
