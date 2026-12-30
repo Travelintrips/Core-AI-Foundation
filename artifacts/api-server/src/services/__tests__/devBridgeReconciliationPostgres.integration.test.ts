@@ -368,6 +368,39 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
     });
   });
 
+  it("verifies the effective EXECUTE boundary for all six Owner reconciliation RPC functions", async () => {
+    const signatures = [
+      "ai_platform.read_dev_bridge_reconciliation_entry(uuid)",
+      "public.read_dev_bridge_reconciliation_entry(uuid)",
+      "ai_platform.preview_dev_bridge_command_reconciliation(uuid)",
+      "public.preview_dev_bridge_command_reconciliation_rpc(uuid)",
+      "ai_platform.record_dev_bridge_command_reconciliation(uuid,jsonb,text,text,integer,text,jsonb)",
+      "public.record_dev_bridge_command_reconciliation_rpc(uuid,jsonb,text,text,integer,text,jsonb)",
+    ];
+    for (const signature of signatures) {
+      const acl = await pool.query(
+        "SELECT p.proacl, p.proowner, has_function_privilege('service_role', p.oid, 'EXECUTE') AS service_allowed, " +
+        "has_function_privilege('anon', p.oid, 'EXECUTE') AS anon_allowed, " +
+        "has_function_privilege('authenticated', p.oid, 'EXECUTE') AS authenticated_allowed, " +
+        "has_function_privilege('aicore_dev_runtime', p.oid, 'EXECUTE') AS runtime_allowed " +
+        "FROM pg_proc p WHERE p.oid = to_regprocedure($1)",
+        [signature],
+      );
+      expect(acl.rowCount, signature).toBe(1);
+      expect(acl.rows[0]?.service_allowed, signature).toBe(true);
+      expect(acl.rows[0]?.anon_allowed, signature).toBe(false);
+      expect(acl.rows[0]?.authenticated_allowed, signature).toBe(false);
+      expect(acl.rows[0]?.runtime_allowed, signature).toBe(false);
+      const publicAcl = await pool.query(
+        "SELECT coalesce(bool_or(x.grantee=0 AND x.privilege_type='EXECUTE'), false) AS allowed " +
+        "FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) x " +
+        "WHERE p.oid = to_regprocedure($1)",
+        [signature],
+      );
+      expect(publicAcl.rows[0]?.allowed, signature).toBe(false);
+    }
+  });
+
   it("allows service_role access but keeps anonymous and non-BYPASSRLS ledger writes denied", async () => {
     await insertLedger(commandAck, "a");
     await asRole("service_role", async client => {
