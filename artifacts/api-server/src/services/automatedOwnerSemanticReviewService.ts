@@ -82,7 +82,17 @@ function lineIsInChangedHunk(diffText: string, lineStart: number, lineEnd: numbe
   return ranges.some((range) => lineStart >= range.start && lineEnd <= range.end);
 }
 function stableJson(value: unknown): string {
-  return JSON.stringify(value);
+  const canonicalize = (input: unknown): unknown => {
+    if (Array.isArray(input)) return input.map(canonicalize);
+    if (input && typeof input === "object") {
+      const record = input as Record<string, unknown>;
+      return Object.fromEntries(
+        Object.keys(record).sort().map((key) => [key, canonicalize(record[key])]),
+      );
+    }
+    return input;
+  };
+  return JSON.stringify(canonicalize(value));
 }
 
 /**
