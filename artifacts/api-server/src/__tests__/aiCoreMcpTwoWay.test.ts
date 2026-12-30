@@ -141,24 +141,27 @@ describe("MCP command two-way routing", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it("requires explicit confirmation before coding via MCP", async () => {
+  it("denies source-code authoring through MCP before confirmation", async () => {
     const response = await send("Perbaiki kode login dan update repository", false);
-    expect(response.body.result.isError).toBeFalsy();
+    expect(response.body.result.isError).toBe(true);
     expect(response.body.result.structuredContent).toMatchObject({
-      kind: "intent_confirmation",
-      route: "INTENT_CONFIRMATION",
-      requiresConfirmation: true,
+      kind: "routing_guard",
+      route: "POLICY_DENIED",
+      executionLane: "POLICY_BLOCKED",
+      blocked: true,
+      reason: "coding_not_permitted",
     });
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it("accepts a confirmed coding instruction into the authenticated command lane", async () => {
+  it("does not let MCP confirmation override the source-code authoring policy", async () => {
     const response = await send("Perbaiki kode login dan update repository", true);
-    expect(response.body.result.isError).toBeFalsy();
-    expect(response.body.result.structuredContent).not.toMatchObject({
+    expect(response.body.result.isError).toBe(true);
+    expect(response.body.result.structuredContent).toMatchObject({
       route: "POLICY_DENIED",
+      reason: "coding_not_permitted",
     });
-    expect(response.body.result.structuredContent).toMatchObject({kind: "answer"});
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it("returns an intent summary without executing until explicitly confirmed", async () => {
