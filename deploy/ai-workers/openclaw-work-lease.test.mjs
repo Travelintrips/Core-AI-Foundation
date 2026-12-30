@@ -67,6 +67,28 @@ test('continues lease renewal when a rolling deployment has not exposed the prog
   monitor.stop();
 });
 
+test('keeps a confirmed lease valid when the advisory progress write times out', async () => {
+  const calls = [];
+  const errors = [];
+  const monitor = createOpenClawWorkLeaseHeartbeat({
+    work: work(), clientId: 'openclaw-pc-worker-dev', now: () => 100_000, ...noTimer,
+    onError: error => errors.push(error.message),
+    request: async path => {
+      calls.push(path);
+      if (path.endsWith('/renew')) return response(200, { renewed: true });
+      throw new Error('progress timeout');
+    },
+  });
+  assert.deepEqual(await monitor.start(), { status: 'renewed' });
+  assert.equal(monitor.leaseValid, true);
+  assert.equal(monitor.progressUnavailable, true);
+  assert.equal(errors.length, 1);
+  assert.deepEqual(await monitor.heartbeatNow(), { status: 'renewed' });
+  assert.equal(calls.filter(path => path.endsWith('/renew')).length, 2);
+  assert.equal(calls.filter(path => path.endsWith('/progress')).length, 1);
+  monitor.stop();
+});
+
 test('fences the worker immediately when the claim renewal is rejected', async () => {
   let lostReason = null;
   let progressCalls = 0;
