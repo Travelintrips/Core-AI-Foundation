@@ -397,6 +397,9 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
       await migrationClient.query(recoveryReservationMigration);
       await migrationClient.query(recoveryLineageMigration);
       await migrationClient.query(genericClaimBarrierMigration);
+      // Simulate legacy table-level, column-level, and inherited ledger writers.
+      await migrationClient.query("GRANT INSERT ON ai_platform.ai_coding_bridge_reconciliation_ledger TO service_role, aicore_dev_runtime, legacy_bridge_group");
+      await migrationClient.query("GRANT INSERT (reason) ON ai_platform.ai_coding_bridge_reconciliation_ledger TO legacy_bridge_group, legacy_bridge_rpc");
       await migrationClient.query(p1HardeningMigration);
     } finally {
       migrationClient.release();
@@ -577,6 +580,26 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
       );
       expect(publicAcl.rows[0]?.allowed, signature).toBe(false);
     }
+  });
+
+  it("revokes table, column and inherited ledger INSERT from every non-owner application role", async () => {
+    for (const role of ["service_role", "anon", "authenticated", "aicore_dev_runtime", "legacy_bridge_group", "legacy_bridge_rpc"]) {
+      const result = await pool.query(
+        "SELECT has_table_privilege($1, 'ai_platform.ai_coding_bridge_reconciliation_ledger', 'INSERT') AS table_insert, " +
+        "has_column_privilege($1, 'ai_platform.ai_coding_bridge_reconciliation_ledger', 'reason', 'INSERT') AS column_insert",
+        [role],
+      );
+      expect(result.rows[0]?.table_insert, role + " table INSERT").toBe(false);
+      expect(result.rows[0]?.column_insert, role + " column INSERT").toBe(false);
+    }
+    const publicAcl = await pool.query(
+      "SELECT EXISTS (SELECT 1 FROM pg_class c CROSS JOIN LATERAL aclexplode(coalesce(c.relacl, acldefault('r', c.relowner))) x " +
+      "WHERE c.oid='ai_platform.ai_coding_bridge_reconciliation_ledger'::regclass AND x.grantee=0 AND x.privilege_type='INSERT') " +
+      "OR EXISTS (SELECT 1 FROM pg_attribute a CROSS JOIN LATERAL aclexplode(a.attacl) x " +
+      "WHERE a.attrelid='ai_platform.ai_coding_bridge_reconciliation_ledger'::regclass AND a.attnum>0 AND NOT a.attisdropped " +
+      "AND x.grantee=0 AND x.privilege_type='INSERT') AS allowed",
+    );
+    expect(publicAcl.rows[0]?.allowed).toBe(false);
   });
 
   it("allows service_role access but keeps anonymous and non-BYPASSRLS ledger writes denied", async () => {
