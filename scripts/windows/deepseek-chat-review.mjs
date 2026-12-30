@@ -8,12 +8,14 @@ export const DEEPSEEK_REVIEW_PROFILE = "deepseek-dev";
 
 export function isDeepSeekUserTurnRole(roleAttributes = {}) {
   const role = String(roleAttributes.dataMessageRole || roleAttributes.dataRole || "").toLowerCase();
-  if (roleAttributes.hasAssistantContent === true) return false;
   if (roleAttributes.dataMessageRole && roleAttributes.dataRole &&
       String(roleAttributes.dataMessageRole).toLowerCase() !== String(roleAttributes.dataRole).toLowerCase()) return false;
   if (role) return role === "user";
-  if (/(?:^|\s)ds-user-message(?:\s|$)/i.test(String(roleAttributes.className || ""))) return true;
-  return roleAttributes.hasUserContent === true && roleAttributes.hasAssistantContent !== true;
+  const className = String(roleAttributes.className || "");
+  if (/(?:^|\s)ds-user-message(?:\s|$)/i.test(className)) return true;
+  if (/(?:^|\s)ds-assistant-message(?:\s|$)/i.test(className)) return false;
+  if (roleAttributes.hasAssistantContent === true) return false;
+  return roleAttributes.hasUserContent === true;
 }
 const MAX_PROMPT_CHARS = 20_000;
 const MAX_REPLY_CHARS = 16_000;
