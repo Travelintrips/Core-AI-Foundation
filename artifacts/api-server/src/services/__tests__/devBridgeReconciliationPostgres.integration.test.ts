@@ -202,14 +202,14 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
     const claimInstruction = "DEV_CHATGPT_WAKE_V2 conversation=" + claimTargetConversation +
       " event=" + claimEventId + " challenge=" + claimChallenge +
       " task=" + Buffer.from(claimTask, "utf8").toString("base64url");
-    for (const [index, claimCommandId] of [commandConcurrentClaim, commandClaimFirst, commandOwnerRpc].entries()) {
+    for (const [index, claimCommandId] of [commandConcurrentClaim, commandClaimFirst, commandOwnerRpc, commandReceiverFirst].entries()) {
       await pool.query(
         "UPDATE ai_platform.ai_coding_bridge_commands SET external_command_id=$2, source='ai-core', " +
         "command_type='EXTERNAL_AGENT_WORK', instruction=$3, authority_json=$4::jsonb, metadata_json=$5::jsonb, " +
         "created_at=NOW()-INTERVAL '2 days' WHERE id=$1",
         [
           claimCommandId,
-          "dev-chatgpt-wake:" + ["e", "f", "d"][index]!.repeat(64),
+          "dev-chatgpt-wake:" + ["e", "f", "d", "c"][index]!.repeat(64),
           claimInstruction,
           JSON.stringify(claimAuthority),
           JSON.stringify(claimMetadata),
