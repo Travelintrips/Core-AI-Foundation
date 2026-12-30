@@ -1,5 +1,6 @@
 import { generateKeyPairSync, sign } from "node:crypto";
 import { describe, expect, it } from "vitest";
+import { AUTOMATED_OWNER_REVIEW_MAX_AGE_MS } from "../automatedOwnerReviewReceipt.js";
 import {
   consumeAutomatedOwnerReviewReceipt,
   type AutomatedOwnerReviewReplayRecord,
@@ -82,6 +83,18 @@ describe("automated Owner review replay consumption", () => {
       expected, publicKeyPem, store, now,
     })).toEqual({ consumed: false, reason: "EXPIRED" });
     expect(writes).toBe(0);
+  });
+
+  it("uses the shared receipt max-age policy for replay expiry", async () => {
+    const receipt = signedReceipt("nonce_shared_expiry_123456");
+    let stored: AutomatedOwnerReviewReplayRecord | undefined;
+    const store: AutomatedOwnerReviewReplayStore = {
+      async insertIfAbsent(record) { stored = record; return true; },
+    };
+    await consumeAutomatedOwnerReviewReceipt({ receipt, expected, publicKeyPem, store, now });
+    expect(stored?.expiresAt.getTime()).toBe(
+      Date.parse(receipt.issuedAt) + AUTOMATED_OWNER_REVIEW_MAX_AGE_MS,
+    );
   });
 
   it("allows only one winner under concurrent duplicate submissions", async () => {

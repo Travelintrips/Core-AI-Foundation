@@ -108,6 +108,8 @@ jobs:
           grep -q 'AI_CORE_REVIEWER_SCOPED_AGENT_TOKEN' "$file"
           grep -q 'AI_CORE_MODEL_CHAT_TOKEN' "$file"
           grep -q 'AI_CORE_MODEL_CHAT_TOKEN' deploy/ai-workers/openclaw-supervisor.mjs
+          grep -Fq 'process.env.APP_ENV === "development"' deploy/ai-workers/openclaw-supervisor.mjs
+          grep -Fq 'process.env.CST_AUTOMATED_OWNER_REVIEW_ENABLED === "true"' deploy/ai-workers/openclaw-supervisor.mjs
           grep -q 'AI_CORE_DEV_BASE_URL' "$file"
           grep -q 'AI_CORE_DEV_BASE_URL' deploy/ai-workers/openclaw-supervisor.mjs
           grep -q 'ai-core-reviewer/ai-core-agent-chat' deploy/ai-workers/openclaw-supervisor.mjs
@@ -120,6 +122,9 @@ jobs:
           s = json.load(sys.stdin)["services"]
           legacy = s["openclaw-work-supervisor"]["environment"]
           reviewer = s["openclaw-reviewer-supervisor"]["environment"]
+          openclaw = s["openclaw"]["environment"]
+          assert openclaw["APP_ENV"] == "production"
+          assert openclaw["CST_AUTOMATED_OWNER_REVIEW_ENABLED"] == "false"
           assert legacy.get("OPENCLAW_AGENT_ID", "main") == "main"
           assert reviewer["OPENCLAW_AGENT_ID"] == "owner-review"
           assert reviewer["AI_CORE_EXTERNAL_AGENT_CLIENT_ID"] == "cst-owner-reviewer"
