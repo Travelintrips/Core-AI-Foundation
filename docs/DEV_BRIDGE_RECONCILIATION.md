@@ -45,7 +45,8 @@ The claim query references the ledger table. Therefore the DEV migration must be
 3. Verify the Supabase Dashboard project ref is exactly `xssrfshdrtdfupgqwfdw`; use only `SUPABASE_DATABASE_URL_DEV`.
 4. Apply `src/migrations/20261229_dev_bridge_reconciliation_ledger.sql` manually to CST-DEV.
 5. Apply `src/migrations/20261230_dev_bridge_reconciliation_owner_rpc.sql` manually to CST-DEV. It adds only service-role-executable public SECURITY INVOKER RPC wrappers; privileged functions stay in the non-exposed `ai_platform` schema and re-read the active Owner from `ai_platform.internal_users`.
-6. Verify RLS/role access, unique command constraint, append-only ledger, command immutability, response mutation fence, and function owner/execute grants.
+6. Apply `src/migrations/20261230_dev_bridge_reconciliation_preview_rpc.sql` manually to CST-DEV. It adds a read-only SECURITY DEFINER snapshot function and public SECURITY INVOKER wrapper, executable only by `service_role`. The API invokes it only after the authenticated Owner route gates pass. It does not grant runtime SELECT or change RLS policies.
+7. Verify RLS/role access, unique command constraint, append-only ledger, command immutability, response mutation fence, and function owner/execute grants.
 7. Deploy the exact reviewed candidate to DEV only, with production unchanged.
 8. Verify the Owner preview endpoint against the original command. It must return the exact fingerprint and eligible decision.
 9. Obtain/confirm the separate Owner authorization to append the reconciliation record. Submit the same fingerprint and an audit reason.
