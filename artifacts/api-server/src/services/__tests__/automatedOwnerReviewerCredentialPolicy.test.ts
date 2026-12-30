@@ -5,14 +5,17 @@ import {
   automatedOwnerReviewerCredentialExpiry,
   validateAutomatedOwnerReviewerCredentialRequest,
   isAutomatedOwnerReviewerIdentityAllowed,
+  OPENCLAW_MODEL_SERVICE_CLIENT_ID,
+  validateOpenClawModelServiceCredentialRequest,
+  openClawModelServiceCredentialExpiry,
 } from "../automatedOwnerReviewerCredentialPolicy.js";
 
 describe("Automated Owner Reviewer credential policy", () => {
-  it("accepts only the dedicated reviewer principal with presence, work, and model scopes", () => {
+  it("accepts only the dedicated reviewer principal with presence and work scopes", () => {
     expect(validateAutomatedOwnerReviewerCredentialRequest({
       name: AUTOMATED_OWNER_REVIEWER_CLIENT_ID,
-      scopes: ["agent:presence", "agent:work", "model:chat"],
-    })).toEqual({ valid: true, name: "cst-owner-reviewer", scopes: ["agent:presence", "agent:work", "model:chat"] });
+      scopes: ["agent:presence", "agent:work"],
+    })).toEqual({ valid: true, name: "cst-owner-reviewer", scopes: ["agent:presence", "agent:work"] });
   });
 
   it("rejects PC worker identity, broad scopes, wildcard, and extra fields", () => {
@@ -50,5 +53,31 @@ describe("Automated Owner Reviewer service identity binding", () => {
   it("prevents reviewer token from claiming any other agent identity", () => {
     expect(isAutomatedOwnerReviewerIdentityAllowed("cst-owner-reviewer", "openclaw-vps-main")).toBe(false);
     expect(isAutomatedOwnerReviewerIdentityAllowed("cst-owner-reviewer", "openclaw-pc-worker")).toBe(false);
+  });
+});
+
+describe("OpenClaw model service credential policy", () => {
+  it("accepts only model:chat for the dedicated model service principal", () => {
+    expect(validateOpenClawModelServiceCredentialRequest({
+      name: OPENCLAW_MODEL_SERVICE_CLIENT_ID,
+      scopes: ["model:chat"],
+    })).toEqual({ valid: true, name: "cst-openclaw-model", scopes: ["model:chat"] });
+  });
+
+  it("rejects worker scopes and broad model credential grants", () => {
+    expect(validateOpenClawModelServiceCredentialRequest({
+      name: "cst-openclaw-model",
+      scopes: ["agent:work", "model:chat"],
+    }).valid).toBe(false);
+    expect(validateOpenClawModelServiceCredentialRequest({
+      name: "cst-openclaw-model",
+      scopes: ["*"],
+    }).valid).toBe(false);
+  });
+
+  it("bounds the model service token to 30 days", () => {
+    const now = 1_800_000_000_000;
+    expect(openClawModelServiceCredentialExpiry(now).getTime() - now)
+      .toBe(30 * 24 * 60 * 60 * 1000);
   });
 });
