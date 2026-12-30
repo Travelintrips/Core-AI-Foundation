@@ -54,8 +54,8 @@ export function ownerReviewDiffSha256(canonicalDiff: string): string {
 /**
  * Fetch the PR snapshot and unified diff from GitHub itself. A reviewer or
  * caller-supplied SHA/digest is never trusted as the source of truth.
- * Added/removed/renamed/binary/oversized diffs fail closed until explicitly
- * supported by the semantic review contract.
+ * Binary/oversized diffs fail closed. Text added, modified, removed, and
+ * renamed files are supported through their unified diff patches.
  */
 export async function fetchVerifiedOwnerReviewDiff(input: {
   repository: string;
