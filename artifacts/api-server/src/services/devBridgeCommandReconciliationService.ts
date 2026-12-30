@@ -70,6 +70,7 @@ async function callDevReconciliationRpc<T>(name: string, args: Record<string, un
       "Content-Profile": "public",
     },
     body: JSON.stringify(args),
+    redirect: "error",
   });
   if (!response.ok) {
     // Do not include response bodies; PostgREST errors may contain schema details.
@@ -86,29 +87,40 @@ type OwnerPreviewRpcResult =
   | { found: false; commandId: string }
   | { found: true; snapshot: Record<string, unknown>; ledgerEntryId: string | null };
 
-function commandSnapshotFromRpc(value: Record<string, unknown>): BridgeReconciliationCommandSnapshot {
-  const metadata = isRecord(value["metadata"]) ? value["metadata"] : {};
-  const authority = isRecord(value["authority"]) ? value["authority"] : {};
-  const responses = Array.isArray(value["responses"]) ? value["responses"].flatMap(item => {
-    if (!isRecord(item)) return [];
-    return [{
-      id: asString(item["id"]),
-      kind: asString(item["kind"]),
-      acknowledgedAt: typeof item["acknowledgedAt"] === "string" ? item["acknowledgedAt"] : null,
-    }];
-  }) : [];
+function parseIsoTimestamp(value: unknown, field: string): string {
+  if (typeof value !== "string" || !Number.isFinite(Date.parse(value))) {
+    throw new Error("DEV Owner preview RPC returned invalid " + field);
+  }
+  return new Date(Date.parse(value)).toISOString();
+}
+
+function commandSnapshotFromRpc(value: unknown, expectedCommandId: string): BridgeReconciliationCommandSnapshot {
+  if (!isRecord(value)) throw new Error("DEV Owner preview RPC returned a non-object snapshot");
+  const requiredStrings = ["id", "externalCommandId", "source", "commandType", "status", "instruction"] as const;
+  for (const field of requiredStrings) {
+    if (typeof value[field] !== "string" || value[field].length === 0) {
+      throw new Error("DEV Owner preview RPC returned invalid " + field);
+    }
+  }
+  if (value["id"] !== expectedCommandId) throw new Error("DEV Owner preview RPC command ID mismatch");
+  if (value["taskId"] !== null && typeof value["taskId"] !== "string") throw new Error("DEV Owner preview RPC returned invalid taskId");
+  if (!isRecord(value["metadata"]) || !isRecord(value["authority"])) throw new Error("DEV Owner preview RPC returned invalid metadata or authority");
+  if (!Array.isArray(value["responses"])) throw new Error("DEV Owner preview RPC returned invalid responses");
+  const responses = value["responses"].map((item, index) => {
+    if (!isRecord(item) || typeof item["id"] !== "string" || typeof item["kind"] !== "string") {
+      throw new Error("DEV Owner preview RPC returned invalid response " + index);
+    }
+    const acknowledgedAt = item["acknowledgedAt"];
+    if (acknowledgedAt !== null) {
+      return { id: item["id"], kind: item["kind"], acknowledgedAt: parseIsoTimestamp(acknowledgedAt, "responses[" + index + "].acknowledgedAt") };
+    }
+    return { id: item["id"], kind: item["kind"], acknowledgedAt: null };
+  });
   return {
-    id: asString(value["id"]),
-    externalCommandId: asString(value["externalCommandId"]),
-    source: asString(value["source"]),
-    commandType: asString(value["commandType"]),
-    status: asString(value["status"]),
-    taskId: typeof value["taskId"] === "string" ? value["taskId"] : null,
-    instruction: asString(value["instruction"]),
-    createdAt: asString(value["createdAt"]),
-    metadata,
-    authority,
-    responses,
+    id: value["id"], externalCommandId: value["externalCommandId"], source: value["source"],
+    commandType: value["commandType"], status: value["status"], taskId: value["taskId"],
+    instruction: value["instruction"], createdAt: parseIsoTimestamp(value["createdAt"], "createdAt"),
+    metadata: value["metadata"], authority: value["authority"], responses,
   };
 }
 
@@ -120,13 +132,19 @@ async function loadOwnerPreview(commandId: string): Promise<
     "preview_dev_bridge_command_reconciliation_rpc",
     { p_command_id: commandId },
   );
-  if (!result.found) return { found: false, commandId };
-  if (!isRecord(result.snapshot)) throw new Error("DEV Owner preview RPC returned an invalid snapshot");
-  return {
-    found: true,
-    command: commandSnapshotFromRpc(result.snapshot),
-    ledgerEntryId: typeof result.ledgerEntryId === "string" ? result.ledgerEntryId : null,
-  };
+  if (!isRecord(result) || typeof result["found"] !== "boolean" || result["commandId"] !== commandId) {
+    throw new Error("DEV Owner preview RPC returned an invalid response envelope");
+  }
+  if (result["found"] === false) {
+    if (result["snapshot"] !== undefined || result["ledgerEntryId"] !== undefined) throw new Error("DEV Owner preview RPC mixed found=false with snapshot fields");
+    return { found: false, commandId };
+  }
+  if (!isRecord(result["snapshot"])) throw new Error("DEV Owner preview RPC returned an invalid snapshot");
+  const ledgerEntryId = result["ledgerEntryId"];
+  if (ledgerEntryId !== null && (typeof ledgerEntryId !== "string" || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(ledgerEntryId))) {
+    throw new Error("DEV Owner preview RPC returned an invalid ledger entry ID");
+  }
+  return { found: true, command: commandSnapshotFromRpc(result["snapshot"], commandId), ledgerEntryId };
 }
 function buildPreview(
   command: BridgeReconciliationCommandSnapshot,
@@ -167,7 +185,7 @@ function parseRecordDevBridgeCommandReconciliationResult(
     throw new Error("DEV reconciliation RPC returned an invalid record response");
   }
   if (value["recorded"] === false) {
-    if (value["ledgerEntryId"] !== undefined || value["alreadyRecorded"] !== undefined) {
+    if (value["ledgerEntryId"] !== undefined || value["alreadyRecorded"] !== undefined || value["commandId"] !== undefined || value["outcome"] !== undefined) {
       throw new Error("DEV reconciliation RPC mixed failure and success fields");
     }
     const code = value["code"];
@@ -194,7 +212,7 @@ function parseRecordDevBridgeCommandReconciliationResult(
   if (value["code"] !== undefined || value["reasonCode"] !== undefined) {
     throw new Error("DEV reconciliation RPC mixed success and failure fields");
   }
-  if (value["commandId"] !== expectedCommandId ||
+  if (value["commandId"] !== expectedCommandId.toLowerCase() ||
       value["outcome"] !== "CANCELLED_NOT_EXECUTED" ||
       value["fingerprint"] !== expectedFingerprint ||
       typeof value["ledgerEntryId"] !== "string" ||
@@ -214,13 +232,15 @@ function parseRecordDevBridgeCommandReconciliationResult(
 export async function recordDevBridgeCommandReconciliation(
   input: RecordDevBridgeCommandReconciliationInput,
 ): Promise<RecordDevBridgeCommandReconciliationResult> {
-  if (!Number.isSafeInteger(input.actor.id) || input.actor.id < 1 || input.actor.role !== "owner" ||
+  if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(input.commandId) ||
+      !Number.isSafeInteger(input.actor.id) || input.actor.id < 1 || input.actor.role !== "owner" ||
       !input.actor.email.trim() || input.reason.trim().length < 10 || input.reason.trim().length > 500 ||
       !/^[a-f0-9]{64}$/.test(input.expectedFingerprint)) {
     return { recorded: false, code: "HOLD", reasonCode: "OWNER_INPUT_INVALID" };
   }
 
-  const loaded = await loadOwnerPreview(input.commandId);
+  const normalizedCommandId = input.commandId.toLowerCase();
+  const loaded = await loadOwnerPreview(normalizedCommandId);
   if (!loaded.found) return { recorded: false, code: "NOT_FOUND" };
   const command = loaded.command;
   const decision = assessDevBridgeCommandReconciliation({ command });
@@ -253,7 +273,7 @@ export async function recordDevBridgeCommandReconciliation(
   const rawResult = await callDevReconciliationRpc<unknown>(
     "record_dev_bridge_command_reconciliation_rpc",
     {
-      p_command_id: input.commandId,
+      p_command_id: normalizedCommandId,
       p_expected_snapshot: snapshotForRpc(command),
       p_expected_fingerprint: decision.fingerprint,
       p_reason: input.reason.trim(),
@@ -264,7 +284,7 @@ export async function recordDevBridgeCommandReconciliation(
   );
   return parseRecordDevBridgeCommandReconciliationResult(
     rawResult,
-    input.commandId,
+    normalizedCommandId,
     decision.fingerprint,
   );
 }
