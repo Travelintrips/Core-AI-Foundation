@@ -50,6 +50,7 @@ const ReviewerCredentialCreate = z.object({
   scopes: z.tuple([
     z.literal(AUTOMATED_OWNER_REVIEWER_TOKEN_SCOPES[0]),
     z.literal(AUTOMATED_OWNER_REVIEWER_TOKEN_SCOPES[1]),
+    z.literal(AUTOMATED_OWNER_REVIEWER_TOKEN_SCOPES[2]),
   ]),
 }).strict();
 const CredentialCreate = z.union([PcWorkerCredentialCreate, ReviewerCredentialCreate]);
