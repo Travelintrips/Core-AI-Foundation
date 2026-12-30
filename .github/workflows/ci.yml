@@ -124,12 +124,47 @@ jobs:
             artifacts/customer-portal/dist
             artifacts/api-server/dist
 
+  automated-owner-review-pg17:
+    name: Automated Owner Review PostgreSQL 17 integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: user
+          POSTGRES_DB: postgres
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 55491:5432
+        options: >-
+          --health-cmd "pg_isready -U user -d postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+        with:
+          run_install: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Run isolated receipt replay integration against PostgreSQL 17
+        env:
+          AUTOMATED_OWNER_REVIEW_PG17_TEST_ENABLED: "true"
+        run: pnpm --filter @workspace/api-server exec vitest run src/services/__tests__/automatedOwnerReviewReplayService.pg17.test.ts
+
   finalize:
     name: Finalize CI Verify
     needs:
       - static
       - test
       - build
+      - automated-owner-review-pg17
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 3
