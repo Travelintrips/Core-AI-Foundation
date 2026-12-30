@@ -6,9 +6,22 @@ import {
   db,
 } from "@workspace/db";
 import { publishSafe } from "./aiEventBusService.js";
+import { getExternalAgentRegistrySnapshot } from "./externalAgentRegistryService.js";
 
 export const AUTOMATED_OWNER_REVIEW_GRANT_TTL_MS = 10 * 60 * 1000;
 export const AUTOMATED_OWNER_REVIEW_GRANT_REPOSITORY_PREFIX = "Travelintrips/";
+
+export function isAutomatedOwnerReviewerDispatchEligible(
+  snapshot: Array<{ clientId: string; presenceState: string; reportedHealth: string; eligible: boolean }>,
+): boolean {
+  const reviewer = snapshot.find((agent) => agent.clientId === "cst-owner-reviewer");
+  return Boolean(
+    reviewer &&
+    reviewer.presenceState === "ACTIVE" &&
+    reviewer.reportedHealth === "healthy" &&
+    reviewer.eligible === true
+  );
+}
 
 export interface AutomatedOwnerReviewGrantBinding {
   repository: string;
@@ -86,6 +99,12 @@ export async function dispatchAutomatedOwnerReviewWithGrant(input: {
   if (!validateAutomatedOwnerReviewGrantBinding(input.binding) ||
       !/^[0-9a-f-]{36}$/i.test(input.grantId)) {
     throw new Error("AUTOMATED_OWNER_REVIEW_DISPATCH_INPUT_INVALID");
+  }
+  // Fail closed before consuming the Owner grant: do not enqueue work until
+  // the dedicated reviewer identity has an active healthy heartbeat.
+  const registry = await getExternalAgentRegistrySnapshot();
+  if (!isAutomatedOwnerReviewerDispatchEligible(registry)) {
+    throw new Error("AUTOMATED_OWNER_REVIEWER_UNAVAILABLE");
   }
   const now = new Date(input.now ?? Date.now());
   const externalCommandId = "owner-review-" + input.grantId;
