@@ -197,7 +197,7 @@ describe("deterministic CI gate before semantic review", () => {
     expect(result.status).toBe("PASSED");
     expect(calls.length).toBeGreaterThan(0);
     expect(calls.every((call) => call.startsWith("GET "))).toBe(true);
-    expect(calls.some((call) => /\\/reviews|\\/merge/.test(call))).toBe(false);
+    expect(calls.some((call) => call.includes("/reviews") || call.includes("/merge"))).toBe(false);
   });
 
   it("rejects a stale PR head before semantic review", async () => {
