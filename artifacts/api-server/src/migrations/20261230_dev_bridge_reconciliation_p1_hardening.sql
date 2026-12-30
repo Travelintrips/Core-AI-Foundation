@@ -105,14 +105,8 @@ SECURITY DEFINER
 SET search_path = pg_catalog, ai_platform
 AS $$
 BEGIN
-  -- Fail fast rather than wait while a caller may already hold a tuple lock.
-  -- A caller that loses this gate must retry the whole transaction. This
-  -- prevents a pre-locked row writer from deadlocking against an ACK/Owner
-  -- transaction that owns the gate and is waiting for that row.
-  IF NOT pg_try_advisory_xact_lock(2075, 20261230) THEN
-    RAISE EXCEPTION 'BRIDGE_RECONCILIATION_WRITE_GATE_BUSY'
-      USING ERRCODE = '55P03';
-  END IF;
+  -- Reserved two-int advisory key: (2075, 20261230).
+  PERFORM pg_advisory_xact_lock(2075, 20261230);
   RETURN NULL;
 END;
 $$;
