@@ -10,6 +10,11 @@ import { publishSafe } from "./aiEventBusService.js";
 import { getExternalAgentRegistrySnapshot } from "./externalAgentRegistryService.js";
 import { fetchVerifiedOwnerReviewDiff } from "./automatedOwnerReviewGitHubDiffService.js";
 import { isAutomatedOwnerReviewEnabled } from "./automatedOwnerReviewReceipt.js";
+import { createGitHubApiClient, type GitHubApiClient } from "./localCodingGitHubPublisherService.js";
+import {
+  verifyPublishedPullRequest,
+  type PullRequestVerificationResult,
+} from "./localCodingGitHubPullRequestService.js";
 
 export const AUTOMATED_OWNER_REVIEW_GRANT_TTL_MS = 10 * 60 * 1000;
 export const AUTOMATED_OWNER_REVIEW_GRANT_REPOSITORY_PREFIX = "Travelintrips/";
@@ -232,8 +237,26 @@ export async function dispatchAutomatedOwnerReviewWithGrant(input: {
 }
 
 
-export function isAutomatedOwnerReviewGitHubEventEligible(input: {
+export function isAutomatedOwnerReviewTriggerEligible(input: {
+  eventName: string;
   action: string;
+  status?: string;
+  conclusion?: string | null;
+}): boolean {
+  if (input.eventName === "pull_request") {
+    return ["opened", "reopened", "synchronize", "ready_for_review"].includes(input.action);
+  }
+  return ["workflow_run", "check_run"].includes(input.eventName) &&
+    input.action === "completed" &&
+    input.status === "completed" &&
+    input.conclusion === "success";
+}
+
+export function isAutomatedOwnerReviewGitHubEventEligible(input: {
+  eventName: string;
+  action: string;
+  status?: string;
+  conclusion?: string | null;
   repository: string;
   baseBranch: string;
   draft: boolean;
@@ -243,7 +266,7 @@ export function isAutomatedOwnerReviewGitHubEventEligible(input: {
   pullRequestNumber: number;
 }, allowedRepositories: string[]): boolean {
   return allowedRepositories.includes(input.repository) &&
-    ["opened", "reopened", "synchronize", "ready_for_review"].includes(input.action) &&
+    isAutomatedOwnerReviewTriggerEligible(input) &&
     !input.draft &&
     input.baseBranch === "main" &&
     input.headRepository === input.repository &&
@@ -253,6 +276,24 @@ export function isAutomatedOwnerReviewGitHubEventEligible(input: {
     input.pullRequestNumber > 0;
 }
 
+export async function verifyAutomatedOwnerReviewDeterministicGate(input: {
+  repository: string;
+  pullRequestNumber: number;
+  baseBranch: string;
+  baseSha: string;
+  headSha: string;
+  changedFiles: string[];
+}, client: GitHubApiClient): Promise<PullRequestVerificationResult> {
+  return verifyPublishedPullRequest({
+    repository: input.repository,
+    pullRequestNumber: input.pullRequestNumber,
+    baseBranch: input.baseBranch,
+    expectedBaseSha: input.baseSha,
+    expectedHeadSha: input.headSha,
+    expectedFiles: input.changedFiles,
+  }, client);
+}
+
 /**
  * One-time Owner policy activation (APP_ENV=development,
  * CST_AUTOMATED_OWNER_REVIEW_ENABLED=true, signer key configured, and an
@@ -260,14 +301,12 @@ export function isAutomatedOwnerReviewGitHubEventEligible(input: {
  * eligible GitHub PR events. No per-PR human grant is required after activation.
  */
 export async function dispatchAutomatedOwnerReviewForGitHubEvent(input: {
+  eventName: string;
   action: string;
+  status?: string;
+  conclusion?: string | null;
   repository: string;
   pullRequestNumber: number;
-  baseBranch: string;
-  baseSha: string;
-  headSha: string;
-  draft: boolean;
-  headRepository: string;
 }) {
   if (!isAutomatedOwnerReviewEnabled()) {
     return { dispatched: false as const, reason: "POLICY_DISABLED" };
@@ -277,8 +316,8 @@ export async function dispatchAutomatedOwnerReviewForGitHubEvent(input: {
   if (!allowedRepositories.includes(input.repository)) {
     return { dispatched: false as const, reason: "REPOSITORY_NOT_ALLOWLISTED" };
   }
-  if (!isAutomatedOwnerReviewGitHubEventEligible(input, allowedRepositories)) {
-    return { dispatched: false as const, reason: "PULL_REQUEST_EVENT_NOT_ELIGIBLE" };
+  if (!isAutomatedOwnerReviewTriggerEligible(input)) {
+    return { dispatched: false as const, reason: "EVENT_NOT_ELIGIBLE" };
   }
   if (!process.env["CST_OWNER_REVIEWER_PRIVATE_KEY"]?.includes("PRIVATE KEY")) {
     throw new Error("AUTOMATED_OWNER_REVIEW_SIGNING_KEY_NOT_CONFIGURED");
@@ -287,9 +326,41 @@ export async function dispatchAutomatedOwnerReviewForGitHubEvent(input: {
   const binding = await fetchVerifiedOwnerReviewDiff({
     repository: input.repository,
     pullRequestNumber: input.pullRequestNumber,
-    expectedBaseSha: input.baseSha,
-    expectedHeadSha: input.headSha,
   });
+  const eventBinding = {
+    ...input,
+    baseBranch: binding.baseBranch,
+    baseSha: binding.baseSha,
+    headSha: binding.headSha,
+    headRepository: binding.headRepository,
+    draft: binding.draft,
+  };
+  if (!isAutomatedOwnerReviewGitHubEventEligible(eventBinding, allowedRepositories)) {
+    return { dispatched: false as const, reason: "PULL_REQUEST_EVENT_NOT_ELIGIBLE" };
+  }
+
+  const githubToken = process.env["AI_CODING_GITHUB_TOKEN"]?.trim() ||
+    process.env["GITHUB_TOKEN"]?.trim() ||
+    process.env["GH_TOKEN"]?.trim() || "";
+  if (!githubToken) throw new Error("OWNER_REVIEW_GITHUB_READ_TOKEN_MISSING");
+  const githubClient = createGitHubApiClient(githubToken);
+  const verification = await verifyAutomatedOwnerReviewDeterministicGate({
+    repository: binding.repository,
+    pullRequestNumber: binding.pullRequestNumber,
+    baseBranch: binding.baseBranch,
+    baseSha: binding.baseSha,
+    headSha: binding.headSha,
+    changedFiles: binding.changedFiles,
+  }, githubClient);
+  if (verification.status !== "PASSED") {
+    return {
+      dispatched: false as const,
+      reason: "DETERMINISTIC_GATE_" + verification.status,
+      detail: verification.reason,
+      checks: verification.checks,
+    };
+  }
+
   const registry = await getExternalAgentRegistrySnapshot();
   if (!isAutomatedOwnerReviewerDispatchEligible(registry)) {
     throw new Error("AUTOMATED_OWNER_REVIEWER_UNAVAILABLE");
@@ -320,6 +391,23 @@ export async function dispatchAutomatedOwnerReviewForGitHubEvent(input: {
     binding,
     createdBy: "owner-policy:automatic-pr-review",
   });
+  const finalVerification = await verifyAutomatedOwnerReviewDeterministicGate({
+    repository: binding.repository,
+    pullRequestNumber: binding.pullRequestNumber,
+    baseBranch: binding.baseBranch,
+    baseSha: binding.baseSha,
+    headSha: binding.headSha,
+    changedFiles: binding.changedFiles,
+  }, githubClient);
+  if (finalVerification.status !== "PASSED") {
+    return {
+      dispatched: false as const,
+      reason: "DETERMINISTIC_GATE_" + finalVerification.status,
+      detail: finalVerification.reason,
+      grantExpiresAt: grant.expiresAt,
+    };
+  }
+
   const result = await dispatchAutomatedOwnerReviewWithGrant({
     grantId: grant.id,
     binding,
