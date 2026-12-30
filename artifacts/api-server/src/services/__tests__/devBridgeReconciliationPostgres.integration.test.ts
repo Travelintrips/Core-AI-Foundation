@@ -474,7 +474,7 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
       });
       await migrationClient.query("ROLLBACK").catch(() => undefined);
 
-      const committedRevocations = await adminPool!.query(
+      const committedRevocations = await pool.query(
         "SELECT has_table_privilege('service_role', 'ai_platform.ai_coding_bridge_reconciliation_ledger', 'INSERT') AS service_insert, " +
         "has_column_privilege('service_role', 'ai_platform.ai_coding_bridge_reconciliation_ledger', 'reason', 'INSERT') AS service_column_insert, " +
         "has_table_privilege('legacy_bridge_rpc', 'ai_platform.ai_coding_bridge_reconciliation_ledger', 'INSERT') AS legacy_effective_insert",
