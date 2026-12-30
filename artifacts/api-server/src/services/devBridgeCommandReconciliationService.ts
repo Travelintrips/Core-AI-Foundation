@@ -56,6 +56,10 @@ async function callDevReconciliationRpc<T>(name: string, args: Record<string, un
   if (process.env["APP_ENV"] !== "development" || process.env["NODE_ENV"] !== "development") {
     throw new Error("DEV reconciliation RPC is disabled outside development");
   }
+  const parsedUrl = new URL(url);
+  if (parsedUrl.protocol !== "https:" || parsedUrl.origin !== "https://xssrfshdrtdfupgqwfdw.supabase.co") {
+    throw new Error("DEV reconciliation RPC origin does not match the approved CST-DEV project");
+  }
   const response = await fetch(`${url}/rest/v1/rpc/${name}`, {
     method: "POST",
     headers: {
