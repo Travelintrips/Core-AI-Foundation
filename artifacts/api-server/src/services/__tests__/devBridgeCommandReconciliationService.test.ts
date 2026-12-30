@@ -108,6 +108,11 @@ describe("DEV bridge reconciliation service", () => {
   it("records through the owner-validated atomic RPC with the exact snapshot and evidence", async () => {
     const preview = await previewDevBridgeCommandReconciliation(commandId);
     if (!preview.found) throw new Error("expected command preview");
+    mocks.rpcResult = {
+      recorded: true, alreadyRecorded: false,
+      ledgerEntryId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      commandId, outcome: "CANCELLED_NOT_EXECUTED", fingerprint: preview.fingerprint,
+    };
     const result = await recordDevBridgeCommandReconciliation({ commandId, expectedFingerprint: preview.fingerprint, reason, actor });
     expect(result).toMatchObject({ recorded: true, alreadyRecorded: false, commandId, outcome: "CANCELLED_NOT_EXECUTED" });
     const call = mocks.fetch.mock.calls.at(-1);
