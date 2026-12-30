@@ -12,8 +12,6 @@ const mocks = vi.hoisted(() => ({
   selectClaimable: vi.fn(),
   logAudit: vi.fn(),
   isTransientDatabaseConnectionError: vi.fn(),
-  getAvailableOllamaCodingSlots: vi.fn(),
-  ensureGcpOllamaVmStarted: vi.fn(),
 }));
 
 vi.mock("@workspace/db", () => ({
@@ -40,14 +38,6 @@ vi.mock("../aiAuditService.js", () => ({
 
 vi.mock("../priorityEngine.js", () => ({
   computePriorityScore: vi.fn(() => 100),
-}));
-
-vi.mock("../ollamaWorkerRegistryService.js", () => ({
-  getAvailableOllamaCodingSlots: mocks.getAvailableOllamaCodingSlots,
-}));
-
-vi.mock("../gcpOllamaVmLifecycleService.js", () => ({
-  ensureGcpOllamaVmStarted: mocks.ensureGcpOllamaVmStarted,
 }));
 
 vi.mock("../repositoryAnalyzerService.js", () => ({
@@ -79,7 +69,6 @@ import {
   codingWorkstreamOwnsFile,
   executeCodingWorkstreamJob,
   resolveCodingDispatchConcurrency,
-  requestCodingWorkstreamCapacity,
 } from "../localCodingMultiWorkerExecutionService.js";
 
 const GRAPH_ID = "11111111-1111-4111-8111-111111111111";
@@ -106,44 +95,19 @@ function job() {
   } as any;
 }
 
-describe("multi-worker GCP Ollama cold start", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    mocks.ensureGcpOllamaVmStarted.mockResolvedValue(true);
+describe("multi-worker dispatch concurrency", () => {
+  it("defaults to the bounded workstream concurrency when no limit is requested", () => {
+    expect(resolveCodingDispatchConcurrency(undefined)).toBe(2);
   });
 
-  it("requests the configured GCP Ollama VM when no slot is available", async () => {
-    await expect(requestCodingWorkstreamCapacity(0)).resolves.toBe(true);
-    expect(mocks.ensureGcpOllamaVmStarted).toHaveBeenCalledTimes(1);
+  it("respects an operator limit and never exceeds the hard maximum", () => {
+    expect(resolveCodingDispatchConcurrency(5)).toBe(5);
+    expect(resolveCodingDispatchConcurrency(99)).toBe(8);
   });
 
-  it("does not start GCP when Ollama capacity already exists", async () => {
-    await expect(requestCodingWorkstreamCapacity(2)).resolves.toBe(false);
-    expect(mocks.ensureGcpOllamaVmStarted).not.toHaveBeenCalled();
-  });
-
-  it("fails closed when the GCP start request is unavailable", async () => {
-    mocks.ensureGcpOllamaVmStarted.mockRejectedValueOnce(new Error("not configured"));
-    await expect(requestCodingWorkstreamCapacity(0)).resolves.toBe(false);
-  });
-});
-
-describe("multi-worker Ollama capacity", () => {
-  it("uses all available Ollama slots when no explicit limit is requested", () => {
-    expect(resolveCodingDispatchConcurrency(undefined, 3)).toBe(3);
-  });
-
-  it("never exceeds available Ollama capacity", () => {
-    expect(resolveCodingDispatchConcurrency(5, 3)).toBe(3);
-    expect(resolveCodingDispatchConcurrency(8, 1)).toBe(1);
-  });
-
-  it("dispatches nothing when Ollama has no available slot", () => {
-    expect(resolveCodingDispatchConcurrency(5, 0)).toBe(0);
-  });
-
-  it("respects an operator limit lower than available capacity", () => {
-    expect(resolveCodingDispatchConcurrency(2, 3)).toBe(2);
+  it("keeps at least one dispatch slot for a valid explicit limit", () => {
+    expect(resolveCodingDispatchConcurrency(0)).toBe(1);
+    expect(resolveCodingDispatchConcurrency(2)).toBe(2);
   });
 });
 

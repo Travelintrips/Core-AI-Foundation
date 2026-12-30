@@ -31,6 +31,7 @@ vi.mock("../zeroLlmLocalService.js", () => ({
 
 import {
   DEFAULT_CODING_PROVIDER_ALLOWLIST,
+  DEFAULT_CODING_MODEL_ALLOWLIST,
   describeProductionCodingModelConfig,
   readProductionCodingModelConfig,
   resolveAlternativeCloudCodingModel,
@@ -64,6 +65,12 @@ function row(
 }
 
 describe("Production constrained coding model resolution", () => {
+  it("defaults the coding provider allowlist to Gemini providers only", () => {
+    expect(DEFAULT_CODING_PROVIDER_ALLOWLIST).toEqual(["google", "google-gemini", "gemini"]);
+    expect(DEFAULT_CODING_PROVIDER_ALLOWLIST).not.toContain("openai");
+    expect(DEFAULT_CODING_PROVIDER_ALLOWLIST).not.toContain("ollama");
+  });
+
   beforeEach(() => {
     mocks.models.length = 0;
     mocks.keys.clear();
@@ -105,6 +112,8 @@ describe("Production constrained coding model resolution", () => {
     expect(config.providerAllowlist).toEqual([
       ...DEFAULT_CODING_PROVIDER_ALLOWLIST,
     ]);
+    expect(config.modelAllowlist).toEqual(["gemini-3.5-flash-lite", "gemini-3.5-flash"]);
+    expect(config.modelAllowlist).toEqual([...DEFAULT_CODING_MODEL_ALLOWLIST]);
     expect(config.timeoutMs).toBe(45_000);
     expect(config.maxOutputTokens).toBe(4_096);
   });
@@ -406,7 +415,11 @@ describe("Production constrained coding model resolution", () => {
     mocks.models.push(row("openai", "image-only", ["image-generation"]));
     mocks.keys.set("openai", "secret");
 
-    await expect(resolveProductionCodingModel()).resolves.toMatchObject({
+    await expect(resolveProductionCodingModel({
+      ...readProductionCodingModelConfig(),
+      providerAllowlist: ["openai"],
+      modelAllowlist: ["image-only"],
+    })).resolves.toMatchObject({
       ok: false,
       reason: "NO_CODING_CAPABLE_MODEL",
     });

@@ -85,10 +85,19 @@ class B00106ReviewerRotationConflict extends Error {}
 const B00106ReviewerIssueRequest = z.object({}).strict();
 const B00106ReviewerRevokeRequest = z.object({ generationId: z.string().uuid().nullable() }).strict();
 const credentialAdmin = [requireAuth, requireInternalRole("owner", "admin")];
+const TEMPORAL_CODING_CREDENTIAL_NAME = "ai-core-temporal-coding-dev";
+const TEMPORAL_CODING_CREDENTIAL_TTL_MS = 24 * 60 * 60 * 1000;
 const CredentialCreate = z.object({
-  name: z.string().regex(/^(?:openclaw-pc-worker-[1-9][0-9]*|openclaw-pc-worker-dev|openclaw-travelintrips-dev|openclaw-pc-worker-dell-(?:browser|recovery|verifier)|openclaw-vps-dev-consumer|openclaw-dell-chatgpt-wake-dev|openclaw-vmsc-chatgpt-wake-dev|openclaw-pchp-dev)$/).max(100),
-  scopes: z.array(z.enum(["agent:presence", "agent:work", "model:chat"])).min(1).max(3),
-}).strict();
+  name: z.string().regex(/^(?:openclaw-pc-worker-[1-9][0-9]*|openclaw-pc-worker-dev|openclaw-travelintrips-dev|openclaw-pc-worker-dell-(?:browser|recovery|verifier)|openclaw-vps-dev-consumer|openclaw-dell-chatgpt-wake-dev|openclaw-vmsc-chatgpt-wake-dev|openclaw-pchp-dev|ai-core-temporal-coding-dev)$/).max(100),
+  scopes: z.array(z.enum(["agent:presence", "agent:work", "model:chat", "coding:orchestrate"])).min(1).max(3),
+}).strict().superRefine((value, context) => {
+  if ((value.scopes.includes("coding:orchestrate") &&
+       (value.name !== TEMPORAL_CODING_CREDENTIAL_NAME || value.scopes.length !== 1)) ||
+      (value.name === TEMPORAL_CODING_CREDENTIAL_NAME &&
+       (value.scopes.length !== 1 || value.scopes[0] !== "coding:orchestrate"))) {
+    context.addIssue({ code: z.ZodIssueCode.custom, message: "coding:orchestrate is reserved for the dedicated DEV Temporal coding identity." });
+  }
+});
 
 router.get("/ai/agent-runtime/credentials", ...credentialAdmin, async (_req, res): Promise<void> => {
   const rows = await db.select({
@@ -96,16 +105,23 @@ router.get("/ai/agent-runtime/credentials", ...credentialAdmin, async (_req, res
     name: aiAgentServiceTokensTable.name,
     scopes: aiAgentServiceTokensTable.scopes,
     isActive: aiAgentServiceTokensTable.isActive,
+    expiresAt: aiAgentServiceTokensTable.expiresAt,
     createdAt: aiAgentServiceTokensTable.createdAt,
     lastUsedAt: aiAgentServiceTokensTable.lastUsedAt,
   }).from(aiAgentServiceTokensTable).orderBy(desc(aiAgentServiceTokensTable.createdAt));
   res.setHeader("Cache-Control", "no-store");
-  res.json({ credentials: rows.filter(row => !isB00106ReviewerIdentity(row) && (row.name.startsWith("openclaw-pc-worker-") || row.name === "openclaw-vps-dev-consumer" || row.name === "openclaw-dell-chatgpt-wake-dev" || row.name === "openclaw-vmsc-chatgpt-wake-dev" || row.name === "openclaw-pchp-dev")) });
+  res.json({ credentials: rows.filter(row => !isB00106ReviewerIdentity(row) && (row.name.startsWith("openclaw-pc-worker-") || row.name === "openclaw-vps-dev-consumer" || row.name === "openclaw-dell-chatgpt-wake-dev" || row.name === "openclaw-vmsc-chatgpt-wake-dev" || row.name === "openclaw-pchp-dev" || row.name === TEMPORAL_CODING_CREDENTIAL_NAME)) });
 });
 
 router.post("/ai/agent-runtime/credentials", ...credentialAdmin, requireSameOrigin, async (req, res): Promise<void> => {
   const parsed = CredentialCreate.safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: "Invalid worker name or scopes" }); return; }
+  const requestsTemporalCodingScope = parsed.data.scopes.includes("coding:orchestrate");
+  if (requestsTemporalCodingScope &&
+      (process.env["APP_ENV"] !== "development" || req.internalUser?.role !== "owner")) {
+    res.status(403).json({ error: "Temporal coding credentials require Owner issuance in DEV." });
+    return;
+  }
   // The B001-06 reviewer must never use the generic, non-expiring worker issuer.
   if (isB00106ReviewerManagedName(parsed.data.name)) {
     res.status(403).json({ error: "Use the Owner-only expiring B001-06 reviewer issuer." });
@@ -129,13 +145,13 @@ router.post("/ai/agent-runtime/credentials", ...credentialAdmin, requireSameOrig
     if (active) { res.status(409).json({ error: "Revoke the active worker credential before reissuing." }); return; }
     const token = randomBytes(48).toString("base64url");
     const [row] = await db.update(aiAgentServiceTokensTable)
-      .set({ tokenHash: hashAgentServiceToken(token), scopes: [...new Set(parsed.data.scopes)], isActive: true, updatedAt: new Date(), lastUsedAt: null })
+      .set({ tokenHash: hashAgentServiceToken(token), scopes: [...new Set(parsed.data.scopes)], isActive: true, updatedAt: new Date(), lastUsedAt: null, expiresAt: requestsTemporalCodingScope ? new Date(Date.now() + TEMPORAL_CODING_CREDENTIAL_TTL_MS) : null, metadata: requestsTemporalCodingScope ? { source: "workspace-admin", environment: "DEV", purpose: "temporal-coding-orchestrator" } : { source: "workspace-admin" } })
       .where(and(
         eq(aiAgentServiceTokensTable.id, existing[0].id),
         eq(aiAgentServiceTokensTable.name, existing[0].name),
         eq(aiAgentServiceTokensTable.isActive, false),
       ))
-      .returning({ id: aiAgentServiceTokensTable.id, name: aiAgentServiceTokensTable.name });
+      .returning({ id: aiAgentServiceTokensTable.id, name: aiAgentServiceTokensTable.name, expiresAt: aiAgentServiceTokensTable.expiresAt });
     if (!row) { res.status(409).json({ error: "Credential changed; refresh and retry." }); return; }
     res.setHeader("Cache-Control", "no-store");
     res.status(201).json({ ...row, token });
@@ -146,8 +162,11 @@ router.post("/ai/agent-runtime/credentials", ...credentialAdmin, requireSameOrig
     name: parsed.data.name,
     tokenHash: hashAgentServiceToken(token),
     scopes: [...new Set(parsed.data.scopes)],
-    metadata: { source: "workspace-admin" },
-  }).returning({ id: aiAgentServiceTokensTable.id, name: aiAgentServiceTokensTable.name });
+    expiresAt: requestsTemporalCodingScope ? new Date(Date.now() + TEMPORAL_CODING_CREDENTIAL_TTL_MS) : null,
+    metadata: requestsTemporalCodingScope
+      ? { source: "workspace-admin", environment: "DEV", purpose: "temporal-coding-orchestrator" }
+      : { source: "workspace-admin" },
+  }).returning({ id: aiAgentServiceTokensTable.id, name: aiAgentServiceTokensTable.name, expiresAt: aiAgentServiceTokensTable.expiresAt });
   res.setHeader("Cache-Control", "no-store");
   res.status(201).json({ ...row, token });
 });
@@ -772,7 +791,7 @@ router.post("/ai/agent-runtime/credentials/:id/revoke", ...credentialAdmin, requ
     id: aiAgentServiceTokensTable.id,
     name: aiAgentServiceTokensTable.name,
   }).from(aiAgentServiceTokensTable).where(eq(aiAgentServiceTokensTable.id, id.data)).limit(1);
-  if (!candidate || isB00106ReviewerIdentity(candidate) || !(candidate.name.startsWith("openclaw-pc-worker-") || candidate.name === "openclaw-vps-dev-consumer" || candidate.name === "openclaw-dell-chatgpt-wake-dev" || candidate.name === "openclaw-vmsc-chatgpt-wake-dev" || candidate.name === "openclaw-pchp-dev")) { res.status(404).json({ error: "Worker credential not found" }); return; }
+  if (!candidate || isB00106ReviewerIdentity(candidate) || !(candidate.name.startsWith("openclaw-pc-worker-") || candidate.name === "openclaw-vps-dev-consumer" || candidate.name === "openclaw-dell-chatgpt-wake-dev" || candidate.name === "openclaw-vmsc-chatgpt-wake-dev" || candidate.name === "openclaw-pchp-dev" || candidate.name === TEMPORAL_CODING_CREDENTIAL_NAME)) { res.status(404).json({ error: "Worker credential not found" }); return; }
   const [row] = await db.update(aiAgentServiceTokensTable)
     .set({ isActive: false, updatedAt: new Date() })
     .where(and(eq(aiAgentServiceTokensTable.id, id.data), eq(aiAgentServiceTokensTable.name, candidate.name), eq(aiAgentServiceTokensTable.isActive, true)))

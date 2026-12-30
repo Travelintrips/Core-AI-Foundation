@@ -243,6 +243,26 @@ async function seedModels(providers: {
 
   await upsertModel({
     providerId: providers.google.id,
+    name: "Gemini 3.5 Flash Lite",
+    modelId: "gemini-3.5-flash-lite",
+    capabilities: ["text", "code", "reasoning", "analysis"],
+    contextWindow: 1048576,
+    maxOutputTokens: 65536,
+    isActive: true,
+  });
+
+  await upsertModel({
+    providerId: providers.google.id,
+    name: "Gemini 3.5 Flash",
+    modelId: "gemini-3.5-flash",
+    capabilities: ["text", "code", "reasoning", "analysis"],
+    contextWindow: 1048576,
+    maxOutputTokens: 65536,
+    isActive: true,
+  });
+
+  await upsertModel({
+    providerId: providers.google.id,
     name: "Gemini 2.5 Flash",
     modelId: "gemini-2.5-flash",
     capabilities: ["text", "fast", "multimodal", "cheap"],
