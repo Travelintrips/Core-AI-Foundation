@@ -33,6 +33,19 @@ function ensureGatewayControlUiOrigins() {
     if (error?.code !== "ENOENT") throw error;
   }
 
+  // The main supervisor keeps its own agent:work token. When a separate
+  // reviewer token is provisioned, bind only the AI Core model provider to it.
+  // Keep the literal env reference in the OpenClaw config; never persist a token.
+  const reviewerModelToken = (process.env.AI_CORE_REVIEWER_SCOPED_AGENT_TOKEN || "").trim();
+  if (reviewerModelToken) {
+    const aiCoreProvider = config.models?.providers?.["ai-core"];
+    if (!aiCoreProvider || aiCoreProvider.apiKey !== "${AI_CORE_SCOPED_AGENT_TOKEN}") {
+      throw new Error("AI Core provider token binding is unexpected; refusing to replace it");
+    }
+    aiCoreProvider.apiKey = "${AI_CORE_REVIEWER_SCOPED_AGENT_TOKEN}";
+    log("AI Core model provider bound to dedicated reviewer-scoped token");
+  }
+
   config.gateway ||= {};
   config.gateway.controlUi ||= {};
   const existing = Array.isArray(config.gateway.controlUi.allowedOrigins)
