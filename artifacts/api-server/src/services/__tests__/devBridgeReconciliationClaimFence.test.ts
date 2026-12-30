@@ -75,9 +75,9 @@ describe("DEV bridge reconciliation database fences", () => {
     const actorLock = p1HardeningMigrationSource.indexOf("LOCK TABLE ai_platform.internal_users");
     const ledgerLock = p1HardeningMigrationSource.indexOf("LOCK TABLE ai_platform.ai_coding_bridge_reconciliation_ledger");
     expect(revoke).toBeGreaterThanOrEqual(0);
-    expect(columnRevoke).toBeGreaterThan(revoke);
-    expect(allRoleLoop).toBeGreaterThan(columnRevoke);
-    expect(effectivePreflight).toBeGreaterThan(allRoleLoop);
+    expect(allRoleLoop).toBeGreaterThan(revoke);
+    expect(columnRevoke).toBeGreaterThan(allRoleLoop);
+    expect(effectivePreflight).toBeGreaterThan(columnRevoke);
     expect(firstCommit).toBeGreaterThan(effectivePreflight);
     expect(secondBegin).toBeGreaterThan(firstCommit);
     expect(phaseTwoPreflight).toBeGreaterThan(secondBegin);
