@@ -29,6 +29,18 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
     new URL("../../migrations/20261230_dev_bridge_reconciliation_owner_rpc.sql", import.meta.url),
     "utf8",
   );
+  const recoveryReservationMigration = readFileSync(
+    new URL("../../../../../scripts/migrations/20261108_gpt02_dev_recovery_reservations.sql", import.meta.url),
+    "utf8",
+  );
+  const recoveryLineageMigration = readFileSync(
+    new URL("../../../../../scripts/migrations/20261108_gpt02_dev_recovery_lineage_lease.sql", import.meta.url),
+    "utf8",
+  );
+  const genericClaimBarrierMigration = readFileSync(
+    new URL("../../../../../scripts/migrations/20261109_gpt02_dev_generic_claim_candidate_barrier.sql", import.meta.url),
+    "utf8",
+  );
 
   const commandAck = "c5fe24e9-ceaf-4a81-aca0-c1f3f9904597";
   const commandConcurrentAck = "22222222-2222-4222-8222-222222222222";
@@ -104,6 +116,7 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
       { name: "authenticated", sql: "CREATE ROLE authenticated NOLOGIN" },
       { name: "service_role", sql: "CREATE ROLE service_role NOLOGIN BYPASSRLS" },
       { name: "limited_runtime", sql: "CREATE ROLE limited_runtime NOLOGIN" },
+      { name: "aicore_dev_runtime", sql: "CREATE ROLE aicore_dev_runtime NOLOGIN" },
     ]) {
       const existing = await pool.query("SELECT rolbypassrls FROM pg_roles WHERE rolname = $1", [role.name]);
       if (existing.rowCount === 0) await pool.query(role.sql);
@@ -115,6 +128,8 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
     }
 
     await pool.query("CREATE SCHEMA ai_platform");
+    await pool.query("CREATE TABLE ai_platform.ai_human_tasks (id integer PRIMARY KEY)");
+    await pool.query("INSERT INTO ai_platform.ai_human_tasks(id) VALUES (6)");
     await pool.query("CREATE TABLE ai_platform.internal_users (id integer PRIMARY KEY, email text NOT NULL, role text NOT NULL, account_type text NOT NULL, status text NOT NULL, must_change_password boolean NOT NULL)");
     await pool.query("INSERT INTO ai_platform.internal_users(id,email,role,account_type,status,must_change_password) VALUES (7, 'owner@example.test', 'owner', 'internal', 'active', false)");
     await pool.query(
@@ -202,6 +217,19 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
     await pool.query("GRANT SELECT, INSERT, UPDATE, DELETE ON ai_platform.ai_coding_bridge_responses TO service_role");
     await pool.query(migration);
     await pool.query(ownerRpcMigration);
+    // Install the actual existing GPT02 recovery reservation, lineage and
+    // generic-claim barrier migrations on this disposable PostgreSQL fixture.
+    // Keep the explicit authorization setting and all three migrations on one
+    // dedicated session so no application/DEV database can be selected.
+    const migrationClient = await pool.connect();
+    try {
+      await migrationClient.query("SET ai_core.dev_migration_authorized = 'true'");
+      await migrationClient.query(recoveryReservationMigration);
+      await migrationClient.query(recoveryLineageMigration);
+      await migrationClient.query(genericClaimBarrierMigration);
+    } finally {
+      migrationClient.release();
+    }
     await pool.query("GRANT SELECT, INSERT ON ai_platform.ai_coding_bridge_reconciliation_ledger TO limited_runtime");
 
     // Bind the actual production claim function to this disposable loopback DB.
