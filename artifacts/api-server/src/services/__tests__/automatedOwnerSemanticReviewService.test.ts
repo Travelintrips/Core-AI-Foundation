@@ -45,6 +45,44 @@ describe("Automated Owner semantic review candidate validation", () => {
     if (result.accepted) expect(result.evidenceDigest).toMatch(/^[a-f0-9]{64}$/);
   });
 
+  it("canonicalizes equivalent finding objects regardless of property insertion order", () => {
+    const findingA = {
+      id: "F-001", severity: "MINOR", category: "TEST_GAP",
+      file: "src/handler.ts", lineStart: 1, lineEnd: 1,
+      title: "Authorization test coverage",
+      evidenceSnippet: "if (!authorized) throw new Error('denied');",
+      explanation: "The changed branch should retain a focused regression test.",
+      recommendation: "Add a test for the denied authorization branch.",
+    };
+    const findingB = {
+      recommendation: findingA.recommendation,
+      explanation: findingA.explanation,
+      evidenceSnippet: findingA.evidenceSnippet,
+      title: findingA.title,
+      lineEnd: findingA.lineEnd,
+      lineStart: findingA.lineStart,
+      file: findingA.file,
+      category: findingA.category,
+      severity: findingA.severity,
+      id: findingA.id,
+    };
+    const input = {
+      expectedChangedFiles: ["src/handler.ts", "src/handler.test.ts"],
+      diffFiles,
+    };
+    const first = validateSemanticReviewCandidate({
+      ...input, modelOutput: candidate({ verdict: "REVISE", findings: [findingA] }),
+    });
+    const second = validateSemanticReviewCandidate({
+      ...input, modelOutput: candidate({ verdict: "REVISE", findings: [findingB] }),
+    });
+    expect(first.accepted).toBe(true);
+    expect(second.accepted).toBe(true);
+    if (first.accepted && second.accepted) {
+      expect(first.evidenceDigest).toBe(second.evidenceDigest);
+    }
+  });
+
   it("rejects incomplete or extra changed-file coverage", () => {
     expect(validateSemanticReviewCandidate({
       modelOutput: candidate({ reviewedFiles: ["src/handler.ts"] }),
