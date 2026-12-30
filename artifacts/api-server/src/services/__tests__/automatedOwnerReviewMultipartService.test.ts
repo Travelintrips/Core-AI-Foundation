@@ -58,6 +58,19 @@ describe("multipart native candidate evidence (no authority)",()=>{
     const withoutLimit=[encode(1,review(plan.chunks[0].reviewedFiles,{verdict:"REVISE"})),...clean.slice(1)];
     expect(()=>validateOwnerReviewMultipartCandidate({binding,files,outputs:withoutLimit,synthesis})).toThrow("SYNTHESIS_VERDICT_DOWNGRADED");
   });
+  it("anchors deletion-and-addition evidence to a new-file line in the exact hunk",()=>{
+    const localFiles=[{path:"src/changed.ts",diffText:"@@ -10,2 +10,2 @@\n-old value here\n+new value here\n context here"}];
+    const localBinding={...binding,diffSha256:ownerReviewDiffSha256(canonicalizeOwnerReviewDiff(localFiles))};
+    const localPlan=buildOwnerReviewMultipartPlan(localBinding,localFiles);
+    const finding={id:"F-001",severity:"MINOR",category:"CORRECTNESS",file:"src/changed.ts",lineStart:10,lineEnd:10,title:"Changed value",evidenceSnippet:"-old value here\n+new value here",explanation:"This evidence covers the replaced value.",recommendation:"Review the changed value."};
+    const candidate=review(["src/changed.ts"],{findings:[finding]});
+    const response=JSON.stringify(candidate);
+    const outputs=[{commitment:localPlan.commitment,ordinal:1,digest:localPlan.chunks[0].digest,response,responseSha256:createHash("sha256").update(response).digest("hex")}];
+    expect(validateOwnerReviewMultipartCandidate({binding:localBinding,files:localFiles,outputs,synthesis:candidate}).review.findings).toHaveLength(1);
+    const wrong=review(["src/changed.ts"],{findings:[{...finding,lineStart:11,lineEnd:11}]});
+    const wrongResponse=JSON.stringify(wrong);
+    expect(()=>validateOwnerReviewMultipartCandidate({binding:localBinding,files:localFiles,outputs:[{...outputs[0],response:wrongResponse,responseSha256:createHash("sha256").update(wrongResponse).digest("hex")}],synthesis:wrong})).toThrow("FINDING_OUTSIDE_CHUNK");
+  });
   it("rejects findings outside the exact reviewed chunk",()=>{
     const f={id:"F-001",severity:"MINOR",category:"CORRECTNESS",file:"src/a.ts",lineStart:1,lineEnd:1,title:"Misplaced evidence",evidenceSnippet:" 10000 characters of context",explanation:"This is an intentionally misplaced evidence snippet.",recommendation:"Reject the misplaced finding."};
     const index=plan.chunks.findIndex(c=>c.reviewedFiles.includes("src/a.ts")&&!c.text.includes(f.evidenceSnippet));

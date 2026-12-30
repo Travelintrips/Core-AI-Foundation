@@ -1,13 +1,12 @@
 import { createHash } from "node:crypto";
 import { createOwnerReviewChunkManifest, verifyOwnerReviewChunkCoverage } from "./automatedOwnerReviewChunkManifest.js";
-import { canonicalizeOwnerReviewDiff } from "./automatedOwnerReviewGitHubDiffService.js";
+import { canonicalOwnerReviewDiffWithRanges } from "./automatedOwnerReviewGitHubDiffService.js";
 import { validateSemanticReviewCandidate, type AutomatedOwnerSemanticReview, type SemanticReviewDiffFile } from "./automatedOwnerSemanticReviewService.js";
 
 type Binding = Parameters<typeof createOwnerReviewChunkManifest>[0];
 type ChunkOutput = { commitment: string; ordinal: number; digest: string; responseSha256: string; response: string };
 const MAX_RESPONSE_BYTES = 16_000;
 const MAX_SYNTHESIS_BYTES = 128_000;
-const SEPARATOR = "\n--- OWNER REVIEW FILE ---\n";
 
 function hash(text: string): string {
   return createHash("sha256").update(text, "utf8").digest("hex");
@@ -18,23 +17,11 @@ function fail(reason: string): never { throw new Error("OWNER_REVIEW_MULTIPART_"
  * never by interpreting FILE delimiters embedded in untrusted source patches. */
 export function buildOwnerReviewMultipartPlan(binding: Binding, files: SemanticReviewDiffFile[]) {
   const manifest = createOwnerReviewChunkManifest(binding, files);
-  const ordered = [...files].sort((a,b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0)
-    .sort((a,b) => a.path.localeCompare(b.path));
-  const canonical = canonicalizeOwnerReviewDiff(ordered);
-  const bytes = Buffer.from(canonical, "utf8");
-  let cursor = 0;
-  const ranges = ordered.map((file, index) => {
-    const header = "FILE " + file.path + "\n";
-    const start = cursor + Buffer.byteLength(header, "utf8");
-    const end = start + Buffer.byteLength(file.diffText, "utf8");
-    const separator = index === ordered.length - 1 ? "" : SEPARATOR;
-    if (!bytes.subarray(cursor,start).equals(Buffer.from(header,"utf8")) ||
-        !bytes.subarray(start,end).equals(Buffer.from(file.diffText,"utf8")) ||
-        !bytes.subarray(end,end+Buffer.byteLength(separator)).equals(Buffer.from(separator,"utf8"))) fail("CANONICAL_SCOPE_MISMATCH");
-    cursor = end + Buffer.byteLength(separator);
-    return { path: file.path, start, end };
-  });
-  if (cursor !== bytes.length || manifest.chunks.map(c => c.text).join("") !== canonical) fail("CANONICAL_SCOPE_MISMATCH");
+  // Use exactly the legacy canonicalizer's ranges, not a second ordering rule.
+  const {canonical,ranges} = canonicalOwnerReviewDiffWithRanges([...files].sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0));
+  const bytes = Buffer.from(canonical,"utf8");
+  if (manifest.totalBytes !== bytes.length || manifest.chunks.map(c=>c.text).join("") !== canonical ||
+      ranges.some(r=>!bytes.subarray(r.start,r.end).equals(Buffer.from(files.find(f=>f.path===r.path)!.diffText,"utf8")))) fail("CANONICAL_SCOPE_MISMATCH");
   const chunks = manifest.chunks.map(chunk => {
     const fragments = ranges.flatMap(range => {
       const start = Math.max(range.start, chunk.startByte);
@@ -46,7 +33,7 @@ export function buildOwnerReviewMultipartPlan(binding: Binding, files: SemanticR
     });
     // A framing-only chunk cannot establish semantic review coverage.
     if (!fragments.length) fail("EMPTY_CHUNK_SCOPE");
-    return { ...chunk, fragments, reviewedFiles: fragments.map(f => f.path) };
+    return { ...chunk, fragments, reviewedFiles: [...new Set(fragments.map(f => f.path))] };
   });
   const coveredPatchBytes = chunks.reduce((n,c)=>n+c.fragments.reduce((m,f)=>m+f.endByte-f.startByte,0),0);
   const expectedPatchBytes = ranges.reduce((n,r)=>n+r.end-r.start,0);
@@ -55,7 +42,8 @@ export function buildOwnerReviewMultipartPlan(binding: Binding, files: SemanticR
 }
 
 // Match evidence inside the claimed new-file line range, within the exact
-// chunk. Deletion-only lines have no new-file coordinate and cannot anchor a finding.
+// chunk. A deletion anchors to the next new-file coordinate within its hunk;
+// evidence may not cross hunk boundaries, which have no contiguous line range.
 function anchoredEvidence(file: SemanticReviewDiffFile, fragment: {patchOffset:number;patch:string},
   finding: AutomatedOwnerSemanticReview["findings"][number]): boolean {
   let nextLine: number | undefined;
@@ -66,13 +54,13 @@ function anchoredEvidence(file: SemanticReviewDiffFile, fragment: {patchOffset:n
     const end = offset + Buffer.byteLength(line,"utf8");
     const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
     if (hunk) { nextLine = Number(hunk[1]); span = ""; }
-    else if (nextLine !== undefined && (line.startsWith("+") || line.startsWith(" "))) {
+    else if (nextLine !== undefined && (line.startsWith("+") || line.startsWith(" ") || line.startsWith("-"))) {
       if (offset >= fragment.patchOffset && end <= fragmentEnd &&
           nextLine >= finding.lineStart && nextLine <= finding.lineEnd) {
         span += line;
         if (span.includes(finding.evidenceSnippet)) return true;
       } else span = "";
-      nextLine++;
+      if (!line.startsWith("-")) nextLine++;
     } else span = "";
     offset = end;
   }
@@ -121,7 +109,8 @@ export function validateOwnerReviewMultipartCandidate(input: {
     });
     if (!validation.accepted) fail("CHUNK_SEMANTIC_INVALID:" + validation.reason);
     for (const f of validation.review.findings) {
-      if (!chunk.fragments.some(fragment => fragment.path === f.file && anchoredEvidence(input.files.find(file=>file.path===f.file)!,fragment,f))) {
+      const file = input.files.find(file=>file.path===f.file);
+      if (!file || !chunk.fragments.some(fragment => fragment.path === f.file && anchoredEvidence(file,fragment,f))) {
         fail("FINDING_OUTSIDE_CHUNK");
       }
       findings.add(findingKey(f));
@@ -131,7 +120,7 @@ export function validateOwnerReviewMultipartCandidate(input: {
     needsRejection ||= validation.review.verdict === "REJECTED";
   }
   const combined = validateSemanticReviewCandidate({
-    modelOutput: input.synthesis, expectedChangedFiles: input.files.map(f => f.path), diffFiles: input.files,
+    modelOutput: JSON.parse(synthesisJson), expectedChangedFiles: input.files.map(f => f.path), diffFiles: input.files,
   });
   if (!combined.accepted) fail("SYNTHESIS_INVALID:" + combined.reason);
   const keys = new Set(combined.review.findings.map(findingKey));

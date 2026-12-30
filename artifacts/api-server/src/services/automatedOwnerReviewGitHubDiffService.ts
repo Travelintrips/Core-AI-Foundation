@@ -44,10 +44,24 @@ function safePath(value: string): boolean {
 export function canonicalizeOwnerReviewDiff(
   files: Array<{ path: string; diffText: string }>,
 ): string {
-  return [...files]
-    .sort((a, b) => a.path.localeCompare(b.path))
-    .map((file) => "FILE " + file.path + "\n" + file.diffText)
-    .join("\n--- OWNER REVIEW FILE ---\n");
+  return canonicalOwnerReviewDiffWithRanges(files).canonical;
+}
+
+export function canonicalOwnerReviewDiffWithRanges(
+  files: Array<{ path: string; diffText: string }>,
+) {
+  const separator = "\n--- OWNER REVIEW FILE ---\n";
+  const ordered = [...files].sort((a,b) => a.path.localeCompare(b.path));
+  let cursor = 0;
+  const ranges = ordered.map((file,index) => {
+    const header = "FILE " + file.path + "\n";
+    const start = cursor + Buffer.byteLength(header,"utf8");
+    const end = start + Buffer.byteLength(file.diffText,"utf8");
+    cursor = end + (index === ordered.length-1 ? 0 : Buffer.byteLength(separator));
+    return {path:file.path,start,end};
+  });
+  const canonical = ordered.map(file=>"FILE "+file.path+"\n"+file.diffText).join(separator);
+  return {canonical,ranges};
 }
 
 export function ownerReviewDiffSha256(canonicalDiff: string): string {
