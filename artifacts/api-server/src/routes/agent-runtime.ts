@@ -765,7 +765,11 @@ router.post(
           diffSha256: String(metadata["diffSha256"] ?? ""),
         };
         const verifiedDiff = await fetchVerifiedOwnerReviewDiff({
-          ...expected,
+          repository: expected.repository,
+          pullRequestNumber: expected.pullRequestNumber,
+          expectedBaseSha: expected.baseSha,
+          expectedHeadSha: expected.headSha,
+          expectedDiffSha256: expected.diffSha256,
         });
         const modelOutput = JSON.parse(parsed.data.message);
         const signed = signAutomatedOwnerReviewCandidate({
