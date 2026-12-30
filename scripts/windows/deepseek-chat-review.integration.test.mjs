@@ -31,6 +31,7 @@ function makeWork() {
 function makeCdpMocks(pageUrl = "https://chat.deepseek.com/a/chat/mock-conversation", answerText = reply) {
   const sent = [];
   let answerPolls = 0;
+  let targetRendered = false;
   const target = {
     type: "page",
     id: "existing-tab",
@@ -46,7 +47,10 @@ function makeCdpMocks(pageUrl = "https://chat.deepseek.com/a/chat/mock-conversat
       sent.push(msg);
       let value;
       const expr = msg.params?.expression || "";
-      if (msg.method === "Page.navigate") {
+      if (msg.method === "Emulation.setFocusEmulationEnabled") {
+        targetRendered = msg.params.enabled;
+        value = {};
+      } else if (msg.method === "Page.navigate") {
         target.url = msg.params.url;
         value = {};
       } else if (expr.includes("found:body.includes")) {
@@ -70,6 +74,7 @@ function makeCdpMocks(pageUrl = "https://chat.deepseek.com/a/chat/mock-conversat
       } else if (expr.includes("send_button_unavailable")) {
         value = { clicked: true };
       } else if (expr.includes("bodyHasMarker")) {
+        assert.equal(targetRendered, true, "background target must hydrate before reading message DOM");
         answerPolls++;
         value = JSON.stringify({
           bodyHasMarker: true,
@@ -119,6 +124,8 @@ test("full DeepSeek browser adapter completes isolated CDP send, stable reply, a
   assert.match(result.details.responseSha256, /^[a-f0-9]{64}$/);
   assert.ok(mocks.answerPolls >= 3);
   assert.ok(mocks.sent.length >= 6);
+  assert.deepEqual(mocks.sent.filter(call => call.method === "Emulation.setFocusEmulationEnabled").map(call => call.params.enabled), [true, false, true, false]);
+  assert.equal(mocks.sent.some(call => call.method === "Page.bringToFront"), false);
 });
 
 test("full DeepSeek browser adapter refuses a login page in isolated CDP mode", async () => {

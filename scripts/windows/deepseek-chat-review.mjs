@@ -20,7 +20,11 @@ export function isDeepSeekUserTurnRole(roleAttributes = {}) {
   const isAssistantClass = /(?:^|\s)ds-assistant-message(?:\s|$)/i.test(className);
   if (isUserClass && isAssistantClass) return false;
   if (isAssistantClass || roleAttributes.hasAssistantContent === true) return false;
-  return isUserClass;
+  if (isUserClass) return true;
+  // Current DeepSeek user bubbles may omit explicit role and stable role class.
+  // Accept only an actual message wrapper with native user content and no assistant content.
+  return !hasMessageRole && !hasRole && /(?:^|\s)ds-message(?:\s|$)/i.test(className) &&
+    roleAttributes.hasUserContent === true && roleAttributes.hasAssistantContent === false;
 }
 const MAX_PROMPT_CHARS = 20_000;
 const MAX_REPLY_CHARS = 16_000;
@@ -222,6 +226,7 @@ class CdpPage {
     this.nextId = 0;
     this.pending = new Map();
     this.timeoutMs = timeoutMs;
+    this.focusEmulated = false;
     this.ws.addEventListener("message", event => {
       let message;
       try { message = JSON.parse(String(event.data)); } catch { return; }
@@ -255,6 +260,12 @@ class CdpPage {
     });
   }
 
+  async enableTargetRendering() {
+    // Per-CDP-target emulation hydrates the selected background tab without activating another desktop window.
+    this.focusEmulated = true; // Even an ambiguous CDP timeout must attempt cleanup.
+    await this.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+  }
+
   async navigate(url) {
     await this.send("Page.enable");
     await this.send("Page.navigate", { url });
@@ -270,7 +281,11 @@ class CdpPage {
     return result.result?.value;
   }
 
-  close() {
+  async close() {
+    if (this.focusEmulated) {
+      this.focusEmulated = false;
+      try { await this.send("Emulation.setFocusEmulationEnabled", { enabled: false }); } catch { /* disconnect releases target emulation */ }
+    }
     try { this.ws.close(); } catch { /* no-op */ }
     for (const pending of this.pending.values()) {
       clearTimeout(pending.timer);
@@ -301,6 +316,7 @@ async function findConfiguredDeepSeekTarget(fetchImpl, WebSocketImpl, conversati
   const page = new CdpPage(WebSocketImpl, target.webSocketDebuggerUrl, 12_000);
   try {
     await page.connect();
+    await page.enableTargetRendering();
     const snapshot = await page.evaluate(
       "JSON.stringify({url:location.href,title:document.title,composer:!!document.querySelector('textarea[placeholder=\"Message DeepSeek\"]')})",
     );
@@ -314,7 +330,7 @@ async function findConfiguredDeepSeekTarget(fetchImpl, WebSocketImpl, conversati
     }
     return { target, page, existing: true };
   } catch (error) {
-    page.close();
+    await page.close();
     throw error;
   }
 }
@@ -332,14 +348,15 @@ async function findExistingReviewTarget(fetchImpl, WebSocketImpl, marker, signal
     const candidate = new CdpPage(WebSocketImpl, target.webSocketDebuggerUrl, 5_000);
     try {
       await candidate.connect();
+      await candidate.enableTargetRendering();
       const snapshot = await candidate.evaluate(`(()=>{const body=document.body.innerText||'';const users=[...document.querySelectorAll('.ds-message')].map(x=>x.innerText||'');return JSON.stringify({found:body.includes(${JSON.stringify(marker)})&&users.some(x=>x.includes(${JSON.stringify(marker)})),url:location.href})})()`);
       const state = JSON.parse(snapshot || "{}");
       if (state.found === true && state.url === target.url) return { target, page:candidate, existing:true };
     } catch (error) {
-      candidate.close();
+      await candidate.close();
       throw new Error("DEEPSEEK_EXISTING_TARGET_INSPECTION_FAILED");
     }
-    candidate.close();
+    await candidate.close();
   }
   return null;
 }
@@ -450,12 +467,13 @@ export async function executeDeepSeekChatReview(work, options = {}) {
       throw new Error("DEEPSEEK_EXISTING_CONVERSATION_URL_REQUIRED");
     }
     const existing = await findExistingReviewTarget(fetchImpl, WebSocketImpl, marker, signal, sessionState.tabTargetId, resumeUrl || configuredUrl);
-    if (!isLeaseValid()) throw new Error("DEEPSEEK_REVIEW_LEASE_LOST");
     let recoveredExistingConversation = Boolean(existing);
     if (existing) {
-      existing.page.close();
+      await existing.page.close();
+      if (!isLeaseValid()) throw new Error("DEEPSEEK_REVIEW_LEASE_LOST");
       throw new Error("DEEPSEEK_EXISTING_REVIEW_REQUIRES_MANUAL_RECONCILIATION");
     } else {
+      if (!isLeaseValid()) throw new Error("DEEPSEEK_REVIEW_LEASE_LOST");
       const configured = await findConfiguredDeepSeekTarget(
         fetchImpl, WebSocketImpl, resumeUrl || configuredUrl,
         signal, sessionState.tabTargetId,
@@ -607,7 +625,7 @@ export async function executeDeepSeekChatReview(work, options = {}) {
       },
     };
   } finally {
-    page?.close();
+    await page?.close();
     if (browserLock) unlinkSync(browserLock);
   }
 }

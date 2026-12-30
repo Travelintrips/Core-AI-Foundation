@@ -88,4 +88,76 @@ describe("Owner-only Agent Credentials DEV panel", () => {
     expect(copy).not.toHaveBeenCalled();
     expect(view.container.innerHTML).not.toContain(fakeToken);
   });
+  it("preserves a token and copy notice across same-Owner transient auth loading", async () => {
+    const view = render(<AgentCredentialsPanel />);
+    await waitFor(() => expect(screen.getByRole("button", { name: first })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: first }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Copy token once" })).toBeEnabled());
+    await act(async () => { auth.loading = true; view.rerender(<AgentCredentialsPanel />); });
+    expect(screen.queryByRole("button", { name: "Copy token once" })).toBeNull();
+    await act(async () => { auth.loading = false; view.rerender(<AgentCredentialsPanel />); });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Copy token once" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Copy token once" }));
+    await waitFor(() => expect(screen.getByText(/Token copied once/)).toBeInTheDocument());
+    await act(async () => { auth.loading = true; view.rerender(<AgentCredentialsPanel />); });
+    await act(async () => { auth.loading = false; view.rerender(<AgentCredentialsPanel />); });
+    expect(screen.getByText(/Token copied once/)).toBeInTheDocument();
+    expect(copy).toHaveBeenCalledExactlyOnceWith(fakeToken);
+    expect(view.container.innerHTML).not.toContain(fakeToken);
+  });
+
+  it("blocks reissue after an ambiguous POST even if a refresh shows no active row", async () => {
+    vi.mocked(fetch).mockImplementation(async (url, init) => {
+      if (url !== endpoint) return json({}, 403);
+      if (init?.method === "POST") {
+        requestBodies.push(JSON.parse(String(init.body)));
+        throw new Error("connection lost after POST");
+      }
+      return json({ credentials: rows });
+    });
+    render(<AgentCredentialsPanel />);
+    await waitFor(() => expect(screen.getByRole("button", { name: first })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: first }));
+    await waitFor(() => expect(screen.getByText(/Issuance of cst-owner-reviewer is unresolved/)).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: "Refresh credentials" }));
+    await waitFor(() => expect(screen.getByText(/Credentials refreshed at/)).toBeInTheDocument());
+    expect(screen.getByRole("button", { name: first })).toBeDisabled();
+    expect(screen.getByRole("button", { name: second })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: first }));
+    expect(requestBodies).toHaveLength(1);
+    rows.push({ id: "confirmed", name: "cst-owner-reviewer", scopes: ["agent:presence", "agent:work"], isActive: true });
+    fireEvent.click(screen.getByRole("button", { name: "Refresh credentials" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: second })).toBeEnabled());
+    expect(screen.getByRole("button", { name: first })).toBeDisabled();
+    expect(requestBodies).toHaveLength(1);
+  });
+
+  it("reconciles a committed POST after the Owner changes while response is pending", async () => {
+    let resolvePost: ((response: Response) => void) | undefined;
+    vi.mocked(fetch).mockImplementation(async (url, init) => {
+      if (url !== endpoint) return json({}, 403);
+      if (init?.method === "POST") {
+        const body = JSON.parse(String(init.body));
+        requestBodies.push(body);
+        rows.push({ id: "committed", ...body, isActive: true });
+        return new Promise<Response>(resolve => { resolvePost = resolve; });
+      }
+      return json({ credentials: rows });
+    });
+    const view = render(<AgentCredentialsPanel />);
+    await waitFor(() => expect(screen.getByRole("button", { name: first })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: first }));
+    await waitFor(() => expect(resolvePost).toBeDefined());
+    await act(async () => { auth.user = { ...owner, id: 2 }; view.rerender(<AgentCredentialsPanel />); });
+    await act(async () => { resolvePost!(json({ id: "committed", name: "cst-owner-reviewer", token: fakeToken }, 201)); });
+    await waitFor(() => expect(screen.getByText(/Dedicated credential issuance not confirmed/)).toBeInTheDocument());
+    expect(screen.queryByRole("button", { name: "Copy token once" })).toBeNull();
+    expect(screen.getByRole("button", { name: first })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Refresh credentials" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: second })).toBeEnabled());
+    expect(screen.getByRole("button", { name: first })).toBeDisabled();
+    expect(requestBodies).toHaveLength(1);
+    expect(view.container.innerHTML).not.toContain(fakeToken);
+  });
+
 });
