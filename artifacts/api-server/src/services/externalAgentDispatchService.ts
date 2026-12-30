@@ -24,6 +24,7 @@ export const N8N_AGENT_CLIENT_ID = "gcp-n8n-automation" as const;
 const REQUIRED_CAPABILITY: Record<ExternalAgentClientId, string> = {
   [OPENCLAW_AGENT_CLIENT_ID]: "tools:bounded",
   [OPENCLAW_VPS_CLIENT_ID]: "tools:bounded",
+  "cst-owner-reviewer": "review:pr",
   [OPENCLAW_PC_DEV_CLIENT_ID]: "tools:bounded",
   [OPENCLAW_PC_CLIENT_ID]: "tools:bounded",
   [OPENCLAW_PC2_CLIENT_ID]: "tools:bounded",
