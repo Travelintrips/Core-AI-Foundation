@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock("@workspace/db", () => ({
   db: { select: mocks.authSelect, transaction: mocks.transaction },
+  withTransientDatabaseRetry: async (operation: () => Promise<unknown>) => operation(),
   pool: { options: { connectionString: "postgresql://synthetic-only/db" } },
   assertDevelopmentDatabaseIsolation: mocks.isolation,
   INTERNAL_ROLES: ["owner", "admin", "manager", "staff"],
