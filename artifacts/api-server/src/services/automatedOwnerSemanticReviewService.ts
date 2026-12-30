@@ -64,7 +64,7 @@ export interface SemanticReviewDiffFile {
 }
 
 function lineIsInChangedHunk(diffText: string, lineStart: number, lineEnd: number): boolean {
-  const ranges = [...diffText.matchAll(/^@@ -(\\d+)(?:,\\d+)? \\+(\\d+)(?:,(\\d+))? @@/gm)]
+  const ranges = [...diffText.matchAll(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,(\d+))? @@/gm)]
     .map((match) => {
       const start = Number(match[2]);
       const count = match[3] === undefined ? 1 : Number(match[3]);
