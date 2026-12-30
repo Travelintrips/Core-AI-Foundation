@@ -9,6 +9,16 @@ import { verifyNativeCheckpointReaderOwnership, type NativeReaderRecord, type Na
 const isObj = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === "object" && !Array.isArray(value);
 
+function postgresErrorCode(error: unknown): string | null {
+  let current: unknown = error;
+  for (let depth = 0; depth < 5; depth += 1) {
+    if (!isObj(current)) return null;
+    if (typeof current["code"] === "string") return current["code"];
+    current = current["cause"] ?? current["originalError"] ?? current["error"];
+  }
+  return null;
+}
+
 /** No automatic worker action; one audited ACK transaction, strictly DEV-only. */
 export async function acknowledgeNativeCheckpoint(input: {
   commandId: string;
@@ -45,7 +55,7 @@ export async function acknowledgeNativeCheckpoint(input: {
         FOR UPDATE OF c, r NOWAIT
       `);
     } catch (error) {
-      if (isObj(error) && error["code"] === "55P03") {
+      if (postgresErrorCode(error) === "55P03") {
         return { acknowledged: false, code: "CHECKPOINT_BUSY_RETRY" };
       }
       throw error;
