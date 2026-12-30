@@ -209,7 +209,7 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
         "created_at=NOW()-INTERVAL '2 days' WHERE id=$1",
         [
           claimCommandId,
-          "dev-chatgpt-wake:" + ["e", "f", "g"][index]!.repeat(64),
+          "dev-chatgpt-wake:" + ["e", "f", "d"][index]!.repeat(64),
           claimInstruction,
           JSON.stringify(claimAuthority),
           JSON.stringify(claimMetadata),
