@@ -29,6 +29,10 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
     new URL("../../migrations/20261230_dev_bridge_reconciliation_owner_rpc.sql", import.meta.url),
     "utf8",
   );
+  const ownerPreviewRpcMigration = readFileSync(
+    new URL("../../migrations/20261230_dev_bridge_reconciliation_preview_rpc.sql", import.meta.url),
+    "utf8",
+  );
   const recoveryReservationMigration = readFileSync(
     new URL("../../../../../scripts/migrations/20261108_gpt02_dev_recovery_reservations.sql", import.meta.url),
     "utf8",
@@ -223,6 +227,7 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
     await pool.query("CREATE FUNCTION public.record_dev_bridge_command_reconciliation_rpc(uuid,jsonb,text,text,integer,text,jsonb) RETURNS jsonb LANGUAGE sql AS 'SELECT ''{}''::jsonb'");
     await pool.query("GRANT EXECUTE ON FUNCTION ai_platform.read_dev_bridge_reconciliation_entry(uuid), public.read_dev_bridge_reconciliation_entry(uuid), ai_platform.record_dev_bridge_command_reconciliation(uuid,jsonb,text,text,integer,text,jsonb), public.record_dev_bridge_command_reconciliation_rpc(uuid,jsonb,text,text,integer,text,jsonb) TO aicore_dev_runtime");
     await pool.query(ownerRpcMigration);
+    await pool.query(ownerPreviewRpcMigration);
     // Install the actual existing GPT02 recovery reservation, lineage and
     // generic-claim barrier migrations on this disposable PostgreSQL fixture.
     // Keep the explicit authorization setting and all three migrations on one
@@ -259,6 +264,13 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
           if (rpcName === "read_dev_bridge_reconciliation_entry") {
             const read = await client.query("SELECT public.read_dev_bridge_reconciliation_entry($1) AS result", [args["p_command_id"]]);
             return read.rows[0]?.result ?? null;
+          }
+          if (rpcName === "preview_dev_bridge_command_reconciliation_rpc") {
+            const preview = await client.query(
+              "SELECT public.preview_dev_bridge_command_reconciliation_rpc($1) AS result",
+              [args["p_command_id"]],
+            );
+            return preview.rows[0]?.result;
           }
           if (rpcName === "record_dev_bridge_command_reconciliation_rpc") {
             const write = await client.query(
@@ -313,6 +325,27 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
     if (previousDevUrl === undefined) delete process.env["SUPABASE_URL_DEV"]; else process.env["SUPABASE_URL_DEV"] = previousDevUrl;
     if (previousDevServiceKey === undefined) delete process.env["SUPABASE_SERVICE_ROLE_KEY_DEV"]; else process.env["SUPABASE_SERVICE_ROLE_KEY_DEV"] = previousDevServiceKey;
     vi.unstubAllGlobals();
+  });
+
+  it("allows only service_role to read an Owner preview through the RLS-safe RPC", async () => {
+    const runtimeAcl = await asRole("aicore_dev_runtime", client => client.query(
+      "SELECT has_function_privilege(current_user, 'public.preview_dev_bridge_command_reconciliation_rpc(uuid)', 'EXECUTE') AS allowed",
+    ));
+    expect(runtimeAcl.rows[0]?.allowed).toBe(false);
+    const anonAcl = await asRole("anon", client => client.query(
+      "SELECT has_function_privilege(current_user, 'public.preview_dev_bridge_command_reconciliation_rpc(uuid)', 'EXECUTE') AS allowed",
+    ));
+    expect(anonAcl.rows[0]?.allowed).toBe(false);
+    const serviceResult = await asRole("service_role", client => client.query(
+      "SELECT public.preview_dev_bridge_command_reconciliation_rpc($1) AS result",
+      [commandAck],
+    ));
+    expect(serviceResult.rows[0]?.result).toMatchObject({
+      found: true,
+      commandId: commandAck,
+      snapshot: { id: commandAck, status: "RECEIVED", responses: [{ kind: "ACK" }] },
+      ledgerEntryId: null,
+    });
   });
 
   it("allows service_role access but keeps anonymous and non-BYPASSRLS ledger writes denied", async () => {
