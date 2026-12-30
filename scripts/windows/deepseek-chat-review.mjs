@@ -207,14 +207,22 @@ export function selectMarkedDeepSeekUserTurn(messages, marker, isUserTurn) {
   return candidates.length === 1 ? candidates[0] : null;
 }
 
-export function selectBoundDeepSeekAssistantReply(messages, user, answers, isAssistantTurn) {
-  if (!Array.isArray(messages) || !Array.isArray(answers) || !user || typeof isAssistantTurn !== "function") return null;
+export function selectBoundDeepSeekAssistantReply(messages, user, answers, isAssistantTurn, isUserTurn) {
+  if (!Array.isArray(messages) || !Array.isArray(answers) || !user || typeof isAssistantTurn !== "function" || typeof isUserTurn !== "function") return null;
   const userIndex = messages.indexOf(user);
   if (userIndex < 0) return null;
   const nextMessage = messages[userIndex + 1];
   if (!nextMessage || !isAssistantTurn(nextMessage)) return null;
+  const nextUserIndex = messages.findIndex((message, index) => index > userIndex && isUserTurn(message));
+  const turnMessages = messages.slice(userIndex + 1, nextUserIndex < 0 ? messages.length : nextUserIndex);
+  if (turnMessages.length !== 1 || turnMessages[0] !== nextMessage) return null;
   const candidates = answers.filter(answer => nextMessage.contains(answer));
   return candidates.length === 1 ? candidates[0] : null;
+}
+
+export function buildDeepSeekSnapshotExpression(marker) {
+  if (typeof marker !== "string" || marker.trim().length === 0) throw new TypeError("DEEPSEEK_MARKER_REQUIRED");
+  return `(()=>{const body=document.body.innerText||'';const messages=[...document.querySelectorAll('.ds-message')];const isUserTurn=x=>(${isDeepSeekUserTurnRole.toString()})({dataMessageRole:x.getAttribute('data-message-role'),dataRole:x.getAttribute('data-role'),className:x.className,hasUserContent:!!x.querySelector('.ds-collapsible-text'),hasAssistantContent:!!x.querySelector('.ds-markdown.ds-assistant-message-main-content')});const selectMarkedUserTurn=(${selectMarkedDeepSeekUserTurn.toString()});const user=selectMarkedUserTurn(messages,${JSON.stringify(marker)},isUserTurn);const answers=[...document.querySelectorAll('.ds-markdown.ds-assistant-message-main-content')];const isAssistantTurn=x=>!isUserTurn(x)&&!!x.querySelector('.ds-markdown.ds-assistant-message-main-content');const selectBoundAssistantReply=(${selectBoundDeepSeekAssistantReply.toString()});const answerNode=selectBoundAssistantReply(messages,user,answers,isAssistantTurn,isUserTurn);const t=document.querySelector('textarea[placeholder="Message DeepSeek"]');return JSON.stringify({bodyHasMarker:body.includes(${JSON.stringify(marker)}),userHasMarker:!!user,replyBoundToMarkedTurn:!!answerNode,composerLength:t?.value.length??-1,answer:answerNode?.innerText||'',answerCount:answers.length})})()`;
 }
 
 export async function executeDeepSeekChatReview(work, options = {}) {
@@ -294,7 +302,7 @@ export async function executeDeepSeekChatReview(work, options = {}) {
     let reply = "";
     for (let attempt = 0; attempt < 120; attempt += 1) {
       if (!isLeaseValid()) throw new Error("DEEPSEEK_REVIEW_LEASE_LOST");
-      const snapshot = await page.evaluate(`(()=>{const body=document.body.innerText||'';const messages=[...document.querySelectorAll('.ds-message')];const isUserTurn=x=>(${isDeepSeekUserTurnRole.toString()})({dataMessageRole:x.getAttribute('data-message-role'),dataRole:x.getAttribute('data-role'),className:x.className,hasUserContent:!!x.querySelector('.ds-collapsible-text'),hasAssistantContent:!!x.querySelector('.ds-markdown.ds-assistant-message-main-content')});const selectMarkedUserTurn=(${selectMarkedDeepSeekUserTurn.toString()});const user=selectMarkedUserTurn(messages,${JSON.stringify(marker)},isUserTurn);const answers=[...document.querySelectorAll('.ds-markdown.ds-assistant-message-main-content')];const isAssistantTurn=x=>!isUserTurn(x)&&!!x.querySelector('.ds-markdown.ds-assistant-message-main-content');const selectBoundAssistantReply=(${selectBoundDeepSeekAssistantReply.toString()});const answerNode=selectBoundAssistantReply(messages,user,answers,isAssistantTurn);const t=document.querySelector('textarea[placeholder="Message DeepSeek"]');return JSON.stringify({bodyHasMarker:body.includes(${JSON.stringify(marker)}),userHasMarker:!!user,replyBoundToMarkedTurn:!!answerNode,composerLength:t?.value.length??-1,answer:answerNode?.innerText||'',answerCount:answers.length})})()`);
+      const snapshot = await page.evaluate(buildDeepSeekSnapshotExpression(marker));
       const state = JSON.parse(snapshot || "{}");
       if (state.bodyHasMarker && state.userHasMarker && state.replyBoundToMarkedTurn === true && state.composerLength === 0 &&
           typeof state.answer === "string" && state.answer.trim().length >= 30) {
