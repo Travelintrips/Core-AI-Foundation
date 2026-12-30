@@ -99,46 +99,72 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
   }
 
   async function cleanupFixture(): Promise<void> {
-    await servicePool?.end().catch(() => undefined);
-    servicePool = null;
-    if (poolReady) {
-      await pool.end();
-      poolReady = false;
+    const cleanupErrors: Error[] = [];
+    const attempt = async (label: string, operation: () => Promise<unknown>): Promise<void> => {
+      try {
+        await operation();
+      } catch (error) {
+        cleanupErrors.push(new Error("FIXTURE_CLEANUP_FAILED:" + label, { cause: error }));
+      }
+    };
+
+    if (servicePool) {
+      const activeServicePool = servicePool;
+      servicePool = null;
+      await attempt("service_pool_close", () => activeServicePool.end());
     }
+    if (poolReady) {
+      poolReady = false;
+      await attempt("fixture_pool_close", () => pool.end());
+    }
+
     if (adminPool) {
+      const admin = adminPool;
+      adminPool = null;
       try {
         if (fixtureDatabaseCreated && fixtureDatabaseName) {
-          await adminPool!.query("DROP DATABASE " + quoteIdentifier(fixtureDatabaseName));
-          fixtureDatabaseCreated = false;
+          await attempt("fixture_database_drop", async () => {
+            await admin.query("DROP DATABASE " + quoteIdentifier(fixtureDatabaseName!));
+            fixtureDatabaseCreated = false;
+          });
         }
-        for (const membership of createdMemberships) {
-          const role = await adminPool!.query("SELECT 1 FROM pg_roles WHERE rolname=$1", [membership.role]);
-          const member = await adminPool!.query("SELECT 1 FROM pg_roles WHERE rolname=$1", [membership.member]);
-          if (role.rows[0] && member.rows[0]) {
-            await adminPool!.query(
-              "REVOKE " + quoteIdentifier(membership.role) + " FROM " + quoteIdentifier(membership.member),
-            );
-          }
-        }
-        createdMemberships.length = 0;
-        for (const roleName of createdRoles) {
-          const role = await adminPool!.query("SELECT oid FROM pg_roles WHERE rolname=$1", [roleName]);
-          if (role.rows[0]) {
-            const dependencies = await adminPool!.query(
-              "SELECT count(*)::int AS count FROM pg_shdepend WHERE refclassid='pg_authid'::regclass AND refobjid=$1::oid",
-              [role.rows[0]["oid"]],
-            );
-            if (dependencies.rows[0]?.["count"] !== 0) {
-              throw new Error("FIXTURE_CREATED_ROLE_HAS_EXTERNAL_DEPENDENCIES:" + roleName);
+
+        for (const membership of [...createdMemberships]) {
+          await attempt("membership_revoke:" + membership.member + ":" + membership.role, async () => {
+            const role = await admin.query("SELECT 1 FROM pg_roles WHERE rolname=$1", [membership.role]);
+            const member = await admin.query("SELECT 1 FROM pg_roles WHERE rolname=$1", [membership.member]);
+            if (role.rows[0] && member.rows[0]) {
+              await admin.query(
+                "REVOKE " + quoteIdentifier(membership.role) + " FROM " + quoteIdentifier(membership.member),
+              );
             }
-            await adminPool!.query("DROP ROLE " + quoteIdentifier(roleName));
-          }
+            createdMemberships.splice(createdMemberships.indexOf(membership), 1);
+          });
         }
-        createdRoles.clear();
+
+        for (const roleName of [...createdRoles]) {
+          await attempt("role_drop:" + roleName, async () => {
+            const role = await admin.query("SELECT oid FROM pg_roles WHERE rolname=$1", [roleName]);
+            if (role.rows[0]) {
+              const dependencies = await admin.query(
+                "SELECT count(*)::int AS count FROM pg_shdepend WHERE refclassid='pg_authid'::regclass AND refobjid=$1::oid",
+                [role.rows[0]["oid"]],
+              );
+              if (dependencies.rows[0]?.["count"] !== 0) {
+                throw new Error("FIXTURE_CREATED_ROLE_HAS_EXTERNAL_DEPENDENCIES:" + roleName);
+              }
+              await admin.query("DROP ROLE " + quoteIdentifier(roleName));
+            }
+            createdRoles.delete(roleName);
+          });
+        }
       } finally {
-        await adminPool.end();
-        adminPool = null;
+        await attempt("admin_pool_close", () => admin.end());
       }
+    }
+
+    if (cleanupErrors.length > 0) {
+      throw new AggregateError(cleanupErrors, "Disposable PostgreSQL fixture cleanup was incomplete");
     }
   }
   async function asRole<T>(role: string, operation: (client: PoolClient) => Promise<T>): Promise<T> {
@@ -468,10 +494,16 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
       previewDevBridgeCommandReconciliation = reconciliationService.previewDevBridgeCommandReconciliation;
       recordDevBridgeCommandReconciliation = reconciliationService.recordDevBridgeCommandReconciliation;
     } catch (error) {
+      let cleanupError: unknown = null;
       try {
         await cleanupFixture();
+      } catch (failure) {
+        cleanupError = failure;
       } finally {
         restoreEnvironment();
+      }
+      if (cleanupError) {
+        throw new AggregateError([error, cleanupError], "Fixture setup failed and cleanup was incomplete");
       }
       throw error;
     }
