@@ -62,23 +62,32 @@ describe("DEV bridge reconciliation database fences", () => {
     expect(p1HardeningMigrationSource).toContain("ai_coding_bridge_response_reconciliation_write_gate");
   });
 
-  it("drains direct ledger INSERT privilege before the atomic lock/trigger transition", () => {
-    const revoke = p1HardeningMigrationSource.indexOf("REVOKE INSERT ON ai_platform.ai_coding_bridge_reconciliation_ledger");
+  it("drains effective table and column ledger INSERT grants in a committed phase before the atomic lock/trigger transition", () => {
+    const revoke = p1HardeningMigrationSource.indexOf("REVOKE INSERT ON TABLE ai_platform.ai_coding_bridge_reconciliation_ledger FROM PUBLIC CASCADE");
+    const columnRevoke = p1HardeningMigrationSource.indexOf("REVOKE INSERT (%I) ON TABLE ai_platform.ai_coding_bridge_reconciliation_ledger FROM %I CASCADE");
+    const allRoleLoop = p1HardeningMigrationSource.indexOf("SELECT rolname FROM pg_roles WHERE rolname <> 'postgres'");
+    const effectivePreflight = p1HardeningMigrationSource.indexOf("BRIDGE_LEDGER_EFFECTIVE_INSERT_PRIVILEGE_NOT_REVOKED_PHASE1");
     const firstCommit = p1HardeningMigrationSource.indexOf("COMMIT;", revoke);
     const secondBegin = p1HardeningMigrationSource.indexOf("BEGIN;", firstCommit);
+    const phaseTwoPreflight = p1HardeningMigrationSource.indexOf("BRIDGE_LEDGER_EFFECTIVE_INSERT_PRIVILEGE_NOT_REVOKED_PHASE2", secondBegin);
     const commandLock = p1HardeningMigrationSource.indexOf("LOCK TABLE ai_platform.ai_coding_bridge_commands");
     const responseLock = p1HardeningMigrationSource.indexOf("LOCK TABLE ai_platform.ai_coding_bridge_responses");
     const actorLock = p1HardeningMigrationSource.indexOf("LOCK TABLE ai_platform.internal_users");
     const ledgerLock = p1HardeningMigrationSource.indexOf("LOCK TABLE ai_platform.ai_coding_bridge_reconciliation_ledger");
     expect(revoke).toBeGreaterThanOrEqual(0);
-    expect(firstCommit).toBeGreaterThan(revoke);
+    expect(columnRevoke).toBeGreaterThan(revoke);
+    expect(allRoleLoop).toBeGreaterThan(columnRevoke);
+    expect(effectivePreflight).toBeGreaterThan(allRoleLoop);
+    expect(firstCommit).toBeGreaterThan(effectivePreflight);
     expect(secondBegin).toBeGreaterThan(firstCommit);
-    expect(commandLock).toBeGreaterThan(secondBegin);
+    expect(phaseTwoPreflight).toBeGreaterThan(secondBegin);
+    expect(commandLock).toBeGreaterThan(phaseTwoPreflight);
     expect(responseLock).toBeGreaterThan(commandLock);
     expect(actorLock).toBeGreaterThan(responseLock);
     expect(ledgerLock).toBeGreaterThan(actorLock);
     expect(p1HardeningMigrationSource).toContain("SET lock_timeout = '10s'");
-    expect(p1HardeningMigrationSource).toContain("BRIDGE_LEDGER_DIRECT_INSERT_PRIVILEGE_NOT_REVOKED");
+    expect(p1HardeningMigrationSource).toContain("BRIDGE_LEDGER_EFFECTIVE_INSERT_PRIVILEGE_NOT_REVOKED_PHASE1");
+    expect(p1HardeningMigrationSource).toContain("BRIDGE_LEDGER_EFFECTIVE_INSERT_PRIVILEGE_NOT_REVOKED_PHASE2");
   });
   it("serializes every protected DML statement before row locks and blocks TRUNCATE", () => {
     expect(p1HardeningMigrationSource).toContain("pg_advisory_xact_lock(2075, 20261230)");
