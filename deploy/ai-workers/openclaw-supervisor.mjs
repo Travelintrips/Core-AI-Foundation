@@ -38,7 +38,9 @@ function ensureGatewayControlUiOrigins() {
   // Keep the literal env reference in the OpenClaw config; never persist a token.
   const modelChatToken = (process.env.AI_CORE_MODEL_CHAT_TOKEN || "").trim();
   const devApiBase = (process.env.AI_CORE_DEV_BASE_URL || "http://core-ai-dev:3000/api").replace(/\/$/, "");
-  const reviewerEnabled = Boolean(modelChatToken) && devApiBase === "http://core-ai-dev:3000/api";
+  const reviewerEnabled = process.env.APP_ENV === "development" &&
+    process.env.CST_AUTOMATED_OWNER_REVIEW_ENABLED === "true" &&
+    Boolean(modelChatToken) && devApiBase === "http://core-ai-dev:3000/api";
   if (reviewerEnabled) {
     config.agents ||= {};
     config.agents.entries ||= {};
