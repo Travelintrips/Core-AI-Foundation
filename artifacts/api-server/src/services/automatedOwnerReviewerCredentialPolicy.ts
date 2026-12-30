@@ -1,6 +1,6 @@
 export const AUTOMATED_OWNER_REVIEWER_CLIENT_ID = "cst-owner-reviewer" as const;
 export const AUTOMATED_OWNER_REVIEWER_TOKEN_SCOPES = ["agent:presence", "agent:work", "model:chat"] as const;
-export const AUTOMATED_OWNER_REVIEWER_TOKEN_TTL_MS = 30 * 60 * 1000;
+export const AUTOMATED_OWNER_REVIEWER_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 export interface AutomatedOwnerReviewerCredentialRequest {
   name: string;
