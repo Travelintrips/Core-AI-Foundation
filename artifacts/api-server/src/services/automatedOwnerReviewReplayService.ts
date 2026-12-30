@@ -32,7 +32,7 @@ export function hashAutomatedOwnerReviewNonce(nonce: string): string {
 }
 
 export function canonicalAutomatedOwnerReviewReceiptDigest(receipt: AutomatedOwnerReviewReceipt): string {
-  return sha256(JSON.stringify({
+  return sha256AutomatedOwnerReviewValue(JSON.stringify({
     policyVersion: receipt.policyVersion,
     reviewerPrincipal: receipt.reviewerPrincipal,
     repository: receipt.repository,
