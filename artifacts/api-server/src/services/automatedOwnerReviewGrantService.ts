@@ -291,6 +291,7 @@ export async function verifyAutomatedOwnerReviewDeterministicGate(input: {
     expectedBaseSha: input.baseSha,
     expectedHeadSha: input.headSha,
     expectedFiles: input.changedFiles,
+    allowNonModifiedFiles: true,
   }, client);
 }
 
