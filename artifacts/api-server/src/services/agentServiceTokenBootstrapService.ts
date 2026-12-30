@@ -57,15 +57,6 @@ async function ensureInternal(): Promise<void> {
           AND relation.relkind = 'r'
       ), FALSE) AS can_select,
       COALESCE((
-        SELECT has_table_privilege(relation.oid, 'INSERT')
-        FROM pg_catalog.pg_class AS relation
-        JOIN pg_catalog.pg_namespace AS namespace
-          ON namespace.oid = relation.relnamespace
-        WHERE namespace.nspname = 'ai_platform'
-          AND relation.relname = 'ai_agent_service_tokens'
-          AND relation.relkind = 'r'
-      ), FALSE) AS can_insert,
-      COALESCE((
         SELECT has_table_privilege(relation.oid, 'UPDATE')
         FROM pg_catalog.pg_class AS relation
         JOIN pg_catalog.pg_namespace AS namespace
@@ -79,26 +70,23 @@ async function ensureInternal(): Promise<void> {
     | {
         table_exists?: boolean;
         can_select?: boolean;
-        can_insert?: boolean;
         can_update?: boolean;
       }
     | undefined;
   if (schemaRow?.table_exists !== true) {
     throw new Error("AI_AGENT_SERVICE_TOKENS_SCHEMA_NOT_MIGRATED");
   }
-  if (
-    schemaRow.can_select !== true ||
-    schemaRow.can_insert !== true ||
-    schemaRow.can_update !== true
-  ) {
+  if (schemaRow.can_select !== true || schemaRow.can_update !== true) {
     throw new Error("AI_AGENT_SERVICE_TOKENS_RUNTIME_DML_PRIVILEGES_MISSING");
   }
 
   const tokenHash = workerTokenHash();
 
-  // Keep an existing canonical row aligned when the configured worker token is
-  // rotated, but never overwrite another row that already owns the new hash.
-  await db.execute(sql`
+  // The Owner/issuer provisions this canonical row. Runtime credentials are
+  // intentionally not allowed to INSERT service-token rows under RLS.
+  // Rotation updates only the existing canonical row and refuses a hash owned
+  // by any other service.
+  const workerToken = await db.execute(sql`
     UPDATE ai_platform.ai_agent_service_tokens AS token
     SET token_hash = ${tokenHash},
         scopes = ARRAY['model:chat','agent:presence','agent:work']::text[],
@@ -107,49 +95,44 @@ async function ensureInternal(): Promise<void> {
         metadata = token.metadata || '{"source":"gcp-ai-workers-bootstrap"}'::jsonb,
         updated_at = NOW()
     WHERE token.name = ${WORKER_TOKEN_NAME}
-      AND token.token_hash <> ${tokenHash}
       AND NOT EXISTS (
         SELECT 1
         FROM ai_platform.ai_agent_service_tokens AS existing
         WHERE existing.token_hash = ${tokenHash}
+          AND existing.name <> ${WORKER_TOKEN_NAME}
       )
-  `);
-
-  // A token-hash conflict may only update the same canonical service row.
-  // Never widen scopes on a different named service that happens to share a hash.
-  const workerToken = await db.execute(sql`
-    INSERT INTO ai_platform.ai_agent_service_tokens (
-      name, token_hash, scopes, is_active, metadata, created_at, updated_at
-    )
-    VALUES (
-      ${WORKER_TOKEN_NAME},
-      ${tokenHash},
-      ARRAY['model:chat','agent:presence','agent:work']::text[],
-      TRUE,
-      '{"source":"gcp-ai-workers-bootstrap"}'::jsonb,
-      NOW(),
-      NOW()
-    )
-    ON CONFLICT (token_hash) DO UPDATE
-      SET scopes = EXCLUDED.scopes,
-          is_active = TRUE,
-          expires_at = NULL,
-          metadata =
-            ai_agent_service_tokens.metadata || EXCLUDED.metadata,
-          updated_at = NOW()
-      WHERE ai_agent_service_tokens.name = EXCLUDED.name
     RETURNING id
   `);
   if (!workerToken.rows?.length) {
-    throw new Error("AI_CORE_WORKER_TOKEN_HASH_OWNED_BY_OTHER_SERVICE");
+    const conflict = await db.execute(sql`
+      SELECT
+        EXISTS (
+          SELECT 1 FROM ai_platform.ai_agent_service_tokens
+          WHERE token_hash = ${tokenHash}
+            AND name <> ${WORKER_TOKEN_NAME}
+        ) AS hash_owned_by_other_service,
+        EXISTS (
+          SELECT 1 FROM ai_platform.ai_agent_service_tokens
+          WHERE name = ${WORKER_TOKEN_NAME}
+        ) AS canonical_row_exists
+    `);
+    const state = conflict.rows?.[0] as
+      | { hash_owned_by_other_service?: boolean; canonical_row_exists?: boolean }
+      | undefined;
+    if (state?.hash_owned_by_other_service === true) {
+      throw new Error("AI_CORE_WORKER_TOKEN_HASH_OWNED_BY_OTHER_SERVICE");
+    }
+    if (state?.canonical_row_exists !== true) {
+      throw new Error("AI_CORE_WORKER_OWNER_ISSUED_TOKEN_ROW_MISSING");
+    }
+    throw new Error("AI_CORE_WORKER_TOKEN_UPDATE_DENIED");
   }
 
   const pc2TokenHash = devPc2TokenHash();
   if (pc2TokenHash) {
-    // DEV-only PC2 bootstrap uses a pre-provisioned token hash. The plaintext
-    // token remains only on PC2. Preserve token_hash as the stable identity and
-    // refuse to steal a hash already owned by another named service.
-    await db.execute(sql`
+    // DEV-only PC2 uses an Owner-preprovisioned canonical row. The plaintext
+    // token remains only on PC2. Runtime never INSERTs under the restricted RLS.
+    const pc2Token = await db.execute(sql`
       UPDATE ai_platform.ai_agent_service_tokens AS token
       SET token_hash = ${pc2TokenHash},
           scopes = ARRAY['agent:presence','agent:work']::text[],
@@ -158,41 +141,39 @@ async function ensureInternal(): Promise<void> {
           metadata = token.metadata || '{"source":"dev-pc2-hash-bootstrap"}'::jsonb,
           updated_at = NOW()
       WHERE token.name = ${DEV_PC2_TOKEN_NAME}
-        AND token.token_hash <> ${pc2TokenHash}
         AND NOT EXISTS (
           SELECT 1
           FROM ai_platform.ai_agent_service_tokens AS existing
           WHERE existing.token_hash = ${pc2TokenHash}
+            AND existing.name <> ${DEV_PC2_TOKEN_NAME}
         )
-    `);
-
-    const pc2Token = await db.execute(sql`
-      INSERT INTO ai_platform.ai_agent_service_tokens (
-        name, token_hash, scopes, is_active, expires_at, metadata, created_at, updated_at
-      )
-      VALUES (
-        ${DEV_PC2_TOKEN_NAME},
-        ${pc2TokenHash},
-        ARRAY['agent:presence','agent:work']::text[],
-        TRUE,
-        NULL,
-        '{"source":"dev-pc2-hash-bootstrap"}'::jsonb,
-        NOW(),
-        NOW()
-      )
-      ON CONFLICT (token_hash) DO UPDATE
-        SET scopes = EXCLUDED.scopes,
-            is_active = TRUE,
-            expires_at = NULL,
-            metadata = ai_agent_service_tokens.metadata || EXCLUDED.metadata,
-            updated_at = NOW()
-        WHERE ai_agent_service_tokens.name = EXCLUDED.name
       RETURNING id
     `);
     if (!pc2Token.rows?.length) {
-      throw new Error("AI_CORE_DEV_PC2_TOKEN_HASH_OWNED_BY_OTHER_SERVICE");
+      const conflict = await db.execute(sql`
+        SELECT
+          EXISTS (
+            SELECT 1 FROM ai_platform.ai_agent_service_tokens
+            WHERE token_hash = ${pc2TokenHash}
+              AND name <> ${DEV_PC2_TOKEN_NAME}
+          ) AS hash_owned_by_other_service,
+          EXISTS (
+            SELECT 1 FROM ai_platform.ai_agent_service_tokens
+            WHERE name = ${DEV_PC2_TOKEN_NAME}
+          ) AS canonical_row_exists
+      `);
+      const state = conflict.rows?.[0] as
+        | { hash_owned_by_other_service?: boolean; canonical_row_exists?: boolean }
+        | undefined;
+      if (state?.hash_owned_by_other_service === true) {
+        throw new Error("AI_CORE_DEV_PC2_TOKEN_HASH_OWNED_BY_OTHER_SERVICE");
+      }
+      if (state?.canonical_row_exists !== true) {
+        throw new Error("AI_CORE_DEV_PC2_OWNER_ISSUED_TOKEN_ROW_MISSING");
+      }
+      throw new Error("AI_CORE_DEV_PC2_TOKEN_UPDATE_DENIED");
     }
-    logger.info({ name: DEV_PC2_TOKEN_NAME }, "[agent-runtime] DEV PC2 token hash bootstrap ensured");
+    logger.info({ name: DEV_PC2_TOKEN_NAME }, "[agent-runtime] DEV PC2 token bootstrap ensured");
   }
 
   logger.info({ name: WORKER_TOKEN_NAME }, "[agent-runtime] worker token bootstrap ensured");

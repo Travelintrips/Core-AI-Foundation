@@ -8,9 +8,10 @@ describe("agent service token bootstrap idempotency", () => {
       "utf8",
     );
 
-    expect(source).toContain("ON CONFLICT (token_hash) DO UPDATE");
-    expect(source).not.toContain("ON CONFLICT (name) DO UPDATE");
+    expect(source).toContain("UPDATE ai_platform.ai_agent_service_tokens AS token");
+    expect(source).not.toContain("INSERT INTO ai_platform.ai_agent_service_tokens");
     expect(source).toContain("existing.token_hash = ${tokenHash}");
+    expect(source).toContain("AI_CORE_WORKER_OWNER_ISSUED_TOKEN_ROW_MISSING");
   });
 
   it("bootstraps the PC2 token only from a DEV-only SHA-256 hash with bounded scopes", () => {
@@ -35,7 +36,8 @@ describe("agent service token bootstrap idempotency", () => {
     expect(source).toContain("pg_catalog.pg_class");
     expect(source).toContain("AI_AGENT_SERVICE_TOKENS_SCHEMA_NOT_MIGRATED");
     expect(source).toContain("AI_AGENT_SERVICE_TOKENS_RUNTIME_DML_PRIVILEGES_MISSING");
-    expect(source).toContain("has_table_privilege(relation.oid, 'INSERT')");
+    expect(source).toContain("has_table_privilege(relation.oid, 'UPDATE')");
+    expect(source).not.toContain("has_table_privilege(relation.oid, 'INSERT')");
     expect(source).not.toContain("CREATE TABLE IF NOT EXISTS ai_platform.ai_agent_service_tokens");
     expect(source).not.toContain("CREATE UNIQUE INDEX IF NOT EXISTS ai_agent_service_tokens_name_uidx");
     expect(source).not.toContain("CREATE UNIQUE INDEX IF NOT EXISTS ai_agent_service_tokens_hash_uidx");
@@ -47,9 +49,12 @@ describe("agent service token bootstrap idempotency", () => {
       "utf8",
     );
 
-    expect(source.match(/WHERE ai_agent_service_tokens\.name = EXCLUDED\.name/g)).toHaveLength(2);
+    expect(source).toContain("existing.name <> ${WORKER_TOKEN_NAME}");
+    expect(source).toContain("existing.name <> ${DEV_PC2_TOKEN_NAME}");
     expect(source).toContain("AI_CORE_WORKER_TOKEN_HASH_OWNED_BY_OTHER_SERVICE");
     expect(source).toContain("AI_CORE_DEV_PC2_TOKEN_HASH_OWNED_BY_OTHER_SERVICE");
+    expect(source).toContain("AI_CORE_DEV_PC2_OWNER_ISSUED_TOKEN_ROW_MISSING");
     expect(source.match(/RETURNING id/g)).toHaveLength(2);
+    expect(source).not.toContain("INSERT INTO ai_platform.ai_agent_service_tokens");
   });
 });
