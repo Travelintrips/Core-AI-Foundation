@@ -1,8 +1,9 @@
 # DEV Bridge Command Reconciliation
 
-Status: source-only candidate; not deployed.
-Scope: one stale, unclaimed GPT02 DELL DEV browser-wake command.
-Base: Core-AI-Foundation develop at `5926b134a5c7041b8f625cb805a0bae143f0eaec`.
+Status: PR #2064 and follow-up PR #2069 merged; DEV deployment and targeted CST-DEV privilege verification PASS.
+Scope: DEV-only Owner-gated reconciliation for a stale, unclaimed GPT02 DELL browser-wake command. No real reconciliation record has been created; the ledger remains empty.
+Deployed develop SHA: `77858d70df390f147d476fbd64184db647a8cfba`.
+PROD baseline and post-deployment SHA: `1539dea1bdb833dcb28c6fd9ad03a4120320a9ec` (unchanged).
 
 ## SOP_READ
 - Job: `DEV-BRIDGE-RECONCILIATION-20261229`
@@ -11,7 +12,7 @@ Base: Core-AI-Foundation develop at `5926b134a5c7041b8f625cb805a0bae143f0eaec`.
 - Global policy: CST Global Development SOP v1.2.0, `CST-GLOBAL-DEVELOPMENT-SOP.md`, source commit `5926b134a5c7041b8f625cb805a0bae143f0eaec`
 - Project guidance: `AGENTS.md` at the same base commit
 - Communication contract: `docs/SOP_AI_CORE_CHATGPT_OPENCLAW_COMMUNICATION.md`, version 1.1
-- Base: `develop` / `5926b134a5c7041b8f625cb805a0bae143f0eaec`
+- Historical SOP_READ base: `develop` / `5926b134a5c7041b8f625cb805a0bae143f0eaec` (read baseline; not the deployed commit)
 
 ## Safety model
 
@@ -43,7 +44,7 @@ The claim query references the ledger table. Therefore the DEV migration must be
 2. Obtain separate Owner approval for the CST-DEV database migration.
 3. Verify the Supabase Dashboard project ref is exactly `xssrfshdrtdfupgqwfdw`; use only `SUPABASE_DATABASE_URL_DEV`.
 4. Apply `src/migrations/20261229_dev_bridge_reconciliation_ledger.sql` manually to CST-DEV.
-6. Apply `src/migrations/20261230_dev_bridge_reconciliation_owner_rpc.sql` manually to CST-DEV. It adds only service-role-executable public SECURITY INVOKER RPC wrappers; privileged functions stay in the non-exposed `ai_platform` schema and re-read the active Owner from `ai_platform.internal_users`.
+5. Apply `src/migrations/20261230_dev_bridge_reconciliation_owner_rpc.sql` manually to CST-DEV. It adds only service-role-executable public SECURITY INVOKER RPC wrappers; privileged functions stay in the non-exposed `ai_platform` schema and re-read the active Owner from `ai_platform.internal_users`.
 6. Verify RLS/role access, unique command constraint, append-only ledger, command immutability, response mutation fence, and function owner/execute grants.
 7. Deploy the exact reviewed candidate to DEV only, with production unchanged.
 8. Verify the Owner preview endpoint against the original command. It must return the exact fingerprint and eligible decision.
@@ -59,6 +60,16 @@ The claim query references the ledger table. Therefore the DEV migration must be
 - The migration's embedded rollback note permits removal only when the ledger is empty and after a separate reviewed DEV-only rollback.
 - Do not apply this migration or route to PROD as part of this task.
 
+## Deployment and database closeout — 2026-12-30
+
+- PR #2064 merged; PR #2069 merged after independent `bizportal` approval and the required OpenClaw advisory check passed.
+- CI Verify, PostgreSQL integration, build, test suite, TypeScript checks, and Fast DEV Verify passed for merge commit `77858d70df390f147d476fbd64184db647a8cfba`.
+- Hostinger DEV deployment completed successfully. Public `https://dev.cstlogistic.co.id/api/healthz` returned HTTP 200 and the exact deployed SHA matched the merge commit. DEV frontend asset returned HTTP 200; anonymous dashboard access returned HTTP 401; authoritative DEV DNS resolved to the configured DEV VPS.
+- PROD health remained HTTP 200 and PROD SHA remained `1539dea1bdb833dcb28c6fd9ad03a4120320a9ec` before and after the DEV deployment.
+- Read-only CST-DEV catalog audit confirmed all four Owner RPC functions exist; `service_role` can execute them; `aicore_dev_runtime`, `anon`, and `authenticated` cannot. Runtime has no SELECT/INSERT/UPDATE/DELETE privilege on the ledger; RLS is enabled; append-only ledger triggers and command/response mutation fences are present.
+- Ledger row count is 0. No real Owner reconciliation was submitted, no synthetic positive transaction was fabricated, and no Final ACK exists for a positive transaction.
+- Supabase migration inventory lists the ledger migration but not the Owner RPC file. The Owner RPC objects are present in the live database and verified by catalog inspection. Do not hand-edit `supabase_migrations.schema_migrations`; reconcile this inventory through the approved migration procedure if required by the repository's ADR-006 process.
+
 ## Evidence boundary
 
-Local Vitest, typecheck and isolated PostgreSQL migration tests are not CI, deployed DEV verification, a signed receiver receipt, or an E2E callback. Report each stage separately.
+Local tests, CI, deployed DEV health/SHA checks, database privilege inspection, signed receiver receipts, and positive-transaction Final ACK are distinct evidence classes. This closeout establishes source merge, CI, DEV deployment, and database privilege state only. It does not claim a real reconciliation, a signed receiver receipt, a positive transaction, or Final ACK.
