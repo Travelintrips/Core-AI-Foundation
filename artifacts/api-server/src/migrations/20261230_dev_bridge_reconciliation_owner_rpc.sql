@@ -206,7 +206,7 @@ GRANT EXECUTE ON FUNCTION public.record_dev_bridge_command_reconciliation_rpc(uu
 ALTER FUNCTION public.read_dev_bridge_reconciliation_entry(uuid) OWNER TO postgres;
 ALTER FUNCTION public.record_dev_bridge_command_reconciliation_rpc(uuid, jsonb, text, text, integer, text, jsonb) OWNER TO postgres;
 
-DO $
+DO $acl$
 DECLARE
   v_function record;
   v_grantee record;
@@ -252,7 +252,7 @@ BEGIN
     RAISE EXCEPTION 'OWNER_RECONCILIATION_RPC_EFFECTIVE_EXECUTE_ALLOWLIST_VIOLATION';
   END IF;
 END;
-$;
+$acl$;
 
 COMMIT;
 
