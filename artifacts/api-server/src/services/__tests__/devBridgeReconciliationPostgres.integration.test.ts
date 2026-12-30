@@ -216,6 +216,12 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
     await pool.query("GRANT SELECT, INSERT, UPDATE, DELETE ON ai_platform.ai_coding_bridge_commands TO service_role");
     await pool.query("GRANT SELECT, INSERT, UPDATE, DELETE ON ai_platform.ai_coding_bridge_responses TO service_role");
     await pool.query(migration);
+    // Simulate legacy direct grants preserved by CREATE OR REPLACE FUNCTION.
+    await pool.query("CREATE FUNCTION ai_platform.read_dev_bridge_reconciliation_entry(uuid) RETURNS text LANGUAGE sql AS $ SELECT NULL::text $");
+    await pool.query("CREATE FUNCTION public.read_dev_bridge_reconciliation_entry(uuid) RETURNS text LANGUAGE sql AS $ SELECT NULL::text $");
+    await pool.query("CREATE FUNCTION ai_platform.record_dev_bridge_command_reconciliation(uuid,jsonb,text,text,integer,text,jsonb) RETURNS jsonb LANGUAGE sql AS $ SELECT '{}'::jsonb $");
+    await pool.query("CREATE FUNCTION public.record_dev_bridge_command_reconciliation_rpc(uuid,jsonb,text,text,integer,text,jsonb) RETURNS jsonb LANGUAGE sql AS $ SELECT '{}'::jsonb $");
+    await pool.query("GRANT EXECUTE ON FUNCTION ai_platform.read_dev_bridge_reconciliation_entry(uuid), public.read_dev_bridge_reconciliation_entry(uuid), ai_platform.record_dev_bridge_command_reconciliation(uuid,jsonb,text,text,integer,text,jsonb), public.record_dev_bridge_command_reconciliation_rpc(uuid,jsonb,text,text,integer,text,jsonb) TO aicore_dev_runtime");
     await pool.query(ownerRpcMigration);
     // Install the actual existing GPT02 recovery reservation, lineage and
     // generic-claim barrier migrations on this disposable PostgreSQL fixture.
@@ -618,6 +624,16 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
       "SELECT has_function_privilege(current_user, 'public.record_dev_bridge_command_reconciliation_rpc(uuid,jsonb,text,text,integer,text,jsonb)', 'EXECUTE') AS allowed",
     ));
     expect(runtimeCheck.rows[0]?.allowed).toBe(false);
+    const roleAcl = await pool.query(
+      "SELECT " +
+      "has_function_privilege('aicore_dev_runtime', 'public.read_dev_bridge_reconciliation_entry(uuid)', 'EXECUTE') AS runtime_read, " +
+      "has_function_privilege('aicore_dev_runtime', 'public.record_dev_bridge_command_reconciliation_rpc(uuid,jsonb,text,text,integer,text,jsonb)', 'EXECUTE') AS runtime_write, " +
+      "has_function_privilege('service_role', 'public.read_dev_bridge_reconciliation_entry(uuid)', 'EXECUTE') AS service_read, " +
+      "has_function_privilege('service_role', 'public.record_dev_bridge_command_reconciliation_rpc(uuid,jsonb,text,text,integer,text,jsonb)', 'EXECUTE') AS service_write",
+    );
+    expect(roleAcl.rows[0]).toEqual({
+      runtime_read: false, runtime_write: false, service_read: true, service_write: true,
+    });
     const invalidOwner = await asRole("service_role", client => client.query(
       "SELECT public.record_dev_bridge_command_reconciliation_rpc($1,$2::jsonb,$3,$4,8,$5,$6::jsonb) AS result",
       [commandId, JSON.stringify(expectedSnapshot), "a".repeat(64), "Owner-authorized isolated integration test", "owner@example.test", "{}"],
