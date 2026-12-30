@@ -32,35 +32,16 @@ function workerTokenHash(): string {
 }
 
 async function ensureInternal(): Promise<void> {
-  await db.execute(sql`
-    CREATE TABLE IF NOT EXISTS ai_platform.ai_agent_service_tokens (
-      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-      name TEXT NOT NULL,
-      token_hash TEXT NOT NULL,
-      scopes TEXT[] NOT NULL,
-      is_active BOOLEAN NOT NULL DEFAULT TRUE,
-      last_used_at TIMESTAMPTZ,
-      expires_at TIMESTAMPTZ,
-      metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    )
+  // Schema and indexes are migration-owned. The runtime role intentionally has
+  // DML access but is not the table owner, so runtime CREATE TABLE/INDEX would
+  // fail with "must be owner" on hosted Supabase. Fail clearly if migrations
+  // have not provisioned the table; never elevate the runtime role.
+  const table = await db.execute(sql`
+    SELECT to_regclass('ai_platform.ai_agent_service_tokens') AS table_name
   `);
-
-  await db.execute(sql`
-    CREATE UNIQUE INDEX IF NOT EXISTS ai_agent_service_tokens_name_uidx
-      ON ai_platform.ai_agent_service_tokens(name)
-  `);
-
-  await db.execute(sql`
-    CREATE UNIQUE INDEX IF NOT EXISTS ai_agent_service_tokens_hash_uidx
-      ON ai_platform.ai_agent_service_tokens(token_hash)
-  `);
-
-  await db.execute(sql`
-    CREATE INDEX IF NOT EXISTS ai_agent_service_tokens_active_idx
-      ON ai_platform.ai_agent_service_tokens(is_active)
-  `);
+  if (!table.rows?.[0]?.["table_name"]) {
+    throw new Error("AI_AGENT_SERVICE_TOKENS_SCHEMA_NOT_MIGRATED");
+  }
 
   const tokenHash = workerTokenHash();
 

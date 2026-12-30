@@ -25,4 +25,17 @@ describe("agent service token bootstrap idempotency", () => {
     expect(source).toContain("ARRAY['agent:presence','agent:work']::text[]");
     expect(source).toContain('"source":"dev-pc2-hash-bootstrap"');
   });
+
+  it("does not run runtime DDL against migration-owned token tables", () => {
+    const source = readFileSync(
+      new URL("../agentServiceTokenBootstrapService.ts", import.meta.url),
+      "utf8",
+    );
+
+    expect(source).toContain("to_regclass('ai_platform.ai_agent_service_tokens')");
+    expect(source).toContain("AI_AGENT_SERVICE_TOKENS_SCHEMA_NOT_MIGRATED");
+    expect(source).not.toContain("CREATE TABLE IF NOT EXISTS ai_platform.ai_agent_service_tokens");
+    expect(source).not.toContain("CREATE UNIQUE INDEX IF NOT EXISTS ai_agent_service_tokens_name_uidx");
+    expect(source).not.toContain("CREATE UNIQUE INDEX IF NOT EXISTS ai_agent_service_tokens_hash_uidx");
+  });
 });
