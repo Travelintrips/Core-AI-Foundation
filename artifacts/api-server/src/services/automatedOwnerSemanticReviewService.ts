@@ -1,0 +1,159 @@
+import { z } from "zod";
+
+const SafeRelativePath = z.string().min(1).max(500).refine(
+  (value) =>
+    !value.startsWith("/") &&
+    !value.includes("\\") &&
+    !value.split("/").some((part) => part === "." || part === "..") &&
+    !value.includes("\0"),
+  "Path must be a safe repository-relative path",
+);
+
+const FindingSchema = z.object({
+  id: z.string().regex(/^F-[0-9]{3}$/),
+  severity: z.enum(["BLOCKER", "MAJOR", "MINOR", "INFO"]),
+  category: z.enum([
+    "SECURITY",
+    "CORRECTNESS",
+    "DATA_INTEGRITY",
+    "CONCURRENCY",
+    "AUTHORIZATION",
+    "RELIABILITY",
+    "PERFORMANCE",
+    "TEST_GAP",
+    "MAINTAINABILITY",
+  ]),
+  file: SafeRelativePath,
+  lineStart: z.number().int().positive(),
+  lineEnd: z.number().int().positive(),
+  title: z.string().min(8).max(180),
+  evidenceSnippet: z.string().min(8).max(1200),
+  explanation: z.string().min(20).max(3000),
+  recommendation: z.string().min(10).max(1800),
+}).strict().refine((finding) => finding.lineEnd >= finding.lineStart, {
+  message: "lineEnd must be greater than or equal to lineStart",
+  path: ["lineEnd"],
+});
+
+const SemanticReviewSchema = z.object({
+  verdict: z.enum(["APPROVED", "REVISE", "REJECTED"]),
+  summary: z.string().min(30).max(4000),
+  reviewedFiles: z.array(SafeRelativePath).min(1).max(100),
+  findings: z.array(FindingSchema).max(100),
+  limitations: z.array(z.string().min(8).max(500)).max(30),
+  policyChecks: z.object({
+    securityReviewed: z.boolean(),
+    authorizationReviewed: z.boolean(),
+    dataIntegrityReviewed: z.boolean(),
+    concurrencyReviewed: z.boolean(),
+    regressionReviewed: z.boolean(),
+  }).strict(),
+}).strict();
+
+export type AutomatedOwnerSemanticFinding = z.infer<typeof FindingSchema>;
+export type AutomatedOwnerSemanticReview = z.infer<typeof SemanticReviewSchema>;
+
+export type SemanticReviewCandidateResult =
+  | { accepted: true; review: AutomatedOwnerSemanticReview; evidenceDigest: string }
+  | { accepted: false; reason: string };
+
+export interface SemanticReviewDiffFile {
+  path: string;
+  diffText: string;
+}
+
+function stableJson(value: unknown): string {
+  return JSON.stringify(value);
+}
+
+function sha256(value: string): string {
+  // Hashing is supplied by Node's crypto module in the API runtime.
+  return createHash(value);
+}
+
+import { createHash } from "node:crypto";
+
+/**
+ * Parse untrusted model output as a candidate semantic review.
+ * This function does not authenticate the model or grant reviewer identity.
+ * It only accepts findings that cite exact, changed-file diff text.
+ */
+export function validateSemanticReviewCandidate(input: {
+  modelOutput: unknown;
+  expectedChangedFiles: string[];
+  diffFiles: SemanticReviewDiffFile[];
+}): SemanticReviewCandidateResult {
+  const parsed = SemanticReviewSchema.safeParse(input.modelOutput);
+  if (!parsed.success) {
+    return { accepted: false, reason: "MODEL_OUTPUT_SCHEMA_INVALID" };
+  }
+
+  const expected = [...new Set(input.expectedChangedFiles)].sort();
+  const reviewed = [...new Set(parsed.data.reviewedFiles)].sort();
+  if (expected.length === 0 || expected.length > 100 ||
+      expected.length !== input.expectedChangedFiles.length ||
+      expected.some((path) => !SafeRelativePath.safeParse(path).success)) {
+    return { accepted: false, reason: "EXPECTED_DIFF_SCOPE_INVALID" };
+  }
+  if (reviewed.length !== parsed.data.reviewedFiles.length ||
+      reviewed.length !== expected.length ||
+      reviewed.some((path, index) => path !== expected[index])) {
+    return { accepted: false, reason: "REVIEWED_FILE_COVERAGE_MISMATCH" };
+  }
+
+  const diffByPath = new Map(input.diffFiles.map((file) => [file.path, file.diffText]));
+  if (diffByPath.size !== input.diffFiles.length ||
+      input.diffFiles.length !== expected.length ||
+      expected.some((path) => !diffByPath.has(path))) {
+    return { accepted: false, reason: "DIFF_CONTENT_SCOPE_MISMATCH" };
+  }
+
+  const findingIds = new Set<string>();
+  for (const finding of parsed.data.findings) {
+    if (findingIds.has(finding.id)) {
+      return { accepted: false, reason: "DUPLICATE_FINDING_ID" };
+    }
+    findingIds.add(finding.id);
+    if (!expected.includes(finding.file)) {
+      return { accepted: false, reason: "FINDING_OUTSIDE_CHANGED_FILES" };
+    }
+    const diffText = diffByPath.get(finding.file) ?? "";
+    if (!diffText.includes(finding.evidenceSnippet)) {
+      return { accepted: false, reason: "FINDING_EVIDENCE_NOT_IN_DIFF" };
+    }
+    const diffLines = diffText.split("\n");
+    if (finding.lineStart > diffLines.length || finding.lineEnd > diffLines.length) {
+      return { accepted: false, reason: "FINDING_LINE_RANGE_OUTSIDE_DIFF" };
+    }
+  }
+
+  const hasBlockingFinding = parsed.data.findings.some(
+    (finding) => finding.severity === "BLOCKER" || finding.severity === "MAJOR",
+  );
+  if (parsed.data.verdict === "APPROVED" && hasBlockingFinding) {
+    return { accepted: false, reason: "APPROVED_WITH_BLOCKING_FINDINGS" };
+  }
+  if (parsed.data.verdict === "REJECTED" && !hasBlockingFinding) {
+    return { accepted: false, reason: "REJECTED_WITHOUT_BLOCKING_FINDING" };
+  }
+  if (parsed.data.limitations.length > 0 && parsed.data.verdict === "APPROVED") {
+    return { accepted: false, reason: "APPROVED_WITH_UNRESOLVED_LIMITATIONS" };
+  }
+  if (Object.values(parsed.data.policyChecks).some((passed) => passed !== true)) {
+    return { accepted: false, reason: "REQUIRED_POLICY_REVIEW_INCOMPLETE" };
+  }
+
+  const canonical = stableJson({
+    verdict: parsed.data.verdict,
+    summary: parsed.data.summary,
+    reviewedFiles: [...parsed.data.reviewedFiles].sort(),
+    findings: parsed.data.findings,
+    limitations: parsed.data.limitations,
+    policyChecks: parsed.data.policyChecks,
+  });
+  return {
+    accepted: true,
+    review: parsed.data,
+    evidenceDigest: createHash("sha256").update(canonical, "utf8").digest("hex"),
+  };
+}
