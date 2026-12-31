@@ -121,7 +121,7 @@ jobs:
         run: |
           python3 -m py_compile scripts/vps/deploy_dev_release.py scripts/vps/dev_ci_watcher.py scripts/vps/dev_source_only_release_gate.py
           bash -n scripts/vps/dev_ssh_gate.sh
-          PYTHONPATH=scripts/vps python3 -B -m unittest -q test_dev_source_only_release_gate test_dev_ci_watcher_source_only test_pr2081_premerge_admission test_pr2081_premerge_executor test_dev_rollback_identity test_dev_baseline_recovery_admission
+          PYTHONPATH=scripts/vps python3 -B -m unittest -q test_dev_source_only_release_gate test_dev_ci_watcher_source_only test_pr2081_premerge_admission test_pr2081_premerge_executor test_dev_rollback_identity test_dev_baseline_recovery_admission test_dev_recovery_ingress_fence
       - name: Verify actual Actions Compare bearer syntax without network
         env:
           GITHUB_COMPARE_TOKEN: ${{ github.token }}

@@ -99,3 +99,47 @@ proof. A later reviewed integration must consume the evidence under the
 same fence and preserve original identity on failure. No direct Docker
 activation, general unattended watcher activation, or PROD permission.
 The normal admission grant for PR #2081 remains separate.
+
+## Target ingress enforcement adapter (local-first follow-up)
+`scripts/vps/dev_recovery_ingress_fence.py` installs an atomic nftables
+inet input rule in the **exact existing DEV container network namespace**
+under the normal exclusive release lock. It denies every TCP connection
+to the bound API port, including direct Docker IP, proxy, and loopback,
+so canonical-publication, custody-handoff and custody-adapter HTTP routes
+on that runtime cannot circumvent it by using a different path. It first
+checks DEV identity, a private namespace, image/container ID, port binding
+and background-disabled profile. The rule receipt is read back from the
+kernel and bound to the namespace and immutable container/image identity;
+a duplicate or changed table is denied, and the adapter never deletes an
+unbound table or automatically removes a fence on an ambiguous failure.
+No host-wide firewall rule or protected-container mutation is used.
+
+This primitive is **not yet the complete operational recovery adapter**.
+The exact namespace rule only fences the selected runtime. It is not
+proof against a different runtime, direct DB writer, in-flight request
+already inside the process, or a file/lease/command re-drive; it cannot
+survive destruction of the namespace. The gate must continue to deny
+recovery until alternate DEV admissions (including the OAuth/MCP gateway
+and canary), the authoritative persistent-work census, and a replacement
+start barrier under the same release lock are proven. Never convert this
+transport receipt into `blocks_new_work=true` or a recovery context until
+these are independently verified. Do not run acquire against a live
+runtime with nonterminal work. Do not reopen failed cutover traffic using
+a name-only rollback; preserve the exact target identity and existing
+review/CI requirements. The baseline image pin and existing admission
+and rollback verifiers are unchanged. No new network, service, PR or
+release approval layer is introduced.
+
+Local-first evidence (2026-12-31): the exact checkpoint worktree at
+02fecd943b14f014392844538dec76b6c9fcef43 was used. The live target identity
+and DEV profile were verified read-only. A disposable Linux network
+namespace on the existing VPS confirmed the same kernel ruleset denies
+new IPv4 and IPv6 TCP connections on 8080, leaves 8081 reachable, rejects
+duplicate table creation, and restores the port only after exact table
+removal. No rule was installed in the live target. Read-only DEV role
+census found nonterminal engine and bridge work; no status was altered.
+This is source/isolated-kernel evidence, not native receipt or live
+recovery. Prior unaffected 80/80 regression and image build retained.
+SOP_READ: ChatGPT, job PR2085/PR2081 recovery, CST Global Development SOP
+v1.2.0 and communication SOP v1.1, canonical develop 055bd275; AGENTS
+and PR runbook reviewed; DEV only, no merge/PROD/OTP/data/other workers.
