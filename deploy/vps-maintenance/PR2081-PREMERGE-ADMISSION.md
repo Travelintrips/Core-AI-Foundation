@@ -81,3 +81,21 @@ review and CI before installation.
 Reviewer pagination conservatively denies a full last page when an
 additional terminal page is not available. This is a safe false-negative
 rather than acceptance of incomplete review evidence.
+
+## Unknown-baseline recovery admission (source-only)
+
+The separate recovery admission verifier evaluates evidence for the exact
+current develop baseline and immutable image, without changing the normal
+executor's exact-baseline check. A transient zero count alone is not a fence:
+require an authenticated, exclusive fence blocking new work, fresh zero
+counts including unreconciled jobs, and independently reviewed rollback.
+Bind the immutable previous runtime identity/profile and fence/rollback
+receipt hashes to a short-lived distinct custodian review using a context
+digest, not public host details. Re-read that context under the release lock.
+The verifier returns evidence only, never deploy authority. An operational
+adapter providing authenticated fencing and rollback readback is still
+required; do not use synthetic results or caller-supplied claims as live
+proof. A later reviewed integration must consume the evidence under the
+same fence and preserve original identity on failure. No direct Docker
+activation, general unattended watcher activation, or PROD permission.
+The normal admission grant for PR #2081 remains separate.
