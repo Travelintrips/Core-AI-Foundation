@@ -77,3 +77,13 @@ class BarrierTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "NOT_IDLE"):
             PostDrainWriteBarrier(c).acquire()
         c.connection.rollback.assert_not_called()
+
+    def test_order_independent_but_no_duplicates(self):
+        c = self.cursor()
+        c.fetchall.return_value = [(name,) for name in reversed(TABLES)]
+        with patch("dev_recovery_db_write_barrier.visible_counts", return_value={"work": 0}):
+            barrier = PostDrainWriteBarrier(c)
+            barrier.acquire()
+            c.fetchall.return_value = [(name,) for name in TABLES] + [(TABLES[0],)]
+            with self.assertRaisesRegex(BarrierDenied, "LOCK_SCOPE_UNVERIFIED"):
+                barrier.readback()

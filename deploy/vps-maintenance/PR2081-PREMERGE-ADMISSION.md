@@ -224,3 +224,54 @@ taken. This barrier is therefore not operational on the current DEV role.
 A reviewed, existing authorized migration/custody path for a narrowly
 scoped persistent pre-drain admission mechanism remains necessary.
 Neither the visible counts nor the isolated barrier is a release grant.
+
+### Persistent DEV admission migration (source/isolated only)
+
+The previous advisory-lock suggestion would release on connection loss.
+Instead the new DEV-only migration creates a single private, initially
+inactive durable state row. The existing postgres custodian (not the
+runtime) controls exact generation + attempt activation/release. Guarded
+writers take a shared lock on that state row through transaction commit;
+activation NOWAIT rejects any in-flight pre-fence writer. A dropped
+coordinator connection does not reopen admission. Runtime receives no
+new grants; unexpected default ACLs abort the complete migration.
+
+Seven enumerated AI Core workload tables receive row and truncate
+triggers, including coding tasks in addition to runs, jobs, autonomous,
+bridge commands, publication intents, workflow executions. Identity/OTP,
+presence, responses and business tables are not changed. Active gate
+denies new admission and re-drive, same-status claim replacement,
+autonomous cycle reservation, deletion and truncate. Explicit passive
+EVENT_BINDING records without assignment/claim keys, bounded renewal of
+an existing unexpired same-token bridge claim, and narrow existing
+terminal transitions (with immutable admission fields) can continue.
+This is conservative: some intermediate nonterminal updates will be
+refused and must be reconciled through existing authorized paths, not
+forced to terminal. It cannot prove file/socket/direct side-effect or
+unenumerated table coverage; no complete-admission receipt is emitted.
+
+Custodian readback checks the exact 14 enabled-always triggers on the
+seven fixed relations plus active attempt/generation. Scope remains
+CST_DEV_ENUMERATED_PERSISTENT_ADMISSION_ONLY. It is not a global fence,
+release grant, or native receipt. Recheck before each cutover step;
+privileged owner mutations are outside the runtime guard.
+
+Disposable PostgreSQL 17.12 (no network, no live credentials, existing
+image, temporary socket/data) proved six scenario groups: atomic refusal
+of unexpected default ACL; owner-only activation and NOWAIT contention;
+exact layout/readback and disabled trigger denial; persistent rejection
+of all seven inserts, re-drive, delete, truncate, replica bypass, missing
+singleton and stale repeatable-read snapshot; passive/presence/auth and
+same-token renewal/terminal completion paths; exact generation/attempt
+release. Reproduce:
+CST_TEST_ISOLATED_PG=1 PYTHONPATH=scripts/vps python3 -B scripts/vps/dev_recovery_admission_fence_disposable_test.py
+Eleven focused offline tests passed as well. Live read-only catalog
+shows seven target relations owned by postgres with RLS and runtime
+without TRIGGER/TRUNCATE privilege or owner membership; no postgres
+default ACL for the relevant schema/global table/function types and
+no live fence state object. Nine visible explicit passive bindings
+had source chatgpt-mcp-events and no claim keys. This does not prove
+owner migration authorization or old/runtime-independent non-DB
+admission coverage. No migration, trigger, grant, row or live runtime
+change was made. Existing independent exact-source review and official
+custodian migration mechanism remain mandatory before installation.

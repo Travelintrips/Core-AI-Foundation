@@ -105,7 +105,7 @@ def verify_fixture(connect, psycopg):
         print("REAL_PG17_CURRENT_DEV_GRANT_SHAPE_DENIES_BARRIER=PASS", flush=True)
 
 
-def main():
+def main(verify=verify_fixture):
     require(os.environ.get("CST_TEST_ISOLATED_PG") == "1", "explicit fixture opt-in required")
     import psycopg
     root = tempfile.mkdtemp(prefix="pr2085-pg-")
@@ -142,7 +142,7 @@ def main():
             time.sleep(1)
         else:
             raise RuntimeError("fixture unavailable")
-        verify_fixture(connect, psycopg)
+        verify(connect, psycopg)
     finally:
         if cid:
             cmd("docker", "rm", "-f", cid)

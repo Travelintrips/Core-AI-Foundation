@@ -116,7 +116,9 @@ class PostDrainWriteBarrier:
     def readback(self):
         require(self.pid is not None, "DB_BARRIER_NOT_ACQUIRED")
         require(identity(self.cursor) == self.pid, "DB_BARRIER_BACKEND_CHANGED")
-        require(held_tables(self.cursor) == TABLES, "DB_BARRIER_LOCK_SCOPE_UNVERIFIED")
+        actual = held_tables(self.cursor)
+        require(len(actual) == len(TABLES) and set(actual) == set(TABLES),
+                "DB_BARRIER_LOCK_SCOPE_UNVERIFIED")
         require(identity(self.cursor) == self.pid, "DB_BARRIER_BACKEND_CHANGED")
         return {"scope": "CST_DEV_ENUMERATED_POST_DRAIN_WRITE_LOCKS_ONLY",
                 "backend_pid": self.pid[0], "virtual_transaction": self.pid[1], "relations": list(TABLES),
