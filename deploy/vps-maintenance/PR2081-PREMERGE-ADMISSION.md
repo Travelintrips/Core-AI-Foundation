@@ -68,7 +68,7 @@ A separately verified baseline recovery is required.
 
 The exact current develop baseline artifact has now been built and verified:
 commit 055bd275a7e3a6b907576e2a505274a26874a888, immutable image
-sha256:9c88ebaf29f5b6f928e6b05684a0fd975cd4d50a16a00ebae0a458e615ad0384.
+sha256:f393f29ce111c57bcf7791f5e45125f5b672fbf6c6cbe52f6db73a2cc4ed2089.
 The executor pins that SHA and image ID together, not the historical 0f9f3508
 runtime. The build was artifact-only with official CI Verify and DEV Fast
 Verify at the same SHA; the embedded marker was extracted without networking.

@@ -11,7 +11,7 @@ import re
 from datetime import timedelta
 from pr2081_premerge_admission import BASE, CUSTODIAN, REPO, Denied, instant, require
 
-TARGET_IMAGE = "sha256:9c88ebaf29f5b6f928e6b05684a0fd975cd4d50a16a00ebae0a458e615ad0384"
+TARGET_IMAGE = "sha256:f393f29ce111c57bcf7791f5e45125f5b672fbf6c6cbe52f6db73a2cc4ed2089"
 SCOPE = "CST_DEV_BASELINE_RECOVERY_EVIDENCE_V1"
 IDENTITY_FIELDS = frozenset(("runtime_id", "runtime_image", "runtime_profile_sha256",
                              "fence_receipt_sha256", "rollback_receipt_sha256"))

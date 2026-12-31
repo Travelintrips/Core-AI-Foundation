@@ -14,7 +14,7 @@ class ExecutorTests(unittest.TestCase):
           "session_secret":"synthetic-"+"x"*32,"github_read_token":"synthetic-token",
           "reviewer_public_key":"-----BEGIN PUBLIC KEY-----\nsynthetic\n-----END PUBLIC KEY-----"}
         self.env=e.config_env(self.cfg)
-        self.snap={"core-ai-dev":("id","sha256:9c88ebaf29f5b6f928e6b05684a0fd975cd4d50a16a00ebae0a458e615ad0384","start")}
+        self.snap={"core-ai-dev":("id","sha256:f393f29ce111c57bcf7791f5e45125f5b672fbf6c6cbe52f6db73a2cc4ed2089","start")}
     def die(self,reason,fn):
         with self.assertRaisesRegex(Denied,reason): fn()
     def test_baseline_unknown_no_go(self):

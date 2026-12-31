@@ -28,7 +28,7 @@ NETWORK = "cst-pr2081-review-only"
 # The only acceptable shared baseline is the exact CI-green develop
 # commit and immutable image produced by the verified recovery build.
 BASELINE = admission.BASE
-BASELINE_IMAGE = "sha256:9c88ebaf29f5b6f928e6b05684a0fd975cd4d50a16a00ebae0a458e615ad0384"
+BASELINE_IMAGE = "sha256:f393f29ce111c57bcf7791f5e45125f5b672fbf6c6cbe52f6db73a2cc4ed2089"
 DEV_PROJECT = "xssrfshdrtdfupgqwfdw"
 INSTALL = Path("/usr/local/sbin/cst-pr2081-premerge-executor.py")
 CONFIG = Path("/etc/cst/pr2081-premerge-executor.json")
