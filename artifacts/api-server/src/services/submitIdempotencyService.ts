@@ -36,29 +36,101 @@ export interface IdempotencyClaimResult {
 }
 
 /**
- * Idempotent DDL: creates ai_submit_idempotency table + index if absent.
+ * Verifies migration-owned idempotency schema and performs DML-only cleanup.
  * Called once at server startup inside app.listen(). Never throws.
  */
 export async function ensureSubmitIdempotencyTable(): Promise<void> {
   try {
-    await db.execute(sql`
-      CREATE TABLE IF NOT EXISTS ai_platform.ai_submit_idempotency (
-        fingerprint   TEXT PRIMARY KEY,
-        project_id    TEXT,
-        response_data JSONB NOT NULL DEFAULT '{}'::jsonb,
-        created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-        expires_at    TIMESTAMPTZ NOT NULL
-      )
+    // The table and index are provisioned by migrations. The runtime database
+    // role has DML access but is not the owner, so startup must never run DDL.
+    const schema = await db.execute(sql`
+      SELECT
+        EXISTS (
+          SELECT 1
+          FROM pg_catalog.pg_class AS relation
+          JOIN pg_catalog.pg_namespace AS namespace
+            ON namespace.oid = relation.relnamespace
+          WHERE namespace.nspname = 'ai_platform'
+            AND relation.relname = 'ai_submit_idempotency'
+            AND relation.relkind = 'r'
+        ) AS table_exists,
+        EXISTS (
+          SELECT 1
+          FROM pg_catalog.pg_index AS idx
+          JOIN pg_catalog.pg_class AS relation
+            ON relation.oid = idx.indrelid
+          JOIN pg_catalog.pg_namespace AS namespace
+            ON namespace.oid = relation.relnamespace
+          JOIN pg_catalog.pg_class AS index_relation
+            ON index_relation.oid = idx.indexrelid
+          WHERE namespace.nspname = 'ai_platform'
+            AND relation.relname = 'ai_submit_idempotency'
+            AND index_relation.relname = 'ai_submit_idempotency_expires_at_idx'
+        ) AS expires_index_exists,
+        COALESCE((
+          SELECT has_table_privilege(relation.oid, 'SELECT')
+          FROM pg_catalog.pg_class AS relation
+          JOIN pg_catalog.pg_namespace AS namespace
+            ON namespace.oid = relation.relnamespace
+          WHERE namespace.nspname = 'ai_platform'
+            AND relation.relname = 'ai_submit_idempotency'
+            AND relation.relkind = 'r'
+        ), FALSE) AS can_select,
+        COALESCE((
+          SELECT has_table_privilege(relation.oid, 'INSERT')
+          FROM pg_catalog.pg_class AS relation
+          JOIN pg_catalog.pg_namespace AS namespace
+            ON namespace.oid = relation.relnamespace
+          WHERE namespace.nspname = 'ai_platform'
+            AND relation.relname = 'ai_submit_idempotency'
+            AND relation.relkind = 'r'
+        ), FALSE) AS can_insert,
+        COALESCE((
+          SELECT has_table_privilege(relation.oid, 'UPDATE')
+          FROM pg_catalog.pg_class AS relation
+          JOIN pg_catalog.pg_namespace AS namespace
+            ON namespace.oid = relation.relnamespace
+          WHERE namespace.nspname = 'ai_platform'
+            AND relation.relname = 'ai_submit_idempotency'
+            AND relation.relkind = 'r'
+        ), FALSE) AS can_update,
+        COALESCE((
+          SELECT has_table_privilege(relation.oid, 'DELETE')
+          FROM pg_catalog.pg_class AS relation
+          JOIN pg_catalog.pg_namespace AS namespace
+            ON namespace.oid = relation.relnamespace
+          WHERE namespace.nspname = 'ai_platform'
+            AND relation.relname = 'ai_submit_idempotency'
+            AND relation.relkind = 'r'
+        ), FALSE) AS can_delete
     `);
-    await db.execute(sql`
-      CREATE INDEX IF NOT EXISTS ai_submit_idempotency_expires_at_idx
-        ON ai_platform.ai_submit_idempotency (expires_at)
-    `);
-    // Purge expired rows on startup (best-effort)
+    const schemaRow = schema.rows?.[0] as
+      | {
+          table_exists?: boolean;
+          expires_index_exists?: boolean;
+          can_select?: boolean;
+          can_insert?: boolean;
+          can_update?: boolean;
+          can_delete?: boolean;
+        }
+      | undefined;
+    if (schemaRow?.table_exists !== true || schemaRow.expires_index_exists !== true) {
+      throw new Error("AI_SUBMIT_IDEMPOTENCY_SCHEMA_NOT_MIGRATED");
+    }
+    if (
+      schemaRow.can_select !== true ||
+      schemaRow.can_insert !== true ||
+      schemaRow.can_update !== true ||
+      schemaRow.can_delete !== true
+    ) {
+      throw new Error("AI_SUBMIT_IDEMPOTENCY_RUNTIME_DML_PRIVILEGES_MISSING");
+    }
+
+    // Purge expired rows on startup (best-effort DML only).
     await db.execute(sql`
       DELETE FROM ai_platform.ai_submit_idempotency WHERE expires_at < NOW()
     `);
-    logger.info("[submit-idempotency] Table ensured");
+    logger.info("[submit-idempotency] Migration-owned table verified");
   } catch (err) {
     logger.warn({ err }, "[submit-idempotency] Startup table ensure failed (non-blocking)");
   }

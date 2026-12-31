@@ -1,7 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
 
+const claimMocks = vi.hoisted(() => ({
+  execute: vi.fn(async (_query: unknown) => ({ rows: [] })),
+}));
+
+vi.mock("../codingControlBridgeSchemaService.js", () => ({
+  ensureCodingControlBridgeTables: vi.fn(async () => undefined),
+}));
 vi.mock("@workspace/db", () => ({
-  db: {},
+  db: { execute: claimMocks.execute },
   aiCodingBridgeCommandsTable: {},
   aiCodingBridgePresenceTable: {},
   aiCodingBridgeResponsesTable: {},
@@ -314,7 +321,8 @@ describe("coding bridge transaction owner context", () => {
     expect(source).toContain("function isDedicatedDeepSeekChatReview");
     expect(source).toContain('input.metadata?.["capability"] === "deepseek:review"');
     expect(source).toContain('input.metadata?.["devOnly"] === true');
-    expect(source).toContain("if (!isDedicatedDeepSeekChatReview(input))");
+    expect(source).toContain("metadata: metadataJson");
+    expect(source).toContain("if (!isDedicatedDeepSeekChatReview({ ...input, metadata: metadataJson }))");
     expect(source).toContain("void ensureGcpCodingWorkerStarted().catch(() => undefined)");
     expect(source).toContain("function isDeepSeekReviewResponse");
     expect(source).toContain("if (!isDeepSeekReviewResponse(input.metadata))");
@@ -386,7 +394,106 @@ describe("bridge terminal callback atomicity contract", () => {
   });
 });
 
+describe("DeepSeek VPS profile routing gate", () => {
+  it("keeps the DELL worker identity while accepting only the two isolated browser profiles", async () => {
+    const { readFileSync } = await import("node:fs");
+    const source = readFileSync(
+      new URL("../localCodingControlBridgeService.ts", import.meta.url),
+      "utf8",
+    );
+    expect(source).toContain('isDeepSeekReviewBinding(input.assignedClientId, input.metadata?.["browserProfile"])');
+    expect(source).toContain('const DEEPSEEK_BROWSER_PROFILES = ["deepseek-dev", "deepseek-vps-dev"] as const');
+    expect(source).toContain('input.metadata?.["assignedClientId"] === input.assignedClientId');
+    expect(source).not.toContain('input.assignedClientId === "openclaw-vps-main"');
+  });
+
+  it("binds one-shot claim to the exact two profile values and preserves read-only controls", async () => {
+    const { readFileSync } = await import("node:fs");
+    const source = readFileSync(
+      new URL("../localCodingControlBridgeService.ts", import.meta.url),
+      "utf8",
+    );
+    const start = source.indexOf("export async function claimCodingBridgeCommand");
+    const end = source.indexOf("// Only a worker holding the active command claim", start);
+    const claim = source.slice(start, end);
+    expect(claim).toContain("browserProfile' IN ('deepseek-dev', 'deepseek-vps-dev')");
+    expect(claim).toContain("noTools' = 'true'");
+    expect(claim).toContain("noApi' = 'true'");
+    expect(claim).toContain("task_id IS NOT NULL");
+  });
+});
+
+describe("DeepSeek callback attestation gate", () => {
+  it("verifies the Ed25519 receipt inside the terminal transaction before persisting COMPLETED", async () => {
+    const { readFileSync } = await import("node:fs");
+    const source = readFileSync(
+      new URL("../localCodingControlBridgeService.ts", import.meta.url),
+      "utf8",
+    );
+    expect(source).toContain("verifyDeepSeekReviewAttestation({");
+    expect(source).toContain('if (!valid) throw new Error("DEEPSEEK_REVIEW_ATTESTATION_INVALID")');
+    expect(source).toContain("reviewAttestationVerified: true");
+    expect(source).toContain("external_command_id");
+  });
+});
+
 describe("DeepSeek one-shot claim isolation", () => {
+  it("compiles only the scoped RPC into the actual exact DEV claim SQL", async () => {
+    const { PgDialect } = await import("drizzle-orm/pg-core");
+    const { claimCodingBridgeCommand } = await import("../localCodingControlBridgeService.js");
+    const commandId = "2ac2b8ff-9247-464a-8855-8526f990f390";
+    vi.stubEnv("APP_ENV", "development");
+    vi.stubEnv("AI_DEV_DEEPSEEK_ONE_SHOT_COMMAND_ID", commandId);
+    vi.stubEnv("AI_DEV_DEEPSEEK_ONE_SHOT_WORKER_ID", "openclaw-pc-worker-dev");
+    claimMocks.execute.mockClear();
+    try {
+      expect(await claimCodingBridgeCommand({
+        clientId: "openclaw-pc-worker-dev", targetCommandId: commandId, deepSeekReviewOneShot: true,
+      })).toBeNull();
+      expect(claimMocks.execute).toHaveBeenCalledTimes(1);
+      const query = new PgDialect().sqlToQuery(claimMocks.execute.mock.calls[0]![0] as import("drizzle-orm").SQL);
+      expect(query.sql).toContain("NOT ai_platform.is_dev_bridge_command_reconciled(ai_coding_bridge_commands.id)");
+      expect(query.sql).not.toContain("ai_coding_bridge_reconciliation_ledger");
+      expect(query.sql).toContain("FOR UPDATE SKIP LOCKED");
+      expect(query.params).toContain(commandId);
+      claimMocks.execute.mockClear();
+      await expect(claimCodingBridgeCommand({
+        clientId: "openclaw-pc-worker-dev", targetCommandId: "3ac2b8ff-9247-464a-8855-8526f990f390", deepSeekReviewOneShot: true,
+      })).rejects.toThrow("DEEPSEEK_ONE_SHOT_AUTHORIZATION_MISMATCH");
+      expect(claimMocks.execute).not.toHaveBeenCalled();
+      expect(await claimCodingBridgeCommand({ clientId: "ordinary-worker" })).toBeNull();
+      const generic = new PgDialect().sqlToQuery(claimMocks.execute.mock.calls[0]![0] as import("drizzle-orm").SQL);
+      expect(generic.sql).toContain("ai_coding_bridge_reconciliation_ledger");
+      expect(generic.sql).not.toContain("is_dev_bridge_command_reconciled");
+      expect(generic.sql).toContain("COALESCE(metadata_json ->> 'capability', '') = 'deepseek:review'");
+      expect(generic.params).toContain("openclaw-pchp-dev");
+      claimMocks.execute.mockClear();
+      vi.stubEnv("AI_DEV_DEEPSEEK_ONE_SHOT_WORKER_ID", "openclaw-pchp-dev");
+      await expect(claimCodingBridgeCommand({
+        clientId: "openclaw-pc-worker-dev", targetCommandId: commandId, deepSeekReviewOneShot: true,
+      })).rejects.toThrow("DEEPSEEK_ONE_SHOT_AUTHORIZATION_MISMATCH");
+      expect(claimMocks.execute).not.toHaveBeenCalled();
+      expect(await claimCodingBridgeCommand({
+        clientId: "openclaw-pchp-dev", targetCommandId: commandId, deepSeekReviewOneShot: true,
+      })).toBeNull();
+      const pchp = new PgDialect().sqlToQuery(claimMocks.execute.mock.calls[0]![0] as import("drizzle-orm").SQL);
+      expect(pchp.params).toContain("openclaw-pchp-dev");
+      expect(pchp.sql).toContain("browserProfile' = 'deepseek-vps-dev'");
+      expect(pchp.sql).not.toContain("browserProfile' IN ('deepseek-dev', 'deepseek-vps-dev')");
+      expect(pchp.sql).not.toContain("ai_coding_bridge_reconciliation_ledger");
+      claimMocks.execute.mockClear();
+      vi.stubEnv("AI_DEV_DEEPSEEK_ONE_SHOT_WORKER_ID", "openclaw-vps-main");
+      await expect(claimCodingBridgeCommand({
+        clientId: "openclaw-vps-main", targetCommandId: commandId, deepSeekReviewOneShot: true,
+      })).rejects.toThrow("DEEPSEEK_ONE_SHOT_AUTHORIZATION_MISMATCH");
+      expect(claimMocks.execute).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+      claimMocks.execute.mockClear();
+    }
+  });
+
+
   it("requires the explicit DEV one-shot flag and exact configured command id", async () => {
     const { readFileSync } = await import("node:fs");
     const source = readFileSync(
@@ -394,7 +501,7 @@ describe("DeepSeek one-shot claim isolation", () => {
       "utf8",
     );
     expect(source).toContain('process.env["AI_DEV_DEEPSEEK_ONE_SHOT_COMMAND_ID"]?.trim()');
-    expect(source).toContain('parsed.data.clientId === "openclaw-pc-worker-dev"');
+    expect(source).toContain('parsed.data.clientId === configuredDeepSeekOneShotWorkerId()');
     expect(source).toContain("deepSeekReviewOneShot: deepSeekOneShotClaim");
     expect(source).toContain('process.env["AI_DEV_SAFE_WORKERS_ENABLED"] !== "true"');
     expect(source).toContain('process.env["AI_DISPATCHER_ENABLED"] !== "true"');
@@ -410,19 +517,35 @@ describe("DeepSeek one-shot claim isolation", () => {
     const end = source.indexOf("// Only a worker holding the active command claim", start);
     const claim = source.slice(start, end);
     expect(claim).toContain("deepSeekReviewOneShot?: boolean");
+    // An exact DEV one-shot uses the migration-owned narrow read RPC rather
+    // than referencing the SELECT-denied ledger directly. The existing generic
+    // predicate stays unchanged outside this bounded path.
+    expect(claim).toContain("AND ${deepSeekOneShot");
+    expect(claim).toContain("? sql`NOT ai_platform.is_dev_bridge_command_reconciled(ai_coding_bridge_commands.id)`");
+    expect(claim).toContain(": sql`NOT EXISTS (");
     for (const fragment of [
       "source = 'ai-core-chat'",
       "command_type = 'EXTERNAL_AGENT_WORK'",
       "task_id IS NOT NULL",
-      "assignedClientId' = 'openclaw-pc-worker-dev'",
+      "assignedClientId' = ${configuredOneShotWorkerId}::text",
       "capability' = 'deepseek:review'",
       "devOnly' = 'true'",
       "reviewType' = 'ADVISORY_READ_ONLY'",
-      "browserProfile' = 'deepseek-dev'",
+      "browserProfile' IN ('deepseek-dev', 'deepseek-vps-dev')",
       "noTools' = 'true'",
       "noApi' = 'true'",
       "metadata_json ->> 'taskId' = task_id::text",
-      "external_command_id ~ ('^deepseek-review:' || task_id::text || ':[1-2]$')",
+      "metadata_json ->> 'expectedPromptSha256' ~ '^[0-9a-f]{64}$'",
+      "metadata_json ->> 'promptMarker' ~ '^CST_DEEPSEEK_REVIEW_[A-F0-9]{16}$'",
+      "metadata_json ->> 'headSha' ~ '^[0-9a-f]{40}$'",
+      "COALESCE(metadata_json ->> 'sourceSha', metadata_json ->> 'headSha') = metadata_json ->> 'headSha'",
+      "instruction LIKE '%' || (metadata_json ->> 'headSha') || '%'",
+      "instruction LIKE '%diff --git a/%'",
+      "instruction ILIKE '%test evidence%'",
+      "external_command_id ~ ('^deepseek-review:' || task_id::text || ':[1-5]$')",
+      "input.targetCommandId !== configuredOneShotCommandId",
+      "if (deepSeekOneShot && (",
+      "AND status = 'RECEIVED'",
     ]) expect(claim).toContain(fragment);
   });
 });

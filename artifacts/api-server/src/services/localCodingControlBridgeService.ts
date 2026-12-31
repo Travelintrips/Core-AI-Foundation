@@ -32,30 +32,37 @@ import { issueVerifiedDevSopCheckpoint, parseDevSopCheckpointIntent } from "./de
 import { assertGpt02PartialAtomicQueueAdmission, buildGpt02PartialFromVerifiedSop, gpt02PartialFeatureAllowed, type Gpt02AtomicWakeProof } from "./gpt02PersistedPartialCheckpoint.js";
 import { assertNoSelfAttestedCheckpoint } from "./devCheckpointClaimGuard.js";
 import { codingBridgeTerminalEventPredicate, codingBridgeSignedCheckpointCandidatePredicate } from "./codingBridgeTerminalEventPredicate.js";
+import { configuredDeepSeekOneShotWorkerId, DEEPSEEK_PCHP_WORKER_ID, DEEPSEEK_REVIEW_WORKER_ID, isDeepSeekReviewBinding, verifyDeepSeekReviewAttestation } from "./deepSeekReviewAttestation.js";
 
 const DEFAULT_LEASE_SECONDS = 180;
+
+const DEEPSEEK_BROWSER_PROFILES = ["deepseek-dev", "deepseek-vps-dev"] as const;
+
+function isSupportedDeepSeekBrowserProfile(value: unknown): boolean {
+  return typeof value === "string" &&
+    (DEEPSEEK_BROWSER_PROFILES as readonly string[]).includes(value);
+}
 
 function isDedicatedDeepSeekChatReview(input: {
   assignedClientId?: string | null;
   commandType?: string;
   metadata?: Record<string, unknown>;
 }): boolean {
-  return input.assignedClientId === "openclaw-pc-worker-dev" &&
+  return isDeepSeekReviewBinding(input.assignedClientId, input.metadata?.["browserProfile"]) &&
+    input.metadata?.["assignedClientId"] === input.assignedClientId &&
     input.commandType === "EXTERNAL_AGENT_WORK" &&
     input.metadata?.["capability"] === "deepseek:review" &&
     input.metadata?.["devOnly"] === true &&
     input.metadata?.["reviewType"] === "ADVISORY_READ_ONLY" &&
-    input.metadata?.["browserProfile"] === "deepseek-dev" &&
     input.metadata?.["noTools"] === true &&
     input.metadata?.["noApi"] === true;
 }
 
 function isDeepSeekReviewResponse(metadata?: Record<string, unknown>): boolean {
-  return metadata?.["workerId"] === "openclaw-pc-worker-dev" &&
+  return isDeepSeekReviewBinding(metadata?.["workerId"], metadata?.["browserProfile"]) &&
     metadata?.["capability"] === "deepseek:review" &&
     metadata?.["reviewType"] === "ADVISORY_READ_ONLY" &&
-    metadata?.["apiUsed"] === false &&
-    metadata?.["browserProfile"] === "deepseek-dev";
+    metadata?.["apiUsed"] === false;
 }
 const MAX_LEASE_SECONDS = 300;
 const DEFAULT_COMMAND_LEASE_SECONDS = 300;
@@ -374,7 +381,7 @@ export async function submitCodingBridgeCommand(input: {
     }
     // A typed, read-only DeepSeek browser review runs on its assigned DELL worker.
     // Do not start a GCP coding VM for this bounded local reviewer command.
-    if (!isDedicatedDeepSeekChatReview(input)) {
+    if (!isDedicatedDeepSeekChatReview({ ...input, metadata: metadataJson })) {
       void ensureGcpCodingWorkerStarted().catch(() => undefined);
     }
   }
@@ -562,22 +569,21 @@ async function publishPersistedCodingBridgeResponse(response: typeof aiCodingBri
   const responseHintsDeepSeekReview =
     input.metadata?.["capability"] === "deepseek:review" ||
     input.metadata?.["reviewType"] === "ADVISORY_READ_ONLY" ||
-    input.metadata?.["browserProfile"] === "deepseek-dev" ||
-    input.metadata?.["workerId"] === "openclaw-pc-worker-dev";
+    isSupportedDeepSeekBrowserProfile(input.metadata?.["browserProfile"]) ||
+    input.metadata?.["workerId"] === DEEPSEEK_REVIEW_WORKER_ID;
   const persistedRecord = typeof persistedMetadata === "object" && persistedMetadata !== null &&
     !Array.isArray(persistedMetadata) ? persistedMetadata as Record<string, unknown> : {};
   const hasPersistedDeepSeekReviewHint =
-    persistedRecord["assignedClientId"] === "openclaw-pc-worker-dev" ||
+    persistedRecord["assignedClientId"] === DEEPSEEK_REVIEW_WORKER_ID ||
     persistedRecord["capability"] === "deepseek:review" ||
     persistedRecord["reviewType"] === "ADVISORY_READ_ONLY" ||
-    persistedRecord["browserProfile"] === "deepseek-dev";
+    isSupportedDeepSeekBrowserProfile(persistedRecord["browserProfile"]);
   const isPersistedDeepSeekReview = persistedCommand.source === "ai-core" &&
     persistedCommand.commandType === "EXTERNAL_AGENT_WORK" &&
-    persistedRecord["assignedClientId"] === "openclaw-pc-worker-dev" &&
+    isDeepSeekReviewBinding(persistedRecord["assignedClientId"], persistedRecord["browserProfile"]) &&
     persistedRecord["capability"] === "deepseek:review" &&
     persistedRecord["devOnly"] === true &&
     persistedRecord["reviewType"] === "ADVISORY_READ_ONLY" &&
-    persistedRecord["browserProfile"] === "deepseek-dev" &&
     persistedRecord["noTools"] === true &&
     persistedRecord["noApi"] === true;
   if (isPersistedDeepSeekReview || hasPersistedDeepSeekReviewHint || responseHintsDeepSeekReview) {
@@ -1072,6 +1078,17 @@ export async function claimCodingBridgeCommand(input: {
   leaseSeconds?: number;
   deepSeekReviewOneShot?: boolean;
 }) {
+  const deepSeekOneShot = input.deepSeekReviewOneShot === true;
+  const configuredOneShotCommandId = process.env["AI_DEV_DEEPSEEK_ONE_SHOT_COMMAND_ID"]?.trim();
+  const configuredOneShotWorkerId = configuredDeepSeekOneShotWorkerId();
+  if (deepSeekOneShot && (
+    process.env["APP_ENV"] !== "development" ||
+    input.clientId !== configuredOneShotWorkerId ||
+    !input.targetCommandId ||
+    input.targetCommandId !== configuredOneShotCommandId
+  )) {
+    throw new Error("DEEPSEEK_ONE_SHOT_AUTHORIZATION_MISMATCH");
+  }
   await ensureCodingControlBridgeTables();
   const leaseSeconds = boundedLeaseSeconds(
     input.leaseSeconds,
@@ -1083,26 +1100,43 @@ export async function claimCodingBridgeCommand(input: {
       SELECT id, metadata_json ->> 'assignedClientId' AS assigned_client_id
       FROM ai_platform.ai_coding_bridge_commands
       WHERE metadata_json ->> 'assignedClientId' = ${input.clientId}::text
-        AND NOT EXISTS (
-          SELECT 1 FROM ai_platform.ai_coding_bridge_reconciliation_ledger AS reconciliation
-          WHERE reconciliation.command_id = ai_coding_bridge_commands.id
-        )
+        AND ${deepSeekOneShot
+          ? sql`NOT ai_platform.is_dev_bridge_command_reconciled(ai_coding_bridge_commands.id)`
+          : sql`NOT EXISTS (
+            SELECT 1 FROM ai_platform.ai_coding_bridge_reconciliation_ledger AS reconciliation
+            WHERE reconciliation.command_id = ai_coding_bridge_commands.id
+          )`}
         AND (${input.targetCommandId ?? null}::uuid IS NULL OR id = ${input.targetCommandId ?? null}::uuid)
+        -- PCHP DeepSeek is a standby for the exact one-shot only. Its existing
+        -- generic ChatGPT wake/tool jobs remain unmodified.
+        AND (${deepSeekOneShot}::boolean OR NOT (
+          metadata_json ->> 'assignedClientId' = ${DEEPSEEK_PCHP_WORKER_ID}::text
+          AND COALESCE(metadata_json ->> 'capability', '') = 'deepseek:review'
+        ))
         AND (
           ${input.deepSeekReviewOneShot !== true}::boolean
           OR (
             source = 'ai-core-chat'
             AND command_type = 'EXTERNAL_AGENT_WORK'
             AND task_id IS NOT NULL
-            AND metadata_json ->> 'assignedClientId' = 'openclaw-pc-worker-dev'
+            AND metadata_json ->> 'assignedClientId' = ${configuredOneShotWorkerId}::text
             AND metadata_json ->> 'capability' = 'deepseek:review'
             AND metadata_json ->> 'devOnly' = 'true'
             AND metadata_json ->> 'reviewType' = 'ADVISORY_READ_ONLY'
-            AND metadata_json ->> 'browserProfile' = 'deepseek-dev'
+            AND ${configuredOneShotWorkerId === DEEPSEEK_PCHP_WORKER_ID
+              ? sql`metadata_json ->> 'browserProfile' = 'deepseek-vps-dev'`
+              : sql`metadata_json ->> 'browserProfile' IN ('deepseek-dev', 'deepseek-vps-dev')`}
             AND metadata_json ->> 'noTools' = 'true'
             AND metadata_json ->> 'noApi' = 'true'
             AND metadata_json ->> 'taskId' = task_id::text
-            AND external_command_id ~ ('^deepseek-review:' || task_id::text || ':[1-2]$')
+            AND metadata_json ->> 'expectedPromptSha256' ~ '^[0-9a-f]{64}$'
+            AND metadata_json ->> 'promptMarker' ~ '^CST_DEEPSEEK_REVIEW_[A-F0-9]{16}$'
+            AND metadata_json ->> 'headSha' ~ '^[0-9a-f]{40}$'
+            AND COALESCE(metadata_json ->> 'sourceSha', metadata_json ->> 'headSha') = metadata_json ->> 'headSha'
+            AND instruction LIKE '%' || (metadata_json ->> 'headSha') || '%'
+            AND instruction LIKE '%diff --git a/%'
+            AND instruction ILIKE '%test evidence%'
+            AND external_command_id ~ ('^deepseek-review:' || task_id::text || ':[1-5]$')
           )
         )
         AND command_type <> 'DEV_CONTINUITY_WATCH'
@@ -1120,13 +1154,22 @@ export async function claimCodingBridgeCommand(input: {
               to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'), false)
           ELSE true END
         AND (
-          status = 'RECEIVED'
+          (
+            ${deepSeekOneShot}::boolean
+            AND status = 'RECEIVED'
+          )
           OR (
-            status = 'PROCESSING'
-            AND COALESCE(
-              NULLIF(metadata_json ->> 'claimLeaseExpiresAt', '')::timestamptz,
-              to_timestamp(0)
-            ) <= NOW()
+            ${!deepSeekOneShot}::boolean
+            AND (
+              status = 'RECEIVED'
+              OR (
+                status = 'PROCESSING'
+                AND COALESCE(
+                  NULLIF(metadata_json ->> 'claimLeaseExpiresAt', '')::timestamptz,
+                  to_timestamp(0)
+                ) <= NOW()
+              )
+            )
           )
         )
       ORDER BY received_at ASC
@@ -1344,6 +1387,7 @@ export async function completeCodingBridgeCommand(input: {
 
   // Command terminal status and durable response must commit together.
   // If insert fails, the PROCESSING claim remains retryable after rollback.
+  let verifiedDeepSeekReview = false;
   const persisted = await db.transaction(async (tx) => {
   const result = await tx.execute(sql`
     UPDATE ai_platform.ai_coding_bridge_commands
@@ -1365,10 +1409,33 @@ export async function completeCodingBridgeCommand(input: {
       AND metadata_json ->> 'assignedClientId' = ${input.clientId}::text
       AND metadata_json ->> 'claimToken' = ${input.claimToken}::text
       AND (metadata_json ->> 'claimLeaseExpiresAt')::timestamptz > NOW()
-    RETURNING id, task_id, source, command_type, metadata_json, received_at
+    RETURNING id, task_id, source, command_type, external_command_id, metadata_json, received_at
   `);
     const row = result.rows?.[0] as Record<string, unknown> | undefined;
     if (!row) return null;
+    const deepSeekCommandMetadata = isRecord(row["metadata_json"]) ? row["metadata_json"] : {};
+    const isDeepSeekReviewCommand =
+      row["source"] === "ai-core-chat" &&
+      row["command_type"] === "EXTERNAL_AGENT_WORK" &&
+      isDeepSeekReviewBinding(deepSeekCommandMetadata["assignedClientId"], deepSeekCommandMetadata["browserProfile"]) &&
+      deepSeekCommandMetadata["capability"] === "deepseek:review" &&
+      deepSeekCommandMetadata["devOnly"] === true &&
+      deepSeekCommandMetadata["reviewType"] === "ADVISORY_READ_ONLY" &&
+      deepSeekCommandMetadata["noTools"] === true &&
+      deepSeekCommandMetadata["noApi"] === true;
+    if (isDeepSeekReviewCommand && verifiedStatus === "COMPLETED") {
+      const valid = verifyDeepSeekReviewAttestation({
+        attestation: details["reviewerAttestation"],
+        commandId: input.commandId,
+        taskId: row["task_id"] ? String(row["task_id"]) : null,
+        externalCommandId: typeof row["external_command_id"] === "string" ? row["external_command_id"] : null,
+        message: input.message,
+        commandMetadata: deepSeekCommandMetadata,
+        responseDetails: details,
+      });
+      if (!valid) throw new Error("DEEPSEEK_REVIEW_ATTESTATION_INVALID");
+      verifiedDeepSeekReview = true;
+    }
     // The terminal UPDATE holds the claim row lock. Reject a forged or downgraded
     // browser receipt inside this transaction, before either completion can commit.
     let verifiedCheckpointWake = false;
@@ -1460,7 +1527,7 @@ export async function completeCodingBridgeCommand(input: {
     const [response]=await tx.insert(aiCodingBridgeResponsesTable).values({
       commandId:input.commandId,taskId,kind:verifiedStatus,message:input.message,
       checkpointJson:{status:verifiedStatus,statusCode:evidence.statusCode,deliveryCode:evidence.deliveryCode,e2eCode:evidence.e2eCode,clientId:input.clientId},
-      metadataJson:{...details,...evidence},
+      metadataJson:{...details,...evidence,...(verifiedDeepSeekReview ? { reviewAttestationVerified: true } : {})},
     }).returning();
     if(!response)throw new Error("Failed to persist terminal bridge response");
 
