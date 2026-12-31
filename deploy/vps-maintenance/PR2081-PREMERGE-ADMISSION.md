@@ -185,3 +185,42 @@ workflow executions. RLS and host/file work are not certified by this
 census. No row status was changed. Existing queue pause is not an
 admission fence and is not applied. Do not reconcile the orphan by age
 alone or force zero counts.
+
+### Post-drain database write barrier (source/isolated only)
+
+The census now requires an idle non-autocommit connection before its
+first SQL, verifies transaction role/isolation/read-only at both ends,
+and sets bounded statement and lock timeouts. Live repeatable-read
+recheck returned the same visible nonterminal counts.
+
+The transport plan explicitly lists whole-port candidates and deferred
+mixed-purpose fronts. The four-front group **intentionally** refuses
+to acquire even a subset while any required front is deferred; installing
+a partial live fence cannot satisfy this recovery.
+
+The new PostgreSQL barrier uses a single READ COMMITTED transaction and
+fixed SHARE MODE NOWAIT locks on eight enumerated AI Core work stores,
+never auth/OTP/business tables. It denies any visible pre-drain work
+(including passive bindings/presence), re-reads counts after taking locks,
+and verifies exact relations, backend PID and virtual transaction ID.
+Failed acquisition rolls back its own transaction, preserving the
+primary error. Loss of the transaction invalidates its receipt; it is
+not a persistent full-admission fence. No production CLI is supplied.
+
+Real disposable PostgreSQL 17.12 tests on the existing VPS (local Unix
+socket, network none, no published port, existing image, temporary
+data only) prove blocked job writes, unblocked fixture auth writes,
+release/stale receipt rejection, pre-drain denial, NOWAIT contention
+and current DEV grant-shape denial. All fixtures removed. Reproduce:
+CST_TEST_ISOLATED_PG=1 PYTHONPATH=scripts/vps python3 -B scripts/vps/dev_recovery_db_barrier_disposable_test.py
+
+Actual read-only DEV catalog shows all eight relations are owned by
+postgres, and aicore_dev_runtime is the only aicore_dev-prefixed role;
+it is neither superuser nor bypass-RLS. Its current grants include
+SELECT-only on workflow executions and SELECT/INSERT on several other
+tables. Copying those grants in the fixture caused SHARE lock acquisition
+to fail closed. No grant was expanded, no role changed, and no live lock
+taken. This barrier is therefore not operational on the current DEV role.
+A reviewed, existing authorized migration/custody path for a narrowly
+scoped persistent pre-drain admission mechanism remains necessary.
+Neither the visible counts nor the isolated barrier is a release grant.

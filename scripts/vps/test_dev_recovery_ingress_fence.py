@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from dev_recovery_ingress_fence import (
     FenceDenied, IngressFence, IngressFenceGroup, Runtime, ruleset, verify_rules, TABLE, CHAIN,
-    TARGETS, NAME, inspect_target,
+    TARGETS, NAME, inspect_target, front_scope_plan,
 )
 
 ATTEMPT = "a" * 32
@@ -142,6 +142,14 @@ class FenceTests(unittest.TestCase):
 
 
 class GroupFenceTests(unittest.TestCase):
+    def test_explicit_deferred_scope_is_not_a_receipt(self):
+        plan = front_scope_plan()
+        self.assertEqual(set(plan["whole_port_candidates"]),
+                         {"core-ai-dev", "core-ai-dev-pr2080-canary"})
+        self.assertEqual(set(plan["deferred_mixed_purpose"]),
+                         {"ai-engine-dev-oauth-web", "cst-dev-mcp-gateway-oauth-aligned"})
+        self.assertNotIn("transport_fenced", plan)
+
     def fake(self, _fd, _attempt, name):
         from unittest.mock import Mock
         index = [n for n, _ in TARGETS].index(name) + 1

@@ -253,6 +253,14 @@ class IngressFence:
         os.close(self.ns)
 
 
+def front_scope_plan():
+    """Explicit scope classification, not runtime verification or receipt."""
+    return {
+        "whole_port_candidates": tuple(name for name, _ in TARGETS if name in WHOLE_PORT_SCOPE),
+        "deferred_mixed_purpose": tuple(name for name, _ in TARGETS if name not in WHOLE_PORT_SCOPE),
+    }
+
+
 class IngressFenceGroup:
     """Fixed-front transport fencing; never certifies persistent work drain.
 
@@ -283,9 +291,13 @@ class IngressFenceGroup:
     def verify_preflight(self):
         require(tuple(self.fences) == tuple(n for n, _ in TARGETS),
                 "FENCE_GROUP_INCOMPLETE")
-        for name, fence in self.fences.items():
+        for fence in self.fences.values():
             fence._verify_target()
-            require(name in WHOLE_PORT_SCOPE, "FENCE_MIXED_PURPOSE_PORT_DENIED")
+        # Intentionally do not install even the safe subset when any
+        # required front is deferred. A partial live fence is not useful
+        # to this recovery and can disrupt unrelated traffic.
+        require(not front_scope_plan()["deferred_mixed_purpose"],
+                "FENCE_MIXED_PURPOSE_PORT_DENIED")
 
     def acquire(self):
         self.verify_preflight()

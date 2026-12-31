@@ -38,13 +38,29 @@ QUERIES = {
 }
 
 
-def read_counts(cursor):
-    # This must be the first SQL command after connection/transaction start.
-    cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+def require_idle(cursor):
+    # psycopg/libpq TransactionStatus.IDLE == 0. No driver import required
+    # for offline tests. Do not accept already-started or autocommit sessions.
+    connection = cursor.connection
+    if connection.autocommit is not False or connection.info.transaction_status != 0:
+        raise RuntimeError("CENSUS_CONNECTION_NOT_IDLE")
+
+
+def verify_read_transaction(cursor):
     cursor.execute("""SELECT current_user, current_setting('transaction_read_only'),
                              current_setting('transaction_isolation')""")
-    if cursor.fetchone() != (ROLE, "on", "repeatable read"):
+    if (cursor.fetchone() != (ROLE, "on", "repeatable read")
+            or cursor.connection.info.transaction_status != 2):
         raise RuntimeError("CENSUS_ROLE_OR_TRANSACTION_UNVERIFIED")
+
+
+def read_counts(cursor):
+    require_idle(cursor)
+    # First SQL in a fresh non-autocommit transaction, never swallow errors.
+    cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+    cursor.execute("SET LOCAL statement_timeout = '5s'")
+    cursor.execute("SET LOCAL lock_timeout = '1s'")
+    verify_read_transaction(cursor)
     counts = {}
     for key, sql in QUERIES.items():
         cursor.execute(sql)
@@ -54,6 +70,7 @@ def read_counts(cursor):
         counts[key] = row[0]
     if counts["bridge_passive_binding"] > counts["bridge_nonterminal"]:
         raise RuntimeError("CENSUS_COUNT_INCONSISTENT")
+    verify_read_transaction(cursor)
     return {"scope": "CST_DEV_RUNTIME_ROLE_VISIBLE_ONLY", "counts": counts,
             "complete_admission_coverage": False}
 
