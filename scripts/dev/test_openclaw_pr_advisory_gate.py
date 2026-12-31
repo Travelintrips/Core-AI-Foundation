@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 SOURCE = Path(__file__).with_name("openclaw_pr_advisory_gate.py")
 spec = importlib.util.spec_from_file_location("openclaw_pr_gate", SOURCE)
@@ -590,6 +591,53 @@ class AdvisoryGateTests(unittest.TestCase):
             self.assertFalse(result["ownerDesignApprovalRecorded"])
             self.assertFalse(result["prodAuthorized"])
 
+
+    def test_deepseek_signed_receipt_delegates_to_pinned_verifier_and_requires_human_approval(self):
+        d = sample(paths=[SENSITIVE_FILE], review=[make_review()], draft=False)
+        packet_data = {"evidenceType": "DEEPSEEK_CHAT_ED25519_SOURCE_ONLY_V1", "reviews": [{"attestation": {}, "prompt": "signed prompt", "response": "signed response"}]}
+        d["body"] = "<!-- CST_DEEPSEEK_REVIEW_V1\n" + json.dumps(packet_data) + "\n-->"
+        verified = {
+            "decision": "PASS_DEEPSEEK_CHAT_ED25519_SOURCE_ONLY",
+            "reviewer": "DeepSeek Chat",
+            "reviewerProvenanceVerified": True,
+            "reviewerSignatureVerified": True,
+            "reviewedPathCount": 1,
+            "attestationCount": 1,
+        }
+        completed = subprocess.CompletedProcess(["node"], 0, json.dumps(verified), "")
+        with mock.patch.object(gate.subprocess, "run", return_value=completed) as run:
+            result = gate.check(d)
+        self.assertTrue(result["reviewerProvenanceVerified"])
+        self.assertTrue(result["reviewerSignatureVerified"])
+        self.assertEqual(result["reviewedPathCount"], 1)
+        verifier_input = json.loads(run.call_args.kwargs["input"])
+        self.assertEqual(verifier_input["headSha"], SHA)
+        self.assertEqual(verifier_input["files"], [SENSITIVE_FILE])
+        self.assertEqual(verifier_input["packet"], packet_data)
+
+    def test_deepseek_signed_receipt_requires_distinct_current_human_approval(self):
+        d = sample(paths=[SENSITIVE_FILE], review=[], draft=False)
+        d["body"] = "<!-- CST_DEEPSEEK_REVIEW_V1\n" + json.dumps({"evidenceType": "DEEPSEEK_CHAT_ED25519_SOURCE_ONLY_V1", "reviews": []}) + "\n-->"
+        verified = {
+            "decision": "PASS_DEEPSEEK_CHAT_ED25519_SOURCE_ONLY",
+            "reviewerProvenanceVerified": True,
+            "reviewerSignatureVerified": True,
+        }
+        completed = subprocess.CompletedProcess(["node"], 0, json.dumps(verified), "")
+        with mock.patch.object(gate.subprocess, "run", return_value=completed):
+            fail(d, "SENSITIVE_DISTINCT_GITHUB_REVIEW_REQUIRED")
+
+    def test_deepseek_signed_receipt_rejects_verifier_failure(self):
+        d = sample(paths=[SENSITIVE_FILE], review=[make_review()], draft=False)
+        d["body"] = "<!-- CST_DEEPSEEK_REVIEW_V1\n" + json.dumps({"evidenceType": "DEEPSEEK_CHAT_ED25519_SOURCE_ONLY_V1", "reviews": []}) + "\n-->"
+        completed = subprocess.CompletedProcess(["node"], 2, "", "DEEPSEEK_SIGNATURE_INVALID")
+        with mock.patch.object(gate.subprocess, "run", return_value=completed):
+            fail(d, "DEEPSEEK_SIGNATURE_INVALID")
+
+    def test_deepseek_signed_receipt_rejects_duplicate_or_mixed_markers(self):
+        d = sample(paths=[SENSITIVE_FILE], review=[make_review()], draft=False)
+        d["body"] = "<!-- CST_DEEPSEEK_REVIEW_V1\n{}\n-->\n<!-- CST_OPENCLAW_REVIEW_V1\n{}\n-->"
+        fail(d, "DEEPSEEK_RECEIPT_MISSING_DUPLICATED_OR_MIXED")
 
 if __name__ == "__main__":
     unittest.main()
