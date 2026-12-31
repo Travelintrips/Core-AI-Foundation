@@ -344,6 +344,27 @@ def remove_canary(name, image, attempt_id):
         command("docker", "rm", "-f", cid)
 
 
+def cleanup_failed_attempt(canary, image, attempt_id, tempstatic, failure):
+    """Keep primary failure observable; independently attempt each cleanup."""
+    errors = []
+    for action in (lambda: remove_canary(canary, image, attempt_id),
+                   lambda: shutil.rmtree(tempstatic) if tempstatic.exists() else None):
+        try:
+            action()
+        except Exception as exc:
+            errors.append(exc)
+    if errors:
+        # The underlying deployment already failed. Never hide rollback failure
+        # or delete a foreign container to make cleanup appear successful.
+        for exc in errors:
+            print("DEV_RELEASE_CLEANUP_FAILED=" + type(exc).__name__, file=sys.stderr)
+        if failure is None:
+            raise errors[0]
+        for exc in errors:
+            if hasattr(failure, "add_note"):
+                failure.add_note("DEV_RELEASE_CLEANUP_FAILED=" + type(exc).__name__)
+
+
 def verify_https_local(sha):
     # Pin a local TLS connection to nginx without altering public DNS.
     header = tempfile.NamedTemporaryFile(delete=False)
@@ -421,6 +442,7 @@ def main(sha):
         tempstatic = Path(tempfile.mkdtemp(prefix=".dev-aicore-next-", dir="/var/www"))
         rollback = None
         prevstatic = None
+        static_moved = False
         complete = False
         try:
             start(canary, 18084, image_id, sha, attempt_id=attempt_id)
@@ -451,7 +473,10 @@ def main(sha):
             wait(18082, sha)
             smoke(18082)
             prevstatic = Path("/var/www/.dev-aicore-prev-" + attempt_id)
+            if prevstatic.exists() or prevstatic.is_symlink():
+                raise RuntimeError("DEV_RELEASE_STATIC_BACKUP_EXISTS")
             STATIC.rename(prevstatic)
+            static_moved = True
             tempstatic.rename(STATIC)
             verify_https_local(sha)
             if inspect(PROD)["Id"] != before_prod["Id"] or not check_prod():
@@ -472,15 +497,16 @@ def main(sha):
                                      live_name=DEV,
                                      rollback_name=rollback, candidate_image_id=image_id,
                                      attempt_id=attempt_id)
-                    if prevstatic and prevstatic.exists():
+                    if static_moved:
                         if STATIC.exists():
                             shutil.rmtree(STATIC)
                         prevstatic.rename(STATIC)
                     print("VPS_DEV_RELEASE=ROLLED_BACK")
             finally:
                 if not complete:
-                    remove_canary(canary, image_id, attempt_id)
-                if tempstatic.exists():
+                    cleanup_failed_attempt(canary, image_id, attempt_id,
+                                           tempstatic, sys.exc_info()[1])
+                elif tempstatic.exists():
                     shutil.rmtree(tempstatic)
 
 

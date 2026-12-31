@@ -54,3 +54,26 @@ class ReleaseIdentityIntegration(unittest.TestCase):
                 release.start(release.DEV, 18082, "mutable:tag", "a" * 40,
                               attempt_id=self.attempt)
             guard.assert_not_called()
+    def test_failed_cleanup_preserves_primary_and_cleans_temp(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as root:
+            temp = Path(root) / "staging"
+            temp.mkdir()
+            primary = RuntimeError("initial rollback failure")
+            with patch.object(release, "remove_canary", side_effect=RuntimeError("foreign")):
+                release.cleanup_failed_attempt(self.name, self.image, self.attempt, temp, primary)
+            self.assertFalse(temp.exists())
+            self.assertEqual(str(primary), "initial rollback failure")
+            self.assertIn("DEV_RELEASE_CLEANUP_FAILED=RuntimeError", primary.__notes__)
+
+    def test_cleanup_without_primary_is_not_silently_successful(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as root:
+            temp = Path(root) / "staging"
+            temp.mkdir()
+            with patch.object(release, "remove_canary", side_effect=RuntimeError("foreign")):
+                with self.assertRaisesRegex(RuntimeError, "foreign"):
+                    release.cleanup_failed_attempt(self.name, self.image, self.attempt, temp, None)
+            self.assertFalse(temp.exists())

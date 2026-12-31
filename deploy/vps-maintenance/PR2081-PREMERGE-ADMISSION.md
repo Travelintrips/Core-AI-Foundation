@@ -103,10 +103,10 @@ The normal admission grant for PR #2081 remains separate.
 ## Target ingress enforcement adapter (local-first follow-up)
 `scripts/vps/dev_recovery_ingress_fence.py` installs an atomic nftables
 inet input rule in the **exact existing DEV container network namespace**
-under the normal exclusive release lock. It denies every TCP connection
-to the bound API port, including direct Docker IP, proxy, and loopback,
-so canonical-publication, custody-handoff and custody-adapter HTTP routes
-on that runtime cannot circumvent it by using a different path. It first
+under the normal exclusive release lock. The rule targets new TCP traffic to the selected API port at namespace
+input, independently of HTTP route. Isolated tests prove loopback IPv4
+and IPv6 denial on the selected port; direct Docker-IP/proxy and
+v4-mapped IPv6 paths have not been independently exercised. It first
 checks DEV identity, a private namespace, image/container ID, port binding
 and background-disabled profile. The rule receipt is read back from the
 kernel and bound to the namespace and immutable container/image identity;
@@ -143,3 +143,16 @@ recovery. Prior unaffected 80/80 regression and image build retained.
 SOP_READ: ChatGPT, job PR2085/PR2081 recovery, CST Global Development SOP
 v1.2.0 and communication SOP v1.1, canonical develop 055bd275; AGENTS
 and PR runbook reviewed; DEV only, no merge/PROD/OTP/data/other workers.
+
+### Identity-bound rollback integration (source only)
+
+The repository DEV release wrapper now pins the candidate image ID before
+embedded SHA verification, labels each attempt, captures the original
+container/image identity, and renames/stops/deletes by immutable ID. An
+unrelated canary is never deleted. Failure cleanup attempts temporary
+staging removal independently and preserves the initiating failure.
+This source wrapper is not the separately installed VPS host overlay:
+the host overlay must be reconciled and reviewed before installation,
+and the rollback helper's original-image argument is mandatory.
+No live rollback/recovery has been executed and this change does not
+authorize a deployment.
