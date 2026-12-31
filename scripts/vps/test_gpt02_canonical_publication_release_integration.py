@@ -178,7 +178,7 @@ class CanonicalMountAndReleaseTests(unittest.TestCase):
         self.command.assert_not_called()
 
     def test_live_start_with_reader_disabled_never_loads_or_mounts_reader(self):
-        release.start(release.DEV, 18082, "synthetic-image", SHA)
+        release.start(release.DEV, 18082, "sha256:" + "b" * 64, SHA, attempt_id="c" * 32)
         commands = [call.args for call in self.command.call_args_list]
         # Existing independently enabled worker issuer still has its own loader.
         self.assertEqual(commands[0], ("systemctl", "start", "gpt02-reader-custody-worker-attestor-key-loader.service"))
@@ -194,7 +194,7 @@ class CanonicalMountAndReleaseTests(unittest.TestCase):
     def test_disabled_actual_start_has_no_file_or_loader_side_effects(self):
         self.values.update({gate.CANONICAL_PUBLICATION_FLAG: "false", release.HANDOFF_FLAG: "false", gate.WORKER_ISSUER_FLAG: "false"})
         self.lstat.side_effect = AssertionError("disabled stat")
-        release.start(release.DEV, 18082, "synthetic-image", SHA)
+        release.start(release.DEV, 18082, "sha256:" + "b" * 64, SHA, attempt_id="c" * 32)
         self.assertEqual(self.command.call_count, 1)
         argv = self.command.call_args.args
         self.assertEqual(argv[:2], ("docker", "run"))
@@ -202,7 +202,7 @@ class CanonicalMountAndReleaseTests(unittest.TestCase):
         self.assertNotIn(f"type=bind,source={gate.CUSTODY_DIR},target={gate.CUSTODY_DIR},readonly", argv)
 
     def test_canary_actual_start_has_no_canonical_mount_or_authority(self):
-        release.start("cst-dev-canary-" + SHA[:12], 18084, "synthetic-image", SHA)
+        release.start("cst-dev-canary-" + SHA[:12], 18084, "sha256:" + "b" * 64, SHA, attempt_id="c" * 32)
         argv = self.command.call_args.args
         self.assertEqual(argv[:2], ("docker", "run"))
         self.assertIn(gate.CANONICAL_PUBLICATION_FLAG + "=false", argv)
@@ -213,12 +213,12 @@ class CanonicalMountAndReleaseTests(unittest.TestCase):
     def test_invalid_pin_stops_before_any_existing_loader_or_docker(self):
         self.values["GPT02_DEV_CUSTODY_ISSUER_PUBLIC_KEY_SPKI_SHA256"] = "0" * 64
         with self.assertRaisesRegex(gate.ReaderMountDenied, "CANONICAL_TRUST_CONFIGURATION_INVALID"):
-            release.start(release.DEV, 18082, "synthetic-image", SHA)
+            release.start(release.DEV, 18082, "sha256:" + "b" * 64, SHA, attempt_id="c" * 32)
         self.command.assert_not_called()
 
     def test_existing_reader_mount_is_deduplicated_only_when_identical(self):
         self.values[gate.READER_FLAG] = "true"
-        release.start(release.DEV, 18082, "synthetic-image", SHA)
+        release.start(release.DEV, 18082, "sha256:" + "b" * 64, SHA, attempt_id="c" * 32)
         argv = next(call.args for call in self.command.call_args_list if call.args[:2] == ("docker", "run"))
         self.assertEqual(argv.count(self.mounts()[1]), 1)
         self.assertIn(str(gate.READER_FILE), repr(argv))

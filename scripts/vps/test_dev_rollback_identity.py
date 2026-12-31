@@ -7,11 +7,12 @@ class RollbackIdentityTests(unittest.TestCase):
         self.original = "a" * 64
         self.candidate = "b" * 64
         self.image = "sha256:" + "c" * 64
+        self.old_image = "sha256:" + "0" * 64
         self.attempt = "d" * 32
         self.live = "dev-fixture"
         self.backup = "dev-fixture-backup"
         self.containers = {
-            self.original: self.item(self.original, self.backup, False, "old", None),
+            self.original: self.item(self.original, self.backup, False, self.old_image, None),
             self.candidate: self.item(self.candidate, self.live, True, self.image, self.attempt),
         }
         self.actions = []
@@ -39,12 +40,13 @@ class RollbackIdentityTests(unittest.TestCase):
     def run_gate(self):
         restore_original(inspect=self.inspect, command=self.command,
                          list_occupants=self.occupants, original_id=self.original,
+                         original_image_id=self.old_image,
                          live_name=self.live, rollback_name=self.backup,
                          candidate_image_id=self.image, attempt_id=self.attempt)
 
     def test_failed_rename_preserves_original(self):
         self.containers.pop(self.candidate)
-        self.containers[self.original] = self.item(self.original, self.live, True, "old", None)
+        self.containers[self.original] = self.item(self.original, self.live, True, self.old_image, None)
         self.run_gate()
         self.assertEqual(self.actions, [])
 
@@ -75,5 +77,10 @@ class RollbackIdentityTests(unittest.TestCase):
     def test_unknown_original_location_denied(self):
         self.containers[self.original]["Name"] = "/unexpected"
         with self.assertRaisesRegex(RuntimeError, "ROLLBACK_ORIGINAL_LOCATION_UNVERIFIED"):
+            self.run_gate()
+        self.assertEqual(self.actions, [])
+    def test_original_image_mismatch_denied_before_mutation(self):
+        self.containers[self.original]["Image"] = "sha256:" + "9" * 64
+        with self.assertRaisesRegex(RuntimeError, "ROLLBACK_ORIGINAL_ID_MISMATCH"):
             self.run_gate()
         self.assertEqual(self.actions, [])

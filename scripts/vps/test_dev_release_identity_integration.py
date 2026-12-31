@@ -1,0 +1,56 @@
+"""Synthetic Docker identity readbacks at the production source rollback boundary."""
+import unittest
+from unittest.mock import patch
+import deploy_dev_release as release
+
+class ReleaseIdentityIntegration(unittest.TestCase):
+    def setUp(self):
+        self.image = "sha256:" + "b" * 64
+        self.cid = "a" * 64
+        self.attempt = "c" * 32
+        self.name = "cst-dev-canary-" + "d" * 12
+        self.meta = {"Id": self.cid, "Name": "/" + self.name,
+                     "Image": self.image,
+                     "Config": {"Labels": {"cst.dev.release-attempt": self.attempt}}}
+
+    def test_exact_removal_uses_immutable_id(self):
+        with patch.object(release, "list_occupants", return_value=[self.cid]), \
+                patch.object(release, "inspect", return_value=self.meta), \
+                patch.object(release, "command") as command:
+            release.remove_canary(self.name, self.image, self.attempt)
+            command.assert_called_once_with("docker", "rm", "-f", self.cid)
+
+    def test_unrelated_canary_preserved(self):
+        self.meta["Config"]["Labels"]["cst.dev.release-attempt"] = "e" * 32
+        with patch.object(release, "list_occupants", return_value=[self.cid]), \
+                patch.object(release, "inspect", return_value=self.meta), \
+                patch.object(release, "command") as command:
+            with self.assertRaisesRegex(RuntimeError, "IDENTITY_UNVERIFIED"):
+                release.remove_canary(self.name, self.image, self.attempt)
+            command.assert_not_called()
+
+    def test_no_candidate_is_noop(self):
+        with patch.object(release, "list_occupants", return_value=[]), \
+                patch.object(release, "command") as command:
+            release.remove_canary(self.name, self.image, self.attempt)
+            command.assert_not_called()
+
+    def test_ambiguous_occupant_refused(self):
+        with patch.object(release, "list_occupants", return_value=[self.cid, "e" * 64]), \
+                patch.object(release, "command") as command:
+            with self.assertRaisesRegex(RuntimeError, "OCCUPANT_UNVERIFIED"):
+                release.remove_canary(self.name, self.image, self.attempt)
+            command.assert_not_called()
+
+    def test_other_project_scope_rejected(self):
+        with patch.object(release, "command") as command:
+            with self.assertRaisesRegex(RuntimeError, "SCOPE_INVALID"):
+                release.list_occupants("ai-core-prod-api")
+            command.assert_not_called()
+
+    def test_mutable_image_denied_before_config(self):
+        with patch.object(release, "env_guard") as guard:
+            with self.assertRaisesRegex(RuntimeError, "TARGET_INVALID"):
+                release.start(release.DEV, 18082, "mutable:tag", "a" * 40,
+                              attempt_id=self.attempt)
+            guard.assert_not_called()

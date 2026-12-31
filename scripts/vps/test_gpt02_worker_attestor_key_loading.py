@@ -219,7 +219,7 @@ class WorkerKeyReleaseTests(unittest.TestCase):
         raise AssertionError("worker-only mode inspected an unrelated credential/proof/CA")
 
     def start(self, live=False):
-        release.start("core-ai-dev" if live else "cst-dev-canary-" + SHA[:12], 18082 if live else 18084, "synthetic-image", SHA)
+        release.start("core-ai-dev" if live else "cst-dev-canary-" + SHA[:12], 18082 if live else 18084, "sha256:" + "b" * 64, SHA, attempt_id="c" * 32)
 
     def test_disabled_worker_and_reader_start_no_unit_and_inspect_no_paths(self):
         self.values[gate.WORKER_ISSUER_FLAG] = "false"
@@ -342,7 +342,7 @@ class WorkerFlagEnvironmentTests(unittest.TestCase):
                             patch.object(Path, "lstat", side_effect=AssertionError("protected metadata IO")) as metadata:
                         self.assertEqual(release.env_guard()[key], raw)
                         with self.assertRaisesRegex(gate.ReaderMountDenied, "TRUST_CONFIGURATION_INVALID"):
-                            release.start("cst-dev-canary-" + SHA[:12], 18084, "synthetic-image", SHA)
+                            release.start("cst-dev-canary-" + SHA[:12], 18084, "sha256:" + "b" * 64, SHA, attempt_id="c" * 32)
                         command.assert_not_called()
                         metadata.assert_not_called()
 
@@ -363,7 +363,7 @@ class WorkerFlagEnvironmentTests(unittest.TestCase):
                         patch.object(Path, "lstat", side_effect=AssertionError("protected metadata IO")) as metadata:
                     self.assertEqual(release.env_guard()[gate.WORKER_ISSUER_FLAG], raw)
                     with self.assertRaisesRegex(gate.ReaderMountDenied, "WORKER_ISSUER_FEATURE_FLAG_INVALID"):
-                        release.start("cst-dev-canary-" + SHA[:12], 18084, "synthetic-image", SHA)
+                        release.start("cst-dev-canary-" + SHA[:12], 18084, "sha256:" + "b" * 64, SHA, attempt_id="c" * 32)
                     command.assert_not_called()
                     metadata.assert_not_called()
 
