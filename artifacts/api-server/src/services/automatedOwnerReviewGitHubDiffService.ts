@@ -22,6 +22,8 @@ export interface VerifiedOwnerReviewDiff {
 
 const MAX_REVIEW_FILES = 100;
 const MAX_DIFF_BYTES = 60_000;
+// Bounded DEV multipart only; chunk count, per-chunk and synthesis limits remain independent.
+export const MAX_OWNER_REVIEW_MULTIPART_DIFF_BYTES = 384_000;
 
 function asRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value)
@@ -174,7 +176,7 @@ export async function fetchVerifiedOwnerReviewDiff(input: {
     throw new Error("OWNER_REVIEW_DIFF_DUPLICATE_PATH");
   }
   const canonicalDiff = canonicalizeOwnerReviewDiff(diffFiles);
-  if (Buffer.byteLength(canonicalDiff, "utf8") > (multipartAllowed ? 256_000 : MAX_DIFF_BYTES)) {
+  if (Buffer.byteLength(canonicalDiff, "utf8") > (multipartAllowed ? MAX_OWNER_REVIEW_MULTIPART_DIFF_BYTES : MAX_DIFF_BYTES)) {
     throw new Error("OWNER_REVIEW_DIFF_TOO_LARGE");
   }
   const diffSha256 = ownerReviewDiffSha256(canonicalDiff);

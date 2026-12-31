@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { createHash } from "node:crypto";
 import { canonicalizeOwnerReviewDiff, ownerReviewDiffSha256 } from "../automatedOwnerReviewGitHubDiffService.js";
 import { createOwnerReviewChunkManifest, verifyOwnerReviewChunkCoverage } from "../automatedOwnerReviewChunkManifest.js";
 
@@ -41,7 +42,7 @@ describe("Owner review chunk manifest (source only)", () => {
   it("fails closed on one oversized line or oversized total", () => {
     for (const [text, error] of [
       ["x".repeat(12_001), "OWNER_REVIEW_CHUNK_LINE_TOO_LARGE"],
-      ["x\n".repeat(130_000), "OWNER_REVIEW_CHUNK_TOTAL_TOO_LARGE"],
+      ["x\n".repeat(192_001), "OWNER_REVIEW_CHUNK_TOTAL_TOO_LARGE"],
     ]) {
       const files = [{ path: "src/a.ts", diffText: text }];
       expect(() => createOwnerReviewChunkManifest({ ...binding,
@@ -99,5 +100,33 @@ describe("reviewer hardening regressions", () => {
       expect(verifyOwnerReviewChunkCoverage(binding,sample,[{...results[0],ordinal},...results.slice(1)])).toBe(false);
     }
     expect(verifyOwnerReviewChunkCoverage(binding,sample,[{...results[0],digest:results[1].digest},...results.slice(1)])).toBe(false);
+  });
+});
+
+describe("bounded expanded multipart diff", () => {
+  it("preserves the exact legacy commitment", () => {
+    const plan = createOwnerReviewChunkManifest(binding, sample);
+    const old = createHash("sha256").update(JSON.stringify(["CST_OWNER_REVIEW_CHUNKS_V1",
+      binding.repository, binding.pullRequestNumber, binding.baseSha, binding.headSha, binding.diffSha256,
+      12_000, 256_000, 44, plan.totalBytes, plan.chunkCount])).digest("hex");
+    expect(plan.commitment).toBe(old);
+  });
+  it("covers a 370 KB diff within the unchanged 44 chunk transport budget", () => {
+    const files = [{path:"src/large.ts", diffText:("+" + "x".repeat(98) + "\n").repeat(3700)}];
+    const canonical = canonicalizeOwnerReviewDiff(files);
+    const b = {...binding,diffSha256:ownerReviewDiffSha256(canonical)};
+    const plan = createOwnerReviewChunkManifest(b, files);
+    expect(plan.totalBytes).toBeGreaterThan(370_000);
+    expect(plan.chunkCount).toBeLessThanOrEqual(44);
+    expect(plan.chunks.map(c=>c.text).join("")).toBe(canonical);
+    expect(plan.chunks.every(c=>Buffer.byteLength(c.text)<=12_000)).toBe(true);
+    const result=plan.chunks.map(c=>({commitment:plan.commitment,ordinal:c.ordinal,digest:c.digest}));
+    expect(verifyOwnerReviewChunkCoverage(b,files,result)).toBe(true);
+    expect(verifyOwnerReviewChunkCoverage(b,files,result.slice(1))).toBe(false);
+  });
+  it("rejects a pathological expanded diff that needs over 44 chunks", () => {
+    const files=[{path:"src/long.ts",diffText:("x".repeat(7000)+"\n").repeat(48)}];
+    expect(()=>createOwnerReviewChunkManifest({...binding,
+      diffSha256:ownerReviewDiffSha256(canonicalizeOwnerReviewDiff(files))},files)).toThrow("OWNER_REVIEW_CHUNK_COVERAGE_INVALID");
   });
 });

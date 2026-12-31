@@ -129,3 +129,19 @@ describe("DEV multipart diff opt-in",()=>{
     await expect(fetchVerifiedOwnerReviewDiff({...args,env,client:moving})).rejects.toThrow("OWNER_REVIEW_PR_SNAPSHOT_CHANGED");
   });
 });
+
+describe("expanded DEV multipart diff budget", () => {
+  const env={APP_ENV:"development",CST_AUTOMATED_OWNER_REVIEW_ENABLED:"true",CST_OWNER_REVIEWER_PUBLIC_KEY:"BEGIN PUBLIC KEY",CST_AUTOMATED_OWNER_REVIEW_MULTIPART_ENABLED:"true"};
+  const args={repository:"Travelintrips/Core-AI-Foundation",pullRequestNumber:2078,allowMultipart:true,env};
+  const make=(n:number)=>client({...pr,changed_files:1},[{filename:"src/large.ts",status:"added",
+    patch:"@@ -0,0 +1,"+n+" @@\n"+("+"+"x".repeat(98)+"\n").repeat(n),additions:n,deletions:0}]);
+  it("admits a complete 370 KB exact snapshot only with DEV opt-in",async()=>{
+    const diff=await fetchVerifiedOwnerReviewDiff({...args,client:make(3700)});
+    expect(Buffer.byteLength(diff.canonicalDiff)).toBeGreaterThan(370_000);
+    await expect(fetchVerifiedOwnerReviewDiff({...args,allowMultipart:false,client:make(3700)})).rejects.toThrow("OWNER_REVIEW_DIFF_TOO_LARGE");
+    await expect(fetchVerifiedOwnerReviewDiff({...args,env:{...env,APP_ENV:"production"},client:make(3700)})).rejects.toThrow("OWNER_REVIEW_DIFF_TOO_LARGE");
+  });
+  it("rejects an exact snapshot above the expanded 384 KB limit",async()=>{
+    await expect(fetchVerifiedOwnerReviewDiff({...args,client:make(3840)})).rejects.toThrow("OWNER_REVIEW_DIFF_TOO_LARGE");
+  });
+});

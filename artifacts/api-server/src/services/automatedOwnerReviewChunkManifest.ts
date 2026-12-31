@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
-import { canonicalizeOwnerReviewDiff, ownerReviewDiffSha256 } from "./automatedOwnerReviewGitHubDiffService.js";
+import { canonicalizeOwnerReviewDiff, ownerReviewDiffSha256, MAX_OWNER_REVIEW_MULTIPART_DIFF_BYTES } from "./automatedOwnerReviewGitHubDiffService.js";
 
 const CHUNK_BYTES = 12_000;
-const TOTAL_BYTES = 256_000;
-const MAX_CHUNKS = 44; // Greedy line packing may require almost twice the ideal chunk count.
+const LEGACY_TOTAL_BYTES = 256_000;
+const MAX_CHUNKS = 44; // Existing transport bound; reject inefficient packing above it.
 
 type Binding = { repository: string; pullRequestNumber: number; baseSha: string; headSha: string; diffSha256: string };
 type DiffFile = { path: string; diffText: string };
@@ -38,7 +38,10 @@ export function createOwnerReviewChunkManifest(binding: Binding, files: DiffFile
   // rejects any host-specific collation mismatch.
   const canonical = canonicalizeOwnerReviewDiff(files);
   const totalBytes = Buffer.byteLength(canonical, "utf8");
-  if (totalBytes > TOTAL_BYTES) throw new Error("OWNER_REVIEW_CHUNK_TOTAL_TOO_LARGE");
+  if (totalBytes > MAX_OWNER_REVIEW_MULTIPART_DIFF_BYTES) throw new Error("OWNER_REVIEW_CHUNK_TOTAL_TOO_LARGE");
+  // Retain the exact commitment for previously admitted sessions. The larger tier
+  // is still bound to its own finite byte budget, the exact diff, and 44 chunks.
+  const totalLimit = totalBytes <= LEGACY_TOTAL_BYTES ? LEGACY_TOTAL_BYTES : MAX_OWNER_REVIEW_MULTIPART_DIFF_BYTES;
   if (ownerReviewDiffSha256(canonical) !== binding.diffSha256) throw new Error("OWNER_REVIEW_CHUNK_DIFF_MISMATCH");
   const slices: string[] = [];
   let pending = "";
@@ -60,7 +63,7 @@ export function createOwnerReviewChunkManifest(binding: Binding, files: DiffFile
   }
   const commitment = digest(JSON.stringify(["CST_OWNER_REVIEW_CHUNKS_V1", binding.repository,
     binding.pullRequestNumber, binding.baseSha, binding.headSha, binding.diffSha256,
-    CHUNK_BYTES, TOTAL_BYTES, MAX_CHUNKS, totalBytes, slices.length]));
+    CHUNK_BYTES, totalLimit, MAX_CHUNKS, totalBytes, slices.length]));
   let offset = 0;
   const chunks: Chunk[] = slices.map((text, index) => {
     const startByte = offset;
