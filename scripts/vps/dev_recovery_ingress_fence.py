@@ -1,8 +1,9 @@
-"""Bounded kernel ingress fence for the existing shared CST-DEV API container.
+"""Bounded kernel ingress fence for enumerated existing CST-DEV API fronts.
 
 This is an enforcement adapter, NOT a complete recovery grant. It blocks
-every TCP request to the identified container's API port (including local
-loopback, IPv4/IPv6, direct Docker IP, and existing proxy connections).
+new TCP traffic to the identified container's API port at namespace input.
+Isolated tests cover IPv4 and IPv6 loopback; other network paths are not
+independently verified.
 A separate reviewed coordinator must establish complete admission topology,
 read persistent work stores, retain the fence over the replacement handoff,
 and validate dev_baseline_recovery_admission before attempting cutover.
@@ -27,6 +28,18 @@ OFF = ("AI_DEV_BACKGROUND_RUNTIME_ENABLED", "AI_CORE_DEV_CONTINUITY_ENABLED",
        "AI_CORE_DEV_BROWSER_WAKE_ENABLED", "AI_TASK_LEDGER_SYNC_ENABLED",
        "AI_DISPATCHER_ENABLED")
 PORTS = (3000, 8080)
+# Existing DEV HTTP admission fronts only. Never accept an arbitrary
+# container name or port from a caller. A known name is not proof of safety.
+TARGETS = (
+    ("core-ai-dev", 18082),
+    ("core-ai-dev-pr2080-canary", 18185),
+    ("ai-engine-dev-oauth-web", 18098),
+    ("cst-dev-mcp-gateway-oauth-aligned", 18117),
+)
+TARGET_PORTS = dict(TARGETS)
+# A whole-port deny on mixed-purpose OAuth/MCP fronts may disrupt identity
+# traffic. Until a reviewed route-scoped adapter exists, never mutate them.
+WHOLE_PORT_SCOPE = frozenset((NAME, "core-ai-dev-pr2080-canary"))
 
 
 class FenceDenied(RuntimeError):
@@ -60,11 +73,12 @@ class Runtime:
     namespace: tuple
 
 
-def inspect_target():
-    raw = json.loads(run(["docker", "inspect", NAME]))
+def inspect_target(name=NAME):
+    require(name in TARGET_PORTS, "FENCE_TARGET_NOT_ALLOWLISTED")
+    raw = json.loads(run(["docker", "inspect", name]))
     require(len(raw) == 1, "FENCE_TARGET_AMBIGUOUS")
     c = raw[0]
-    require(c["Name"] == "/" + NAME and c["State"]["Running"]
+    require(c["Name"] == "/" + name and c["State"]["Running"]
             and not c["State"]["Paused"] and not c["HostConfig"]["Privileged"]
             and c["HostConfig"]["NetworkMode"] == NETWORK
             and set(c["NetworkSettings"]["Networks"]) == {NETWORK}
@@ -84,7 +98,7 @@ def inspect_target():
             PROJECT + ".supabase.co", "FENCE_DEV_PROJECT_MISMATCH")
     port = int(env["PORT"])
     require(c["HostConfig"]["PortBindings"] ==
-            {f"{port}/tcp": [{"HostIp": "127.0.0.1", "HostPort": "18082"}]},
+            {f"{port}/tcp": [{"HostIp": "127.0.0.1", "HostPort": str(TARGET_PORTS[name])}]},
             "FENCE_PORT_BINDING_MISMATCH")
     pid = c["State"]["Pid"]
     require(type(pid) is int and pid > 1, "FENCE_TARGET_PID_INVALID")
@@ -166,11 +180,12 @@ class IngressFence:
     The returned receipt binds actual kernel enforcement to one immutable
     runtime. It deliberately never says 'blocks_new_work' for shared DEV.
     """
-    def __init__(self, locked_fd, attempt):
+    def __init__(self, locked_fd, attempt, name=NAME):
         self.locked_fd = locked_fd
         self.attempt = attempt
+        self.name = name
         require(re.fullmatch(r"[a-f0-9]{32}", attempt), "FENCE_ATTEMPT_INVALID")
-        self.runtime = inspect_target()
+        self.runtime = inspect_target(self.name)
         self.ns = os.open(f"/proc/{self.runtime.pid}/ns/net", os.O_RDONLY | os.O_CLOEXEC)
         try:
             s = os.fstat(self.ns)
@@ -199,13 +214,14 @@ class IngressFence:
                 raise FenceDenied("FENCE_LOCK_NOT_EXCLUSIVE")
         finally:
             os.close(other)
-        require(inspect_target() == self.runtime, "FENCE_RUNTIME_CHANGED")
+        require(inspect_target(self.name) == self.runtime, "FENCE_RUNTIME_CHANGED")
 
     def _nft(self, *args, data=None):
         return run(["nsenter", f"--net=/proc/self/fd/{self.ns}",
                     "nft", *args], data=data, pass_fds=(self.ns,))
 
     def acquire(self):
+        require(self.name in WHOLE_PORT_SCOPE, "FENCE_MIXED_PURPOSE_PORT_DENIED")
         self._verify_target()
         # create (not add) denies an existing table; all commands atomic.
         self._nft("-f", "-", data=ruleset(self.runtime.port, self.attempt))
@@ -235,3 +251,58 @@ class IngressFence:
     def close_handle(self):
         # Closing the descriptor does not remove the installed fence.
         os.close(self.ns)
+
+
+class IngressFenceGroup:
+    """Fixed-front transport fencing; never certifies persistent work drain.
+
+    Preflight every known front before writing a single rule. Missing,
+    unsafe or changed runtime is a denial, not an exclusion. This is NOT
+    a topology discovery or complete admission proof: a caller must
+    independently prove no additional writers/admission paths exist.
+    A partial/ambiguous acquire leaves installed rules in place for exact
+    identity-bound reconciliation; it never automatically opens traffic.
+    """
+    def __init__(self, locked_fd, attempt):
+        self.attempt = attempt
+        self.fences = {}
+        self.receipts = {}
+        try:
+            for name, _ in TARGETS:
+                self.fences[name] = IngressFence(locked_fd, attempt, name)
+            identities = [f.runtime.id for f in self.fences.values()]
+            namespaces = [f.runtime.namespace for f in self.fences.values()]
+            require(len(set(identities)) == len(TARGETS)
+                    and len(set(namespaces)) == len(TARGETS),
+                    "FENCE_GROUP_DUPLICATE_RUNTIME")
+            self.verify_preflight()
+        except BaseException:
+            self.close_handles()
+            raise
+
+    def verify_preflight(self):
+        require(tuple(self.fences) == tuple(n for n, _ in TARGETS),
+                "FENCE_GROUP_INCOMPLETE")
+        for name, fence in self.fences.items():
+            fence._verify_target()
+            require(name in WHOLE_PORT_SCOPE, "FENCE_MIXED_PURPOSE_PORT_DENIED")
+
+    def acquire(self):
+        self.verify_preflight()
+        for name, fence in self.fences.items():
+            require(name not in self.receipts, "FENCE_GROUP_ALREADY_ACQUIRED")
+            self.receipts[name] = fence.acquire()
+        return self.readback()
+
+    def readback(self):
+        self.verify_preflight()
+        require(tuple(self.receipts) == tuple(self.fences), "FENCE_GROUP_PARTIAL")
+        readback = {name: fence.readback() for name, fence in self.fences.items()}
+        require(readback == self.receipts, "FENCE_GROUP_RECEIPT_CHANGED")
+        return {"scope": "CST_DEV_ENUMERATED_HTTP_TRANSPORT_ONLY",
+                "attempt": self.attempt, "front_receipts": readback}
+
+    def close_handles(self):
+        for fence in self.fences.values():
+            fence.close_handle()
+        self.fences.clear()

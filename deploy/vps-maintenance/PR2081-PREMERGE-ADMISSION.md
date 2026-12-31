@@ -156,3 +156,32 @@ the host overlay must be reconciled and reviewed before installation,
 and the rollback helper's original-image argument is mandatory.
 No live rollback/recovery has been executed and this change does not
 authorize a deployment.
+
+### Enumerated transport preflight and visible persistent-work census
+
+The same lock and exact identity adapter now preflight the four known DEV
+HTTP fronts: primary API, PR2080 canary, OAuth web and aligned MCP gateway.
+No arbitrary container or port is accepted. Missing or unsafe identity,
+profile or scope denies the group before any rule is installed. In
+particular, a whole-port fence on the mixed-purpose OAuth/MCP fronts
+is not permitted: a reviewed route-scoped or persistence-level mechanism
+must preserve identity/OTP paths. Even a complete enumerated transport
+receipt would not prove coverage of unenumerated/direct/host writers.
+
+Actual VPS preflight: primary and canary identity/background profile
+passed; OAuth web and MCP gateway failed the background profile. Group
+denied before mutation. The isolated kernel/network namespace suite and
+group tests passed 15/15. No live rule installed.
+
+The new runtime-role census uses a fixed DEV runtime DSN/project identity,
+actual role readback and a single repeatable-read, read-only transaction.
+It reports only aggregate counts; passive bindings are reported separately,
+never subtracted to create a zero. A real readback showed one nonterminal
+engine job, one analyzer with terminal parent, one nonterminal coding run,
+four nonterminal autonomous tasks, ten nonterminal bridge commands
+(including nine explicit passive bindings), one live bridge presence,
+zero visible nonterminal publication intents and zero visible nonterminal
+workflow executions. RLS and host/file work are not certified by this
+census. No row status was changed. Existing queue pause is not an
+admission fence and is not applied. Do not reconcile the orphan by age
+alone or force zero counts.
