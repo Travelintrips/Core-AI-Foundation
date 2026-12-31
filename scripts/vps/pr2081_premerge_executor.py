@@ -146,11 +146,12 @@ def verify_distinct_objections(reviews, sha, issued):
             continue
         if r.get("user", {}).get("login", "").lower() == admission.CUSTODIAN:
             continue
+        require(isinstance(r.get("submitted_at"), str), "EXECUTOR_OBJECTION_TIME_INVALID")
         require(r.get("commit_id") != sha and admission.instant(r["submitted_at"]) < issued,
                 "EXECUTOR_DISTINCT_OBJECTION")
 
-def verify_install(cfg):
-    # The live executable must be a separately approved root installation.
+def verify_local_install(cfg):
+    # Local integrity proof only; this does not establish review authority.
     require(os.geteuid() == 0 and Path(__file__).resolve() == INSTALL,
             "EXECUTOR_NOT_INSTALLED_BY_CUSTODIAN")
     admission_path = Path("/usr/local/sbin/pr2081_premerge_admission.py")
@@ -163,6 +164,10 @@ def verify_install(cfg):
     sha = cfg["approved_pr_head"]
     require(isinstance(sha, str) and bool(re.fullmatch(r"[a-f0-9]{40}", sha)),
             "EXECUTOR_APPROVED_HEAD_MISSING")
+    return installed, sha
+
+def verify_install(cfg):
+    installed, sha = verify_local_install(cfg)
     # Exact supporting PR must be independently reviewed, not draft.
     p = f"repos/{admission.REPO}"
     pr = admission.gh(f"{p}/pulls/2085")
@@ -357,8 +362,10 @@ def audit():
         require(INSTALL.is_file(),"INSTALL_MISSING")
         secure_installed_file(INSTALL)
         require(CONFIG.is_file(),"INSTALL_CONFIG_MISSING")
-        verify_install(read_secure_config())
+        verify_local_install(read_secure_config())
     probe("executor_install",check_install)
+    # Authority is a separate remote proof, never inferred from local integrity.
+    probe("executor_review_authority",lambda:verify_install(read_secure_config()))
     probe("private_config",check_config)
     probe("network",verify_network)
     return {"decision":"READ_ONLY_AUDIT","activation_authorized":False,

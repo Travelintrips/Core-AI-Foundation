@@ -72,6 +72,28 @@ class ExecutorTests(unittest.TestCase):
         issued=datetime(2026,12,31,8,0,tzinfo=timezone.utc)
         e.verify_distinct_objections([{"state":"CHANGES_REQUESTED","commit_id":"b"*40,
            "user":{"login":"reviewer"},"submitted_at":"2026-12-31T07:59:00Z"}],"a"*40,issued)
+    def test_missing_objection_timestamp_denied(self):
+        issued=datetime(2026,12,31,8,0,tzinfo=timezone.utc)
+        r={"state":"CHANGES_REQUESTED","commit_id":"b"*40,"user":{"login":"reviewer"}}
+        self.die("EXECUTOR_OBJECTION_TIME_INVALID",lambda:e.verify_distinct_objections([r],"a"*40,issued))
+    @patch.object(e.admission,"gh")
+    @patch.object(e,"file_hash",side_effect=["a"*64,"b"*64])
+    @patch.object(e,"secure_installed_file")
+    @patch.object(e.os,"geteuid",return_value=0)
+    def test_local_install_is_network_free(self,uid,secure,digest,gh):
+        with patch.object(e,"__file__",str(e.INSTALL)), patch.object(e.admission,"__file__","/usr/local/sbin/pr2081_premerge_admission.py"):
+            installed,sha=e.verify_local_install(self.cfg)
+        self.assertEqual(sha,self.cfg["approved_pr_head"])
+        self.assertEqual(len(installed),2)
+        gh.assert_not_called()
+    @patch.object(e.admission,"gh")
+    @patch.object(e,"file_hash",return_value="d"*64)
+    @patch.object(e,"secure_installed_file")
+    @patch.object(e.os,"geteuid",return_value=0)
+    def test_local_install_hash_mismatch_denied(self,uid,secure,digest,gh):
+        with patch.object(e,"__file__",str(e.INSTALL)), patch.object(e.admission,"__file__","/usr/local/sbin/pr2081_premerge_admission.py"):
+            self.die("INSTALL_HASH_MISMATCH",lambda:e.verify_local_install(self.cfg))
+        gh.assert_not_called()
     def test_empty_secret_denied(self):
         self.env["CST_OWNER_REVIEW_GITHUB_READ_TOKEN"]=""
         self.die("REVIEW_ONLY_SECRET_INVALID",lambda:e.launch_args(18189,600,self.env))
