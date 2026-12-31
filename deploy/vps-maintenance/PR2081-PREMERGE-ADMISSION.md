@@ -66,6 +66,18 @@ the candidate. Do not set or fabricate the marker in the live container.
 The regular release watcher and installed executables remain untouched.
 A separately verified baseline recovery is required.
 
+The exact current develop baseline artifact has now been built and verified:
+commit 055bd275a7e3a6b907576e2a505274a26874a888, immutable image
+sha256:9c88ebaf29f5b6f928e6b05684a0fd975cd4d50a16a00ebae0a458e615ad0384.
+The executor pins that SHA and image ID together, not the historical 0f9f3508
+runtime. The build was artifact-only with official CI Verify and DEV Fast
+Verify at the same SHA; the embedded marker was extracted without networking.
+This does NOT certify the deployed baseline. Shared DEV remains held while
+live SHA is unknown or active jobs prevent safe recovery. The normal watcher
+must not be bypassed, and no direct recovery or activation is implemented
+by this pin update. Revalidate the exact new source with independent
+review and CI before installation.
+
 Reviewer pagination conservatively denies a full last page when an
 additional terminal page is not available. This is a safe false-negative
 rather than acceptance of incomplete review evidence.

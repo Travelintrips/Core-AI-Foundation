@@ -25,7 +25,10 @@ import pr2081_premerge_admission as admission
 
 NAME = "cst-pr2081-review-only"
 NETWORK = "cst-pr2081-review-only"
-BASELINE = "0f9f3508b359cdf03ff6271d53190d7ed19d6f68"
+# The only acceptable shared baseline is the exact CI-green develop
+# commit and immutable image produced by the verified recovery build.
+BASELINE = admission.BASE
+BASELINE_IMAGE = "sha256:9c88ebaf29f5b6f928e6b05684a0fd975cd4d50a16a00ebae0a458e615ad0384"
 DEV_PROJECT = "xssrfshdrtdfupgqwfdw"
 INSTALL = Path("/usr/local/sbin/cst-pr2081-premerge-executor.py")
 CONFIG = Path("/etc/cst/pr2081-premerge-executor.json")
@@ -84,9 +87,8 @@ def verify_baseline(snap, status):
     code, sha, data = status
     require(code == 200 and json.loads(data).get("status") == "ok", "BASELINE_UNHEALTHY")
     require(sha == BASELINE, "BASELINE_SHA_UNVERIFIED")
-    # Header alone is not sufficient: require the reviewed image label.
-    require(snap["core-ai-dev"][1] ==
-            "sha256:568a34c4068c5c99b493bcea7971e2a85524e89b050e1912511364721c3df2dd",
+    # Header alone is not sufficient: require the actual immutable image ID.
+    require(snap["core-ai-dev"][1] == BASELINE_IMAGE,
             "BASELINE_IMAGE_MISMATCH")
 
 def read_secure_config(path=CONFIG):
