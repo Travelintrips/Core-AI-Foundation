@@ -306,3 +306,32 @@ must not be activated as a shared global gate while unrelated worker
 coverage is unresolved. No live schema, lock, grant or data mutation.
 Twelve focused census tests passed, including actual custodian query
 readback validation using the existing DEV connection. No build repeated.
+
+### Target CI scope evidence and rebuilt candidate artifact (source-only)
+
+The existing CI binding/workstream projection must match the exact repository,
+PR number, and immutable head, with exactly one binding and an equal workstream
+head. `validate_target_ci_binding` consumes an already authorized projection;
+it does not query the database or confer additional access. It produces a
+scope digest only. A stale, missing, duplicate, or mismatching projection is
+refused. Graph-wide dispatch and shared-runtime recovery are not authorized by
+that projection. The shared baseline evidence validator explicitly refuses a
+target-only or enumerated/partial fence even when all supplied counts are zero.
+
+The candidate image pin reflects a rebuilt artifact for the unchanged PR2081
+head, verified via its embedded build marker in an offline container. This
+source change alone does not approve or activate the new pin. A fresh distinct
+exact-head source review and existing context-bound grant remain required.
+The shared baseline SHA/image verification is unchanged; no replacement of a
+shared runtime, live migration, admission mutation, or release is authorized.
+
+The affected existing unit/regression suite and disposable PG17 fixture passed.
+The fixture uses only synthetic CI binding/workstream records:
+
+```sh
+CST_TEST_ISOLATED_PG=1 PYTHONPATH=scripts/vps python3 -B scripts/vps/dev_recovery_target_scope_disposable_test.py
+```
+
+Full operational cross-adapter target admission and authoritative isolation
+remain unproven. Keep live recovery, native review dispatch, and Final ACK on
+HOLD until the required operational evidence exists.

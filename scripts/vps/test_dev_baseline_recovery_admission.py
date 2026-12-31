@@ -20,6 +20,7 @@ class RecoveryAdmissionTests(unittest.TestCase):
                                                expires=z(now+timedelta(minutes=5)))}
         fence = {k: 0 for k in g.ZERO_COUNTS}
         fence.update(exclusive=True, blocks_new_work=True, receipt_sha256="d"*64,
+                     scope=g.SHARED_FENCE_SCOPE, complete_admission_coverage=True,
                      observed_at=z(now-timedelta(seconds=5)),
                      expires_at=z(now+timedelta(minutes=2)))
         self.kw = dict(context=context, current_context=copy.deepcopy(context),
@@ -69,3 +70,65 @@ class RecoveryAdmissionTests(unittest.TestCase):
 
     def test_known_baseline_not_recovery(self):
         self.kw["health_sha"]=g.BASE; self.deny("RECOVERY_UNKNOWN_BASELINE_SCOPE_ONLY")
+
+    def test_target_scope_cannot_authorize_shared_replacement(self):
+        self.kw["fence"]["scope"] = g.TARGET_CI_SCOPE
+        # Even a false complete-coverage assertion cannot change its scope.
+        self.deny("RECOVERY_FENCE_SCOPE_INCOMPLETE")
+
+    def test_enumerated_fence_cannot_authorize_shared_replacement(self):
+        self.kw["fence"]["scope"] = "CST_DEV_ENUMERATED_PERSISTENT_ADMISSION_ONLY"
+        self.deny("RECOVERY_FENCE_SCOPE_INCOMPLETE")
+
+    def test_incomplete_shared_scope_denied(self):
+        self.kw["fence"]["complete_admission_coverage"] = False
+        self.deny("RECOVERY_FENCE_SCOPE_INCOMPLETE")
+
+    def test_missing_scope_denied(self):
+        del self.kw["fence"]["scope"]
+        self.deny("RECOVERY_FENCE_SCHEMA_INVALID")
+
+
+class TargetCiBindingTests(unittest.TestCase):
+    def setUp(self):
+        def uid(ch):
+            return f"{ch*8}-{ch*4}-{ch*4}-{ch*4}-{ch*12}"
+        self.binding = {"id": uid("a"), "workstreamId": uid("b"),
+                        "repository": g.REPO, "pullRequestNumber": str(g.PR),
+                        "headSha": g.HEAD}
+        self.workstream = {"id": uid("b"), "graphId": uid("c"), "headSha": g.HEAD}
+
+    def test_exact_target_scope_identity_only(self):
+        result = g.validate_target_ci_binding([self.binding], self.workstream)
+        self.assertEqual(result["scope"], g.TARGET_CI_SCOPE)
+        self.assertRegex(result["scope_digest"], r"^[a-f0-9]{64}$")
+        for field in ("complete_admission_coverage", "shared_recovery_authorized",
+                      "graph_dispatch_authorized", "activation_authorized"):
+            self.assertFalse(result[field])
+
+    def test_missing_and_ambiguous_binding_denied(self):
+        for rows in ([], [self.binding, dict(self.binding)]):
+            with self.assertRaisesRegex(g.Denied, "MISSING_OR_AMBIGUOUS"):
+                g.validate_target_ci_binding(rows, self.workstream)
+
+    def test_other_repository_pr_or_head_denied(self):
+        for field, value in (("repository", "fixture/other"),
+                             ("pullRequestNumber", "99999"), ("headSha", "0"*40)):
+            with self.subTest(field=field), self.assertRaisesRegex(g.Denied, "SCOPE_MISMATCH"):
+                g.validate_target_ci_binding([self.binding | {field: value}], self.workstream)
+
+    def test_stale_workstream_and_mismatched_workstream_denied(self):
+        for overrides in ({"headSha": "0"*40}, {"id": self.binding["id"]}):
+            with self.assertRaisesRegex(g.Denied, "SCOPE_MISMATCH"):
+                g.validate_target_ci_binding([self.binding], self.workstream | overrides)
+
+    def test_malformed_or_self_asserted_fields_denied(self):
+        with self.assertRaisesRegex(g.Denied, "SCHEMA_INVALID"):
+            g.validate_target_ci_binding([self.binding | {"complete_admission_coverage": True}], self.workstream)
+        with self.assertRaisesRegex(g.Denied, "ID_INVALID"):
+            g.validate_target_ci_binding([self.binding | {"id": "fixture"}], self.workstream)
+
+    def test_digest_binds_existing_workstream_identity(self):
+        original = g.validate_target_ci_binding([self.binding], self.workstream)
+        alternate = g.validate_target_ci_binding([self.binding], self.workstream | {"graphId": self.binding["id"]})
+        self.assertNotEqual(original["scope_digest"], alternate["scope_digest"])

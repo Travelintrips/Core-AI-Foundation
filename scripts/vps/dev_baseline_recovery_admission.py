@@ -9,10 +9,14 @@ import hashlib
 import json
 import re
 from datetime import timedelta
-from pr2081_premerge_admission import BASE, CUSTODIAN, REPO, Denied, instant, require
+from pr2081_premerge_admission import BASE, CUSTODIAN, REPO, PR, HEAD, Denied, instant, require
 
 TARGET_IMAGE = "sha256:f393f29ce111c57bcf7791f5e45125f5b672fbf6c6cbe52f6db73a2cc4ed2089"
 SCOPE = "CST_DEV_BASELINE_RECOVERY_EVIDENCE_V1"
+SHARED_FENCE_SCOPE = "CST_DEV_SHARED_RUNTIME_COMPLETE"
+TARGET_CI_SCOPE = "CST_DEV_TARGET_CI_BINDING_ONLY_V1"
+UUID_PATTERN = r"[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}"
+
 IDENTITY_FIELDS = frozenset(("runtime_id", "runtime_image", "runtime_profile_sha256",
                              "fence_receipt_sha256", "rollback_receipt_sha256"))
 ZERO_COUNTS = frozenset(("running_jobs", "live_leases", "inflight_commands",
@@ -28,6 +32,39 @@ def digest_context(context):
                 "RECOVERY_CONTEXT_IDENTITY_INVALID")
     return hashlib.sha256(json.dumps(context, sort_keys=True,
                            separators=(",", ":")).encode()).hexdigest()
+
+
+def validate_target_ci_binding(bindings, workstream):
+    """Validate one already-authorized CI binding projection.
+
+    Uses the existing CI binding and workstream contract, without querying
+    the database or granting any privileges. Matching is identity evidence
+    only. It does not prove coverage of other admission adapters, ownership
+    of every workload, or authorize graph-wide dispatch or shared replacement.
+    """
+    require(type(bindings) is list and len(bindings) == 1,
+            "TARGET_CI_BINDING_MISSING_OR_AMBIGUOUS")
+    b = bindings[0]
+    require(type(b) is dict and set(b) ==
+            {"id", "workstreamId", "repository", "pullRequestNumber", "headSha"}
+            and type(workstream) is dict and set(workstream) ==
+            {"id", "graphId", "headSha"}, "TARGET_CI_BINDING_SCHEMA_INVALID")
+    require(all(isinstance(value, str) and re.fullmatch(UUID_PATTERN, value)
+                for value in (b["id"], b["workstreamId"], workstream["id"],
+                              workstream["graphId"])),
+            "TARGET_CI_BINDING_ID_INVALID")
+    require(b["repository"] == REPO and b["pullRequestNumber"] == str(PR)
+            and b["headSha"] == HEAD and workstream["headSha"] == HEAD
+            and b["workstreamId"] == workstream["id"],
+            "TARGET_CI_BINDING_SCOPE_MISMATCH")
+    canonical = {"scope": TARGET_CI_SCOPE, "binding": b, "workstream": workstream}
+    return {"scope": TARGET_CI_SCOPE,
+            "scope_digest": hashlib.sha256(json.dumps(
+                canonical, sort_keys=True, separators=(",", ":")).encode()).hexdigest(),
+            "complete_admission_coverage": False,
+            "shared_recovery_authorized": False,
+            "graph_dispatch_authorized": False,
+            "activation_authorized": False}
 
 
 def canonical_review(*, head, context_digest, expires):
@@ -58,8 +95,16 @@ def evaluate(*, context, current_context, current_develop, candidate_image,
     require(source_ci_verified is True, "RECOVERY_SOURCE_CI_UNVERIFIED")
     require(type(fence) is dict and set(fence) ==
             ZERO_COUNTS | {"receipt_sha256", "exclusive", "blocks_new_work",
-                           "observed_at", "expires_at"},
+                           "observed_at", "expires_at", "scope",
+                           "complete_admission_coverage"},
             "RECOVERY_FENCE_SCHEMA_INVALID")
+    # A target CI binding, the enumerated database fence, or a selected
+    # container ingress fence must never be relabelled here as full shared
+    # runtime evidence. The independently reviewed operational adapter is
+    # responsible for authenticating the complete scope against its receipt.
+    require(fence["scope"] == SHARED_FENCE_SCOPE
+            and fence["complete_admission_coverage"] is True,
+            "RECOVERY_FENCE_SCOPE_INCOMPLETE")
     require(fence["exclusive"] is True and fence["blocks_new_work"] is True
             and fence["receipt_sha256"] == context["fence_receipt_sha256"],
             "RECOVERY_FENCE_UNVERIFIED")
