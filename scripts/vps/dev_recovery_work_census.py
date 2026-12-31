@@ -38,6 +38,80 @@ QUERIES = {
 }
 
 
+# Fixed relation inventory for the separate, existing custodian readback.
+# This is not an alternate runtime credential or a source of release authority.
+CUSTODIAN_ROLE = "postgres"
+CUSTODIAN_RELATIONS = (
+    "ai_jobs", "ai_coding_tasks", "ai_coding_runs",
+    "ai_coding_autonomous_tasks", "ai_coding_bridge_commands",
+    "ai_coding_bridge_presence", "gpt02_canonical_publication_intents",
+    "ai_workflow_executions",
+)
+
+
+def custodian_query():
+    """One read-only SQL statement, one MVCC snapshot, no payload or IDs.
+
+    Execute only through the existing verified CST-DEV custodian path.
+    Catalog ownership and RLS readback are included in the same statement.
+    This does not check non-DB writers, prove per-project attribution, or
+    guarantee that another admission cannot occur immediately afterward.
+    """
+    names = ", ".join("'" + name + "'" for name in CUSTODIAN_RELATIONS)
+    catalog = (
+        " FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n "
+        "ON n.oid=c.relnamespace WHERE n.nspname='ai_platform' "
+        "AND c.relkind='r' AND c.relname IN (" + names + ")"
+    )
+    fields = [
+        "current_user AS reader",
+        "(SELECT count(*)" + catalog + ") AS relation_count",
+        "(SELECT coalesce(bool_and(c.relowner=(SELECT oid FROM pg_catalog.pg_roles "
+        "WHERE rolname=current_user) AND c.relrowsecurity AND "
+        "NOT pg_catalog.row_security_active(c.oid)), false)" + catalog +
+        ") AS owner_unfiltered",
+    ]
+    fields.extend("(" + query + ") AS " + key for key, query in QUERIES.items())
+    return "SELECT " + ",\n".join(fields)
+
+
+def validate_custodian_readback(project_id, row):
+    """Validate diagnostic shape, not an authorization or signed receipt."""
+    if project_id != PROJECT:
+        raise RuntimeError("CUSTODIAN_CENSUS_PROJECT_UNVERIFIED")
+    expected = set(QUERIES) | {"reader", "relation_count", "owner_unfiltered"}
+    if (type(row) is not dict or set(row) != expected
+            or row["reader"] != CUSTODIAN_ROLE
+            or type(row["relation_count"]) is not int
+            or row["relation_count"] != len(CUSTODIAN_RELATIONS)
+            or row["owner_unfiltered"] is not True):
+        raise RuntimeError("CUSTODIAN_CENSUS_OWNER_OR_LAYOUT_UNVERIFIED")
+    counts = {key: row[key] for key in QUERIES}
+    if any(type(value) is not int or value < 0 for value in counts.values()):
+        raise RuntimeError("CUSTODIAN_CENSUS_COUNT_INVALID")
+    if (counts["bridge_passive_binding"] > counts["bridge_nonterminal"]
+            or counts["analyzer_terminal_parent"] > counts["engine_nonterminal"]):
+        raise RuntimeError("CUSTODIAN_CENSUS_COUNT_INCONSISTENT")
+    return {"scope": "CST_DEV_CUSTODIAN_ENUMERATED_DB_ONLY", "counts": counts,
+            "complete_admission_coverage": False, "project_attribution_verified": False}
+
+
+def compare_visibility(runtime, custodian):
+    """Compare separate snapshots; differences are diagnostics, not a delta proof."""
+    if (runtime.get("scope") != "CST_DEV_RUNTIME_ROLE_VISIBLE_ONLY"
+            or custodian.get("scope") != "CST_DEV_CUSTODIAN_ENUMERATED_DB_ONLY"
+            or runtime.get("complete_admission_coverage") is not False
+            or custodian.get("complete_admission_coverage") is not False):
+        raise RuntimeError("CENSUS_SCOPE_INVALID")
+    a, b = runtime.get("counts"), custodian.get("counts")
+    if (type(a) is not dict or type(b) is not dict
+            or set(a) != set(QUERIES) or set(b) != set(QUERIES)
+            or any(type(v) is not int or v < 0 for v in (*a.values(), *b.values()))):
+        raise RuntimeError("CENSUS_COUNT_INVALID")
+    return {"snapshot_differences": {key: b[key] - a[key] for key in QUERIES},
+            "same_snapshot_verified": False, "complete_admission_coverage": False}
+
+
 def require_idle(cursor):
     # psycopg/libpq TransactionStatus.IDLE == 0. No driver import required
     # for offline tests. Do not accept already-started or autocommit sessions.

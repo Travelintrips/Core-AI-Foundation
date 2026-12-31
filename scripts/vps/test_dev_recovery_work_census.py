@@ -1,6 +1,7 @@
 import unittest
 from unittest.mock import Mock
-from dev_recovery_work_census import ROLE, QUERIES, read_counts
+from dev_recovery_work_census import (ROLE, QUERIES, read_counts, PROJECT,
+    CUSTODIAN_RELATIONS, custodian_query, validate_custodian_readback, compare_visibility)
 
 class WorkCensusTests(unittest.TestCase):
     def cursor(self, rows):
@@ -76,3 +77,54 @@ class WorkCensusTests(unittest.TestCase):
                              + [(ROLE, "off", "repeatable read")])
         with self.assertRaisesRegex(RuntimeError, "ROLE_OR_TRANSACTION"):
             read_counts(cursor)
+
+
+class CustodianCensusTests(unittest.TestCase):
+    def row(self):
+        return dict.fromkeys(QUERIES, 0) | {
+            "reader": "postgres", "relation_count": len(CUSTODIAN_RELATIONS),
+            "owner_unfiltered": True}
+
+    def test_single_select_fixed_catalog_no_payload_or_row_identifiers_returned(self):
+        q = custodian_query()
+        self.assertTrue(q.startswith("SELECT current_user"))
+        self.assertNotIn(";", q)
+        self.assertIn("NOT pg_catalog.row_security_active(c.oid)", q)
+        for name in CUSTODIAN_RELATIONS:
+            self.assertIn("'" + name + "'", q)
+        for key in QUERIES:
+            self.assertIn(" AS " + key, q)
+
+    def test_refuse_unverified_project_owner_rls_layout(self):
+        for project, overrides in [
+            ("not-dev", {}), (PROJECT, {"reader": ROLE}),
+            (PROJECT, {"owner_unfiltered": False}),
+            (PROJECT, {"relation_count": 7}),
+            (PROJECT, {"relation_count": True}),
+            (PROJECT, {"extra": 0}),
+        ]:
+            with self.subTest(project=project, overrides=overrides), self.assertRaises(RuntimeError):
+                validate_custodian_readback(project, self.row() | overrides)
+
+    def test_counts_and_inconsistency_fail_closed(self):
+        for overrides in ({"engine_nonterminal": -1}, {"engine_nonterminal": True},
+                          {"bridge_passive_binding": 1}, {"analyzer_terminal_parent": 1}):
+            with self.subTest(overrides=overrides), self.assertRaises(RuntimeError):
+                validate_custodian_readback(PROJECT, self.row() | overrides)
+
+    def test_custodian_output_is_not_fence_or_project_attribution(self):
+        row = self.row() | {"engine_nonterminal": 2, "analyzer_terminal_parent": 1,
+                            "bridge_nonterminal": 11, "bridge_passive_binding": 9}
+        result = validate_custodian_readback(PROJECT, row)
+        self.assertFalse(result["complete_admission_coverage"])
+        self.assertFalse(result["project_attribution_verified"])
+        self.assertNotIn("blocks_new_work", result)
+        self.assertEqual(result["counts"]["bridge_nonterminal"], 11)
+        visible = {"scope": "CST_DEV_RUNTIME_ROLE_VISIBLE_ONLY",
+                   "complete_admission_coverage": False,
+                   "counts": result["counts"] | {"engine_nonterminal": 1, "bridge_nonterminal": 10}}
+        compared = compare_visibility(visible, result)
+        self.assertEqual(compared["snapshot_differences"]["engine_nonterminal"], 1)
+        self.assertEqual(compared["snapshot_differences"]["bridge_nonterminal"], 1)
+        self.assertFalse(compared["same_snapshot_verified"])
+        self.assertFalse(compared["complete_admission_coverage"])

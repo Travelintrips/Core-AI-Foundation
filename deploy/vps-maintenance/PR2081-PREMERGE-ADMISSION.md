@@ -275,3 +275,34 @@ owner migration authorization or old/runtime-independent non-DB
 admission coverage. No migration, trigger, grant, row or live runtime
 change was made. Existing independent exact-source review and official
 custodian migration mechanism remain mandatory before installation.
+
+### Custodian visibility comparison (read-only, no live fence)
+
+The existing CST-DEV custodian query now has a reproducible source form:
+`PYTHONPATH=scripts/vps python3 -B -c 'from dev_recovery_work_census import custodian_query; print(custodian_query())'`.
+Run it only against the verified DEV project using the existing authorized
+custodian mechanism, not a new runtime grant. The single SELECT includes
+eight exact relation identities, owner and RLS applicability checks,
+and the same aggregate queries as the runtime census. The strict readback
+validator rejects incomplete layout, active RLS, wrong project/role,
+unknown fields, invalid counts, and inconsistent subsets. Separate
+runtime and custodian reads are not a common snapshot. The comparison
+is diagnostic; it never emits a fence receipt or asserts project attribution.
+
+Actual CST-DEV custodian readback: postgres, all eight relations verified
+owner/unfiltered; 2 engine nonterminal (1 analyzer attached to terminal
+parent and 1 pending generate_project_zip), 1 coding run, 4 autonomous
+tasks, 11 bridge commands including 9 explicit passive bindings and 2
+external-agent work, 1 live presence, zero nonterminal publication and
+workflow. Earlier runtime-visible census saw 1 engine and 10 bridge.
+Exact-name diagnostic did not establish target attribution for the
+nonterminal coding run/autonomous or external commands; one external
+command had no linked task. Names are not authenticated project identity
+and differing snapshot counts do not independently prove RLS omission.
+Do not force terminal states or cancel unrelated workers. All four HTTP
+fronts use the same runtime role, so that role alone is not an adequate
+per-project scope discriminator. The source-only seven-table migration
+must not be activated as a shared global gate while unrelated worker
+coverage is unresolved. No live schema, lock, grant or data mutation.
+Twelve focused census tests passed, including actual custodian query
+readback validation using the existing DEV connection. No build repeated.
