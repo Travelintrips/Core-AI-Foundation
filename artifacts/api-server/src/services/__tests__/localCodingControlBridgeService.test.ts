@@ -1,7 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
 
+const claimMocks = vi.hoisted(() => ({
+  execute: vi.fn(async (_query: unknown) => ({ rows: [] })),
+}));
+
+vi.mock("../codingControlBridgeSchemaService.js", () => ({
+  ensureCodingControlBridgeTables: vi.fn(async () => undefined),
+}));
 vi.mock("@workspace/db", () => ({
-  db: {},
+  db: { execute: claimMocks.execute },
   aiCodingBridgeCommandsTable: {},
   aiCodingBridgePresenceTable: {},
   aiCodingBridgeResponsesTable: {},
@@ -431,6 +438,39 @@ describe("DeepSeek callback attestation gate", () => {
 });
 
 describe("DeepSeek one-shot claim isolation", () => {
+  it("compiles only the scoped RPC into the actual exact DEV claim SQL", async () => {
+    const { PgDialect } = await import("drizzle-orm/pg-core");
+    const { claimCodingBridgeCommand } = await import("../localCodingControlBridgeService.js");
+    const commandId = "2ac2b8ff-9247-464a-8855-8526f990f390";
+    vi.stubEnv("APP_ENV", "development");
+    vi.stubEnv("AI_DEV_DEEPSEEK_ONE_SHOT_COMMAND_ID", commandId);
+    claimMocks.execute.mockClear();
+    try {
+      expect(await claimCodingBridgeCommand({
+        clientId: "openclaw-pc-worker-dev", targetCommandId: commandId, deepSeekReviewOneShot: true,
+      })).toBeNull();
+      expect(claimMocks.execute).toHaveBeenCalledTimes(1);
+      const query = new PgDialect().sqlToQuery(claimMocks.execute.mock.calls[0]![0] as import("drizzle-orm").SQL);
+      expect(query.sql).toContain("NOT ai_platform.is_dev_bridge_command_reconciled(ai_coding_bridge_commands.id)");
+      expect(query.sql).not.toContain("ai_coding_bridge_reconciliation_ledger");
+      expect(query.sql).toContain("FOR UPDATE SKIP LOCKED");
+      expect(query.params).toContain(commandId);
+      claimMocks.execute.mockClear();
+      await expect(claimCodingBridgeCommand({
+        clientId: "openclaw-pc-worker-dev", targetCommandId: "3ac2b8ff-9247-464a-8855-8526f990f390", deepSeekReviewOneShot: true,
+      })).rejects.toThrow("DEEPSEEK_ONE_SHOT_AUTHORIZATION_MISMATCH");
+      expect(claimMocks.execute).not.toHaveBeenCalled();
+      expect(await claimCodingBridgeCommand({ clientId: "ordinary-worker" })).toBeNull();
+      const generic = new PgDialect().sqlToQuery(claimMocks.execute.mock.calls[0]![0] as import("drizzle-orm").SQL);
+      expect(generic.sql).toContain("ai_coding_bridge_reconciliation_ledger");
+      expect(generic.sql).not.toContain("is_dev_bridge_command_reconciled");
+    } finally {
+      vi.unstubAllEnvs();
+      claimMocks.execute.mockClear();
+    }
+  });
+
+
   it("requires the explicit DEV one-shot flag and exact configured command id", async () => {
     const { readFileSync } = await import("node:fs");
     const source = readFileSync(
@@ -454,6 +494,12 @@ describe("DeepSeek one-shot claim isolation", () => {
     const end = source.indexOf("// Only a worker holding the active command claim", start);
     const claim = source.slice(start, end);
     expect(claim).toContain("deepSeekReviewOneShot?: boolean");
+    // An exact DEV one-shot uses the migration-owned narrow read RPC rather
+    // than referencing the SELECT-denied ledger directly. The existing generic
+    // predicate stays unchanged outside this bounded path.
+    expect(claim).toContain("AND ${deepSeekOneShot");
+    expect(claim).toContain("? sql`NOT ai_platform.is_dev_bridge_command_reconciled(ai_coding_bridge_commands.id)`");
+    expect(claim).toContain(": sql`NOT EXISTS (");
     for (const fragment of [
       "source = 'ai-core-chat'",
       "command_type = 'EXTERNAL_AGENT_WORK'",
