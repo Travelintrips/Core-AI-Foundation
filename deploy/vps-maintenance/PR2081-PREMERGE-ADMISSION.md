@@ -30,3 +30,42 @@ SOP_READ: CST Global Development SOP v1.2.0 from develop
 3bbe392d3275f7ba63b2180c0f4dcc5a497e5e2d; communication SOP v1.1.
 Scope: PR2081 reviewer-only DEV, checkpoint e60897b5; no merge, PROD,
 OTP, business data or unrelated worker modifications.
+
+## Candidate executor (separate reviewed source; not installed)
+
+The executor source adds a bounded loopback-only review canary, not a
+release of shared DEV. It has no default live action: normal invocation is
+read-only, and --apply fails before any Docker mutation unless the exact
+baseline revision is verified, the independently approved #2085 source is
+installed by its custodian, the root-private configuration binds the exact
+reviewed file hashes and commit, and a fresh explicit #2081 grant passes.
+Independent installation must verify the actual dedicated DB role's
+grants (not its name), GitHub token's read-only permissions, and network
+egress policy. No credentials are minted, copied from the broad runtime,
+or installed by this source change.
+
+The candidate must have a dedicated empty labeled bridge and pre-approved
+unused local port in 18189-18199, with no public proxy/DNS change, no
+mounts or Docker socket. It binds the immutable candidate ID, restricts
+environment keys, disables all DEV background initialization using
+AI_DEV_BACKGROUND_RUNTIME_ENABLED=false and the continuity feature flag,
+and enables only automated owner-review features. Container timeout and
+host supervisor bound lifetime to the current grant. It tests exact SHA,
+DB/schema readiness, anonymous access denial and protected container
+identity; cleanup targets only the returned immutable container ID.
+A live grant is not requested until the candidate is ready for this
+bounded release. Candidate startup/health and cleanup must still be
+tested by the separately approved executor in isolated DEV before E2E.
+
+Current direct and public health for the shared DEV baseline both return
+HTTP 200 / SHA unknown. The container has the historical 0f9f3508 image
+label but the working-directory build marker is absent. A label or tag
+is not a substitute for immutable application health evidence. The
+executor therefore returns BASELINE_SHA_UNVERIFIED without starting
+the candidate. Do not set or fabricate the marker in the live container.
+The regular release watcher and installed executables remain untouched.
+A separately verified baseline recovery is required.
+
+Reviewer pagination conservatively denies a full last page when an
+additional terminal page is not available. This is a safe false-negative
+rather than acceptance of incomplete review evidence.

@@ -1,0 +1,84 @@
+import unittest
+from unittest.mock import patch
+from urllib.error import URLError
+import pr2081_premerge_executor as e
+from pr2081_premerge_admission import Denied, HEAD, IMAGE
+
+class ExecutorTests(unittest.TestCase):
+    def setUp(self):
+        self.cfg={"executor_sha256":"a"*64,"admission_sha256":"b"*64,
+          "approved_pr_head":"c"*40,"port":18189,
+          "database_url":f"postgresql://review_role.{e.DEV_PROJECT}:placeholder@aws-0-test.pooler.supabase.com:5432/postgres",
+          "session_secret":"synthetic-"+"x"*32,"github_read_token":"synthetic-token",
+          "reviewer_public_key":"-----BEGIN PUBLIC KEY-----\nsynthetic\n-----END PUBLIC KEY-----"}
+        self.env=e.config_env(self.cfg)
+        self.snap={"core-ai-dev":("id","sha256:568a34c4068c5c99b493bcea7971e2a85524e89b050e1912511364721c3df2dd","start")}
+    def die(self,reason,fn):
+        with self.assertRaisesRegex(Denied,reason): fn()
+    def test_baseline_unknown_no_go(self):
+        self.die("BASELINE_SHA_UNVERIFIED",lambda:e.verify_baseline(self.snap,(200,"unknown",b'{"status":"ok"}')))
+    def test_baseline_match(self):
+        e.verify_baseline(self.snap,(200,e.BASELINE,b'{"status":"ok"}'))
+    def test_wrong_runtime_image(self):
+        self.snap["core-ai-dev"]=("id","wrong","start")
+        self.die("BASELINE_IMAGE_MISMATCH",lambda:e.verify_baseline(self.snap,(200,e.BASELINE,b'{"status":"ok"}')))
+    def test_no_prod_credentials(self):
+        self.cfg["database_url"]=self.cfg["database_url"].replace(e.DEV_PROJECT,"wrongproject")
+        self.die("DEV_DB_PROJECT_MISMATCH",lambda:e.config_env(self.cfg))
+    def test_no_broad_db_role(self):
+        self.cfg["database_url"]=self.cfg["database_url"].replace("review_role.","postgres.")
+        self.die("BROAD_DATABASE_ROLE_DENIED",lambda:e.config_env(self.cfg))
+    def test_extra_env_rejected(self):
+        self.cfg["provider_key"]="unrelated"
+        self.die("CONFIG_SCOPE_MISMATCH",lambda:e.config_env(self.cfg))
+    def test_no_private_key(self):
+        self.cfg["reviewer_public_key"]+="PRIVATE KEY"
+        self.die("REVIEW_PUBLIC_KEY_INVALID",lambda:e.config_env(self.cfg))
+    def test_no_other_workers(self):
+        self.assertEqual(self.env["AI_DEV_BACKGROUND_RUNTIME_ENABLED"],"false")
+        self.assertEqual(self.env["AI_CORE_DEV_CONTINUITY_ENABLED"],"false")
+        self.assertEqual(self.env["AI_DISPATCHER_ENABLED"],"false")
+        self.assertEqual(self.env["AI_DEV_SAFE_WORKERS_ENABLED"],"false")
+    def test_command_bound(self):
+        args=e.launch_args(18189,600,self.env)
+        self.assertIn("127.0.0.1:18189:3000",args)
+        self.assertIn(IMAGE,args)
+        self.assertIn("600s",args)
+        self.assertIn("--rm",args)
+        self.assertIn("--read-only",args)
+        self.assertNotIn(self.cfg["github_read_token"],args)
+        self.assertNotIn(self.cfg["database_url"],args)
+        self.assertNotIn("--privileged",args)
+        self.assertNotIn("--volume",args)
+        self.assertNotIn("--network=host",args)
+    def test_invalid_duration(self):
+        self.die("GRANT_DURATION_INVALID",lambda:e.launch_args(18189,1801,self.env))
+    def test_invalid_port(self):
+        self.die("PORT_OUT_OF_SCOPE",lambda:e.launch_args(443,600,self.env))
+    def test_wrong_flags(self):
+        self.env["AI_DISPATCHER_ENABLED"]="true"
+        self.die("REVIEW_ONLY_FLAGS_INVALID",lambda:e.launch_args(18189,600,self.env))
+    def test_extra_runtime_env(self):
+        self.env["OPENAI_API_KEY"]="synthetic"
+        self.die("REVIEW_ONLY_FLAGS_INVALID",lambda:e.launch_args(18189,600,self.env))
+    def test_fails_in_source_worktree(self):
+        self.die("EXECUTOR_NOT_INSTALLED_BY_CUSTODIAN",lambda:e.verify_install(self.cfg))
+    @patch.object(e,"health")
+    def test_health_probes(self,mock):
+        mock.side_effect=[(200,HEAD,b"{}"),(200,HEAD,b'{"checks":{"db":{"status":"ok"},"schema":{"status":"ok"}}}'),(401,None,b"")]
+        self.assertTrue(e.candidate_ready(18189))
+    @patch.object(e,"health")
+    def test_health_anonymous_denial_required(self,mock):
+        mock.side_effect=[(200,HEAD,b"{}"),(200,HEAD,b'{"checks":{"db":{"status":"ok"},"schema":{"status":"ok"}}}'),(200,None,b"")]
+        self.assertFalse(e.candidate_ready(18189))
+    @patch.object(e,"health")
+    def test_initial_socket_unavailable(self,mock):
+        mock.side_effect=URLError("not ready")
+        self.assertFalse(e.candidate_ready(18189))
+    @patch.object(e,"health")
+    def test_wrong_candidate_health_sha(self,mock):
+        mock.return_value=(200,"unknown",b"{}")
+        self.assertFalse(e.candidate_ready(18189))
+
+if __name__=="__main__":
+    unittest.main()
