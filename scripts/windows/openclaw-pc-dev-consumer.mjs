@@ -61,10 +61,24 @@ function readCstDevelopmentSop(work) {
  return {ok:true,message:'CST_SOP_DEV_READ_PASS '+JSON.stringify(checkpoint),details:{runtime:'openclaw-pc2',exitCode:0,developmentSopCheckpoint:checkpoint}};
 }
 
+function resolvePinnedDeepSeekTargetId(browserProfile) {
+ const sessionPath = path.join(process.env.LOCALAPPDATA || home, 'CST', 'OpenClaw', 'deepseek-review-session.json');
+ let state;
+ try { state = JSON.parse(fs.readFileSync(sessionPath, 'utf8').replace(/^\uFEFF/, '')); }
+ catch { throw Error('DEEPSEEK_SESSION_STATE_UNAVAILABLE'); }
+ if (state?.browserProfile !== browserProfile ||
+     typeof state?.tabTargetId !== 'string' ||
+     !/^[a-f0-9]{32}$/i.test(state.tabTargetId)) {
+  throw Error('DEEPSEEK_PINNED_TAB_BINDING_MISMATCH');
+ }
+ return state.tabTargetId;
+}
+
 async function execute(work, runtime = {}) {
  if (work?.metadata?.capability === 'deepseek:review' || work?.metadata?.reviewType === 'ADVISORY_READ_ONLY') {
   if (!isDeepSeekChatReviewWork(work, workerId)) return {ok:false,message:'DEEPSEEK_REVIEW_SCOPE_DENIED',details:{reason:'typed_review_contract_mismatch'}};
-  return executeDeepSeekChatReview(work, { workerId, signal:runtime.signal, isLeaseValid:runtime.isLeaseValid });
+  const pinnedTargetId = resolvePinnedDeepSeekTargetId(work.metadata.browserProfile);
+  return executeDeepSeekChatReview(work, { workerId, signal:runtime.signal, isLeaseValid:runtime.isLeaseValid, pinnedTargetId });
  }
  let message=String(work.instruction||'').trim();
  if (/^SOP_DEV_READ_V1 [A-Z0-9-]{1,50}$/.test(message)) return readCstDevelopmentSop(work);

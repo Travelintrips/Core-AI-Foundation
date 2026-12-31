@@ -32,6 +32,7 @@ import { issueVerifiedDevSopCheckpoint, parseDevSopCheckpointIntent } from "./de
 import { assertGpt02PartialAtomicQueueAdmission, buildGpt02PartialFromVerifiedSop, gpt02PartialFeatureAllowed, type Gpt02AtomicWakeProof } from "./gpt02PersistedPartialCheckpoint.js";
 import { assertNoSelfAttestedCheckpoint } from "./devCheckpointClaimGuard.js";
 import { codingBridgeTerminalEventPredicate, codingBridgeSignedCheckpointCandidatePredicate } from "./codingBridgeTerminalEventPredicate.js";
+import { verifyDeepSeekReviewAttestation } from "./deepSeekReviewAttestation.js";
 
 const DEFAULT_LEASE_SECONDS = 180;
 
@@ -1124,6 +1125,10 @@ export async function claimCodingBridgeCommand(input: {
             AND metadata_json ->> 'expectedPromptSha256' ~ '^[0-9a-f]{64}$'
             AND metadata_json ->> 'promptMarker' ~ '^CST_DEEPSEEK_REVIEW_[A-F0-9]{16}$'
             AND metadata_json ->> 'headSha' ~ '^[0-9a-f]{40}$'
+            AND COALESCE(metadata_json ->> 'sourceSha', metadata_json ->> 'headSha') = metadata_json ->> 'headSha'
+            AND instruction LIKE '%' || (metadata_json ->> 'headSha') || '%'
+            AND instruction LIKE '%diff --git a/%'
+            AND instruction ILIKE '%test evidence%'
             AND external_command_id ~ ('^deepseek-review:' || task_id::text || ':[1-5]$')
           )
         )
@@ -1375,6 +1380,7 @@ export async function completeCodingBridgeCommand(input: {
 
   // Command terminal status and durable response must commit together.
   // If insert fails, the PROCESSING claim remains retryable after rollback.
+  let verifiedDeepSeekReview = false;
   const persisted = await db.transaction(async (tx) => {
   const result = await tx.execute(sql`
     UPDATE ai_platform.ai_coding_bridge_commands
@@ -1396,10 +1402,34 @@ export async function completeCodingBridgeCommand(input: {
       AND metadata_json ->> 'assignedClientId' = ${input.clientId}::text
       AND metadata_json ->> 'claimToken' = ${input.claimToken}::text
       AND (metadata_json ->> 'claimLeaseExpiresAt')::timestamptz > NOW()
-    RETURNING id, task_id, source, command_type, metadata_json, received_at
+    RETURNING id, task_id, source, command_type, external_command_id, metadata_json, received_at
   `);
     const row = result.rows?.[0] as Record<string, unknown> | undefined;
     if (!row) return null;
+    const deepSeekCommandMetadata = isRecord(row["metadata_json"]) ? row["metadata_json"] : {};
+    const isDeepSeekReviewCommand =
+      row["source"] === "ai-core-chat" &&
+      row["command_type"] === "EXTERNAL_AGENT_WORK" &&
+      deepSeekCommandMetadata["assignedClientId"] === DEEPSEEK_DELL_WORKER_ID &&
+      deepSeekCommandMetadata["capability"] === "deepseek:review" &&
+      deepSeekCommandMetadata["devOnly"] === true &&
+      deepSeekCommandMetadata["reviewType"] === "ADVISORY_READ_ONLY" &&
+      isSupportedDeepSeekBrowserProfile(deepSeekCommandMetadata["browserProfile"]) &&
+      deepSeekCommandMetadata["noTools"] === true &&
+      deepSeekCommandMetadata["noApi"] === true;
+    if (isDeepSeekReviewCommand && verifiedStatus === "COMPLETED") {
+      const valid = verifyDeepSeekReviewAttestation({
+        attestation: details["reviewerAttestation"],
+        commandId: input.commandId,
+        taskId: row["task_id"] ? String(row["task_id"]) : null,
+        externalCommandId: typeof row["external_command_id"] === "string" ? row["external_command_id"] : null,
+        message: input.message,
+        commandMetadata: deepSeekCommandMetadata,
+        responseDetails: details,
+      });
+      if (!valid) throw new Error("DEEPSEEK_REVIEW_ATTESTATION_INVALID");
+      verifiedDeepSeekReview = true;
+    }
     // The terminal UPDATE holds the claim row lock. Reject a forged or downgraded
     // browser receipt inside this transaction, before either completion can commit.
     let verifiedCheckpointWake = false;
@@ -1491,7 +1521,7 @@ export async function completeCodingBridgeCommand(input: {
     const [response]=await tx.insert(aiCodingBridgeResponsesTable).values({
       commandId:input.commandId,taskId,kind:verifiedStatus,message:input.message,
       checkpointJson:{status:verifiedStatus,statusCode:evidence.statusCode,deliveryCode:evidence.deliveryCode,e2eCode:evidence.e2eCode,clientId:input.clientId},
-      metadataJson:{...details,...evidence},
+      metadataJson:{...details,...evidence,...(verifiedDeepSeekReview ? { reviewAttestationVerified: true } : {})},
     }).returning();
     if(!response)throw new Error("Failed to persist terminal bridge response");
 

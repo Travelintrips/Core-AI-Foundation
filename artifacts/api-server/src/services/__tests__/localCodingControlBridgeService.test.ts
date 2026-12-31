@@ -416,6 +416,20 @@ describe("DeepSeek VPS profile routing gate", () => {
   });
 });
 
+describe("DeepSeek callback attestation gate", () => {
+  it("verifies the Ed25519 receipt inside the terminal transaction before persisting COMPLETED", async () => {
+    const { readFileSync } = await import("node:fs");
+    const source = readFileSync(
+      new URL("../localCodingControlBridgeService.ts", import.meta.url),
+      "utf8",
+    );
+    expect(source).toContain("verifyDeepSeekReviewAttestation({");
+    expect(source).toContain('if (!valid) throw new Error("DEEPSEEK_REVIEW_ATTESTATION_INVALID")');
+    expect(source).toContain("reviewAttestationVerified: true");
+    expect(source).toContain("external_command_id");
+  });
+});
+
 describe("DeepSeek one-shot claim isolation", () => {
   it("requires the explicit DEV one-shot flag and exact configured command id", async () => {
     const { readFileSync } = await import("node:fs");
@@ -455,6 +469,10 @@ describe("DeepSeek one-shot claim isolation", () => {
       "metadata_json ->> 'expectedPromptSha256' ~ '^[0-9a-f]{64}$'",
       "metadata_json ->> 'promptMarker' ~ '^CST_DEEPSEEK_REVIEW_[A-F0-9]{16}$'",
       "metadata_json ->> 'headSha' ~ '^[0-9a-f]{40}$'",
+      "COALESCE(metadata_json ->> 'sourceSha', metadata_json ->> 'headSha') = metadata_json ->> 'headSha'",
+      "instruction LIKE '%' || (metadata_json ->> 'headSha') || '%'",
+      "instruction LIKE '%diff --git a/%'",
+      "instruction ILIKE '%test evidence%'",
       "external_command_id ~ ('^deepseek-review:' || task_id::text || ':[1-5]$')",
       "input.targetCommandId !== configuredOneShotCommandId",
       "if (deepSeekOneShot && (",
