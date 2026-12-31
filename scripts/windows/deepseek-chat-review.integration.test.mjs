@@ -234,6 +234,27 @@ test("VPS profile uses the fixed private loopback endpoint and retains DELL work
   rmSync(attemptStorePath, { recursive: true, force: true });
 });
 
+test("PCHP signs the existing VPS browser result under its separate reviewer identity", async () => {
+  const mocks = makeCdpMocks("https://chat.deepseek.com/a/chat/vps-mock-conversation", "http://127.0.0.1:18806");
+  const work = makeWork("deepseek-vps-dev");
+  work.metadata.assignedClientId = "openclaw-pchp-dev";
+  const attemptStorePath = mkdtempSync(join(tmpdir(), "deepseek-pchp-attempt-"));
+  try {
+    const result = await executeDeepSeekChatReview(work, { ...mocks, workerId: "openclaw-pchp-dev", pinnedTargetId: mocks.pinnedTargetId, attemptStorePath });
+    assert.equal(result.ok, true, result.message);
+    const a = result.details.reviewerAttestation;
+    assert.equal(a.workerId, "openclaw-pchp-dev");
+    assert.equal(a.keyId, "openclaw-pchp-dev-ed25519-v1");
+    assert.equal(result.details.browserProfile, "deepseek-vps-dev");
+    const payload = ["CST_DEEPSEEK_REVIEW_ATTESTATION_V1", "keyId=" + a.keyId, "workerId=" + a.workerId,
+      "commandId=" + a.commandId.toLowerCase(), "taskId=" + a.taskId.toLowerCase(), "externalCommandId=" + a.externalCommandId,
+      "sourceSha=" + a.sourceSha, "promptSha256=" + a.promptSha256, "responseSha256=" + a.responseSha256,
+      "reviewDecision=" + a.reviewDecision, "conversationUrl=" + a.conversationUrl, "receivedAt=" + a.receivedAt].join("\n");
+    assert.equal(verify(null, Buffer.from(payload, "utf8"), signingKeys.publicKey, Buffer.from(a.signature, "base64url")), true);
+    assert.ok(mocks.requestedUrls.every(url => url.startsWith("http://127.0.0.1:18806/")));
+  } finally { rmSync(attemptStorePath, { recursive: true, force: true }); }
+});
+
 test("full DeepSeek browser adapter refuses a login page in the pinned existing tab", async () => {
   const mocks = makeCdpMocks("https://chat.deepseek.com/sign_in");
   const attemptStorePath = mkdtempSync(join(tmpdir(), "deepseek-attempt-login-"));

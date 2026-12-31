@@ -32,11 +32,10 @@ import { issueVerifiedDevSopCheckpoint, parseDevSopCheckpointIntent } from "./de
 import { assertGpt02PartialAtomicQueueAdmission, buildGpt02PartialFromVerifiedSop, gpt02PartialFeatureAllowed, type Gpt02AtomicWakeProof } from "./gpt02PersistedPartialCheckpoint.js";
 import { assertNoSelfAttestedCheckpoint } from "./devCheckpointClaimGuard.js";
 import { codingBridgeTerminalEventPredicate, codingBridgeSignedCheckpointCandidatePredicate } from "./codingBridgeTerminalEventPredicate.js";
-import { verifyDeepSeekReviewAttestation } from "./deepSeekReviewAttestation.js";
+import { configuredDeepSeekOneShotWorkerId, DEEPSEEK_PCHP_WORKER_ID, DEEPSEEK_REVIEW_WORKER_ID, isDeepSeekReviewBinding, verifyDeepSeekReviewAttestation } from "./deepSeekReviewAttestation.js";
 
 const DEFAULT_LEASE_SECONDS = 180;
 
-const DEEPSEEK_DELL_WORKER_ID = "openclaw-pc-worker-dev";
 const DEEPSEEK_BROWSER_PROFILES = ["deepseek-dev", "deepseek-vps-dev"] as const;
 
 function isSupportedDeepSeekBrowserProfile(value: unknown): boolean {
@@ -49,23 +48,21 @@ function isDedicatedDeepSeekChatReview(input: {
   commandType?: string;
   metadata?: Record<string, unknown>;
 }): boolean {
-  return input.assignedClientId === DEEPSEEK_DELL_WORKER_ID &&
-    input.metadata?.["assignedClientId"] === DEEPSEEK_DELL_WORKER_ID &&
+  return isDeepSeekReviewBinding(input.assignedClientId, input.metadata?.["browserProfile"]) &&
+    input.metadata?.["assignedClientId"] === input.assignedClientId &&
     input.commandType === "EXTERNAL_AGENT_WORK" &&
     input.metadata?.["capability"] === "deepseek:review" &&
     input.metadata?.["devOnly"] === true &&
     input.metadata?.["reviewType"] === "ADVISORY_READ_ONLY" &&
-    isSupportedDeepSeekBrowserProfile(input.metadata?.["browserProfile"]) &&
     input.metadata?.["noTools"] === true &&
     input.metadata?.["noApi"] === true;
 }
 
 function isDeepSeekReviewResponse(metadata?: Record<string, unknown>): boolean {
-  return metadata?.["workerId"] === "openclaw-pc-worker-dev" &&
+  return isDeepSeekReviewBinding(metadata?.["workerId"], metadata?.["browserProfile"]) &&
     metadata?.["capability"] === "deepseek:review" &&
     metadata?.["reviewType"] === "ADVISORY_READ_ONLY" &&
-    metadata?.["apiUsed"] === false &&
-    isSupportedDeepSeekBrowserProfile(metadata?.["browserProfile"]);
+    metadata?.["apiUsed"] === false;
 }
 const MAX_LEASE_SECONDS = 300;
 const DEFAULT_COMMAND_LEASE_SECONDS = 300;
@@ -573,21 +570,20 @@ async function publishPersistedCodingBridgeResponse(response: typeof aiCodingBri
     input.metadata?.["capability"] === "deepseek:review" ||
     input.metadata?.["reviewType"] === "ADVISORY_READ_ONLY" ||
     isSupportedDeepSeekBrowserProfile(input.metadata?.["browserProfile"]) ||
-    input.metadata?.["workerId"] === "openclaw-pc-worker-dev";
+    input.metadata?.["workerId"] === DEEPSEEK_REVIEW_WORKER_ID;
   const persistedRecord = typeof persistedMetadata === "object" && persistedMetadata !== null &&
     !Array.isArray(persistedMetadata) ? persistedMetadata as Record<string, unknown> : {};
   const hasPersistedDeepSeekReviewHint =
-    persistedRecord["assignedClientId"] === "openclaw-pc-worker-dev" ||
+    persistedRecord["assignedClientId"] === DEEPSEEK_REVIEW_WORKER_ID ||
     persistedRecord["capability"] === "deepseek:review" ||
     persistedRecord["reviewType"] === "ADVISORY_READ_ONLY" ||
     isSupportedDeepSeekBrowserProfile(persistedRecord["browserProfile"]);
   const isPersistedDeepSeekReview = persistedCommand.source === "ai-core" &&
     persistedCommand.commandType === "EXTERNAL_AGENT_WORK" &&
-    persistedRecord["assignedClientId"] === "openclaw-pc-worker-dev" &&
+    isDeepSeekReviewBinding(persistedRecord["assignedClientId"], persistedRecord["browserProfile"]) &&
     persistedRecord["capability"] === "deepseek:review" &&
     persistedRecord["devOnly"] === true &&
     persistedRecord["reviewType"] === "ADVISORY_READ_ONLY" &&
-    isSupportedDeepSeekBrowserProfile(persistedRecord["browserProfile"]) &&
     persistedRecord["noTools"] === true &&
     persistedRecord["noApi"] === true;
   if (isPersistedDeepSeekReview || hasPersistedDeepSeekReviewHint || responseHintsDeepSeekReview) {
@@ -1084,9 +1080,10 @@ export async function claimCodingBridgeCommand(input: {
 }) {
   const deepSeekOneShot = input.deepSeekReviewOneShot === true;
   const configuredOneShotCommandId = process.env["AI_DEV_DEEPSEEK_ONE_SHOT_COMMAND_ID"]?.trim();
+  const configuredOneShotWorkerId = configuredDeepSeekOneShotWorkerId();
   if (deepSeekOneShot && (
     process.env["APP_ENV"] !== "development" ||
-    input.clientId !== "openclaw-pc-worker-dev" ||
+    input.clientId !== configuredOneShotWorkerId ||
     !input.targetCommandId ||
     input.targetCommandId !== configuredOneShotCommandId
   )) {
@@ -1110,17 +1107,25 @@ export async function claimCodingBridgeCommand(input: {
             WHERE reconciliation.command_id = ai_coding_bridge_commands.id
           )`}
         AND (${input.targetCommandId ?? null}::uuid IS NULL OR id = ${input.targetCommandId ?? null}::uuid)
+        -- PCHP DeepSeek is a standby for the exact one-shot only. Its existing
+        -- generic ChatGPT wake/tool jobs remain unmodified.
+        AND (${deepSeekOneShot}::boolean OR NOT (
+          metadata_json ->> 'assignedClientId' = ${DEEPSEEK_PCHP_WORKER_ID}::text
+          AND COALESCE(metadata_json ->> 'capability', '') = 'deepseek:review'
+        ))
         AND (
           ${input.deepSeekReviewOneShot !== true}::boolean
           OR (
             source = 'ai-core-chat'
             AND command_type = 'EXTERNAL_AGENT_WORK'
             AND task_id IS NOT NULL
-            AND metadata_json ->> 'assignedClientId' = 'openclaw-pc-worker-dev'
+            AND metadata_json ->> 'assignedClientId' = ${configuredOneShotWorkerId}::text
             AND metadata_json ->> 'capability' = 'deepseek:review'
             AND metadata_json ->> 'devOnly' = 'true'
             AND metadata_json ->> 'reviewType' = 'ADVISORY_READ_ONLY'
-            AND metadata_json ->> 'browserProfile' IN ('deepseek-dev', 'deepseek-vps-dev')
+            AND ${configuredOneShotWorkerId === DEEPSEEK_PCHP_WORKER_ID
+              ? sql`metadata_json ->> 'browserProfile' = 'deepseek-vps-dev'`
+              : sql`metadata_json ->> 'browserProfile' IN ('deepseek-dev', 'deepseek-vps-dev')`}
             AND metadata_json ->> 'noTools' = 'true'
             AND metadata_json ->> 'noApi' = 'true'
             AND metadata_json ->> 'taskId' = task_id::text
@@ -1412,11 +1417,10 @@ export async function completeCodingBridgeCommand(input: {
     const isDeepSeekReviewCommand =
       row["source"] === "ai-core-chat" &&
       row["command_type"] === "EXTERNAL_AGENT_WORK" &&
-      deepSeekCommandMetadata["assignedClientId"] === DEEPSEEK_DELL_WORKER_ID &&
+      isDeepSeekReviewBinding(deepSeekCommandMetadata["assignedClientId"], deepSeekCommandMetadata["browserProfile"]) &&
       deepSeekCommandMetadata["capability"] === "deepseek:review" &&
       deepSeekCommandMetadata["devOnly"] === true &&
       deepSeekCommandMetadata["reviewType"] === "ADVISORY_READ_ONLY" &&
-      isSupportedDeepSeekBrowserProfile(deepSeekCommandMetadata["browserProfile"]) &&
       deepSeekCommandMetadata["noTools"] === true &&
       deepSeekCommandMetadata["noApi"] === true;
     if (isDeepSeekReviewCommand && verifiedStatus === "COMPLETED") {

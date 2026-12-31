@@ -5,7 +5,9 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createOpenClawWorkLeaseHeartbeat } from '../../deploy/ai-workers/openclaw-work-lease.mjs';
 import { executeDeepSeekChatReview, isDeepSeekChatReviewWork } from './deepseek-chat-review.mjs';
-const workerId = 'openclaw-pc-worker-dev';
+const workerId = (process.env.AI_CORE_OPENCLAW_REVIEW_WORKER_ID || 'openclaw-pc-worker-dev').trim();
+const pchpReviewer = workerId === 'openclaw-pchp-dev';
+if (!pchpReviewer && workerId !== 'openclaw-pc-worker-dev') throw Error('REVIEW_WORKER_ID_DENIED');
 const targetCommandId = (process.env.AI_CORE_OPENCLAW_TARGET_COMMAND_ID || '').trim();
 const oneShotTarget = Boolean(targetCommandId && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(targetCommandId));
 if (!oneShotTarget) throw Error('EXPLICIT_TARGET_COMMAND_REQUIRED');
@@ -19,9 +21,16 @@ function verifiedServerCallbackReceipt(receipt, work, expectedStatus) {
 }
 const home = os.homedir();
 const envFile = path.join(home, 'aicore-worker-bootstrap', 'ai-worker-dev.env');
-const settings = Object.fromEntries(fs.readFileSync(envFile, 'utf8').split(/\r?\n/).filter(Boolean).map(line => { const n=line.indexOf('='); return [line.slice(0,n),line.slice(n+1).trim().replace(/^["']|["']$/g,'')]; }));
+// PCHP already has a DPAPI-backed scoped worker launcher. Receive its token
+// exclusively in process environment; never create a plaintext credential file.
+const settings = pchpReviewer
+ ? { AI_CORE_OPENCLAW_CLIENT_ID: process.env.AI_CORE_OPENCLAW_CLIENT_ID,
+     AI_CORE_BASE_URL: process.env.AI_CORE_BASE_URL,
+     AI_CORE_SCOPED_AGENT_TOKEN: process.env.AI_CORE_SCOPED_AGENT_TOKEN }
+ : Object.fromEntries(fs.readFileSync(envFile, 'utf8').split(/\r?\n/).filter(Boolean).map(line => { const n=line.indexOf('='); return [line.slice(0,n),line.slice(n+1).trim().replace(/^["']|["']$/g,'')]; }));
 if (settings.AI_CORE_OPENCLAW_CLIENT_ID !== workerId || !settings.AI_CORE_BASE_URL?.startsWith('https://') || !settings.AI_CORE_SCOPED_AGENT_TOKEN) throw Error('Worker config incomplete');
 const configuredBase = settings.AI_CORE_BASE_URL.replace(/\/$/,'');
+if (pchpReviewer && configuredBase !== 'https://127.0.0.1:18445/api') throw Error('PCHP_REVIEW_CANARY_ONLY');
 const base = configuredBase;
 const node = path.join(process.env.LOCALAPPDATA, 'OpenClaw','deps','portable-node','node.exe');
 const entry = path.join(process.env.LOCALAPPDATA, 'OpenClaw','deps','portable-node','node_modules','openclaw-known-good-20260909','dist','index.js');
@@ -62,7 +71,7 @@ function readCstDevelopmentSop(work) {
 }
 
 function resolvePinnedDeepSeekTargetId(browserProfile) {
- const sessionPath = path.join(process.env.LOCALAPPDATA || home, 'CST', 'OpenClaw', 'deepseek-review-session.json');
+ const sessionPath = path.join(process.env.LOCALAPPDATA || home, 'CST', 'OpenClaw', pchpReviewer ? 'deepseek-review-session-pchp.json' : 'deepseek-review-session.json');
  let state;
  try { state = JSON.parse(fs.readFileSync(sessionPath, 'utf8').replace(/^\uFEFF/, '')); }
  catch { throw Error('DEEPSEEK_SESSION_STATE_UNAVAILABLE'); }
@@ -80,6 +89,7 @@ async function execute(work, runtime = {}) {
   const pinnedTargetId = resolvePinnedDeepSeekTargetId(work.metadata.browserProfile);
   return executeDeepSeekChatReview(work, { workerId, signal:runtime.signal, isLeaseValid:runtime.isLeaseValid, pinnedTargetId });
  }
+ if (pchpReviewer) return {ok:false,message:'PCHP_DEEPSEEK_ONLY_SCOPE_DENIED',details:{reason:'typed_review_contract_required'}};
  let message=String(work.instruction||'').trim();
  if (/^SOP_DEV_READ_V1 [A-Z0-9-]{1,50}$/.test(message)) return readCstDevelopmentSop(work);
  const directBrowserE2e = message === 'AI_CORE_CHATGPT_BROWSER_E2E';
@@ -233,7 +243,7 @@ while (true) {
  let claimedWork = false;
  try {
   const now = Date.now();
-  if (now - lastHeartbeatAt >= 60000) {
+  if (!pchpReviewer && now - lastHeartbeatAt >= 60000) {
    await request('/ai/agent-runtime/presence/'+encodeURIComponent(workerId)+'/heartbeat',{health:'healthy',version:'2026.10.19-backoff'});
    lastHeartbeatAt = now;
   }

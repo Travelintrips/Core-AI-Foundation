@@ -3,6 +3,25 @@ import { createHash, createPublicKey, verify as verifySignature } from "node:cry
 export const DEEPSEEK_REVIEW_ATTESTATION_KEY_ID = "openclaw-pc-worker-dev-ed25519-v1";
 export const DEEPSEEK_REVIEW_WORKER_ID = "openclaw-pc-worker-dev";
 const DEEPSEEK_REVIEW_PUBLIC_KEY_DER_B64 = "MCowBQYDK2VwAyEAqZjZzfRIJ+UWs1NicNBs2Fcxo21Ixw4mG82sqdoJXfk=";
+export const DEEPSEEK_PCHP_WORKER_ID = "openclaw-pchp-dev";
+export const DEEPSEEK_PCHP_ATTESTATION_KEY_ID = "openclaw-pchp-dev-ed25519-v1";
+const DEEPSEEK_PCHP_PUBLIC_KEY_DER_B64 = "MCowBQYDK2VwAyEAcTc6Q+E6r4Y1hTU3le/iyEUEOgsQUOrcuKCx68zPFjA=";
+
+export function isDeepSeekReviewWorkerId(value: unknown): value is string {
+  return value === DEEPSEEK_REVIEW_WORKER_ID || value === DEEPSEEK_PCHP_WORKER_ID;
+}
+
+export function isDeepSeekReviewBinding(workerId: unknown, profile: unknown): boolean {
+  return (workerId === DEEPSEEK_REVIEW_WORKER_ID && (profile === "deepseek-dev" || profile === "deepseek-vps-dev")) ||
+    (workerId === DEEPSEEK_PCHP_WORKER_ID && profile === "deepseek-vps-dev");
+}
+
+export function configuredDeepSeekOneShotWorkerId(): string | null {
+  const configured = process.env["AI_DEV_DEEPSEEK_ONE_SHOT_WORKER_ID"]?.trim();
+  if (!configured) return DEEPSEEK_REVIEW_WORKER_ID;
+  return isDeepSeekReviewWorkerId(configured) ? configured : null;
+}
+
 const SHA256 = /^[a-f0-9]{64}$/i;
 const SHA40 = /^[a-f0-9]{40}$/i;
 
@@ -45,11 +64,16 @@ export function verifyDeepSeekReviewAttestation(input: {
     const expectedPromptSha = String(metadata["expectedPromptSha256"] || "").toLowerCase();
     const expectedMarker = metadata["promptMarker"];
     const browserProfile = metadata["browserProfile"];
+    const assignedWorker = metadata["assignedClientId"];
+    if (!isDeepSeekReviewBinding(assignedWorker, browserProfile)) return false;
+    const pchp = assignedWorker === DEEPSEEK_PCHP_WORKER_ID;
+    const expectedKeyId = pchp ? DEEPSEEK_PCHP_ATTESTATION_KEY_ID : DEEPSEEK_REVIEW_ATTESTATION_KEY_ID;
+    const expectedPublicKey = pchp ? DEEPSEEK_PCHP_PUBLIC_KEY_DER_B64 : DEEPSEEK_REVIEW_PUBLIC_KEY_DER_B64;
     const conversation = new URL(attestation.conversationUrl);
     const receivedAt = Date.parse(attestation.receivedAt);
 
-    if (attestation.keyId !== DEEPSEEK_REVIEW_ATTESTATION_KEY_ID ||
-        attestation.workerId !== DEEPSEEK_REVIEW_WORKER_ID ||
+    if (attestation.keyId !== expectedKeyId ||
+        attestation.workerId !== assignedWorker ||
         attestation.algorithm !== "Ed25519" ||
         attestation.commandId !== input.commandId ||
         !input.taskId || attestation.taskId !== input.taskId ||
@@ -66,14 +90,13 @@ export function verifyDeepSeekReviewAttestation(input: {
         details["promptSha256"] !== attestation.promptSha256 ||
         details["responseSha256"] !== attestation.responseSha256 ||
         details["promptMarker"] !== expectedMarker ||
-        details["workerId"] !== DEEPSEEK_REVIEW_WORKER_ID ||
+        details["workerId"] !== assignedWorker ||
         details["capability"] !== "deepseek:review" ||
         details["reviewType"] !== "ADVISORY_READ_ONLY" ||
         details["apiUsed"] !== false || details["searchUsed"] !== false ||
         details["browserObservedSubmission"] !== true ||
         details["browserObservedAssistantReply"] !== true ||
         details["conversationUrl"] !== attestation.conversationUrl ||
-        !["deepseek-dev", "deepseek-vps-dev"].includes(String(browserProfile)) ||
         details["browserProfile"] !== browserProfile ||
         conversation.protocol !== "https:" || conversation.hostname !== "chat.deepseek.com" ||
         !conversation.pathname.startsWith("/a/chat/") ||
@@ -99,7 +122,7 @@ export function verifyDeepSeekReviewAttestation(input: {
     const signature = Buffer.from(attestation.signature, "base64url");
     if (signature.length !== 64) return false;
     const publicKey = createPublicKey({
-      key: Buffer.from(input.publicKeyDerBase64 || DEEPSEEK_REVIEW_PUBLIC_KEY_DER_B64, "base64"),
+      key: Buffer.from(input.publicKeyDerBase64 || expectedPublicKey, "base64"),
       format: "der",
       type: "spki",
     });

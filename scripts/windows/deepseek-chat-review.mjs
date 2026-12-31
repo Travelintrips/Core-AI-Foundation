@@ -6,6 +6,12 @@ export const DEEPSEEK_CDP_ORIGIN = "http://127.0.0.1:18805";
 export const DEEPSEEK_REVIEW_CAPABILITY = "deepseek:review";
 export const DEEPSEEK_REVIEW_PROFILE = "deepseek-dev";
 const DEEPSEEK_REVIEW_KEY_ID = "openclaw-pc-worker-dev-ed25519-v1";
+const PCHP_WORKER_ID = "openclaw-pchp-dev";
+const PCHP_REVIEW_KEY_ID = "openclaw-pchp-dev-ed25519-v1";
+function isReviewBinding(workerId, profile) {
+  return (workerId === "openclaw-pc-worker-dev" && resolveDeepSeekCdpOrigin(profile) !== null) ||
+    (workerId === PCHP_WORKER_ID && profile === "deepseek-vps-dev");
+}
 const SHA256 = /^[a-f0-9]{64}$/i;
 const SHA40 = /^[a-f0-9]{40}$/i;
 export function resolveDeepSeekCdpOrigin(profile) {
@@ -40,6 +46,10 @@ function isRecord(value) {
 }
 
 function createReviewerAttestation(input) {
+  const workerId = input.workerId;
+  if (!isReviewBinding(workerId, input.browserProfile)) throw new Error("DEEPSEEK_REVIEW_IDENTITY_DENIED");
+  const pchp = workerId === PCHP_WORKER_ID;
+  const keyId = pchp ? PCHP_REVIEW_KEY_ID : DEEPSEEK_REVIEW_KEY_ID;
   const sourceSha = String(input.sourceSha || "");
   if (!SHA40.test(sourceSha)) throw new Error("DEEPSEEK_REVIEW_SOURCE_SHA_MISSING");
   const context = {
@@ -55,8 +65,8 @@ function createReviewerAttestation(input) {
   };
   const payload = [
     "CST_DEEPSEEK_REVIEW_ATTESTATION_V1",
-    "keyId=" + DEEPSEEK_REVIEW_KEY_ID,
-    "workerId=openclaw-pc-worker-dev",
+    "keyId=" + keyId,
+    "workerId=" + workerId,
     "commandId=" + context.commandId.toLowerCase(),
     "taskId=" + context.taskId.toLowerCase(),
     "externalCommandId=" + context.externalCommandId,
@@ -68,10 +78,10 @@ function createReviewerAttestation(input) {
     "receivedAt=" + context.receivedAt,
   ].join("\n");
   const keyPath = process.env.CST_DEEPSEEK_REVIEW_PRIVATE_KEY_FILE ||
-    join(process.env.LOCALAPPDATA || process.env.TEMP || process.cwd(), "CST", "OpenClaw", "deepseek-review-identity", "openclaw-pc-worker-dev-ed25519.pem");
+    join(process.env.LOCALAPPDATA || process.env.TEMP || process.cwd(), "CST", "OpenClaw", "deepseek-review-identity", ...(pchp ? ["pchp", "openclaw-pchp-dev-ed25519.pem"] : ["openclaw-pc-worker-dev-ed25519.pem"]));
   const privateKey = createPrivateKey(readFileSync(keyPath));
   const signature = signBytes(null, Buffer.from(payload, "utf8"), privateKey).toString("base64url");
-  return { keyId: DEEPSEEK_REVIEW_KEY_ID, workerId: "openclaw-pc-worker-dev", algorithm: "Ed25519", ...context, signature };
+  return { keyId, workerId, algorithm: "Ed25519", ...context, signature };
 }
 
 export function isDeepSeekChatReviewWork(work, expectedWorkerId = "openclaw-pc-worker-dev") {
@@ -82,7 +92,7 @@ export function isDeepSeekChatReviewWork(work, expectedWorkerId = "openclaw-pc-w
     metadata.capability === DEEPSEEK_REVIEW_CAPABILITY &&
     metadata.devOnly === true &&
     metadata.reviewType === "ADVISORY_READ_ONLY" &&
-    resolveDeepSeekCdpOrigin(metadata.browserProfile) !== null &&
+    isReviewBinding(expectedWorkerId, metadata.browserProfile) &&
     metadata.noTools === true &&
     metadata.noApi === true &&
     typeof work.externalCommandId === "string" &&
@@ -381,6 +391,7 @@ export async function executeDeepSeekChatReview(work, options = {}) {
     const decision = /^decision=(PASS|REVISE)$/i.exec(reply.split(/\r?\n/, 1)[0]?.trim() || "")?.[1]?.toUpperCase();
     if (!decision) throw new Error("DEEPSEEK_REVIEW_DECISION_HEADER_INVALID");
     const reviewerAttestation = createReviewerAttestation({
+      workerId, browserProfile,
       commandId: work.commandId,
       taskId: work.taskId,
       externalCommandId: work.externalCommandId,

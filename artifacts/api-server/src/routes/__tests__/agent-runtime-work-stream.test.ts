@@ -15,7 +15,7 @@ vi.mock("../../services/localCodingControlBridgeService.js", () => ({
 }));
 vi.mock("../../services/externalAgentRegistryService.js", () => ({
   getExternalAgentRule: (clientId: string) => clientId === "unknown" ? null : ({ clientId }),
-  getExternalAgentRegistrySnapshot: async () => [{ clientId: "openclaw-pc-worker-dev", eligible: true }],
+  getExternalAgentRegistrySnapshot: async () => [{ clientId: "openclaw-pc-worker-dev", eligible: true }, { clientId: "openclaw-pchp-dev", eligible: true }],
   heartbeatExternalAgent: vi.fn(),
 }));
 vi.mock("../../services/openClawFailoverSelectionService.js", () => ({
@@ -24,7 +24,9 @@ vi.mock("../../services/openClawFailoverSelectionService.js", () => ({
 vi.mock("../../middleware/agentServiceAuth.js", () => ({
   hashAgentServiceToken: vi.fn(),
   requireAgentServiceScope: () => (req: express.Request, res: express.Response, next: express.NextFunction) => {
-    if (req.headers.authorization !== "Bearer test") {res.status(401).end();return;} next();
+    if (req.headers.authorization !== "Bearer test") {res.status(401).end();return;}
+    res.locals.aiAgentService = { name: req.headers["x-test-worker-id"] ?? "openclaw-pc-worker-dev" };
+    next();
   },
 }));
 
@@ -83,6 +85,33 @@ describe("authenticated external-agent SSE", () => {
         if (value === undefined) delete process.env[key];
         else process.env[key] = value;
       }
+    }
+  });
+
+  it("permits only the exact PCHP standby claim when explicitly pinned, not DELL or generic work", async () => {
+    const commandId = "ec9fcb80-3e53-4499-bfde-b1cf0458a33f";
+    vi.stubEnv("APP_ENV", "development");
+    vi.stubEnv("AI_DEV_SAFE_WORKERS_ENABLED", "false");
+    vi.stubEnv("AI_DISPATCHER_ENABLED", "false");
+    vi.stubEnv("AI_DEV_DEEPSEEK_ONE_SHOT_COMMAND_ID", commandId);
+    vi.stubEnv("AI_DEV_DEEPSEEK_ONE_SHOT_WORKER_ID", "openclaw-pchp-dev");
+    fake.claim.mockResolvedValue({ commandId, status: "PROCESSING" });
+    const request = (clientId: string, targetCommandId?: string, credential = clientId) => fetch(base + "/ai/agent-runtime/work/claim", {
+      method: "POST", headers: { authorization: "Bearer test", "content-type": "application/json", "x-test-worker-id": credential },
+      body: JSON.stringify({ clientId, targetCommandId, leaseSeconds: 300 }),
+    });
+    try {
+      expect((await request("openclaw-pc-worker-dev", commandId)).status).toBe(403);
+      expect((await request("openclaw-pchp-dev", commandId, "openclaw-pc-worker-dev")).status).toBe(403);
+      expect((await request("openclaw-pchp-dev")).status).toBe(204);
+      expect(fake.claim).not.toHaveBeenCalled();
+      const response = await request("openclaw-pchp-dev", commandId);
+      expect(response.status).toBe(200);
+      expect(fake.claim).toHaveBeenCalledExactlyOnceWith({
+        clientId: "openclaw-pchp-dev", targetCommandId: commandId, leaseSeconds: 300, deepSeekReviewOneShot: true,
+      });
+    } finally {
+      vi.unstubAllEnvs();
     }
   });
 

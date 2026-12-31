@@ -19,6 +19,7 @@ import { chooseActivePc } from "../services/openClawPcLeaderService.js";
 import { submitCodingBridgeCommand } from "../services/localCodingControlBridgeService.js";
 import { acknowledgeNativeCheckpoint, readNativeCheckpointAck } from "../services/nativeCheckpointAckService.js";
 import { getExternalAgentRule } from "../services/externalAgentRegistryService.js";
+import { configuredDeepSeekOneShotWorkerId } from "../services/deepSeekReviewAttestation.js";
 import { subscribeExternalAgentWork } from "../services/externalAgentWorkEventService.js";
 import { DEV_DELL_WAKE_CLIENT_ID, listDevDellQueuedWakeCommandIds } from "../services/gpt02DevQueuedWakeService.js";
 import { createGpt02ReaderCustodyWorkerIssuerRouter } from "./gpt02-reader-custody-worker-issuer.js";
@@ -1592,7 +1593,7 @@ router.post(
     const configuredOneShotCommandId = process.env["AI_DEV_DEEPSEEK_ONE_SHOT_COMMAND_ID"]?.trim();
     const deepSeekOneShotClaim =
       process.env["APP_ENV"] === "development" &&
-      parsed.data.clientId === "openclaw-pc-worker-dev" &&
+      parsed.data.clientId === configuredDeepSeekOneShotWorkerId() &&
       typeof parsed.data.targetCommandId === "string" &&
       /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(parsed.data.targetCommandId) &&
       parsed.data.targetCommandId === configuredOneShotCommandId;
@@ -1600,6 +1601,10 @@ router.post(
     // for the exact DEV DeepSeek command pinned by the one-shot environment.
     if (parsed.data.targetCommandId && !deepSeekOneShotClaim) {
       res.status(403).json({ error: "DEEPSEEK_ONE_SHOT_TARGET_MISMATCH" });
+      return;
+    }
+    if (deepSeekOneShotClaim && res.locals["aiAgentService"]?.name !== parsed.data.clientId) {
+      res.status(403).json({ error: "DEEPSEEK_ONE_SHOT_CREDENTIAL_MISMATCH" });
       return;
     }
     if (process.env["APP_ENV"] === "development" && (

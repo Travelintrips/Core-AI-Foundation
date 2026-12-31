@@ -232,3 +232,11 @@ test("live consumer refuses absent target and mock overrides before reading work
     }
   } finally { rmSync(temp, { recursive: true, force: true }); }
 });
+test("PCHP reviewer accepts only explicitly assigned VPS profile", () => {
+  const vps = makeReviewWork("deepseek-vps-dev");
+  const pchp = { ...vps, metadata: { ...vps.metadata, assignedClientId: "openclaw-pchp-dev" } };
+  assert.equal(isDeepSeekChatReviewWork(pchp, "openclaw-pchp-dev"), true);
+  assert.equal(isDeepSeekChatReviewWork(pchp), false);
+  assert.equal(isDeepSeekChatReviewWork({ ...pchp, metadata: { ...pchp.metadata, browserProfile: "deepseek-dev" } }, "openclaw-pchp-dev"), false);
+  assert.equal(isDeepSeekChatReviewWork(pchp, "openclaw-vps-main"), false);
+});

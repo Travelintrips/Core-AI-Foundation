@@ -1,6 +1,6 @@
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { DEEPSEEK_REVIEW_ATTESTATION_KEY_ID, DEEPSEEK_REVIEW_WORKER_ID, verifyDeepSeekReviewAttestation } from "../deepSeekReviewAttestation.js";
+import { DEEPSEEK_REVIEW_ATTESTATION_KEY_ID, DEEPSEEK_REVIEW_WORKER_ID, DEEPSEEK_PCHP_WORKER_ID, DEEPSEEK_PCHP_ATTESTATION_KEY_ID, isDeepSeekReviewBinding, verifyDeepSeekReviewAttestation } from "../deepSeekReviewAttestation.js";
 
 const commandId = "11111111-1111-4111-8111-111111111111";
 const taskId = "22222222-2222-4222-8222-222222222222";
@@ -109,5 +109,29 @@ describe("DeepSeek Chat signed review attestation", () => {
     const invalidUrl = { ...signedAttestation, conversationUrl: "https://example.com/a/chat/review" };
     expect(verify({ attestation: invalidUrl })).toBe(false);
     expect(verify({ attestation: { ...signedAttestation, signature: "A".repeat(88) } })).toBe(false);
+  });
+});
+
+describe("PCHP scoped standby reviewer", () => {
+  it("binds the PCHP public identity only to the existing VPS DeepSeek profile", () => {
+    expect(isDeepSeekReviewBinding(DEEPSEEK_PCHP_WORKER_ID, "deepseek-vps-dev")).toBe(true);
+    expect(isDeepSeekReviewBinding(DEEPSEEK_PCHP_WORKER_ID, "deepseek-dev")).toBe(false);
+    expect(isDeepSeekReviewBinding("openclaw-vps-main", "deepseek-vps-dev")).toBe(false);
+    expect(isDeepSeekReviewBinding(DEEPSEEK_REVIEW_WORKER_ID, "deepseek-dev")).toBe(true);
+    expect(isDeepSeekReviewBinding(DEEPSEEK_REVIEW_WORKER_ID, "deepseek-vps-dev")).toBe(true);
+  });
+  it("accepts a correct PCHP test signature but rejects cross-worker/profile and wrong public key", () => {
+    const pchpKeys = generateKeyPairSync("ed25519");
+    const pchpPublic = pchpKeys.publicKey.export({ type: "spki", format: "der" }).toString("base64");
+    const pchpPayload = payload.replace("keyId=" + DEEPSEEK_REVIEW_ATTESTATION_KEY_ID, "keyId=" + DEEPSEEK_PCHP_ATTESTATION_KEY_ID)
+      .replace("workerId=" + DEEPSEEK_REVIEW_WORKER_ID, "workerId=" + DEEPSEEK_PCHP_WORKER_ID);
+    const pchpAttestation = { ...attestation, keyId: DEEPSEEK_PCHP_ATTESTATION_KEY_ID, workerId: DEEPSEEK_PCHP_WORKER_ID,
+      signature: sign(null, Buffer.from(pchpPayload), pchpKeys.privateKey).toString("base64url") };
+    const metadata = { ...commandMetadata, assignedClientId: DEEPSEEK_PCHP_WORKER_ID, browserProfile: "deepseek-vps-dev" };
+    const details = { ...responseDetails, workerId: DEEPSEEK_PCHP_WORKER_ID, browserProfile: "deepseek-vps-dev" };
+    expect(verify({ attestation: pchpAttestation, commandMetadata: metadata, responseDetails: details, publicKeyDerBase64: pchpPublic })).toBe(true);
+    expect(verify({ attestation: pchpAttestation, commandMetadata: metadata, responseDetails: details })).toBe(false);
+    expect(verify({ attestation: pchpAttestation, commandMetadata: commandMetadata, responseDetails: details, publicKeyDerBase64: pchpPublic })).toBe(false);
+    expect(verify({ attestation: pchpAttestation, commandMetadata: { ...metadata, browserProfile: "deepseek-dev" }, responseDetails: { ...details, browserProfile: "deepseek-dev" }, publicKeyDerBase64: pchpPublic })).toBe(false);
   });
 });
