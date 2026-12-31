@@ -140,6 +140,15 @@ def secure_installed_file(p):
                 "INSTALL_NOT_ROOT_CONTROLLED")
     require(p.is_file(), "INSTALL_NOT_REGULAR_FILE")
 
+def verify_distinct_objections(reviews, sha, issued):
+    for r in reviews:
+        if r.get("state") != "CHANGES_REQUESTED":
+            continue
+        if r.get("user", {}).get("login", "").lower() == admission.CUSTODIAN:
+            continue
+        require(r.get("commit_id") != sha and admission.instant(r["submitted_at"]) < issued,
+                "EXECUTOR_DISTINCT_OBJECTION")
+
 def verify_install(cfg):
     # The live executable must be a separately approved root installation.
     require(os.geteuid() == 0 and Path(__file__).resolve() == INSTALL,
@@ -182,9 +191,7 @@ def verify_install(cfg):
     issued = admission.instant(r["submitted_at"])
     require(admission.instant(commit["commit"]["committer"]["date"]) <= issued <= datetime.now(timezone.utc),
             "EXECUTOR_REVIEW_TIME_INVALID")
-    require(not any(x.get("state") == "CHANGES_REQUESTED" and x.get("commit_id") == sha
-                    and x.get("user", {}).get("login", "").lower() != admission.CUSTODIAN
-                    for x in reviews), "EXECUTOR_DISTINCT_OBJECTION")
+    verify_distinct_objections(reviews,sha,issued)
     checks = admission.complete_pages(admission.gh(f"{p}/commits/{sha}/check-runs?filter=all&per_page=100", True), "checks")
     for name, app in admission.MANDATORY.items():
         matching = [c for c in checks if c.get("name") == name]
@@ -313,10 +320,17 @@ def execute():
                 verify_install(cfg)
                 require(candidate_ready(cfg["port"]), "CANDIDATE_HEALTH_OR_AUTH_FAILED")
         finally:
-            if cid and re.fullmatch(r"[a-f0-9]{64}",cid):
-                # Delete only the exact container we started, not a name.
-                cleanup_candidate(cid)
-            require(protected_snapshot() == before, "PROTECTED_RUNTIME_CHANGED")
+            cleanup_ok = True
+            try:
+                if cid and re.fullmatch(r"[a-f0-9]{64}",cid):
+                    # Delete only the exact container we started, not a name.
+                    cleanup_candidate(cid)
+            except Exception:
+                cleanup_ok = False
+            protected_ok = protected_snapshot() == before
+            require(cleanup_ok or protected_ok, "CLEANUP_AND_PROTECTED_RUNTIME_UNVERIFIED")
+            require(protected_ok, "PROTECTED_RUNTIME_CHANGED")
+            require(cleanup_ok, "CANDIDATE_CLEANUP_UNVERIFIED")
 
 def check_only():
     verify_baseline(protected_snapshot(),health(18082))
@@ -336,8 +350,16 @@ def audit():
             results[name]="EVIDENCE_UNAVAILABLE"
     probe("baseline",lambda:verify_baseline(protected_snapshot(),health(18082)))
     probe("grant",admission.fetch)
-    probe("executor_install",lambda:require(INSTALL.is_file(),"INSTALL_MISSING"))
-    probe("private_config",lambda:require(CONFIG.is_file(),"CONFIG_MISSING"))
+    def check_config():
+        require(CONFIG.is_file(),"CONFIG_MISSING")
+        config_env(read_secure_config())
+    def check_install():
+        require(INSTALL.is_file(),"INSTALL_MISSING")
+        secure_installed_file(INSTALL)
+        require(CONFIG.is_file(),"INSTALL_CONFIG_MISSING")
+        verify_install(read_secure_config())
+    probe("executor_install",check_install)
+    probe("private_config",check_config)
     probe("network",verify_network)
     return {"decision":"READ_ONLY_AUDIT","activation_authorized":False,
             "results":results}

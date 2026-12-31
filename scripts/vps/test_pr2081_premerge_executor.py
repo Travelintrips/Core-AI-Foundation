@@ -1,5 +1,6 @@
 import unittest
 import subprocess
+from datetime import datetime, timezone
 from unittest.mock import patch
 from urllib.error import URLError
 import pr2081_premerge_executor as e
@@ -62,6 +63,15 @@ class ExecutorTests(unittest.TestCase):
     def test_extra_runtime_env(self):
         self.env["OPENAI_API_KEY"]="synthetic"
         self.die("REVIEW_ONLY_FLAGS_INVALID",lambda:e.launch_args(18189,600,self.env))
+    def test_distinct_late_objection_old_commit(self):
+        issued=datetime(2026,12,31,8,0,tzinfo=timezone.utc)
+        r={"state":"CHANGES_REQUESTED","commit_id":"b"*40,"user":{"login":"reviewer"},
+           "submitted_at":"2026-12-31T08:01:00Z"}
+        self.die("EXECUTOR_DISTINCT_OBJECTION",lambda:e.verify_distinct_objections([r],"a"*40,issued))
+    def test_distinct_older_objection_other_commit(self):
+        issued=datetime(2026,12,31,8,0,tzinfo=timezone.utc)
+        e.verify_distinct_objections([{"state":"CHANGES_REQUESTED","commit_id":"b"*40,
+           "user":{"login":"reviewer"},"submitted_at":"2026-12-31T07:59:00Z"}],"a"*40,issued)
     def test_empty_secret_denied(self):
         self.env["CST_OWNER_REVIEW_GITHUB_READ_TOKEN"]=""
         self.die("REVIEW_ONLY_SECRET_INVALID",lambda:e.launch_args(18189,600,self.env))
