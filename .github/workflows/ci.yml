@@ -300,6 +300,28 @@ jobs:
           AUTOMATED_OWNER_REVIEW_PG17_TEST_ENABLED: "true"
         run: pnpm --filter @workspace/api-server exec vitest run src/services/__tests__/automatedOwnerReviewReplayService.pg17.test.ts
 
+      - name: Verify isolated DEV owner reviewer RLS migration and rollback
+        shell: bash
+        env:
+          QA_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          db=cst_owner_review_rls_2081_disposable_qa
+          dir=/tmp/owner-review-rls-2081
+          docker exec "$QA_POSTGRES_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U user -d postgres -c "CREATE ROLE aicore_dev_runtime NOLOGIN NOSUPERUSER NOBYPASSRLS"
+          docker exec "$QA_POSTGRES_CONTAINER" createdb -U user "$db"
+          docker exec "$QA_POSTGRES_CONTAINER" mkdir -m 700 "$dir"
+          for f in scripts/migrations/20261231_automated_owner_reviewer_insert_DEV_ONLY*.sql; do
+            docker cp "$f" "$QA_POSTGRES_CONTAINER:$dir/"
+          done
+          docker exec "$QA_POSTGRES_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U user -d "$db" -f "$dir/20261231_automated_owner_reviewer_insert_DEV_ONLY_test.sql"
+          if docker exec "$QA_POSTGRES_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U user -d "$db" -f "$dir/20261231_automated_owner_reviewer_insert_DEV_ONLY.sql" > guard.log 2>&1; then
+            echo "Missing authorization unexpectedly allowed"
+            exit 1
+          fi
+          grep -q OWNER_REVIEWER_DEV_MIGRATION_GUARD_DENIED guard.log
+          docker exec "$QA_POSTGRES_CONTAINER" dropdb -U user "$db"
+
   finalize:
     name: Finalize CI Verify
     needs:
