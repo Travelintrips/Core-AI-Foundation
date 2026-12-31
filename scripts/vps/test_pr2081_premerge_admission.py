@@ -1,8 +1,9 @@
 import copy
 import unittest
+from unittest.mock import patch
 from datetime import datetime, timezone
 from pr2081_premerge_admission import (REPO, PR, HEAD, BASE, IMAGE, CUSTODIAN,
-    MANDATORY, Denied, canonical_grant, validate, decode_pages)
+    MANDATORY, Denied, canonical_grant, validate, decode_pages, complete_pages, pinned_gh_env)
 
 class AdmissionTest(unittest.TestCase):
     def setUp(self):
@@ -15,7 +16,7 @@ class AdmissionTest(unittest.TestCase):
             "strict_required_status_checks_policy":True,
             "required_status_checks":[{"context":k,"integration_id":v} for k,v in MANDATORY.items()]}}]
         self.checks = [{"name":k,"app":{"id":v},"id":i,"head_sha":HEAD,
-                        "status":"completed","conclusion":"success"}
+                        "status":"completed","conclusion":"success","started_at":"2026-12-31T07:55:00Z"}
                        for i,(k,v) in enumerate(MANDATORY.items())]
         self.reviews = [{"id":1,"user":{"login":CUSTODIAN},"state":"APPROVED","commit_id":HEAD,
             "author_association":"COLLABORATOR","submitted_at":"2026-12-31T08:00:00Z",
@@ -29,6 +30,37 @@ class AdmissionTest(unittest.TestCase):
     def test_cli_paginated_json(self):
         self.assertEqual(decode_pages('[1]\n[2]'), [[1],[2]])
         self.assertEqual(decode_pages('{"check_runs":[]}'), [{"check_runs":[]}])
+    def test_check_total_incomplete(self):
+        with self.assertRaisesRegex(Denied,"EVIDENCE_PAGINATION_INCOMPLETE"):
+            complete_pages([{"total_count":2,"check_runs":[{"id":1}]}],"checks")
+    def test_reviews_full_final_page_denied(self):
+        with self.assertRaisesRegex(Denied,"EVIDENCE_PAGINATION_INCOMPLETE"):
+            complete_pages([[{"id":i} for i in range(100)]],"reviews")
+    def test_invalid_page_type(self):
+        with self.assertRaisesRegex(Denied,"EVIDENCE_PAGE_INVALID"):
+            complete_pages([[]],"checks")
+    def test_duplicate_check_ids(self):
+        with self.assertRaisesRegex(Denied,"DUPLICATE_EVIDENCE_ID"):
+            complete_pages([{"total_count":2,"check_runs":[{"id":1},{"id":1}]}],"checks")
+    def test_github_host_override(self):
+        with patch.dict("os.environ",{"GH_HOST":"example.com"}):
+            with self.assertRaisesRegex(Denied,"GITHUB_HOST_OVERRIDE_DENIED"):
+                pinned_gh_env()
+    def test_newer_wrong_check_app(self):
+        c=copy.deepcopy(self.checks[0]); c.update(id=99,app={"id":1})
+        self.checks.append(c)
+        self.deny("NEWER_OR_AMBIGUOUS_REQUIRED_CHECK")
+    def test_non_utc_submission(self):
+        self.reviews[0]["submitted_at"]="2026-12-31T08:00:00+00:00"
+        self.deny("EVIDENCE_TIMESTAMP_INVALID")
+    def test_future_grant(self):
+        self.reviews[0]["submitted_at"]="2026-12-31T08:06:00Z"
+        self.deny("RELEASE_GRANT_ISSUED_IN_FUTURE")
+    def test_later_custodian_objection_other_commit(self):
+        r=copy.deepcopy(self.reviews[0]); r.update(id=2,state="CHANGES_REQUESTED",commit_id="b"*40,
+          submitted_at="2026-12-31T08:01:00Z")
+        self.reviews.append(r)
+        self.deny("CUSTODIAN_APPROVAL_STALE")
     def test_valid_is_evidence_only(self):
         r=self.run_gate()
         self.assertEqual(r["decision"],"ADMISSION_EVIDENCE_PASS_ONLY")

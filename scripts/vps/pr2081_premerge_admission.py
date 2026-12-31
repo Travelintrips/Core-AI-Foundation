@@ -7,6 +7,7 @@ override develop-only release tooling, confer deployment authority, or
 produce a native automated owner-review receipt.
 """
 import json
+import os
 import subprocess
 from datetime import datetime, timezone, timedelta
 
@@ -27,6 +28,7 @@ def require(ok, reason):
         raise Denied(reason)
 
 def instant(s):
+    require(isinstance(s, str) and s.endswith("Z"), "EVIDENCE_TIMESTAMP_INVALID")
     return datetime.fromisoformat(s.replace("Z", "+00:00"))
 
 def canonical_grant(expires):
@@ -59,7 +61,19 @@ def validate(pr, develop, rules, checks, reviews, image_id, now):
     for name, app in required.items():
         matching = [c for c in checks if c.get("name") == name and c.get("app", {}).get("id") == app]
         require(bool(matching), "MISSING_REQUIRED_CHECK")
+        # A newer pending run may have no completion timestamp. Never
+        # overlook it by preferring an older completed run.
         check = max(matching, key=lambda c: c["id"])
+        require(check.get("status") == "completed" and check.get("conclusion") == "success",
+                "REQUIRED_CHECK_NOT_SUCCESS")
+        selected_started = instant(check["started_at"])
+        for observed in (x for x in checks if x.get("name") == name):
+            if observed is check:
+                continue
+            require(observed.get("head_sha") == HEAD, "CHECK_HEAD_MISMATCH")
+            started = observed.get("started_at")
+            if observed["id"] > check["id"] or (started and instant(started) > selected_started):
+                raise Denied("NEWER_OR_AMBIGUOUS_REQUIRED_CHECK")
         require(check.get("head_sha") == HEAD and check.get("status") == "completed"
                 and check.get("conclusion") == "success", "REQUIRED_CHECK_NOT_SUCCESS")
     require(pr["user"]["login"].lower() != CUSTODIAN, "CUSTODIAN_IS_AUTHOR")
@@ -77,7 +91,8 @@ def validate(pr, develop, rules, checks, reviews, image_id, now):
     require(body == canonical_grant(expires_text), "RELEASE_GRANT_SCOPE_MISMATCH")
     require(expires_text.endswith("Z"), "RELEASE_GRANT_TIME_INVALID")
     issued, expires = instant(r["submitted_at"]), instant(expires_text)
-    require(issued <= now < expires <= issued + timedelta(minutes=30), "RELEASE_GRANT_EXPIRED_OR_TOO_LONG")
+    require(issued <= now, "RELEASE_GRANT_ISSUED_IN_FUTURE")
+    require(now < expires <= issued + timedelta(minutes=30), "RELEASE_GRANT_EXPIRED_OR_TOO_LONG")
     require(not any(x.get("state") == "CHANGES_REQUESTED" and x.get("commit_id") == HEAD
                     and x.get("user", {}).get("login", "").lower() != CUSTODIAN
                     for x in reviews), "DISTINCT_CHANGES_REQUESTED")
@@ -97,11 +112,44 @@ def decode_pages(raw):
     require(bool(pages), "EMPTY_API_RESPONSE")
     return pages
 
+def pinned_gh_env():
+    require(os.environ.get("GH_HOST", "github.com") == "github.com", "GITHUB_HOST_OVERRIDE_DENIED")
+    return {**os.environ, "GH_HOST": "github.com"}
+
+def complete_pages(pages, kind):
+    require(isinstance(pages, list) and 0 < len(pages) <= 10, "EVIDENCE_PAGE_INVALID")
+    collected, expected, seen = [], None, set()
+    for i, page in enumerate(pages):
+        if kind == "checks":
+            require(isinstance(page, dict) and isinstance(page.get("check_runs"), list)
+                    and type(page.get("total_count")) is int, "EVIDENCE_PAGE_INVALID")
+            if expected is None:
+                expected = page["total_count"]
+            require(expected == page["total_count"] and 0 <= expected <= 500,
+                    "EVIDENCE_TOTAL_CHANGED_OR_UNBOUNDED")
+            rows = page["check_runs"]
+        else:
+            require(kind == "reviews" and isinstance(page, list), "EVIDENCE_PAGE_INVALID")
+            rows = page
+        require(len(rows) <= 100 and len(collected) + len(rows) <= 500, "UNBOUNDED_EVIDENCE")
+        require(i == len(pages)-1 or len(rows) == 100, "EVIDENCE_EARLY_TERMINAL_PAGE")
+        for row in rows:
+            require(isinstance(row, dict) and type(row.get("id")) is int, "EVIDENCE_PAGE_INVALID")
+            require(row["id"] not in seen, "DUPLICATE_EVIDENCE_ID")
+            seen.add(row["id"])
+            collected.append(row)
+    if kind == "checks":
+        require(len(collected) == expected, "EVIDENCE_PAGINATION_INCOMPLETE")
+    else:
+        # Review API has no total_count. Conservatively reject a full final page.
+        require(len(pages[-1]) < 100, "EVIDENCE_PAGINATION_INCOMPLETE")
+    return collected
+
 def gh(path, paginated=False):
-    args = ["gh", "api", path]
+    args = ["gh", "api", "--hostname", "github.com", "--method", "GET", path]
     if paginated:
         args += ["--paginate"]
-    p = subprocess.run(args, check=True, capture_output=True, text=True, timeout=30)
+    p = subprocess.run(args, check=True, capture_output=True, text=True, timeout=30, env=pinned_gh_env())
     require(len(p.stdout) <= 4_000_000, "API_RESPONSE_TOO_LARGE")
     return decode_pages(p.stdout) if paginated else json.loads(p.stdout)
 
@@ -110,10 +158,8 @@ def fetch():
     before = gh(f"{p}/pulls/{PR}")
     develop = gh(f"{p}/git/ref/heads/develop")["object"]["sha"]
     rules = gh(f"{p}/rules/branches/develop")
-    checks = [x for page in gh(f"{p}/commits/{HEAD}/check-runs?filter=all&per_page=100", True)
-              for x in page["check_runs"]]
-    reviews = [x for page in gh(f"{p}/pulls/{PR}/reviews?per_page=100", True) for x in page]
-    require(len(checks) <= 500 and len(reviews) <= 500, "UNBOUNDED_EVIDENCE")
+    checks = complete_pages(gh(f"{p}/commits/{HEAD}/check-runs?filter=all&per_page=100", True), "checks")
+    reviews = complete_pages(gh(f"{p}/pulls/{PR}/reviews?per_page=100", True), "reviews")
     image_id = subprocess.run(["docker", "image", "inspect", "ai-core-dev:pr2081-e60897b5",
                                "--format", "{{.Id}}"], check=True, capture_output=True,
                               text=True, timeout=10).stdout.strip()
@@ -128,7 +174,11 @@ if __name__ == "__main__":
     except Denied as exc:
         print(json.dumps({"decision":"NO_GO","reason":str(exc),"activation_authorized":False}))
         raise SystemExit(2)
-    except Exception:
-        print(json.dumps({"decision":"NO_GO","reason":"EVIDENCE_UNAVAILABLE_OR_INVALID",
+    except (ValueError, KeyError, TypeError, IndexError):
+        print(json.dumps({"decision":"NO_GO","reason":"EVIDENCE_SCHEMA_INVALID",
+                          "activation_authorized":False}))
+        raise SystemExit(2)
+    except (subprocess.SubprocessError, OSError):
+        print(json.dumps({"decision":"NO_GO","reason":"EVIDENCE_UNAVAILABLE",
                           "activation_authorized":False}))
         raise SystemExit(2)
