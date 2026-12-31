@@ -323,7 +323,7 @@ def list_occupants(name):
                    output=True).splitlines()
 
 
-def bound_candidate(name, image, attempt_id, *, required=True):
+def bound_candidate(name, image, sha, attempt_id, *, required=True):
     occupants = list_occupants(name)
     if not occupants and not required:
         return None
@@ -333,21 +333,34 @@ def bound_candidate(name, image, attempt_id, *, required=True):
     meta = inspect(cid)
     if (meta["Id"] != cid or meta["Name"] != "/" + name
             or meta["Image"] != image
+            or (meta["Config"]["Labels"] or {}).get("cst.dev.commit") != sha
             or (meta["Config"]["Labels"] or {}).get("cst.dev.release-attempt") != attempt_id):
         raise RuntimeError("DEV_RELEASE_CANDIDATE_IDENTITY_UNVERIFIED")
     return cid
 
 
-def remove_canary(name, image, attempt_id):
-    cid = bound_candidate(name, image, attempt_id, required=False)
+def remove_canary(name, image, sha, attempt_id):
+    cid = bound_candidate(name, image, sha, attempt_id, required=False)
     if cid:
         command("docker", "rm", "-f", cid)
 
 
-def cleanup_failed_attempt(canary, image, attempt_id, tempstatic, failure):
+def restore_static(prevstatic, staged_identity):
+    """Do not remove a static directory that is not this attempt's staging."""
+    if not prevstatic.is_dir() or prevstatic.is_symlink():
+        raise RuntimeError("DEV_RELEASE_STATIC_BACKUP_UNVERIFIED")
+    if STATIC.exists() or STATIC.is_symlink():
+        current = STATIC.lstat()
+        if not stat.S_ISDIR(current.st_mode) or (current.st_dev, current.st_ino) != staged_identity:
+            raise RuntimeError("DEV_RELEASE_STATIC_OCCUPANT_UNVERIFIED")
+        shutil.rmtree(STATIC)
+    prevstatic.rename(STATIC)
+
+
+def cleanup_failed_attempt(canary, image, sha, attempt_id, tempstatic, failure):
     """Keep primary failure observable; independently attempt each cleanup."""
     errors = []
-    for action in (lambda: remove_canary(canary, image, attempt_id),
+    for action in (lambda: remove_canary(canary, image, sha, attempt_id),
                    lambda: shutil.rmtree(tempstatic) if tempstatic.exists() else None):
         try:
             action()
@@ -446,7 +459,7 @@ def main(sha):
         complete = False
         try:
             start(canary, 18084, image_id, sha, attempt_id=attempt_id)
-            canary_id = bound_candidate(canary, image_id, attempt_id)
+            canary_id = bound_candidate(canary, image_id, sha, attempt_id)
             wait(18084, sha)
             smoke(18084)
             command("docker", "cp", canary_id + ":/app/artifacts/api-server/dist/public/.", str(tempstatic) + "/")
@@ -469,12 +482,13 @@ def main(sha):
             command("docker", "rename", original["Id"], rollback)
             command("docker", "stop", "--time", "15", original["Id"])
             start(DEV, 18082, image_id, sha, attempt_id=attempt_id)
-            live_id = bound_candidate(DEV, image_id, attempt_id)
+            live_id = bound_candidate(DEV, image_id, sha, attempt_id)
             wait(18082, sha)
             smoke(18082)
             prevstatic = Path("/var/www/.dev-aicore-prev-" + attempt_id)
             if prevstatic.exists() or prevstatic.is_symlink():
                 raise RuntimeError("DEV_RELEASE_STATIC_BACKUP_EXISTS")
+            staged_identity = (tempstatic.stat().st_dev, tempstatic.stat().st_ino)
             STATIC.rename(prevstatic)
             static_moved = True
             tempstatic.rename(STATIC)
@@ -483,9 +497,9 @@ def main(sha):
                 raise RuntimeError("PROD identity or health changed during DEV deploy")
             if inspect("ai-task-production")["Id"] != before_task["Id"]:
                 raise RuntimeError("AI Task PROD identity changed")
-            if bound_candidate(DEV, image_id, attempt_id) != live_id:
+            if bound_candidate(DEV, image_id, sha, attempt_id) != live_id:
                 raise RuntimeError("DEV_RELEASE_CANDIDATE_CHANGED")
-            remove_canary(canary, image_id, attempt_id)
+            remove_canary(canary, image_id, sha, attempt_id)
             complete = True
             print("VPS_DEV_RELEASE=PASS sha=" + sha + " nginx_sha=PASS prod_unchanged=PASS")
         finally:
@@ -495,16 +509,14 @@ def main(sha):
                                      list_occupants=list_occupants,
                                      original_id=original["Id"], original_image_id=original["Image"],
                                      live_name=DEV,
-                                     rollback_name=rollback, candidate_image_id=image_id,
+                                     rollback_name=rollback, candidate_image_id=image_id, candidate_sha=sha,
                                      attempt_id=attempt_id)
                     if static_moved:
-                        if STATIC.exists():
-                            shutil.rmtree(STATIC)
-                        prevstatic.rename(STATIC)
+                        restore_static(prevstatic, staged_identity)
                     print("VPS_DEV_RELEASE=ROLLED_BACK")
             finally:
                 if not complete:
-                    cleanup_failed_attempt(canary, image_id, attempt_id,
+                    cleanup_failed_attempt(canary, image_id, sha, attempt_id,
                                            tempstatic, sys.exc_info()[1])
                 elif tempstatic.exists():
                     shutil.rmtree(tempstatic)

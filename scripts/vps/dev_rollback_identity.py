@@ -3,7 +3,7 @@ import re
 
 
 def restore_original(*, inspect, command, list_occupants, original_id, original_image_id,
-                     live_name, rollback_name, candidate_image_id, attempt_id):
+                     live_name, rollback_name, candidate_image_id, candidate_sha, attempt_id):
     """Reconcile failed rename/start; refuse to delete an unbound occupant.
 
     Caller must hold the release lock and have captured original/candidate
@@ -12,6 +12,7 @@ def restore_original(*, inspect, command, list_occupants, original_id, original_
     if (not re.fullmatch(r"[a-f0-9]{64}", original_id)
             or not re.fullmatch(r"sha256:[a-f0-9]{64}", original_image_id)
             or not re.fullmatch(r"sha256:[a-f0-9]{64}", candidate_image_id)
+            or not re.fullmatch(r"[a-f0-9]{40}", candidate_sha)
             or not re.fullmatch(r"[a-f0-9]{32}", attempt_id)
             or not live_name or not rollback_name or live_name == rollback_name):
         raise RuntimeError("ROLLBACK_INPUT_INVALID")
@@ -34,6 +35,7 @@ def restore_original(*, inspect, command, list_occupants, original_id, original_
                     or candidate["Id"] != candidate_id
                     or candidate["Name"] != "/" + live_name
                     or candidate["Image"] != candidate_image_id
+                    or (candidate["Config"]["Labels"] or {}).get("cst.dev.commit") != candidate_sha
                     or (candidate["Config"]["Labels"] or {}).get(
                         "cst.dev.release-attempt") != attempt_id):
                 raise RuntimeError("ROLLBACK_CANDIDATE_IDENTITY_UNVERIFIED")
