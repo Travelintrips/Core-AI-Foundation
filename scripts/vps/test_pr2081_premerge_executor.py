@@ -1,4 +1,5 @@
 import unittest
+import subprocess
 from unittest.mock import patch
 from urllib.error import URLError
 import pr2081_premerge_executor as e
@@ -61,6 +62,40 @@ class ExecutorTests(unittest.TestCase):
     def test_extra_runtime_env(self):
         self.env["OPENAI_API_KEY"]="synthetic"
         self.die("REVIEW_ONLY_FLAGS_INVALID",lambda:e.launch_args(18189,600,self.env))
+    def test_empty_secret_denied(self):
+        self.env["CST_OWNER_REVIEW_GITHUB_READ_TOKEN"]=""
+        self.die("REVIEW_ONLY_SECRET_INVALID",lambda:e.launch_args(18189,600,self.env))
+    def candidate_meta(self):
+        return {"id":"a"*64,"name":"/"+e.NAME,"image":IMAGE,"running":True,
+          "labels":{"cst.scope":e.NAME,"cst.pr":"2081"},"networks":{e.NETWORK:{}},
+          "mounts":[],"privileged":False,"readonly":True,
+          "ports":{"3000/tcp":[{"HostIp":"127.0.0.1","HostPort":"18189"}]}}
+    def test_candidate_exact_identity(self):
+        e.assert_candidate_metadata(self.candidate_meta(),"a"*64,18189)
+    def test_replaced_candidate_denied(self):
+        m=self.candidate_meta(); m["id"]="b"*64
+        self.die("CANDIDATE_IDENTITY_MISMATCH",lambda:e.assert_candidate_metadata(m,"a"*64,18189))
+    def test_candidate_wrong_network_denied(self):
+        m=self.candidate_meta(); m["networks"]["other"]={}
+        self.die("CANDIDATE_ISOLATION_MISMATCH",lambda:e.assert_candidate_metadata(m,"a"*64,18189))
+    def test_candidate_nonlocal_port_denied(self):
+        m=self.candidate_meta(); m["ports"]["3000/tcp"][0]["HostIp"]="0.0.0.0"
+        self.die("CANDIDATE_PORT_MISMATCH",lambda:e.assert_candidate_metadata(m,"a"*64,18189))
+    def test_candidate_wrong_scope_denied(self):
+        m=self.candidate_meta(); m["labels"]["cst.pr"]="2080"
+        self.die("CANDIDATE_SCOPE_MISMATCH",lambda:e.assert_candidate_metadata(m,"a"*64,18189))
+    @patch.object(e,"cmd",return_value="")
+    @patch.object(e.subprocess,"run")
+    def test_cleanup_reconciles_auto_removed(self,run,cmd):
+        run.return_value=subprocess.CompletedProcess([],1)
+        e.cleanup_candidate("a"*64)
+        self.assertIn("a"*64,run.call_args.args[0])
+        self.assertIn("id="+"a"*64,cmd.call_args.args)
+    @patch.object(e,"cmd",return_value="a"*64)
+    @patch.object(e.subprocess,"run")
+    def test_cleanup_remaining_denied(self,run,cmd):
+        run.return_value=subprocess.CompletedProcess([],1)
+        self.die("CANDIDATE_CLEANUP_UNVERIFIED",lambda:e.cleanup_candidate("a"*64))
     def test_fails_in_source_worktree(self):
         self.die("EXECUTOR_NOT_INSTALLED_BY_CUSTODIAN",lambda:e.verify_install(self.cfg))
     @patch.object(e,"health")

@@ -131,6 +131,15 @@ def config_env(cfg):
 def file_hash(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
+def secure_installed_file(p):
+    require(p.is_absolute() and p.resolve() == p and not p.is_symlink(),
+            "INSTALL_PATH_NOT_CANONICAL")
+    for part in (p,*p.parents):
+        st = part.stat()
+        require(st.st_uid == 0 and not (st.st_mode & 0o022),
+                "INSTALL_NOT_ROOT_CONTROLLED")
+    require(p.is_file(), "INSTALL_NOT_REGULAR_FILE")
+
 def verify_install(cfg):
     # The live executable must be a separately approved root installation.
     require(os.geteuid() == 0 and Path(__file__).resolve() == INSTALL,
@@ -140,9 +149,7 @@ def verify_install(cfg):
     installed = ((INSTALL, "executor_sha256", "scripts/vps/pr2081_premerge_executor.py"),
                  (admission_path, "admission_sha256", "scripts/vps/pr2081_premerge_admission.py"))
     for p, key, _ in installed:
-        st = p.stat()
-        require(st.st_uid == 0 and not (st.st_mode & 0o022) and not p.is_symlink(),
-                "INSTALL_NOT_ROOT_CONTROLLED")
+        secure_installed_file(p)
         require(file_hash(p) == cfg[key], "INSTALL_HASH_MISMATCH")
     sha = cfg["approved_pr_head"]
     require(isinstance(sha, str) and bool(re.fullmatch(r"[a-f0-9]{40}", sha)),
@@ -168,7 +175,16 @@ def verify_install(cfg):
                 r.get("state") in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED")]
     require(bool(eligible), "EXECUTOR_DISTINCT_REVIEW_MISSING")
     r = max(eligible, key=lambda x:(x.get("submitted_at") or "", x["id"]))
-    require(r["state"] == "APPROVED" and r["commit_id"] == sha and r.get("author_association") in ("OWNER","MEMBER","COLLABORATOR"), "EXECUTOR_REVIEW_STALE")
+    require(r["state"] == "APPROVED" and r["commit_id"] == sha and
+            r.get("author_association") in ("OWNER","MEMBER","COLLABORATOR"), "EXECUTOR_REVIEW_STALE")
+    commit = admission.gh(f"{p}/commits/{sha}")
+    require(commit["sha"] == sha, "EXECUTOR_SOURCE_PROOF_INVALID")
+    issued = admission.instant(r["submitted_at"])
+    require(admission.instant(commit["commit"]["committer"]["date"]) <= issued <= datetime.now(timezone.utc),
+            "EXECUTOR_REVIEW_TIME_INVALID")
+    require(not any(x.get("state") == "CHANGES_REQUESTED" and x.get("commit_id") == sha
+                    and x.get("user", {}).get("login", "").lower() != admission.CUSTODIAN
+                    for x in reviews), "EXECUTOR_DISTINCT_OBJECTION")
     checks = admission.complete_pages(admission.gh(f"{p}/commits/{sha}/check-runs?filter=all&per_page=100", True), "checks")
     for name, app in admission.MANDATORY.items():
         matching = [c for c in checks if c.get("name") == name]
@@ -178,17 +194,20 @@ def verify_install(cfg):
                 c["status"] == "completed" and c["conclusion"] == "success",
                 "EXECUTOR_REQUIRED_CHECK_NOT_SUCCESS")
 
-def verify_network():
+def verify_network(expected_cid=None):
     n = json.loads(cmd(*DOCKER, "network", "inspect", NETWORK,"--format","{{json .}}"))
     require(n["Driver"] == "bridge" and n["Scope"] == "local" and
-            not n["Internal"] and not n.get("Containers") and
+            not n["Internal"] and set(n.get("Containers") or {}) == ({expected_cid} if expected_cid else set()) and
             (n.get("Labels") or {}).get("cst.scope") == NAME,
             "DEDICATED_NETWORK_NOT_READY")
 
 def launch_args(port, seconds, env):
     require(0 < seconds <= 1800, "GRANT_DURATION_INVALID")
     require(type(port) is int and 18189 <= port <= 18199, "PORT_OUT_OF_SCOPE")
-    require(set(env) == set(FLAGS) | SECRET_KEYS and all(env.get(k) == v for k,v in FLAGS.items()), "REVIEW_ONLY_FLAGS_INVALID")
+    require(set(env) == set(FLAGS) | SECRET_KEYS and all(env.get(k) == v for k,v in FLAGS.items()),
+            "REVIEW_ONLY_FLAGS_INVALID")
+    require(all(isinstance(env[k],str) and bool(env[k].strip()) and "\x00" not in env[k]
+                for k in SECRET_KEYS), "REVIEW_ONLY_SECRET_INVALID")
     args = [*DOCKER, "run", "-d", "--rm", "--name", NAME, "--network", NETWORK,
             "--label", "cst.scope="+NAME, "--label", "cst.pr=2081", "--init",
             "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
@@ -202,6 +221,36 @@ def launch_args(port, seconds, env):
     return args + [admission.IMAGE, "timeout", "--signal=TERM", "--kill-after=10s",
                    str(seconds)+"s", "node", "scripts/hostinger-start.cjs"]
 
+def assert_candidate_metadata(meta, cid, port):
+    require(meta["id"] == cid and meta["name"] == "/"+NAME and
+            meta["image"] == admission.IMAGE and meta["running"] is True,
+            "CANDIDATE_IDENTITY_MISMATCH")
+    require(meta["labels"].get("cst.scope") == NAME and meta["labels"].get("cst.pr") == "2081",
+            "CANDIDATE_SCOPE_MISMATCH")
+    require(set(meta["networks"]) == {NETWORK} and all(m.get("Type") == "tmpfs" and m.get("Destination") == "/tmp" for m in meta["mounts"] or [])
+            and meta["privileged"] is False and meta["readonly"] is True,
+            "CANDIDATE_ISOLATION_MISMATCH")
+    require(meta["ports"] == {"3000/tcp":[{"HostIp":"127.0.0.1","HostPort":str(port)}]},
+            "CANDIDATE_PORT_MISMATCH")
+
+def verify_candidate(cid, port):
+    fmt = ('{"id":{{json .Id}},"name":{{json .Name}},"image":{{json .Image}},'
+           '"running":{{json .State.Running}},"labels":{{json .Config.Labels}},'
+           '"networks":{{json .NetworkSettings.Networks}},"mounts":{{json .Mounts}},'
+           '"privileged":{{json .HostConfig.Privileged}},"readonly":{{json .HostConfig.ReadonlyRootfs}},'
+           '"ports":{{json .NetworkSettings.Ports}}}')
+    meta=json.loads(cmd(*DOCKER,"inspect","--type","container",cid,"--format",fmt))
+    assert_candidate_metadata(meta,cid,port)
+    verify_network(cid)
+
+def cleanup_candidate(cid):
+    require(bool(re.fullmatch(r"[a-f0-9]{64}",cid)), "CANDIDATE_ID_INVALID")
+    # Automatic --rm may have removed it already. Regardless of rm exit
+    # status, reconcile exact ID; a name is never used for destructive work.
+    subprocess.run([*DOCKER,"rm","-f",cid],capture_output=True,timeout=20)
+    remaining = cmd(*DOCKER,"ps","-aq","--no-trunc","--filter","id="+cid,timeout=10)
+    require(not remaining.strip(), "CANDIDATE_CLEANUP_UNVERIFIED")
+
 def candidate_ready(port):
     try:
         code, sha, _ = health(port)
@@ -213,7 +262,7 @@ def candidate_ready(port):
             return False
         code, _, _ = health(port, "/api/dev-center/jobs")
         return code in (401,403)
-    except (URLError, TimeoutError, ValueError, TypeError, AttributeError):
+    except (URLError, TimeoutError, OSError, ValueError, TypeError, AttributeError, KeyError, IndexError):
         return False
 
 def execute():
@@ -246,6 +295,8 @@ def execute():
                 time.sleep(2)
             else:
                 raise Denied("CANDIDATE_HEALTH_OR_AUTH_FAILED")
+            verify_candidate(cid,cfg["port"])
+            verify_install(cfg)
             require(protected_snapshot() == before, "PROTECTED_RUNTIME_CHANGED")
             print(json.dumps({"decision":"CANARY_READY_REVIEW_ONLY",
                               "head":admission.HEAD,"port":cfg["port"],
@@ -258,11 +309,13 @@ def execute():
                 fresh = admission.fetch()
                 require(fresh["review_id"] == evidence["review_id"] and
                         fresh["expires"] == evidence["expires"], "RELEASE_GRANT_CHANGED")
+                verify_candidate(cid,cfg["port"])
+                verify_install(cfg)
                 require(candidate_ready(cfg["port"]), "CANDIDATE_HEALTH_OR_AUTH_FAILED")
         finally:
             if cid and re.fullmatch(r"[a-f0-9]{64}",cid):
                 # Delete only the exact container we started, not a name.
-                subprocess.run([*DOCKER,"rm","-f",cid],capture_output=True,timeout=20)
+                cleanup_candidate(cid)
             require(protected_snapshot() == before, "PROTECTED_RUNTIME_CHANGED")
 
 def check_only():
@@ -271,18 +324,40 @@ def check_only():
     return {"decision":"READ_ONLY_PREFLIGHT_PASS", "activation_authorized":False,
             "evidence":evidence["decision"]}
 
+def audit():
+    results={}
+    def probe(name, fn):
+        try:
+            fn()
+            results[name]="PASS"
+        except Denied as exc:
+            results[name]=str(exc)
+        except Exception:
+            results[name]="EVIDENCE_UNAVAILABLE"
+    probe("baseline",lambda:verify_baseline(protected_snapshot(),health(18082)))
+    probe("grant",admission.fetch)
+    probe("executor_install",lambda:require(INSTALL.is_file(),"INSTALL_MISSING"))
+    probe("private_config",lambda:require(CONFIG.is_file(),"CONFIG_MISSING"))
+    probe("network",verify_network)
+    return {"decision":"READ_ONLY_AUDIT","activation_authorized":False,
+            "results":results}
+
 def stop(_signum,_frame):
     raise Denied("SUPERVISOR_STOP_REQUESTED")
 
 if __name__ == "__main__":
     parser=argparse.ArgumentParser()
-    parser.add_argument("--apply",action="store_true")
+    mode=parser.add_mutually_exclusive_group()
+    mode.add_argument("--apply",action="store_true")
+    mode.add_argument("--audit",action="store_true")
     args=parser.parse_args()
     signal.signal(signal.SIGTERM,stop)
     signal.signal(signal.SIGINT,stop)
     try:
         if args.apply:
             execute()
+        elif args.audit:
+            print(json.dumps(audit(),sort_keys=True))
         else:
             print(json.dumps(check_only()))
     except Denied as exc:
