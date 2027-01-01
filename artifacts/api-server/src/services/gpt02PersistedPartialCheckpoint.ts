@@ -8,9 +8,11 @@ import { db } from "@workspace/db";
 import { verifyDevSopCheckpointReceipt } from "./devSopCheckpointIssuer.js";
 import { configuredDeepSeekOneShotWorkerId, verifyPersistedGpt02DeepSeekReview } from "./deepSeekReviewAttestation.js";
 
+import { gpt02ReviewTaskId } from "./gpt02DeepSeekReviewCommand.js";
+
 export type Gpt02PartialIntent = {
   jobId: string; checkpointRevision: number;
-  reportSummary: string; nextStep: string; sourceSha?: string;
+  reportSummary: string; nextStep: string; sourceSha?: string; reviewEvidenceSha256?: string;
 };
 export type VerifiedGpt02Pairing = {
   ownerChannel: string; targetConversationId: string;
@@ -66,6 +68,7 @@ export function gpt02PartialDigest(
     pairing.workerId, pairing.bindingFingerprint,
   ];
   if(request.sourceSha!==undefined) fields.push("sourceSha",request.sourceSha);
+  if(request.reviewEvidenceSha256!==undefined) fields.push("reviewEvidenceSha256",request.reviewEvidenceSha256);
   return createHash("sha256").update(JSON.stringify(fields)).digest("hex");
 }
 
@@ -100,6 +103,7 @@ export function buildGpt02PartialFromVerifiedSop(
       sopIntent["nextStep"] !== sopIntent["nextStep"].trim() ||
       !noControl(sopIntent["nextStep"]) ||
       (sopIntent["sourceSha"] !== undefined && (typeof sopIntent["sourceSha"] !== "string" || !sourceShaPattern.test(sopIntent["sourceSha"]))) ||
+      (sopIntent["reviewEvidenceSha256"] !== undefined && (typeof sopIntent["reviewEvidenceSha256"] !== "string" || !digest.test(sopIntent["reviewEvidenceSha256"]) || typeof sopIntent["sourceSha"] !== "string")) ||
       typeof sopIntent["nextStepId"] !== "string" ||
       !sopStepId.test(sopIntent["nextStepId"]) ||
       typeof sopIntent["checkpointId"] !== "string" ||
@@ -110,6 +114,7 @@ export function buildGpt02PartialFromVerifiedSop(
     reportSummary:sopIntent["reportSummary"],
     nextStep:sopIntent["nextStep"],
     ...(typeof sopIntent["sourceSha"] === "string" ? {sourceSha:sopIntent["sourceSha"]} : {}),
+    ...(typeof sopIntent["reviewEvidenceSha256"] === "string" ? {reviewEvidenceSha256:sopIntent["reviewEvidenceSha256"]} : {}),
   };
   if (sopIntent["checkpointId"] !== gpt02PartialDigest(
     request, pairing, sopIntent["nextStepId"],
@@ -164,6 +169,8 @@ export function verifyPersistedGpt02PartialCheckpoint(
       cp["reportSummary"] !== request.reportSummary ||
       cp["nextStep"] !== request.nextStep ||
       cp["sourceSha"] !== request.sourceSha ||
+      cp["reviewEvidenceSha256"] !== request.reviewEvidenceSha256 ||
+      (request.reviewEvidenceSha256 !== undefined && (!request.sourceSha || !digest.test(request.reviewEvidenceSha256))) ||
       (request.sourceSha !== undefined && !sourceShaPattern.test(request.sourceSha)) ||
       typeof cp["nextStepId"] !== "string" ||
       typeof cp["checkpointId"] !== "string" ||
@@ -275,12 +282,6 @@ export async function readVerifiedGpt02PartialFromDb(
 }
 
 
-function deterministicReviewTaskId(jobId: string): string {
-  const chars = createHash("sha256").update("CST-DEV/GPT02/DEEPSEEK-REVIEW/V1|" + jobId).digest("hex").slice(0,32).split("");
-  chars[12]="5"; chars[16]=((parseInt(chars[16]!,16)&3)|8).toString(16);
-  const v=chars.join("");
-  return v.slice(0,8)+"-"+v.slice(8,12)+"-"+v.slice(12,16)+"-"+v.slice(16,20)+"-"+v.slice(20);
-}
 
 /** Recheck the latest signed review response using the same locked
  * transaction as the signed PARTIAL checkpoint. */
@@ -289,8 +290,9 @@ async function verifyCurrentGpt02DeepSeekReview(executor: CheckpointQueryExecuto
   const sourceSha=proof.intent.sourceSha;
   if(!expected || !sourceSha || !sourceShaPattern.test(sourceSha) || expected.sourceSha!==sourceSha ||
      expected.workerId!==configuredDeepSeekOneShotWorkerId() ||
-     expected.taskId!==deterministicReviewTaskId(proof.intent.jobId) ||
-     expected.externalCommandId!=="deepseek-review:"+expected.taskId+":"+proof.intent.checkpointRevision) return false;
+     !proof.intent.reviewEvidenceSha256 || !digest.test(proof.intent.reviewEvidenceSha256) ||
+     expected.taskId!==gpt02ReviewTaskId(proof.intent) ||
+     expected.externalCommandId!=="deepseek-review:"+expected.taskId+":1") return false;
   const result=await executor.execute(sql`
     SELECT c.id::text AS command_id,c.task_id::text AS command_task_id,c.external_command_id,
       c.source AS command_source,c.command_type,c.status AS command_status,c.metadata_json AS command_metadata,
@@ -308,13 +310,14 @@ async function verifyCurrentGpt02DeepSeekReview(executor: CheckpointQueryExecuto
   const row=result.rows[0];
   const metadata=row["command_metadata"];
   if(!record(metadata) || metadata["correlationId"]!=="gpt02-partial:"+gpt02PartialWakeEventId(proof.intent) ||
+     metadata["reviewEvidenceSha256"]!==proof.intent.reviewEvidenceSha256 ||
      !record(metadata["gpt02PartialReview"]))return false;
   const context=metadata["gpt02PartialReview"];
   const intent=context["intent"],pairing=context["pairing"];
   if(!record(intent)||!record(pairing)||
      intent["jobId"]!==proof.intent.jobId||intent["checkpointRevision"]!==proof.intent.checkpointRevision||
      intent["reportSummary"]!==proof.intent.reportSummary||intent["nextStep"]!==proof.intent.nextStep||
-     intent["sourceSha"]!==sourceSha||pairing["ownerChannel"]!==proof.pairing.ownerChannel||
+     intent["sourceSha"]!==sourceSha||intent["reviewEvidenceSha256"]!==proof.intent.reviewEvidenceSha256||pairing["ownerChannel"]!==proof.pairing.ownerChannel||
      pairing["targetConversationId"]!==proof.pairing.targetConversationId||pairing["workerId"]!==proof.pairing.workerId||
      pairing["bindingFingerprint"]!==proof.pairing.bindingFingerprint)return false;
   return verifyPersistedGpt02DeepSeekReview({expected,state:{
@@ -347,7 +350,7 @@ export async function assertGpt02PartialAtomicQueueAdmission(
     throw new Error("GPT02_PARTIAL_ATOMIC_DISABLED");
   }
   const reviewFirst=process.env["AI_CORE_DEV_GPT02_DEEPSEEK_REVIEW_FIRST_ENABLED"]==="true";
-  if(reviewFirst && (!proof.review || !proof.intent.sourceSha)) throw new Error("GPT02_PARTIAL_ATOMIC_REVIEW_REQUIRED");
+  if(reviewFirst && (!proof.review || !proof.intent.sourceSha || !proof.intent.reviewEvidenceSha256)) throw new Error("GPT02_PARTIAL_ATOMIC_REVIEW_REQUIRED");
   if(!reviewFirst && proof.review) throw new Error("GPT02_PARTIAL_ATOMIC_REVIEW_DISABLED");
   // Abort rather than waiting for a busy shared bridge table.
   await executor.execute(sql`SET LOCAL lock_timeout = '1000ms'`);

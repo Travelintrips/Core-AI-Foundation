@@ -35,7 +35,7 @@ jobs:
       - name: Verify AI Core command trigger
         run: node --test scripts/ai-core-command.test.mjs
       - name: Verify DEV DeepSeek callback receipt contract
-        run: node --experimental-strip-types --test scripts/dev/gpt02-deepseek-atomic-receipt.test.mjs scripts/dev/gpt02-deepseek-callback-route.test.mjs scripts/dev/verify-gpt02-deepseek-continuation.test.mjs scripts/windows/gpt02-deepseek-callback-outbox.test.mjs scripts/windows/consumer-entrypoint.test.mjs
+        run: node --experimental-strip-types --test scripts/dev/gpt02-deepseek-review-producer.test.mjs scripts/dev/gpt02-deepseek-atomic-receipt.test.mjs scripts/dev/gpt02-deepseek-callback-route.test.mjs scripts/dev/verify-gpt02-deepseek-continuation.test.mjs scripts/windows/gpt02-deepseek-callback-outbox.test.mjs scripts/windows/consumer-entrypoint.test.mjs
       - name: Verify CST-DEV B001-03 exact wake, narrow RLS and restrictive guard retention
         run: node --experimental-strip-types --test scripts/dev/b00103-bound-job.test.mjs scripts/dev/b00103-exact-command-rls.test.mjs scripts/dev/b00103-restrictive-guard-one-command.test.mjs
       - name: Verify fail-closed DEV-first production promotion
