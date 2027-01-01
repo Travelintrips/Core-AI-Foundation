@@ -494,6 +494,52 @@ describe("DeepSeek one-shot claim isolation", () => {
   });
 
 
+
+  it("executes batch claim only in the transaction holding server-derived proof", async () => {
+    const { PgDialect } = await import("drizzle-orm/pg-core");
+    const checkpoint = await import("../gpt02PersistedPartialCheckpoint.js");
+    const { claimCodingBridgeCommand } = await import("../localCodingControlBridgeService.js");
+    const { db } = await import("@workspace/db");
+    const commandId = "2ac2b8ff-9247-464a-8855-8526f990f390";
+    const taskId = "55555555-5555-4555-8555-555555555555";
+    const manifestSha256 = "a".repeat(64), sourceSha = "b".repeat(40);
+    const workerId = "openclaw-pc-worker-dev";
+    const execute = vi.fn(async (_query: unknown) => ({rows: []}));
+    const transaction = vi.fn(async (fn: (tx: {execute: typeof execute}) => Promise<unknown>) => fn({execute}));
+    const original = db.transaction;
+    Object.defineProperty(db, "transaction", {value: transaction, configurable: true, writable: true});
+    const admission = vi.spyOn(checkpoint, "assertGpt02DeepSeekBatchClaimAdmission").mockResolvedValue({
+      targetCommandId: commandId, taskId, manifestSha256, sourceSha, partIndex: 2, partCount: 22,
+    });
+    for (const [key,value] of Object.entries({APP_ENV:"development",NODE_ENV:"test",
+      AI_DEV_DEEPSEEK_ONE_SHOT_COMMAND_ID:commandId,AI_DEV_DEEPSEEK_ONE_SHOT_WORKER_ID:workerId,
+      AI_CORE_DEV_GPT02_DEEPSEEK_BATCH_CLAIM_ENABLED:"true",AI_DEV_DEEPSEEK_ONE_SHOT_BATCH_MANIFEST_SHA256:manifestSha256})) vi.stubEnv(key,value);
+    claimMocks.execute.mockClear();
+    try {
+      const input={clientId:workerId, targetCommandId:commandId, deepSeekReviewOneShot:true};
+      await expect(claimCodingBridgeCommand(input)).resolves.toBeNull();
+      expect(transaction).toHaveBeenCalledOnce();
+      expect(admission).toHaveBeenCalledWith({execute},{targetCommandId:commandId,manifestSha256,workerId});
+      expect(execute).toHaveBeenCalledOnce();
+      expect(claimMocks.execute).not.toHaveBeenCalled();
+      const q = new PgDialect().sqlToQuery(execute.mock.calls[0]![0] as import("drizzle-orm").SQL);
+      expect(q.sql).toContain("reviewBatchSha256");
+      expect(q.sql).toContain("reviewPartIndex");
+      expect(q.sql).toContain("CST_DEEPSEEK_BATCH_");
+      expect(q.sql).toContain("AND status = 'RECEIVED'");
+      expect(q.params).toEqual(expect.arrayContaining([commandId,taskId,manifestSha256,sourceSha,"2","22"]));
+      expect(q.sql).not.toContain("CST_DEEPSEEK_REVIEW_");
+      admission.mockRejectedValueOnce(new Error("PIN_DENIED"));
+      await expect(claimCodingBridgeCommand(input)).rejects.toThrow("PIN_DENIED");
+      expect(execute).toHaveBeenCalledOnce();
+    } finally {
+      admission.mockRestore();
+      Object.defineProperty(db, "transaction", {value: original, configurable: true, writable: true});
+      vi.unstubAllEnvs();
+      claimMocks.execute.mockClear();
+    }
+  });
+
   it("requires the explicit DEV one-shot flag and exact configured command id", async () => {
     const { readFileSync } = await import("node:fs");
     const source = readFileSync(

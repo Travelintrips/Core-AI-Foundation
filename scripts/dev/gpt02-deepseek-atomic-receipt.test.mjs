@@ -17,7 +17,7 @@ const {issueVerifiedDevSopCheckpoint}=await import("../../artifacts/api-server/s
 const {gpt02ReviewTaskId,gpt02ReviewEvidenceDigest,buildGpt02DeepSeekReviewBatchPlan,buildGpt02DeepSeekReviewBatchPartCommand}=await import("../../artifacts/api-server/src/services/gpt02DeepSeekReviewCommand.ts");
 hook.deregister();
 const {gpt02PartialDigest,gpt02PartialWakeEventId,verifyPersistedGpt02PartialCheckpoint,buildGpt02PartialFromVerifiedSop,assertGpt02PartialAtomicQueueAdmission,assertGpt02ReviewPrepareAdmission}=svc;
-const keys=["APP_ENV","NODE_ENV","AI_CORE_DEV_GPT02_SIGNED_PARTIAL_WAKE_ENABLED","AI_CORE_DEV_CHECKPOINT_PRIVATE_KEY_PKCS8_DER_B64","AI_CORE_DEV_GPT02_DEEPSEEK_REVIEW_FIRST_ENABLED","AI_DEV_DEEPSEEK_ONE_SHOT_WORKER_ID","AI_CORE_DEV_GPT02_DEEPSEEK_PREPARE_ENABLED","AI_DEV_DEEPSEEK_ONE_SHOT_COMMAND_ID","AI_DEV_SAFE_WORKERS_ENABLED","AI_DISPATCHER_ENABLED","AI_CORE_DEV_GPT02_DEEPSEEK_BATCH_PREPARE_ENABLED","AI_CORE_DEV_GPT02_DEEPSEEK_BATCH_RECEIPT_ENABLED","AI_CORE_DEV_GPT02_DEEPSEEK_BATCH_CLAIM_PREFLIGHT_ENABLED"];
+const keys=["APP_ENV","NODE_ENV","AI_CORE_DEV_GPT02_SIGNED_PARTIAL_WAKE_ENABLED","AI_CORE_DEV_CHECKPOINT_PRIVATE_KEY_PKCS8_DER_B64","AI_CORE_DEV_GPT02_DEEPSEEK_REVIEW_FIRST_ENABLED","AI_DEV_DEEPSEEK_ONE_SHOT_WORKER_ID","AI_CORE_DEV_GPT02_DEEPSEEK_PREPARE_ENABLED","AI_DEV_DEEPSEEK_ONE_SHOT_COMMAND_ID","AI_DEV_SAFE_WORKERS_ENABLED","AI_DISPATCHER_ENABLED","AI_CORE_DEV_GPT02_DEEPSEEK_BATCH_PREPARE_ENABLED","AI_CORE_DEV_GPT02_DEEPSEEK_BATCH_RECEIPT_ENABLED","AI_CORE_DEV_GPT02_DEEPSEEK_BATCH_CLAIM_PREFLIGHT_ENABLED","AI_CORE_DEV_GPT02_DEEPSEEK_BATCH_CLAIM_ENABLED","AI_DEV_DEEPSEEK_ONE_SHOT_BATCH_MANIFEST_SHA256"];
 const sha=x=>createHash("sha256").update(x).digest("hex");
 const pairing={ownerChannel:"ai-engine-oauth:"+"a".repeat(64),targetConversationId:"c816f67b-d56b-4c27-8391-44c082c7e6a1",workerId:"openclaw-dell-chatgpt-wake-dev",bindingFingerprint:"b".repeat(64)};
 function fixture(t,{reviewFirst=false,sourceBound=true}={}){
@@ -160,4 +160,27 @@ test("batch claim preflight binds configured pin to exact persisted manifest and
  const before=calls.length;await assert.rejects(svc.assertGpt02DeepSeekBatchClaimPreflight(tx,{...request,targetCommandId:f.review.responseId}),/PIN_DENIED/);assert.equal(calls.length,before);
  rows[0].status="COMPLETED";await assert.rejects(svc.assertGpt02DeepSeekBatchClaimPreflight(tx,request),/MANIFEST_DENIED/);
  rows[0].status="RECEIVED";task={...task,commit_sha:"f".repeat(40)};await assert.rejects(svc.assertGpt02DeepSeekBatchClaimPreflight(tx,request),/TASK_DENIED/);
+});
+
+test("batch claim admission locks exact manifest and checkpoint before update and rejects contention",async t=>{
+ const f=fixture(t,{reviewFirst:true});
+ const input={intent:f.intent,pairing,evidence:f.evidence,workerId:f.review.workerId,browserProfile:f.review.browserProfile};
+ const plan=buildGpt02DeepSeekReviewBatchPlan(input),id=f.review.commandId;
+ const c=buildGpt02DeepSeekReviewBatchPartCommand(input,{manifestSha256:plan.manifestSha256,partIndex:1});
+ const request={targetCommandId:id,manifestSha256:plan.manifestSha256,workerId:input.workerId};
+ const row={id,task_id:c.taskId,external_command_id:c.externalCommandId,source:c.source,command_type:"EXTERNAL_AGENT_WORK",status:"RECEIVED",instruction:c.instruction,metadata_json:c.metadata};
+ const task={id:plan.taskId,repository:"Travelintrips/Core-AI-Foundation",commit_sha:plan.sourceSha,status:"READY_REVIEW"};
+ Object.assign(process.env,{AI_DEV_DEEPSEEK_ONE_SHOT_COMMAND_ID:id,AI_DEV_SAFE_WORKERS_ENABLED:"false",AI_DISPATCHER_ENABLED:"false",AI_CORE_DEV_GPT02_DEEPSEEK_BATCH_CLAIM_PREFLIGHT_ENABLED:"true",AI_DEV_DEEPSEEK_ONE_SHOT_BATCH_MANIFEST_SHA256:plan.manifestSha256});
+ delete process.env.AI_CORE_DEV_GPT02_DEEPSEEK_BATCH_CLAIM_ENABLED;
+ const calls=[]; let contention=false;
+ const tx={execute:async q=>{calls.push(q);if(contention&&q.text.includes("LOCK TABLE"))throw Error("lock not available");return {rows:q.text.includes("SELECT r.command_id")?[f.row]:q.text.includes("FROM ai_platform.ai_coding_tasks")?[task]:q.text.includes("SELECT id::text")?[row]:[]};}};
+ await assert.rejects(svc.assertGpt02DeepSeekBatchClaimAdmission(tx,request),/ADMISSION_DISABLED/);assert.equal(calls.length,0);
+ process.env.AI_CORE_DEV_GPT02_DEEPSEEK_BATCH_CLAIM_ENABLED="true";
+ await assert.rejects(svc.assertGpt02DeepSeekBatchClaimAdmission(tx,{...request,manifestSha256:"f".repeat(64)}),/ADMISSION_DISABLED/);assert.equal(calls.length,0);
+ contention=true;await assert.rejects(svc.assertGpt02DeepSeekBatchClaimAdmission(tx,request),/lock not available/);assert.equal(calls.length,2);
+ calls.length=0;contention=false;
+ const proof=await svc.assertGpt02DeepSeekBatchClaimAdmission(tx,request);
+ assert.equal(proof.targetCommandId,id);assert.equal(proof.partIndex,1);assert.equal(calls.length,5);
+ assert.match(calls[0].text,/SET LOCAL lock_timeout/);assert.match(calls[1].text,/SHARE ROW EXCLUSIVE MODE NOWAIT/);assert.match(calls[4].values.at(-1).text,/FOR SHARE NOWAIT/);
+ calls.length=0;row.status="PROCESSING";await assert.rejects(svc.assertGpt02DeepSeekBatchClaimAdmission(tx,request),/MANIFEST_DENIED/);assert.equal(calls.length,3);
 });

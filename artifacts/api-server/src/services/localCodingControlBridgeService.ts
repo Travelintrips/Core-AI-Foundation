@@ -30,7 +30,7 @@ import {genericClaimNotGpt02RecoverySql,genericClaimNotReservedCandidateSql,
   from "./gpt02RecoveryGenericClaimQuarantine.js";
 import { genericClaimNotIssue238QaSql, isReservedIssue238GenericMetadata } from "./issue238GenericBridgeQuarantine.js";
 import { issueVerifiedDevSopCheckpoint, parseDevSopCheckpointIntent } from "./devSopCheckpointIssuer.js";
-import { buildGpt02PreparedReviewCommand, assertGpt02ReviewPrepareAdmission, gpt02ReviewPrepareAllowed, type Gpt02ReviewPrepareProof, assertGpt02PartialAtomicQueueAdmission, buildGpt02PartialFromVerifiedSop, gpt02PartialFeatureAllowed, type Gpt02AtomicWakeProof } from "./gpt02PersistedPartialCheckpoint.js";
+import { assertGpt02DeepSeekBatchClaimAdmission, buildGpt02PreparedReviewCommand, assertGpt02ReviewPrepareAdmission, gpt02ReviewPrepareAllowed, type Gpt02ReviewPrepareProof, assertGpt02PartialAtomicQueueAdmission, buildGpt02PartialFromVerifiedSop, gpt02PartialFeatureAllowed, type Gpt02AtomicWakeProof } from "./gpt02PersistedPartialCheckpoint.js";
 import { assertNoSelfAttestedCheckpoint } from "./devCheckpointClaimGuard.js";
 import { codingBridgeTerminalEventPredicate, codingBridgeSignedCheckpointCandidatePredicate } from "./codingBridgeTerminalEventPredicate.js";
 import { configuredDeepSeekOneShotWorkerId, DEEPSEEK_PCHP_WORKER_ID, DEEPSEEK_REVIEW_WORKER_ID, isDeepSeekReviewBinding, verifyDeepSeekReviewAttestation } from "./deepSeekReviewAttestation.js";
@@ -1129,7 +1129,9 @@ export async function claimCodingBridgeCommand(input: {
     DEFAULT_COMMAND_LEASE_SECONDS,
   );
 
-  const result = await db.execute(sql`
+  const batchClaim = deepSeekOneShot && process.env["AI_CORE_DEV_GPT02_DEEPSEEK_BATCH_CLAIM_ENABLED"] === "true";
+  // The batch proof is server-derived in the same transaction as the claim.
+  const claimQuery = (proof: Awaited<ReturnType<typeof assertGpt02DeepSeekBatchClaimAdmission>> | null) => sql`
     WITH candidate AS (
       SELECT id, metadata_json ->> 'assignedClientId' AS assigned_client_id
       FROM ai_platform.ai_coding_bridge_commands
@@ -1164,17 +1166,30 @@ export async function claimCodingBridgeCommand(input: {
             AND metadata_json ->> 'noApi' = 'true'
             AND metadata_json ->> 'taskId' = task_id::text
             AND metadata_json ->> 'expectedPromptSha256' ~ '^[0-9a-f]{64}$'
-            AND metadata_json ->> 'promptMarker' ~ '^CST_DEEPSEEK_REVIEW_[A-F0-9]{16}$'
             AND metadata_json ->> 'headSha' ~ '^[0-9a-f]{40}$'
             AND COALESCE(metadata_json ->> 'sourceSha', metadata_json ->> 'headSha') = metadata_json ->> 'headSha'
             AND instruction LIKE '%' || (metadata_json ->> 'headSha') || '%'
-            AND instruction LIKE '%diff --git a/%'
             AND instruction ILIKE '%test evidence%'
-            AND external_command_id ~ ('^deepseek-review:' || task_id::text || ':[1-5]$')
+            AND ${proof ? sql`(
+              id = ${proof.targetCommandId}::uuid
+              AND task_id = ${proof.taskId}::uuid
+              AND metadata_json ->> 'headSha' = ${proof.sourceSha}::text
+              AND metadata_json ->> 'reviewBatchSha256' = ${proof.manifestSha256}::text
+              AND metadata_json ->> 'reviewPartIndex' = ${String(proof.partIndex)}::text
+              AND metadata_json ->> 'reviewPartCount' = ${String(proof.partCount)}::text
+              AND metadata_json ->> 'promptMarker' ~ '^CST_DEEPSEEK_BATCH_[A-F0-9]{32}$'
+              AND instruction LIKE 'DEEPSEEK_REVIEW_BATCH_V1%'
+              AND external_command_id = ('deepseek-review-batch:' || task_id::text || ':' || ${proof.manifestSha256}::text || ':' || ${String(proof.partIndex)}::text)
+            )` : sql`(
+              metadata_json ->> 'promptMarker' ~ '^CST_DEEPSEEK_REVIEW_[A-F0-9]{16}$'
+              AND instruction LIKE '%diff --git a/%'
+              AND external_command_id ~ ('^deepseek-review:' || task_id::text || ':[1-5]$')
+            )`}
           )
         )
         -- Reserved GPT02 review staging is never a generic claim, even after flags change.
         AND (${deepSeekOneShot}::boolean OR NOT (metadata_json ? 'gpt02PartialReview'))
+        AND (${deepSeekOneShot}::boolean OR external_command_id NOT LIKE 'deepseek-review-batch:%')
         AND command_type <> 'DEV_CONTINUITY_WATCH'
         -- A direct UUID target, SSE or expired claim cannot bypass
         -- the dedicated GPT02 recovery fencing issuer/worker protocol.
@@ -1235,7 +1250,19 @@ export async function claimCodingBridgeCommand(input: {
       command.metadata_json,
       command.status,
       command.received_at
-  `);
+  `;
+  const result = batchClaim ? await db.transaction(async tx => {
+    const proof = await assertGpt02DeepSeekBatchClaimAdmission(tx, {
+      targetCommandId: input.targetCommandId ?? "",
+      manifestSha256: process.env["AI_DEV_DEEPSEEK_ONE_SHOT_BATCH_MANIFEST_SHA256"]?.trim() ?? "",
+      workerId: input.clientId,
+    });
+    const claimed = await tx.execute(claimQuery(proof));
+    const row = claimed.rows?.[0] as Record<string, unknown> | undefined;
+    if (row && (!isRecord(row["metadata_json"]) || typeof row["metadata_json"]["claimToken"] !== "string" || !row["metadata_json"]["claimToken"]))
+      throw new Error("GPT02_BATCH_CLAIM_RESULT_INVALID");
+    return claimed;
+  }) : await db.execute(claimQuery(null));
 
   const row = result.rows?.[0] as Record<string, unknown> | undefined;
   if (!row) return null;
