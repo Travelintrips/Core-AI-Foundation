@@ -53,12 +53,12 @@ New account commands carry `metadataJson.wakeBinding`:
 `browserProfile`, and `bindingFingerprint`. GPT01 commands keep legacy metadata
 without this object. The fingerprint is SHA-256 of UTF-8 strings joined by `|`:
 
-1. `dev-chatgpt-wake-binding/v1`
+1. `dev-chatgpt-account-binding/v2`
 2. accountAlias
 3. ownerChannel
 4. targetConversationId
-5. workerId
-6. browserProfile
+
+Worker and profile are not part of the stable account fingerprint; they are checked independently against the exact session tuple and signed receipt.
 
 The browser instruction remains `DEV_CHATGPT_WAKE_V1` or `DEV_CHATGPT_WAKE_V2`.
 For a bound account its challenge hashes the existing owner, target, event,
@@ -199,3 +199,18 @@ authorized isolated DEV deployment, and controlled browser restart if Chrome
 does not already have a supported loopback CDP listener. A browser login or a
 local bridge callback does not establish those conditions. No live activation
 is part of the candidate source change.
+
+The VPS registration candidate reuses the existing stage, session/challenge and
+session/activate API endpoints. After the independent review and authorized DEV
+activation, the separate `--register-vps-session` entry point requires an
+explicit `AI_CORE_VPS_NATIVE_REGISTRATION_ENABLED=true` and the exact
+`AI_CORE_VPS_OAUTH_OWNER_CHANNEL` obtained from the official authenticated
+ChatGPT MCP principal readback. This local value is a consistency check, not
+proof of OAuth. Do not populate it from a guessed principal or a logged-in
+browser alone. Registration verifies the existing tab and idle composer,
+reserves a durable one-shot registration, signs the server challenge and
+validates the session receipt. The server fences the verified VPS challenge to
+the exact registry snapshot and tuple; registry writes use MVCC compare-and-set
+rather than overwriting a concurrent update. An ambiguous registration requires
+official reconciliation, not automatic retry. The signed native wake attestation
+also includes the VPS-only `nativeProcessEvidenceDigest` canonical final line.

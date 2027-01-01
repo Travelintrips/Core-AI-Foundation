@@ -141,10 +141,10 @@ export async function probeVpsNative(runtime,context,lease){
   try{const view=await viewOf(cdp,url);need(!view.stop&&!view.blocked&&view.editors[0].draft==="","VPS_COMPOSER_NOT_IDLE");
     return {target,cdp,guard,url,controller,view,processIdentity:start};}catch(e){cdp.close();controller.abort();throw e;}
 }
-function signAttestation(privateKeyPath,unsigned){
+function signPayload(privateKeyPath,payload){
   const fd=fs.openSync(privateKeyPath,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW);
   try{const s=fs.fstatSync(fd);need(s.isFile()&&s.uid===process.getuid()&&(s.mode&0o077)===0&&s.size<=8192,"VPS_SIGNER_FILE_UNSAFE");
-    const secret=fs.readFileSync(fd);try{const key=createPrivateKey(secret);need(key.asymmetricKeyType==="ed25519","VPS_SIGNER_KEY_INVALID");return sign(null,Buffer.from(attestationPayload(unsigned),"utf8"),key).toString("base64");}finally{secret.fill(0);}}
+    const secret=fs.readFileSync(fd);try{const key=createPrivateKey(secret);need(key.asymmetricKeyType==="ed25519","VPS_SIGNER_KEY_INVALID");return sign(null,Buffer.from(payload,"utf8"),key).toString("base64");}finally{secret.fill(0);}}
   finally{fs.closeSync(fd);}
 }
 export function attestationPayload(a){
@@ -197,7 +197,7 @@ export async function executeVpsNative(context,work,runtime,lease){
     guard();const unsigned={version:2,algorithm:"Ed25519",keyId:KEY,workerId:WORKER,conversationId:context.conversationId,eventId:context.eventId,challenge:context.challenge,
       assistantMessageId:proof.assistantMessageId,assistantResponseHash:proof.assistantResponseHash,observedAt:new Date().toISOString(),bindingFingerprint:context.wakeBinding.bindingFingerprint,
       browserProfile:context.browserProfile,claimAttemptDigest:attempt,configRevision:rev,nativeProcessEvidenceDigest:sha(JSON.stringify(["vps-native-process/v1",attempt,session.processIdentity,ROOT_PROFILE,target.id,proof.userMessageId,proof.assistantMessageId,proof.assistantResponseHash]))};
-    const signature=signAttestation(runtime.vps.privateKeyPath,unsigned);guard();
+    const signature=signPayload(runtime.vps.privateKeyPath,attestationPayload(unsigned));guard();
     const details={mode:"chatgpt-browser-wake-dev",runtime:"openclaw-vps",workerId:WORKER,verified:true,modelInvoked:true,challenge:context.challenge,wakeBinding:context.wakeBinding,bindingFingerprint:context.wakeBinding.bindingFingerprint,chatgptSubmitted:true,browserConfirmed:true,browserPairingVerified:true,verifiedAssistantReply:true,exitCode:0,conversationId:context.conversationId,eventId:context.eventId,
       browserProfile:context.browserProfile,evidenceFingerprint:sha(JSON.stringify([attempt,session.processIdentity,target.id,proof.assistantMessageId,proof.assistantResponseHash])),verifiedAt:unsigned.observedAt,
       assistantResponseText:proof.assistantResponseText,attestation:{...unsigned,signature}};
@@ -206,4 +206,59 @@ export async function executeVpsNative(context,work,runtime,lease){
     if(reserved)throw new Error("VPS_NATIVE_ATTEMPT_RECONCILIATION_REQUIRED");
     return {ok:false,message:"VPS native preflight denied",details:{reason:"VPS_NATIVE_PREFLIGHT_DENIED"}};
   }finally{session?.cdp.close();session?.controller.abort();}
+}
+
+// Registration is a separate, explicitly authorized one-shot operation.
+// The OAuth channel must first be read back through the official authenticated
+// ChatGPT MCP client; a local config value alone never establishes OAuth.
+const REG_FIELDS=["accountAlias","ownerChannel","targetConversationId","workerId","browserProfile","bindingFingerprint"];
+export function sessionRegistrationPayload(challenge,observedAt){
+ return ["dev-chatgpt-session-registration/v1",...["challengeId","nonce",...REG_FIELDS].map(k=>k+"="+challenge[k]),"observedAt="+observedAt].join("\n");
+}
+export function requireRegistrationBinding(binding,oauthOwnerChannel){
+ need(binding?.version===1&&binding.enabled===true&&binding.workerId===WORKER&&
+ /^GPT[0-9]{2,4}$/.test(binding.accountAlias)&&binding.accountAlias!=="GPT01"&&
+ /^ai-engine-oauth:[a-f0-9]{64}$/.test(binding.ownerChannel)&&binding.ownerChannel===oauthOwnerChannel&&
+ UUID.test(binding.targetConversationId)&&/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(binding.browserProfile)&&
+ HEX.test(binding.bindingFingerprint)&&binding.bindingFingerprint===sha(["dev-chatgpt-account-binding/v2",binding.accountAlias,binding.ownerChannel,binding.targetConversationId].join("|")),"VPS_REGISTRATION_BINDING_INVALID");
+}
+export function verifyRegistrationChallenge(challenge,binding,now=Date.now()){
+ need(challenge&&REG_FIELDS.every(k=>challenge[k]===binding[k])&&/^[a-f0-9]{32}$/.test(challenge.challengeId)&&
+ /^[A-Za-z0-9_-]{43}$/.test(challenge.nonce)&&Number.isFinite(Date.parse(challenge.expiresAt))&&
+ Date.parse(challenge.expiresAt)>now&&Date.parse(challenge.expiresAt)<=now+120000,"VPS_REGISTRATION_CHALLENGE_INVALID");
+}
+function reserveRegistration(dir,binding,session){
+ const st=fs.lstatSync(dir);need(st.isDirectory()&&!st.isSymbolicLink()&&(st.mode&0o077)===0&&st.uid===process.getuid(),"VPS_RECEIPT_DIRECTORY_UNSAFE");
+ const file=path.join(dir,binding.bindingFingerprint+".registration.json");
+ const fd=fs.openSync(file,fs.constants.O_WRONLY|fs.constants.O_CREAT|fs.constants.O_EXCL|fs.constants.O_NOFOLLOW,0o600);
+ try{fs.writeFileSync(fd,JSON.stringify({state:"REGISTRATION_RESERVED_OUTCOME_UNKNOWN",bindingFingerprint:binding.bindingFingerprint,
+   nativeProcessEvidenceDigest:sha(JSON.stringify([session.processIdentity,session.target.id,ROOT_PROFILE])),reservedAt:new Date().toISOString()}));fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
+ const dfd=fs.openSync(dir,fs.constants.O_DIRECTORY|fs.constants.O_RDONLY);try{fs.fsyncSync(dfd);}finally{fs.closeSync(dfd);}
+}
+export async function registerVpsNativeSession(runtime,binding,post){
+ need(runtime.settings.AI_CORE_VPS_NATIVE_REGISTRATION_ENABLED==="true","VPS_REGISTRATION_NOT_AUTHORIZED");
+ requireRegistrationBinding(binding,runtime.settings.AI_CORE_VPS_OAUTH_OWNER_CHANNEL);
+ const session=await probeVpsNative(runtime,{conversationId:binding.targetConversationId,wakeBinding:binding},null);
+ try{
+   reserveRegistration(runtime.vps.receiptDir,binding,session);
+   session.guard();
+   const tuple=Object.fromEntries(REG_FIELDS.filter(k=>k!=="bindingFingerprint").map(k=>[k,binding[k]]));
+   const staged=await post("/ai/core-chat/dev/accounts/stage",tuple);
+   need(staged&&["STAGED","ALREADY_STAGED"].includes(staged.status)&&staged.enabled===false&&
+     ["accountAlias","workerId","browserProfile","bindingFingerprint"].every(k=>staged[k]===binding[k]),"VPS_REGISTRATION_STAGE_INVALID");
+   session.guard();
+   const challenge=await post("/ai/core-chat/dev/accounts/session/challenge",{bindingFingerprint:binding.bindingFingerprint});
+   verifyRegistrationChallenge(challenge,binding);
+   const fresh=selectExactTarget(await inventory(runtime.vps.port,session.controller.signal),session.url,runtime.vps.port);
+   need(fresh.id===session.target.id,"VPS_REGISTRATION_TARGET_CHANGED");
+   const view=await viewOf(session.cdp,session.url);need(!view.stop&&!view.blocked&&view.editors[0].draft==="","VPS_REGISTRATION_COMPOSER_NOT_IDLE");
+   session.guard();
+   const observedAt=new Date().toISOString();
+   const signature=signPayload(runtime.vps.privateKeyPath,sessionRegistrationPayload(challenge,observedAt));
+   session.guard();
+   const receipt=await post("/ai/core-chat/dev/accounts/session/activate",{challengeId:challenge.challengeId,nonce:challenge.nonce,observedAt,signature,keyId:KEY});
+   need(receipt?.status==="SESSION_ACTIVE"&&["accountAlias","workerId","browserProfile","bindingFingerprint"].every(k=>receipt[k]===binding[k])&&
+    HEX.test(receipt.receiptFingerprint)&&receipt.receiptFingerprint===sha(binding.bindingFingerprint+"|"+signature),"VPS_REGISTRATION_RECEIPT_INVALID");
+   return {status:receipt.status,bindingFingerprint:binding.bindingFingerprint,receiptFingerprint:receipt.receiptFingerprint,workerId:WORKER};
+ }finally{session.cdp.close();session.controller.abort();}
 }

@@ -90,3 +90,18 @@ test('worker accepts only explicit VPS binding and revision, rejects legacy and 
  assert.throws(()=>mod.resolveWorkBinding(w,{enabled:true,bindings:[{...b,bindingFingerprint:undefined}]}));
  assert.throws(()=>mod.execute(w,{}),/bound native/);
 });
+test('registration validates exact binding, challenge tuple and TTL',async()=>{
+ const {requireRegistrationBinding,verifyRegistrationChallenge,sessionRegistrationPayload}=await import('./vps-chatgpt-native-transport.mjs');
+ const b={version:1,enabled:true,workerId:worker,accountAlias:'GPT02',ownerChannel:'ai-engine-oauth:'+evt,targetConversationId:uid,browserProfile:'vps-dev'};
+ b.bindingFingerprint=hash(['dev-chatgpt-account-binding/v2',b.accountAlias,b.ownerChannel,b.targetConversationId].join('|'));
+ requireRegistrationBinding(b,b.ownerChannel);
+ assert.throws(()=>requireRegistrationBinding(b,'ai-engine-oauth:'+challenge));
+ assert.throws(()=>requireRegistrationBinding({...b,browserProfile:'open claw'},b.ownerChannel));
+ const now=Date.now(),c={...b,challengeId:'a'.repeat(32),nonce:'b'.repeat(43),expiresAt:new Date(now+60000).toISOString()};
+ verifyRegistrationChallenge(c,b,now);
+ assert.throws(()=>verifyRegistrationChallenge({...c,workerId:'openclaw-dell-chatgpt-wake-dev'},b,now));
+ assert.throws(()=>verifyRegistrationChallenge({...c,browserProfile:'different'},b,now));
+ assert.throws(()=>verifyRegistrationChallenge({...c,expiresAt:new Date(now-1).toISOString()},b,now));
+ assert.equal(sessionRegistrationPayload(c,'time').split('\n').at(-1),'observedAt=time');
+ assert.ok(sessionRegistrationPayload(c,'time').includes('bindingFingerprint='+b.bindingFingerprint));
+});

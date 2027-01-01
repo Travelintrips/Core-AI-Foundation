@@ -137,3 +137,26 @@ describe("DEV ChatGPT session activation", () => {
     })).toThrow("DEV_CHATGPT_SESSION_SIGNATURE_INVALID");
   });
 });
+
+describe("VPS session registry fence", () => {
+  it("rejects missing challenge, worker/profile replacement, and changed registry after signed challenge", () => {
+    const pair = generateKeyPairSync("ed25519");
+    vi.stubEnv("AI_CORE_DEV_VPS_ASSISTANT_ATTESTATION_PUBLIC_KEY_DER_B64",
+      pair.publicKey.export({ format: "der", type: "spki" }).toString("base64"));
+    const vps = { ...row, workerId: "openclaw-vps-chatgpt-wake-dev" as const, browserProfile: "vps-dev" };
+    const raw = JSON.stringify({ version: 1, bindings: [vps] });
+    const now = Date.parse("2026-10-22T01:00:00.000Z");
+    const c = issueDevChatGptSessionChallenge({rawRegistry:raw,bindingFingerprint:fingerprint,legacyTargets:legacy,expectedWorkerId:vps.workerId,registryRevision:"123",now});
+    const observedAt = new Date(now+1000).toISOString();
+    const signature=sign(null,Buffer.from(sessionRegistrationPayload({...c,observedAt})),pair.privateKey).toString("base64");
+    const proof=verifyAndConsumeDevChatGptSessionChallenge({challengeId:c.challengeId,nonce:c.nonce,observedAt,signature,
+      keyId:"openclaw-vps-chatgpt-wake-dev-ed25519-v1",expectedWorkerId:vps.workerId,now:now+1000});
+    const input={rawRegistry:raw,bindingFingerprint:fingerprint,legacyTargets:legacy,verifiedChallenge:proof,registryRevision:"123"};
+    expect(activateDevChatGptSessionBinding(input).binding.enabled).toBe(true);
+    expect(()=>activateDevChatGptSessionBinding({...input,registryRevision:"124"})).toThrow("REGISTRY_CHANGED");
+    expect(()=>activateDevChatGptSessionBinding({...input,verifiedChallenge:undefined})).toThrow("REGISTRY_CHANGED");
+    for(const changed of [{...vps,browserProfile:"other-dev"},{...vps,workerId:DEV_WAKE_DELL_WORKER},{...vps,enabled:true}]){
+      expect(()=>activateDevChatGptSessionBinding({...input,rawRegistry:JSON.stringify({version:1,bindings:[changed]})})).toThrow("REGISTRY_CHANGED");
+    }
+  });
+});

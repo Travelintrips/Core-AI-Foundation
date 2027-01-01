@@ -255,6 +255,7 @@ async function request(runtime, route, payload, options = {}) {
   const { base, settings } = runtime;
   const response = await fetch(base + route, {
     method: "POST",
+    ...(workerId===VPS_WORKER_ID?{redirect:"error"}:{}),
     headers: { Authorization: "Bearer " + settings.AI_CORE_SCOPED_AGENT_TOKEN, "content-type": "application/json" },
     body: JSON.stringify(payload),
     signal: options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(20_000)]) : AbortSignal.timeout(20_000),
@@ -829,5 +830,15 @@ export async function runWorker() {
   }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await runWorker();
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  if(process.argv.length===3&&process.argv[2]==="--register-vps-session"){
+    if(workerId!==VPS_WORKER_ID)throw new Error("VPS registration worker mismatch");
+    const runtime=loadRuntime(),rows=localBindings(runtime.readPairings()).filter(r=>!r.legacy&&r.enabled&&r.workerId===workerId);
+    if(rows.length!==1)throw new Error("VPS exact local pairing required");
+    const {registerVpsNativeSession}=await import("./vps-chatgpt-native-transport.mjs");
+    const receipt=await registerVpsNativeSession(runtime,rows[0],(route,payload)=>request(runtime,route,payload));
+    console.log(JSON.stringify(receipt));
+  }else if(process.argv.length===2)await runWorker();
+  else throw new Error("Unsupported wake executor argument");
+}
 

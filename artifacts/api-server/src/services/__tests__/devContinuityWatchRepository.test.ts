@@ -73,9 +73,9 @@ function store() {
             const meta = value["metadata_json"] as Row["metadata_json"];
             const bind = meta.devContinuity as unknown as Record<string, unknown>;
             return value["source"] === "ai-core" && value["command_type"] === "EXTERNAL_AGENT_WORK" &&
-              meta.conversationId === params[0] && (meta.assignedClientId === params[1] || meta.assignedClientId === params[2]) &&
+              meta.conversationId === params[0] && params.slice(1, 4).includes(meta.assignedClientId) &&
               meta["completedBy"] === meta.assignedClientId &&
-              bind["parentWatchCommandId"] === params[3] && bind["jobId"] === params[4] && bind["eventId"] === params[5];
+              bind["parentWatchCommandId"] === params[4] && bind["jobId"] === params[5] && bind["eventId"] === params[6];
           });
           return { rows: structuredClone(found.slice(0, 1)) };
         }
