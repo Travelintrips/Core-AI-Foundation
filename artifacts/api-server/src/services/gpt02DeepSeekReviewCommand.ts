@@ -193,11 +193,11 @@ type PersistedBatchPart={id:string;task_id:string;external_command_id:string;sou
 const object=(value:unknown):value is Record<string,unknown>=>value!==null&&typeof value==="object"&&!Array.isArray(value);
 /** Reconstruct all exact evidence bytes from persisted staged commands. Pure
  * validation only: caller must verify signed checkpoint, pin, task and lease. */
-export function reconstructGpt02DeepSeekBatchClaim(rows:readonly PersistedBatchPart[],targetCommandId:string,workerId:string){
+function reconstructBatchEvidence(rows:readonly PersistedBatchPart[],targetCommandId:string,workerId:string,completedOnly:boolean){
   try{
     if(!gpt02ReviewTaskUuid.test(targetCommandId)||rows.length<1||rows.length>BATCH_MAX_PARTS)return null;
     const target=rows.find(row=>row.id===targetCommandId);
-    if(!target||target.status!=="RECEIVED"||!object(target.metadata_json))return null;
+    if(!target||target.status!==(completedOnly?"COMPLETED":"RECEIVED")||!object(target.metadata_json))return null;
     const meta=target.metadata_json,context=meta["gpt02PartialReview"];
     if(!object(context)||!object(context["intent"])||!object(context["pairing"])||
        typeof meta["browserProfile"]!=="string"||typeof meta["sourceSha"]!=="string"||
@@ -209,7 +209,7 @@ export function reconstructGpt02DeepSeekBatchClaim(rows:readonly PersistedBatchP
       const m=row.metadata_json;
       if(!object(m)||!gpt02ReviewTaskUuid.test(row.id)||ids.has(row.id)||row.task_id!==target.task_id||
          row.source!=="ai-core-chat"||row.command_type!=="EXTERNAL_AGENT_WORK"||
-         !["RECEIVED","COMPLETED"].includes(row.status)||m["reviewBatchSha256"]!==meta["reviewBatchSha256"]||
+         !(completedOnly?["COMPLETED"]:["RECEIVED","COMPLETED"]).includes(row.status)||(completedOnly&&m["gpt02BatchClaimVerified"]!==true)||m["reviewBatchSha256"]!==meta["reviewBatchSha256"]||
          m["assignedClientId"]!==workerId||m["browserProfile"]!==meta["browserProfile"]||
          m["reviewPartCount"]!==rows.length||typeof row.instruction!=="string")return null;
       const index=m["reviewPartIndex"],start=m["reviewPartStart"],end=m["reviewPartEnd"];
@@ -250,4 +250,12 @@ export function reconstructGpt02DeepSeekBatchClaim(rows:readonly PersistedBatchP
     return {input,manifestSha256:plan.manifestSha256,taskId:plan.taskId,sourceSha:plan.sourceSha,
       targetCommandId,partIndex:meta["reviewPartIndex"] as number,partCount:plan.parts.length};
   }catch{return null;}
+}
+
+// Claim and readback have deliberately separate status predicates.
+export function reconstructGpt02DeepSeekBatchClaim(rows:readonly PersistedBatchPart[],targetCommandId:string,workerId:string){
+  return reconstructBatchEvidence(rows,targetCommandId,workerId,false);
+}
+export function reconstructCompletedGpt02DeepSeekBatch(rows:readonly PersistedBatchPart[],targetCommandId:string,workerId:string){
+  return reconstructBatchEvidence(rows,targetCommandId,workerId,true);
 }

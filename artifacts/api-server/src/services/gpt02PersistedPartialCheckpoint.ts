@@ -9,7 +9,7 @@ import { db } from "@workspace/db";
 import { verifyDevSopCheckpointReceipt } from "./devSopCheckpointIssuer.js";
 import { configuredDeepSeekOneShotWorkerId, verifyPersistedGpt02DeepSeekReview } from "./deepSeekReviewAttestation.js";
 
-import { gpt02ReviewTaskId, gpt02ReviewTaskUuid, buildGpt02DeepSeekReviewCommand, buildGpt02DeepSeekReviewBatchPartCommand, buildGpt02DeepSeekReviewBatchPlan, verifyGpt02DeepSeekReviewBatch, reconstructGpt02DeepSeekBatchClaim, type Gpt02ReviewEvidence } from "./gpt02DeepSeekReviewCommand.js";
+import { gpt02ReviewTaskId, gpt02ReviewTaskUuid, buildGpt02DeepSeekReviewCommand, buildGpt02DeepSeekReviewBatchPartCommand, buildGpt02DeepSeekReviewBatchPlan, verifyGpt02DeepSeekReviewBatch, reconstructGpt02DeepSeekBatchClaim, reconstructCompletedGpt02DeepSeekBatch, type Gpt02ReviewEvidence } from "./gpt02DeepSeekReviewCommand.js";
 
 export type Gpt02PartialIntent = {
   jobId: string; checkpointRevision: number;
@@ -590,5 +590,44 @@ export async function readGpt02DeepSeekBatchClaimPreflight(request:Parameters<ty
   return db.transaction(async tx=>{
     await tx.execute(sql`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY`);
     return assertGpt02DeepSeekBatchClaimPreflight(tx,request);
+  });
+}
+
+type Gpt02BatchReceiptAnchor={reviewCommandId:string;reviewResponseId:string;manifestSha256:string;workerId:string;pairing:VerifiedGpt02Pairing};
+/** The consumer sends only its durable result receipt; no caller verdict or diff.
+ * A read-only transaction reconstructs and verifies every persisted part. */
+export async function assertGpt02DeepSeekBatchReceiptFromAnchor(tx:CheckpointQueryExecutor,request:Gpt02BatchReceiptAnchor){
+  if(!gpt02PartialFeatureAllowed()||
+     process.env["AI_CORE_DEV_GPT02_DEEPSEEK_REVIEW_FIRST_ENABLED"]!=="true"||
+     process.env["AI_CORE_DEV_GPT02_DEEPSEEK_BATCH_RECEIPT_ENABLED"]!=="true"||
+     request.workerId!==configuredDeepSeekOneShotWorkerId()||
+     !gpt02ReviewTaskUuid.test(request.reviewCommandId)||!gpt02ReviewTaskUuid.test(request.reviewResponseId)||
+     !digest.test(request.manifestSha256)||
+     request.reviewCommandId!==process.env["AI_DEV_DEEPSEEK_ONE_SHOT_COMMAND_ID"]?.trim()||
+     request.manifestSha256!==process.env["AI_DEV_DEEPSEEK_ONE_SHOT_BATCH_MANIFEST_SHA256"]?.trim())
+    throw new Error("GPT02_BATCH_RECEIPT_ANCHOR_DENIED");
+  const result=await tx.execute(sql`
+    SELECT id::text,task_id::text,external_command_id,source,command_type,status,instruction,metadata_json
+    FROM ai_platform.ai_coding_bridge_commands
+    WHERE task_id=(SELECT task_id FROM ai_platform.ai_coding_bridge_commands WHERE id=${request.reviewCommandId}::uuid)
+      AND (external_command_id LIKE 'deepseek-review-batch:%' OR external_command_id LIKE 'deepseek-review:%')
+    LIMIT 41
+  `);
+  const proof=reconstructCompletedGpt02DeepSeekBatch((result.rows??[]) as Parameters<typeof reconstructCompletedGpt02DeepSeekBatch>[0],request.reviewCommandId,request.workerId);
+  if(!proof||proof.manifestSha256!==request.manifestSha256||!isDeepStrictEqual(proof.input.pairing,request.pairing))
+    throw new Error("GPT02_BATCH_RECEIPT_ANCHOR_INCOMPLETE");
+  const anchor=await tx.execute(sql`
+    SELECT id::text AS response_id,kind FROM ai_platform.ai_coding_bridge_responses
+    WHERE command_id=${request.reviewCommandId}::uuid ORDER BY created_at DESC,id DESC LIMIT 1
+  `);
+  const row=anchor.rows?.[0];
+  if(!record(row)||row["response_id"]!==request.reviewResponseId||row["kind"]!=="COMPLETED")
+    throw new Error("GPT02_BATCH_RECEIPT_ANCHOR_MISMATCH");
+  return assertGpt02DeepSeekReviewBatchReceipt(tx,{...proof.input,manifestSha256:proof.manifestSha256});
+}
+export async function readGpt02DeepSeekBatchReceiptFromAnchor(request:Gpt02BatchReceiptAnchor){
+  return db.transaction(async tx=>{
+    await tx.execute(sql`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY`);
+    return assertGpt02DeepSeekBatchReceiptFromAnchor(tx,request);
   });
 }

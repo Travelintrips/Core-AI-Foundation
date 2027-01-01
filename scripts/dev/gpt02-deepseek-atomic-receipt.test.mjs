@@ -184,3 +184,25 @@ test("batch claim admission locks exact manifest and checkpoint before update an
  assert.match(calls[0].text,/SET LOCAL lock_timeout/);assert.match(calls[1].text,/SHARE ROW EXCLUSIVE MODE NOWAIT/);assert.match(calls[4].values.at(-1).text,/FOR SHARE NOWAIT/);
  calls.length=0;row.status="PROCESSING";await assert.rejects(svc.assertGpt02DeepSeekBatchClaimAdmission(tx,request),/MANIFEST_DENIED/);assert.equal(calls.length,3);
 });
+
+test("batch aggregate anchor fails closed without all completed claimed parts and exact latest response",async t=>{
+ const f=fixture(t,{reviewFirst:true});
+ const input={intent:f.intent,pairing,evidence:f.evidence,workerId:f.review.workerId,browserProfile:f.review.browserProfile};
+ const plan=buildGpt02DeepSeekReviewBatchPlan(input),id=f.review.commandId;
+ const c=buildGpt02DeepSeekReviewBatchPartCommand(input,{manifestSha256:plan.manifestSha256,partIndex:1});
+ const row={id,task_id:c.taskId,external_command_id:c.externalCommandId,source:c.source,command_type:"EXTERNAL_AGENT_WORK",status:"RECEIVED",instruction:c.instruction,metadata_json:{...c.metadata,gpt02BatchClaimVerified:true}};
+ const request={reviewCommandId:id,reviewResponseId:f.review.responseId,manifestSha256:plan.manifestSha256,workerId:input.workerId,pairing};
+ Object.assign(process.env,{AI_DEV_DEEPSEEK_ONE_SHOT_COMMAND_ID:id,AI_DEV_DEEPSEEK_ONE_SHOT_BATCH_MANIFEST_SHA256:plan.manifestSha256,AI_CORE_DEV_GPT02_DEEPSEEK_BATCH_RECEIPT_ENABLED:"true"});
+ let anchor={response_id:f.review.responseId,kind:"ACK"};const calls=[];
+ const tx={execute:async q=>{calls.push(q.text);assert.match(q.text,/^\s*SELECT/);return {rows:q.text.includes("SELECT id::text AS response_id")?[anchor]:q.text.includes("SELECT r.command_id")?[f.row]:q.text.includes("FROM ai_platform.ai_coding_tasks")?[{id:plan.taskId,repository:"Travelintrips/Core-AI-Foundation",commit_sha:plan.sourceSha,status:"READY_REVIEW"}]:q.text.includes("LEFT JOIN LATERAL")?[]:[row]};}};
+ await assert.rejects(svc.assertGpt02DeepSeekBatchReceiptFromAnchor(tx,{...request,manifestSha256:"f".repeat(64)}),/ANCHOR_DENIED/);assert.equal(calls.length,0);
+ await assert.rejects(svc.assertGpt02DeepSeekBatchReceiptFromAnchor(tx,request),/ANCHOR_INCOMPLETE/);assert.equal(calls.length,1);
+ row.status="COMPLETED";row.metadata_json.gpt02BatchClaimVerified=false;
+ await assert.rejects(svc.assertGpt02DeepSeekBatchReceiptFromAnchor(tx,request),/ANCHOR_INCOMPLETE/);
+ row.metadata_json.gpt02BatchClaimVerified=true;
+ await assert.rejects(svc.assertGpt02DeepSeekBatchReceiptFromAnchor(tx,{...request,pairing:{...pairing,bindingFingerprint:"f".repeat(64)}}),/ANCHOR_INCOMPLETE/);
+ await assert.rejects(svc.assertGpt02DeepSeekBatchReceiptFromAnchor(tx,request),/ANCHOR_MISMATCH/);
+ anchor={...anchor,kind:"COMPLETED"};
+ await assert.rejects(svc.assertGpt02DeepSeekBatchReceiptFromAnchor(tx,{...request,reviewResponseId:"66666666-6666-4666-8666-666666666666"}),/ANCHOR_MISMATCH/);
+ await assert.rejects(svc.assertGpt02DeepSeekBatchReceiptFromAnchor(tx,request),/BATCH_INCOMPLETE/);
+});

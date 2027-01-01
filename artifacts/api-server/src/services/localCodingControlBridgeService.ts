@@ -1235,7 +1235,7 @@ export async function claimCodingBridgeCommand(input: {
           'claimLeaseExpiresAt', (NOW() + (${leaseSeconds}::integer * INTERVAL '1 second'))::text,
           'claimedBy', candidate.assigned_client_id,
           'claimedAt', NOW()::text
-        ),
+        ) || ${proof ? sql`jsonb_build_object('gpt02BatchClaimVerified',true)` : sql`'{}'::jsonb`},
         updated_at = NOW()
     FROM candidate
     WHERE command.id = candidate.id
@@ -1486,6 +1486,10 @@ export async function completeCodingBridgeCommand(input: {
       deepSeekCommandMetadata["reviewType"] === "ADVISORY_READ_ONLY" &&
       deepSeekCommandMetadata["noTools"] === true &&
       deepSeekCommandMetadata["noApi"] === true;
+    if (typeof row["external_command_id"] === "string" && row["external_command_id"].startsWith("deepseek-review-batch:") &&
+        (!isDeepSeekReviewCommand || deepSeekCommandMetadata["gpt02BatchClaimVerified"] !== true)) {
+      throw new Error("GPT02_BATCH_CLAIM_PROOF_REQUIRED");
+    }
     if (isDeepSeekReviewCommand && verifiedStatus === "COMPLETED") {
       const valid = verifyDeepSeekReviewAttestation({
         attestation: details["reviewerAttestation"],

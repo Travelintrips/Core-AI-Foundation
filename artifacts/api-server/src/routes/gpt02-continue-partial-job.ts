@@ -4,7 +4,7 @@ import { requireAgentServiceScope } from "../middleware/agentServiceAuth.js";
 import { configuredDeepSeekOneShotWorkerId, verifyPersistedGpt02DeepSeekReview, isDeepSeekReviewBinding } from "../services/deepSeekReviewAttestation.js";
 import { DEV_WAKE_DELL_WORKER } from "../services/devChatGptWakeBindingService.js";
 import { queueDevBrowserWake, resolveVerifiedDevWakeTarget } from "../services/devChatGptWakeService.js";
-import { gpt02PartialWakeEventId, gpt02ReviewPrepareAllowed, readVerifiedGpt02PartialFromDb, readGpt02DeepSeekReviewBatchPreflight, readGpt02DeepSeekReviewBatchReceipt, readGpt02DeepSeekBatchClaimPreflight, type Gpt02ReviewPrepareProof, type Gpt02PartialIntent, type VerifiedGpt02Pairing } from "../services/gpt02PersistedPartialCheckpoint.js";
+import { gpt02PartialWakeEventId, gpt02ReviewPrepareAllowed, readVerifiedGpt02PartialFromDb, readGpt02DeepSeekReviewBatchPreflight, readGpt02DeepSeekReviewBatchReceipt, readGpt02DeepSeekBatchReceiptFromAnchor, readGpt02DeepSeekBatchClaimPreflight, type Gpt02ReviewPrepareProof, type Gpt02PartialIntent, type VerifiedGpt02Pairing } from "../services/gpt02PersistedPartialCheckpoint.js";
 
 const PRINCIPAL_TOKEN_NAME = "openclaw-vps-dev-consumer";
 const ACCOUNT_ALIAS = "GPT02";
@@ -44,6 +44,7 @@ export type ContinuePartialDeps = {
   prepareReview?: (proof:Gpt02ReviewPrepareProof)=>Promise<{command:{id:string};created:boolean}>;
   preflightBatch?: typeof readGpt02DeepSeekReviewBatchPreflight;
   readBatchReceipt?: typeof readGpt02DeepSeekReviewBatchReceipt;
+  readBatchReceiptFromAnchor?: typeof readGpt02DeepSeekBatchReceiptFromAnchor;
   preflightBatchClaim?: typeof readGpt02DeepSeekBatchClaimPreflight;
 };
 
@@ -266,7 +267,8 @@ export function createGpt02ContinuePartialRouter(deps: ContinuePartialDeps) {
       res.status(409).json({error:"GPT02_REVIEW_BATCH_RECEIPT_DISABLED",verified:false});return;
     }
     const parsed=batchReceiptBodySchema.safeParse(req.body??{});
-    if(!parsed.success||!isDeepSeekReviewBinding(workerId,parsed.data.browserProfile)){
+    const anchor=callbackBodySchema.extend({manifestSha256:z.string().regex(/^[a-f0-9]{64}$/)}).strict().safeParse(req.body??{});
+    if((!parsed.success||!isDeepSeekReviewBinding(workerId,parsed.data.browserProfile))&&(!anchor.success||!deps.readBatchReceiptFromAnchor)){
       res.status(400).json({error:"GPT02_REVIEW_BATCH_RECEIPT_INVALID",verified:false});return;
     }
     try{
@@ -276,7 +278,9 @@ export function createGpt02ContinuePartialRouter(deps: ContinuePartialDeps) {
       }
       const pairing={ownerChannel:target.ownerChannel,targetConversationId:target.targetConversationId,
         workerId:target.workerId,bindingFingerprint:target.wakeBinding.bindingFingerprint};
-      const receipt=await deps.readBatchReceipt({...parsed.data,pairing,workerId});
+      const receipt=anchor.success&&deps.readBatchReceiptFromAnchor
+        ? await deps.readBatchReceiptFromAnchor({...anchor.data,pairing,workerId})
+        : await deps.readBatchReceipt({...batchReceiptBodySchema.parse(req.body),pairing,workerId});
       res.status(200).json({verified:true,aggregateReceipt:receipt,queued:false,releaseAuthorized:false,finalAck:false});
     }catch{res.status(409).json({error:"GPT02_REVIEW_BATCH_RECEIPT_UNVERIFIED",verified:false,queued:false});}
   });
@@ -364,6 +368,7 @@ export function createDefaultGpt02ContinuePartialRouter() {
     readTrustedCheckpoint: readVerifiedGpt02PartialFromDb,
     preflightBatch: readGpt02DeepSeekReviewBatchPreflight,
     readBatchReceipt: readGpt02DeepSeekReviewBatchReceipt,
+    readBatchReceiptFromAnchor: readGpt02DeepSeekBatchReceiptFromAnchor,
     preflightBatchClaim: readGpt02DeepSeekBatchClaimPreflight,
     enqueue: queueDevBrowserWake,
     prepareReview: async (proof) => (await import("../services/localCodingControlBridgeService.js")).prepareGpt02DeepSeekReview(proof),

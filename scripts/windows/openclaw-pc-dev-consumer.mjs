@@ -93,7 +93,9 @@ async function execute(work, runtime = {}) {
  if (work?.metadata?.capability === 'deepseek:review' || work?.metadata?.reviewType === 'ADVISORY_READ_ONLY') {
   if (!isDeepSeekChatReviewWork(work, workerId)) return {ok:false,message:'DEEPSEEK_REVIEW_SCOPE_DENIED',details:{reason:'typed_review_contract_mismatch'}};
   const pinnedTargetId = resolvePinnedDeepSeekTargetId(work.metadata.browserProfile);
-  return executeDeepSeekChatReview(work, { workerId, signal:runtime.signal, isLeaseValid:runtime.isLeaseValid, pinnedTargetId });
+  return executeDeepSeekChatReview(work, { workerId, signal:runtime.signal, isLeaseValid:runtime.isLeaseValid, pinnedTargetId,
+    batchExecution:{enabled:process.env.AI_CORE_OPENCLAW_BATCH_EXECUTION_ENABLED==='true' && oneShotTarget,
+      targetCommandId,manifestSha256:(process.env.AI_CORE_OPENCLAW_BATCH_MANIFEST_SHA256||'').trim()} });
  }
  if (pchpReviewer) return {ok:false,message:'PCHP_DEEPSEEK_ONLY_SCOPE_DENIED',details:{reason:'typed_review_contract_required'}};
  let message=String(work.instruction||'').trim();
@@ -288,7 +290,8 @@ while (true) {
     workHeartbeat?.stop();
    }
    let outboxPending=false;
-   if(answer.ok && !pchpReviewer && work?.metadata?.workflow==='GPT02_PARTIAL_CONTINUATION_V1'){
+   const batchPart=typeof work.externalCommandId==='string' && work.externalCommandId.startsWith('deepseek-review-batch:');
+   if(answer.ok && !batchPart && !pchpReviewer && work?.metadata?.workflow==='GPT02_PARTIAL_CONTINUATION_V1'){
     try{callbackOutbox.begin(work.commandId);outboxPending=true;}
     catch{answer={ok:false,message:'GPT02_CALLBACK_OUTBOX_PERSIST_FAILED',details:{reason:'outbox_not_durable'}};}
    }
@@ -314,6 +317,23 @@ while (true) {
    if(delivered&&outboxPending){
     try{if(!verifiedServerCallbackReceipt(deliveredReceipt,work,'COMPLETED'))throw Error('GPT02_CALLBACK_RECEIPT_INVALID');callbackOutbox.confirmReceipt(work.commandId,deliveredReceipt.response.id);const outcome=await callbackOutbox.attempt(work.commandId);console.log('GPT02_CALLBACK_OUTBOX_STATUS '+outcome.status);if(outcome.status!=='QUEUED')delivered=false;}
     catch{delivered=false;}
+   }
+   if(delivered && answer.ok && batchPart){
+    console.log('GPT02_BATCH_PART_RECEIPT_PERSISTED '+work.commandId);
+    // Each successful part makes one read-only aggregate probe. Earlier parts
+    // may return incomplete. No retries, wake, or legacy outbox dispatch.
+    if(process.env.AI_CORE_OPENCLAW_BATCH_AGGREGATE_READBACK_ENABLED==='true'){
+     try{
+      const aggregate=await request('/ai/agent-runtime/dev/gpt02/continue-partial/after-review-batch',{
+       reviewCommandId:work.commandId,reviewResponseId:deliveredReceipt.response.id,manifestSha256:work.metadata.reviewBatchSha256});
+      const receipt=aggregate?.aggregateReceipt;
+      if(aggregate?.verified!==true||aggregate.queued!==false||aggregate.releaseAuthorized!==false||aggregate.finalAck!==false||
+         receipt?.manifestSha256!==work.metadata.reviewBatchSha256||receipt.taskId!==work.taskId||receipt.sourceSha!==work.metadata.sourceSha||
+         receipt.verifiedParts!==work.metadata.reviewPartCount||!['PASS','REVISE'].includes(receipt.decision)||!/^[a-f0-9]{64}$/.test(String(receipt.aggregateSha256)))
+       throw Error('GPT02_BATCH_AGGREGATE_RECEIPT_MISMATCH');
+      console.log('GPT02_BATCH_AGGREGATE_VERIFIED '+receipt.aggregateSha256+' '+receipt.decision);
+     }catch(error){console.log('GPT02_BATCH_AGGREGATE_PENDING '+describeRequestFailure(error));}
+    }
    }
    const delivery=resultDeliveryOutcome(delivered,work.commandId);
    console.log(delivery.marker);

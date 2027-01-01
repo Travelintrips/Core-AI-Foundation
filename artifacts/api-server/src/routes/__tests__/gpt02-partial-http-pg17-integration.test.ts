@@ -406,7 +406,7 @@ suite("GPT02 local HTTP to real SQL and Ed25519 verifier",()=>{
       }finally{await locker.query("ROLLBACK");locker.release();}
       expect(await status(ids[0]!)).toEqual({status:"RECEIVED",token:null});
       const first=await claim(ids[0]!);expect(first).toMatchObject({commandId:ids[0],taskId:reviewTaskId,status:"PROCESSING"});
-      expect(first?.claimToken).toBeTruthy();expect(await status(ids[0]!)).toEqual({status:"PROCESSING",token:first?.claimToken});
+      expect(first?.metadata.gpt02BatchClaimVerified).toBe(true);expect(first?.claimToken).toBeTruthy();expect(await status(ids[0]!)).toEqual({status:"PROCESSING",token:first?.claimToken});
       await expect(claim(ids[0]!)).rejects.toThrow("MANIFEST_DENIED");
       expect(await status(ids[1]!)).toEqual({status:"RECEIVED",token:null});
       // Only the synthetic fixture changes pin, not any runtime configuration.
