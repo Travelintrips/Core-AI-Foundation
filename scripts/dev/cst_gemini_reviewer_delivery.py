@@ -27,6 +27,37 @@ class Denied(Exception):
     pass
 
 
+def strict_object(items):
+    result = {}
+    for key, value in items:
+        if key in result:
+            raise Denied("DUPLICATE_JSON_FIELD")
+        result[key] = value
+    return result
+
+
+def reject_constant(_value):
+    raise Denied("NONFINITE_JSON_VALUE")
+
+
+def reject_float(_value):
+    # Both wire schemas are flat and permit integer numbers only.
+    raise Denied("NONINTEGER_JSON_VALUE")
+
+
+def decode_json(raw):
+    if len(raw) > MAX_FRAME:
+        raise Denied("JSON_SIZE")
+    try:
+        value = json.loads(raw, object_pairs_hook=strict_object,
+                           parse_constant=reject_constant, parse_float=reject_float)
+    except (ValueError, UnicodeError, RecursionError):
+        raise Denied("JSON_ENCODING_OR_DEPTH") from None
+    if type(value) is not dict or any(type(item) not in (str, int) for item in value.values()):
+        raise Denied("JSON_FLAT_SCHEMA")
+    return value
+
+
 def parse_command(command: str) -> dict:
     match = COMMAND.fullmatch(command)
     if not match:
@@ -46,7 +77,7 @@ def load_config() -> dict:
         raw = f.read(MAX_FRAME + 1)
     if len(raw) > MAX_FRAME:
         raise Denied("CONFIG_SIZE")
-    config = json.loads(raw)
+    config = decode_json(raw)
     if not isinstance(config, dict) or set(config) != {"receiverUid", "receiverGid", "brokerUid", "brokerGid"}:
         raise Denied("CONFIG_SCOPE")
     for n in config.values():
@@ -73,7 +104,7 @@ def read_frame(conn: socket.socket) -> dict:
         if not byte:
             raise Denied("BROKER_DISCONNECTED")
         if byte == b"\n":
-            value = json.loads(out)
+            value = decode_json(out)
             if not isinstance(value, dict):
                 raise Denied("FRAME_SHAPE")
             return value
@@ -87,7 +118,9 @@ def expect(conn: socket.socket, meta: dict, status: str) -> None:
                 "attempt": meta["attempt"], "sourceSha": meta["sourceSha"],
                 "workflowSha": meta["workflowSha"], "reviewer": REVIEWER,
                 "profile": PROFILE}
-    if actual != expected:
+    if actual.keys() != expected.keys() or any(
+            type(actual[key]) is not type(value) or actual[key] != value
+            for key, value in expected.items()):
         raise Denied("BROKER_AUTHORIZATION_OR_ACK")
 
 

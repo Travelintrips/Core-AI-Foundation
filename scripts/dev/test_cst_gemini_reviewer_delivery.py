@@ -65,6 +65,69 @@ class DeliveryTest(unittest.TestCase):
                     receiver.exchange(conn, meta(), NoRead())
                 self.assertEqual(len(conn.output), 1)
 
+    def test_attempt_type_mismatch_never_reads(self):
+        for wrong in (True, False, 1.0, "1", None):
+            with self.subTest(wrong=wrong), self.assertRaises(receiver.Denied):
+                conn = Wire(frame("AUTHORIZED_ONE_SHOT", attempt=wrong))
+                receiver.exchange(conn, meta(), NoRead())
+
+    def test_duplicate_and_nonfinite_json_never_read(self):
+        good = json.dumps(frame("AUTHORIZED_ONE_SHOT")).encode()
+        for raw in (b'{"status":"DENIED",' + good[1:],
+                    good[:-1] + b',"attempt":1}',
+                    good[:-1] + b',"extra":{"a":1,"a":2}}',
+                    good[:-1] + b',"extra":NaN}'):
+            with self.subTest(raw=raw), self.assertRaises(receiver.Denied):
+                conn = Wire()
+                conn.input = io.BytesIO(raw + b"\n")
+                receiver.exchange(conn, meta(), NoRead())
+
+    def test_malformed_final_ack_cannot_report_success(self):
+        for wrong in (True, 1.0):
+            with self.subTest(wrong=wrong), self.assertRaises(receiver.Denied):
+                conn = Wire(frame("AUTHORIZED_ONE_SHOT"),
+                            frame("DELIVERY_ACCEPTED", attempt=wrong))
+                receiver.exchange(conn, meta(), io.BytesIO(FIXTURE))
+
+    def test_duplicate_config_keys_are_rejected(self):
+        for raw in (b'{"receiverUid":1,"receiverUid":2}',
+                    b'{"extra":{"a":1,"a":2}}',
+                    b'{"extra":[{"a":1,"a":2}]}'):
+            with self.subTest(raw=raw), self.assertRaises(receiver.Denied):
+                receiver.decode_json(raw)
+
+    def test_noninteger_numeric_and_depth_fail_closed(self):
+        for raw in (b'{"a":Infinity}', b'{"a":-Infinity}', b'{"a":1e999}',
+                    b'{"a":1.0}', b'{"a":NaN}', b'{"a":[1e999]}',
+                    b'{"a":' + b'[' * 1500 + b'0' + b']' * 1500 + b'}',
+                    b'{"a":"' + b'x' * receiver.MAX_FRAME + b'"}', b'{"a":'):
+            with self.subTest(size=len(raw)), self.assertRaises(receiver.Denied):
+                receiver.decode_json(raw)
+
+    def test_recursion_before_duplicate_hook_fails_closed(self):
+        raw = b'{"a":' + b'[' * 1000 + b'{"x":1,"x":2}' + b']' * 1000 + b'}'
+        with self.assertRaises(receiver.Denied):
+            receiver.decode_json(raw)
+        with patch.object(receiver.json, "loads", side_effect=RecursionError), \
+             self.assertRaisesRegex(receiver.Denied, "JSON_ENCODING_OR_DEPTH"):
+            receiver.decode_json(raw)
+
+    def test_combined_size_depth_rejected_before_parser(self):
+        raw = b'{"a":' + b'[' * 2200 + b'0' + b']' * 2200 + b'}'
+        with patch.object(receiver.json, "loads") as decoder, \
+             self.assertRaisesRegex(receiver.Denied, "JSON_SIZE"):
+            receiver.decode_json(raw)
+        decoder.assert_not_called()
+
+    def test_unknown_missing_and_wrong_string_fields_never_read(self):
+        good = frame("AUTHORIZED_ONE_SHOT")
+        missing = dict(good); del missing["sourceSha"]
+        for item in (missing, dict(good, extra=1), dict(good, runId=123),
+                     dict(good, reviewer=["cst-engineering-reviewer"]),
+                     dict(good, profile="google:default\u200b")):
+            with self.subTest(item=item), self.assertRaises(receiver.Denied):
+                receiver.exchange(Wire(item), meta(), NoRead())
+
     def test_valid_dummy_delivery_not_e2e(self):
         conn = Wire(frame("AUTHORIZED_ONE_SHOT"), frame("DELIVERY_ACCEPTED"))
         self.assertEqual(receiver.exchange(conn, meta(), io.BytesIO(FIXTURE+b"\n")),
