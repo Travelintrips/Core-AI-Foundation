@@ -9,8 +9,8 @@ function fixture({decision="PASS",workerId=DEEPSEEK_REVIEW_WORKER_ID,browserProf
  const message="decision="+decision+"\nsynthetic test advisory";
  const promptSha256="b".repeat(64),responseSha256=createHash("sha256").update(message).digest("hex");
  const promptMarker="CST_DEEPSEEK_REVIEW_1234567890ABCDEF";
- const attestation={keyId:workerId===DEEPSEEK_PCHP_WORKER_ID?DEEPSEEK_PCHP_ATTESTATION_KEY_ID:DEEPSEEK_REVIEW_ATTESTATION_KEY_ID,workerId,algorithm:"Ed25519",commandId:expected.commandId,taskId:expected.taskId,externalCommandId:expected.externalCommandId,sourceSha:expected.sourceSha,promptSha256,responseSha256,reviewDecision:decision,conversationUrl:"https://chat.deepseek.com/a/chat/mock-review",receivedAt:"2027-01-01T00:00:00.000Z"};
- const payload=["CST_DEEPSEEK_REVIEW_ATTESTATION_V1",...["keyId","workerId","commandId","taskId","externalCommandId","sourceSha","promptSha256","responseSha256","reviewDecision","conversationUrl","receivedAt"].map(k=>k+"="+attestation[k])].join("\n");
+ const attestation={keyId:workerId===DEEPSEEK_PCHP_WORKER_ID?DEEPSEEK_PCHP_ATTESTATION_KEY_ID:DEEPSEEK_REVIEW_ATTESTATION_KEY_ID,workerId,browserProfile,algorithm:"Ed25519",commandId:expected.commandId,taskId:expected.taskId,externalCommandId:expected.externalCommandId,sourceSha:expected.sourceSha,promptSha256,responseSha256,reviewDecision:decision,conversationUrl:"https://chat.deepseek.com/a/chat/mock-review",receivedAt:"2027-01-01T00:00:00.000Z"};
+ const payload=["CST_DEEPSEEK_REVIEW_ATTESTATION_V2",...["keyId","workerId","browserProfile","commandId","taskId","externalCommandId","sourceSha","promptSha256","responseSha256","reviewDecision","conversationUrl","receivedAt"].map(k=>k+"="+attestation[k])].join("\n");
  attestation.signature=sign(null,Buffer.from(payload),privateKey).toString("base64url");
  const metadataJson={workflow:"GPT02_PARTIAL_CONTINUATION_V1",assignedClientId:workerId,completedBy:workerId,browserProfile,sourceSha:expected.sourceSha,capability:"deepseek:review",reviewType:"ADVISORY_READ_ONLY",devOnly:true,noTools:true,noApi:true,expectedPromptSha256:promptSha256,promptMarker};
  const responseDetails={reviewAttestationVerified:true,reviewerAttestation:attestation,workerId,capability:"deepseek:review",reviewType:"ADVISORY_READ_ONLY",browserProfile,apiUsed:false,searchUsed:false,browserObservedSubmission:true,browserObservedAssistantReply:true,reviewDecision:decision,sourceSha:expected.sourceSha,promptSha256,responseSha256,promptMarker,conversationUrl:attestation.conversationUrl};
@@ -57,4 +57,15 @@ test("rejects stale or cross-source metadata, incomplete state, and spoofed veri
 test("synthetic key is not accepted against the real pinned reviewer identity",()=>{
  const f=fixture();
  assert.equal(verifyPersistedGpt02DeepSeekReview(f),false);
+});
+
+test("rejects coordinated browser profile substitution after signing",()=>{
+ const f=fixture();
+ const profile="deepseek-vps-dev";
+ f.expected.browserProfile=profile;
+ f.state.command.metadataJson.browserProfile=profile;
+ f.state.latestResponse.metadataJson.browserProfile=profile;
+ f.state.latestResponse.metadataJson.reviewerAttestation.browserProfile=profile;
+ assert.equal(verifySynthetic(f),false);
+ assert.equal(verifySynthetic(fixture({browserProfile:profile})),true);
 });

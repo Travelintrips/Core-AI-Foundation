@@ -53,6 +53,7 @@ function createReviewerAttestation(input) {
   const sourceSha = String(input.sourceSha || "");
   if (!SHA40.test(sourceSha)) throw new Error("DEEPSEEK_REVIEW_SOURCE_SHA_MISSING");
   const context = {
+    browserProfile: input.browserProfile,
     commandId: input.commandId,
     taskId: input.taskId,
     externalCommandId: input.externalCommandId,
@@ -64,9 +65,10 @@ function createReviewerAttestation(input) {
     receivedAt: input.receivedAt,
   };
   const payload = [
-    "CST_DEEPSEEK_REVIEW_ATTESTATION_V1",
+    "CST_DEEPSEEK_REVIEW_ATTESTATION_V2",
     "keyId=" + keyId,
     "workerId=" + workerId,
+    "browserProfile=" + context.browserProfile,
     "commandId=" + context.commandId.toLowerCase(),
     "taskId=" + context.taskId.toLowerCase(),
     "externalCommandId=" + context.externalCommandId,

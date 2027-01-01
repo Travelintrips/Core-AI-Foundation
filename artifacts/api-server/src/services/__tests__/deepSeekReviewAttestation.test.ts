@@ -29,6 +29,7 @@ const conversationUrl = "https://chat.deepseek.com/a/chat/review-session";
 const attestation = {
   keyId: DEEPSEEK_REVIEW_ATTESTATION_KEY_ID,
   workerId: DEEPSEEK_REVIEW_WORKER_ID,
+  browserProfile: "deepseek-dev",
   algorithm: "Ed25519",
   commandId,
   taskId,
@@ -41,9 +42,10 @@ const attestation = {
   receivedAt,
 };
 const payload = [
-  "CST_DEEPSEEK_REVIEW_ATTESTATION_V1",
+  "CST_DEEPSEEK_REVIEW_ATTESTATION_V2",
   "keyId=" + attestation.keyId,
   "workerId=" + attestation.workerId,
+  "browserProfile=" + attestation.browserProfile,
   "commandId=" + attestation.commandId.toLowerCase(),
   "taskId=" + attestation.taskId.toLowerCase(),
   "externalCommandId=" + attestation.externalCommandId,
@@ -95,6 +97,18 @@ describe("DeepSeek Chat signed review attestation", () => {
     expect(verify()).toBe(true);
   });
 
+  it("rejects profile substitution and legacy unbound signatures", () => {
+    const alternate = "deepseek-vps-dev";
+    expect(verify({
+      attestation: { ...signedAttestation, browserProfile: alternate },
+      commandMetadata: { ...commandMetadata, browserProfile: alternate },
+      responseDetails: { ...responseDetails, browserProfile: alternate },
+    })).toBe(false);
+    const legacyPayload = payload.replace("ATTESTATION_V2", "ATTESTATION_V1").replace("browserProfile=deepseek-dev\n", "");
+    const legacy = { ...signedAttestation, signature: sign(null, Buffer.from(legacyPayload), keyPair.privateKey).toString("base64url") };
+    expect(verify({ attestation: legacy })).toBe(false);
+  });
+
   it("rejects changed response text, source SHA, prompt hash, and command identity", () => {
     expect(verify({ message: message + " changed" })).toBe(false);
     expect(verify({ commandId: "33333333-3333-4333-8333-333333333333" })).toBe(false);
@@ -124,8 +138,9 @@ describe("PCHP scoped standby reviewer", () => {
     const pchpKeys = generateKeyPairSync("ed25519");
     const pchpPublic = pchpKeys.publicKey.export({ type: "spki", format: "der" }).toString("base64");
     const pchpPayload = payload.replace("keyId=" + DEEPSEEK_REVIEW_ATTESTATION_KEY_ID, "keyId=" + DEEPSEEK_PCHP_ATTESTATION_KEY_ID)
-      .replace("workerId=" + DEEPSEEK_REVIEW_WORKER_ID, "workerId=" + DEEPSEEK_PCHP_WORKER_ID);
-    const pchpAttestation = { ...attestation, keyId: DEEPSEEK_PCHP_ATTESTATION_KEY_ID, workerId: DEEPSEEK_PCHP_WORKER_ID,
+      .replace("workerId=" + DEEPSEEK_REVIEW_WORKER_ID, "workerId=" + DEEPSEEK_PCHP_WORKER_ID)
+      .replace("browserProfile=deepseek-dev", "browserProfile=deepseek-vps-dev");
+    const pchpAttestation = { ...attestation, keyId: DEEPSEEK_PCHP_ATTESTATION_KEY_ID, workerId: DEEPSEEK_PCHP_WORKER_ID, browserProfile: "deepseek-vps-dev",
       signature: sign(null, Buffer.from(pchpPayload), pchpKeys.privateKey).toString("base64url") };
     const metadata = { ...commandMetadata, assignedClientId: DEEPSEEK_PCHP_WORKER_ID, browserProfile: "deepseek-vps-dev" };
     const details = { ...responseDetails, workerId: DEEPSEEK_PCHP_WORKER_ID, browserProfile: "deepseek-vps-dev" };

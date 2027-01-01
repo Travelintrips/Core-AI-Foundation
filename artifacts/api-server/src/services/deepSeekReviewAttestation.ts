@@ -32,6 +32,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 export interface DeepSeekReviewAttestation {
   keyId: string;
   workerId: string;
+  browserProfile: string;
   algorithm: string;
   commandId: string;
   taskId: string;
@@ -74,6 +75,7 @@ export function verifyDeepSeekReviewAttestation(input: {
 
     if (attestation.keyId !== expectedKeyId ||
         attestation.workerId !== assignedWorker ||
+        attestation.browserProfile !== browserProfile ||
         attestation.algorithm !== "Ed25519" ||
         attestation.commandId !== input.commandId ||
         !input.taskId || attestation.taskId !== input.taskId ||
@@ -106,9 +108,10 @@ export function verifyDeepSeekReviewAttestation(input: {
     }
 
     const payload = [
-      "CST_DEEPSEEK_REVIEW_ATTESTATION_V1",
+      "CST_DEEPSEEK_REVIEW_ATTESTATION_V2",
       "keyId=" + attestation.keyId,
       "workerId=" + attestation.workerId,
+      "browserProfile=" + attestation.browserProfile,
       "commandId=" + attestation.commandId.toLowerCase(),
       "taskId=" + attestation.taskId.toLowerCase(),
       "externalCommandId=" + attestation.externalCommandId,

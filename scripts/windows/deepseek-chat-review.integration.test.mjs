@@ -169,9 +169,10 @@ test("full DeepSeek browser adapter completes isolated CDP send, stable reply, a
   assert.ok(result.details.reviewerAttestation.signature.length > 40);
   const attestation = result.details.reviewerAttestation;
   const signedPayload = [
-    "CST_DEEPSEEK_REVIEW_ATTESTATION_V1",
+    "CST_DEEPSEEK_REVIEW_ATTESTATION_V2",
     "keyId=" + attestation.keyId,
     "workerId=" + attestation.workerId,
+    "browserProfile=" + attestation.browserProfile,
     "commandId=" + attestation.commandId.toLowerCase(),
     "taskId=" + attestation.taskId.toLowerCase(),
     "externalCommandId=" + attestation.externalCommandId,
@@ -246,7 +247,7 @@ test("PCHP signs the existing VPS browser result under its separate reviewer ide
     assert.equal(a.workerId, "openclaw-pchp-dev");
     assert.equal(a.keyId, "openclaw-pchp-dev-ed25519-v1");
     assert.equal(result.details.browserProfile, "deepseek-vps-dev");
-    const payload = ["CST_DEEPSEEK_REVIEW_ATTESTATION_V1", "keyId=" + a.keyId, "workerId=" + a.workerId,
+    const payload = ["CST_DEEPSEEK_REVIEW_ATTESTATION_V2", "keyId=" + a.keyId, "workerId=" + a.workerId, "browserProfile=" + a.browserProfile,
       "commandId=" + a.commandId.toLowerCase(), "taskId=" + a.taskId.toLowerCase(), "externalCommandId=" + a.externalCommandId,
       "sourceSha=" + a.sourceSha, "promptSha256=" + a.promptSha256, "responseSha256=" + a.responseSha256,
       "reviewDecision=" + a.reviewDecision, "conversationUrl=" + a.conversationUrl, "receivedAt=" + a.receivedAt].join("\n");
