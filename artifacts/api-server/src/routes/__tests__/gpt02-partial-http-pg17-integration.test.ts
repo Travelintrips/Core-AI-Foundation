@@ -33,7 +33,8 @@ vi.mock("@workspace/db", async () => {
         .then(()=>done(),(e:unknown)=>done(e instanceof Error?e:new Error(String(e))));
     },
   });
-  return { db: drizzle(pool), pool };
+  const schema=await import("@workspace/db/schema");
+  return { ...schema, db: drizzle(pool), pool, PostgresPool:Pool, resolveDatabaseUrl:()=>{throw Error("LIVE_DATABASE_DENIED")} };
 });
 vi.mock("../../middleware/agentServiceAuth.js", () => ({
   requireAgentServiceScope: () => (_req:unknown,res:{
@@ -44,9 +45,12 @@ vi.mock("../../middleware/agentServiceAuth.js", () => ({
     next();
   },
 }));
-vi.mock("../../services/devChatGptWakeBindingService.js",()=>({
-  DEV_WAKE_DELL_WORKER:"openclaw-dell-chatgpt-wake-dev",
-}));
+const stagedEffects=vi.hoisted(()=>({notify:vi.fn(),publish:vi.fn(),start:vi.fn()}));
+vi.mock("../../services/codingControlBridgeSchemaService.js",()=>({ensureCodingControlBridgeTables:vi.fn(async()=>undefined)}));
+vi.mock("../../services/handshakeSopSettingsService.js",()=>({readHandshakeSopSettings:vi.fn(async()=>({operationalSop:{},operationalSopSource:"synthetic-fixture",replyTemplates:null}))}));
+vi.mock("../../services/externalAgentWorkEventService.js",()=>({notifyExternalAgentWork:stagedEffects.notify}));
+vi.mock("../../services/aiEventBusService.js",()=>({publishSafe:stagedEffects.publish}));
+vi.mock("../../services/gcpCodingWorkerLifecycleService.js",()=>({ensureGcpCodingWorkerStarted:stagedEffects.start}));
 vi.mock("../../services/devChatGptWakeService.js",()=>({
   queueDevBrowserWake:vi.fn(), resolveVerifiedDevWakeTarget:vi.fn(),
 }));
@@ -59,6 +63,8 @@ import {
   type Gpt02PartialIntent, type VerifiedGpt02Pairing,
 } from "../../services/gpt02PersistedPartialCheckpoint.js";
 import { createGpt02ContinuePartialRouter } from "../gpt02-continue-partial-job.js";
+import { prepareGpt02DeepSeekReview, submitCodingBridgeCommand } from "../../services/localCodingControlBridgeService.js";
+import { gpt02ReviewEvidenceDigest } from "../../services/gpt02DeepSeekReviewCommand.js";
 
 const pairing: VerifiedGpt02Pairing = {
   ownerChannel:owner,targetConversationId,workerId:worker,bindingFingerprint,
@@ -158,6 +164,7 @@ suite("GPT02 local HTTP to real SQL and Ed25519 verifier",()=>{
       }) as never,
       readTrustedCheckpoint:readVerifiedGpt02PartialFromDb,
       enqueue:enqueue as never,
+      prepareReview:prepareGpt02DeepSeekReview,
     }));
     return {app,enqueue};
   }
@@ -261,4 +268,51 @@ suite("GPT02 local HTTP to real SQL and Ed25519 verifier",()=>{
     expect(response.status).toBe(409);
     expect(enqueue).not.toHaveBeenCalled();
   });
+  it("stages the real producer command and ACK once under FK and RLS, rejects stale collisions, and never dispatches",async()=>{
+    const flags={APP_ENV:"development",NODE_ENV:"test",AI_CORE_DEV_GPT02_DEEPSEEK_REVIEW_FIRST_ENABLED:"true",
+      AI_CORE_DEV_GPT02_DEEPSEEK_PREPARE_ENABLED:"true",AI_DEV_SAFE_WORKERS_ENABLED:"false",AI_DISPATCHER_ENABLED:"false",
+      AI_DEV_DEEPSEEK_ONE_SHOT_WORKER_ID:"openclaw-pc-worker-dev",AI_DEV_DEEPSEEK_ONE_SHOT_COMMAND_ID:""};
+    for(const [name,value] of Object.entries(flags))vi.stubEnv(name,value);
+    try{
+      const sourceSha="a".repeat(40),reviewTaskId="55555555-5555-4555-8555-555555555555";
+      const evidence={sourceSha,diff:"diff --git a/synthetic.txt b/synthetic.txt\n--- a/synthetic.txt\n+++ b/synthetic.txt\n@@ -1 +1 @@\n-old\n+new",testEvidence:"Synthetic PG17 fixture only; no provider call."};
+      const intent={...newIntent("GPT02-PREPARE-PG17",17),sourceSha,reviewTaskId,reviewEvidenceSha256:gpt02ReviewEvidenceDigest(evidence)};
+      const {app,enqueue}=httpRig();
+      const call=(requestIntent:Gpt02PartialIntent)=>request(app).post(route+"/prepare-review").set(headers).send({intent:requestIntent,evidence,browserProfile:"deepseek-dev"});
+      await insertSignedCheckpoint(intent);
+
+      // A real non-superuser transaction contending for the source task row
+      // prevents staging without a command or queue ACK.
+      const lock=await pool.connect();
+      try{
+        await lock.query("BEGIN");
+        await lock.query("SELECT id FROM ai_platform.ai_coding_tasks WHERE id=$1 FOR UPDATE",[reviewTaskId]);
+        const blocked=await call(intent);expect(blocked.status).toBe(409);
+      }finally{await lock.query("ROLLBACK");lock.release();}
+      const count=async()=>Number((await pool.query("SELECT COUNT(*)::int AS n FROM ai_platform.ai_coding_bridge_commands WHERE source='ai-core-chat' AND task_id=$1",[reviewTaskId])).rows[0].n);
+      expect(await count()).toBe(0);
+
+      const staged=await call(intent);expect(staged.status).toBe(202);
+      expect(staged.body).toMatchObject({prepared:true,dispatched:false,browserConfirmed:false,alreadyPrepared:false});
+      const commandId=String(staged.body.commandId);
+      const row=await pool.query("SELECT c.task_id::text,c.status,c.external_command_id,c.metadata_json->>'headSha' AS head_sha,(SELECT count(*)::int FROM ai_platform.ai_coding_bridge_responses r WHERE r.command_id=c.id AND r.kind='ACK') AS ack_count FROM ai_platform.ai_coding_bridge_commands c WHERE c.id=$1",[commandId]);
+      expect(row.rows[0]).toMatchObject({task_id:reviewTaskId,status:"RECEIVED",external_command_id:"deepseek-review:"+reviewTaskId+":1",head_sha:sourceSha,ack_count:1});
+      const replay=await call(intent);expect(replay.status).toBe(200);
+      expect(replay.body).toMatchObject({commandId,alreadyPrepared:true,dispatched:false});
+      await expect(submitCodingBridgeCommand({source:"ai-core-chat",externalCommandId:"deepseek-review:"+reviewTaskId+":1",instruction:"Synthetic generic replay",assignedClientId:"openclaw-pc-worker-dev"})).rejects.toThrow();
+      const newer={...intent,checkpointRevision:18};await insertSignedCheckpoint(newer);
+      expect((await call(intent)).status).toBe(409);
+      expect((await call(newer)).status).toBe(409);
+      const wrongTask={...newIntent("GPT02-PREPARE-WRONG-COMMIT",19),sourceSha,reviewTaskId:"66666666-6666-4666-8666-666666666666",reviewEvidenceSha256:intent.reviewEvidenceSha256};
+      await insertSignedCheckpoint(wrongTask);expect((await call(wrongTask)).status).toBe(409);
+      const missingTask={...newIntent("GPT02-PREPARE-MISSING-TASK",20),sourceSha,reviewTaskId:"77777777-7777-4777-8777-777777777777",reviewEvidenceSha256:intent.reviewEvidenceSha256};
+      await insertSignedCheckpoint(missingTask);expect((await call(missingTask)).status).toBe(409);
+      expect(await count()).toBe(1);
+      const final=await pool.query("SELECT COUNT(*)::int AS n FROM ai_platform.ai_coding_bridge_responses WHERE command_id=$1 AND kind='ACK'",[commandId]);
+      expect(final.rows[0].n).toBe(1);
+      expect(enqueue).not.toHaveBeenCalled();expect(stagedEffects.notify).not.toHaveBeenCalled();
+      expect(stagedEffects.publish).not.toHaveBeenCalled();expect(stagedEffects.start).not.toHaveBeenCalled();
+    }finally{vi.unstubAllEnvs();}
+  });
+
 });
