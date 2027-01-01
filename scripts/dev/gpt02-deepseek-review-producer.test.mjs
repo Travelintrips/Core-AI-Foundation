@@ -8,7 +8,7 @@ const hook=registerHooks({resolve(specifier,context,nextResolve){
  if(context.parentURL?.endsWith("/gpt02DeepSeekReviewCommand.ts")&&specifier==="./deepSeekReviewAttestation.js")return {url:new URL("./deepSeekReviewAttestation.ts",context.parentURL).href,shortCircuit:true};
  return nextResolve(specifier,context);
 }});
-const {buildGpt02DeepSeekReviewCommand:build,gpt02ReviewEvidenceDigest:digest,gpt02ReviewTaskId,buildGpt02DeepSeekReviewBatchPlan:buildBatch,buildGpt02DeepSeekReviewBatchPartCommand:buildPart,readGpt02DeepSeekReviewBatchBindings:readBatch,verifyGpt02DeepSeekReviewBatch:verifyBatch}=await import("../../artifacts/api-server/src/services/gpt02DeepSeekReviewCommand.ts");
+const {buildGpt02DeepSeekReviewCommand:build,gpt02ReviewEvidenceDigest:digest,gpt02ReviewTaskId,buildGpt02DeepSeekReviewBatchPlan:buildBatch,buildGpt02DeepSeekReviewBatchPartCommand:buildPart,reconstructGpt02DeepSeekBatchClaim:reconstructClaim,readGpt02DeepSeekReviewBatchBindings:readBatch,verifyGpt02DeepSeekReviewBatch:verifyBatch}=await import("../../artifacts/api-server/src/services/gpt02DeepSeekReviewCommand.ts");
 hook.deregister();
 const evidence={sourceSha:"a".repeat(40),diff:"diff --git a/synthetic.txt b/synthetic.txt\n--- a/synthetic.txt\n+++ b/synthetic.txt\n@@ -1 +1 @@\n-old\n+new",testEvidence:"Synthetic fixture only: offline test evidence."};
 const intent={jobId:"GPT02-SYNTHETIC",checkpointRevision:17,sourceSha:evidence.sourceSha,reviewEvidenceSha256:digest(evidence),reviewTaskId:"55555555-5555-4555-8555-555555555555",reportSummary:"Synthetic report.",nextStep:"Verify synthetic change."};
@@ -134,4 +134,27 @@ test("batch adapter refuses browser execution until authorized claim and aggrega
  let calls=0;
  const result=await executeDeepSeekChatReview({...c,commandType:"EXTERNAL_AGENT_WORK"},{fetchImpl:async()=>{calls++;throw Error("no browser");},WebSocketImpl:class{}});
  assert.equal(result.ok,false);assert.equal(result.message,"DEEPSEEK_BATCH_EXECUTION_NOT_AUTHORIZED");assert.equal(calls,0);
+});
+
+test("claim reconstruction requires every exact persisted part and a fresh target",()=>{
+ const p=plan();
+ const rows=p.parts.map((part,i)=>{
+   const c=buildPart(batchInput,{manifestSha256:p.manifestSha256,partIndex:part.index});
+   return {id:"11111111-1111-4111-8111-"+String(i+1).padStart(12,"0"),task_id:c.taskId,
+    external_command_id:c.externalCommandId,source:c.source,command_type:"EXTERNAL_AGENT_WORK",status:"RECEIVED",instruction:c.instruction,metadata_json:c.metadata};
+ });
+ const target=rows[1].id,worker=batchInput.workerId;
+ const proof=reconstructClaim([...rows].reverse(),target,worker);
+ assert.ok(proof);assert.equal(proof.manifestSha256,p.manifestSha256);assert.deepEqual(proof.input.evidence,batchInput.evidence);
+ assert.equal(proof.partIndex,2);assert.equal(proof.targetCommandId,target);
+ assert.equal(reconstructClaim(rows.slice(1),target,worker),null);
+ assert.equal(reconstructClaim([...rows,rows[0]],target,worker),null);
+ assert.equal(reconstructClaim(rows,target,"openclaw-vps-main"),null);
+ for(const mutate of [
+   r=>r[1].status="COMPLETED",r=>r[1].status="PROCESSING",
+   r=>r[0].instruction+="tamper",r=>r[0].metadata_json.reviewPartSha256="f".repeat(64),
+   r=>r[0].metadata_json.reviewPartStart=1,r=>r[0].external_command_id+=":wrong",
+   r=>r[0].metadata_json.gpt02PartialReview.intent.reportSummary="tampered",
+   r=>r[0].id=r[1].id,r=>r[0].task_id="99999999-9999-4999-8999-999999999999"
+ ]){const copy=structuredClone(rows);mutate(copy);assert.equal(reconstructClaim(copy,target,worker),null);}
 });

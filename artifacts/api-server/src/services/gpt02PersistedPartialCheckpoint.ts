@@ -9,7 +9,7 @@ import { db } from "@workspace/db";
 import { verifyDevSopCheckpointReceipt } from "./devSopCheckpointIssuer.js";
 import { configuredDeepSeekOneShotWorkerId, verifyPersistedGpt02DeepSeekReview } from "./deepSeekReviewAttestation.js";
 
-import { gpt02ReviewTaskId, gpt02ReviewTaskUuid, buildGpt02DeepSeekReviewCommand, buildGpt02DeepSeekReviewBatchPartCommand, buildGpt02DeepSeekReviewBatchPlan, verifyGpt02DeepSeekReviewBatch, type Gpt02ReviewEvidence } from "./gpt02DeepSeekReviewCommand.js";
+import { gpt02ReviewTaskId, gpt02ReviewTaskUuid, buildGpt02DeepSeekReviewCommand, buildGpt02DeepSeekReviewBatchPartCommand, buildGpt02DeepSeekReviewBatchPlan, verifyGpt02DeepSeekReviewBatch, reconstructGpt02DeepSeekBatchClaim, type Gpt02ReviewEvidence } from "./gpt02DeepSeekReviewCommand.js";
 
 export type Gpt02PartialIntent = {
   jobId: string; checkpointRevision: number;
@@ -535,5 +535,44 @@ export async function readGpt02DeepSeekReviewBatchReceipt(proof:Gpt02BatchReceip
   return db.transaction(async tx=>{
     await tx.execute(sql`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY`);
     return assertGpt02DeepSeekReviewBatchReceipt(tx,proof);
+  });
+}
+
+/** Exact pinned command preflight; does not acquire a lease or change state.
+ * The eventual mutating claim must re-run this under the queue locks. */
+export async function assertGpt02DeepSeekBatchClaimPreflight(tx:CheckpointQueryExecutor,request:{targetCommandId:string;manifestSha256:string;workerId:string}){
+  if(!gpt02PartialFeatureAllowed()||
+     process.env["AI_CORE_DEV_GPT02_DEEPSEEK_REVIEW_FIRST_ENABLED"]!=="true"||
+     process.env["AI_CORE_DEV_GPT02_DEEPSEEK_BATCH_CLAIM_PREFLIGHT_ENABLED"]!=="true"||
+     process.env["AI_DEV_SAFE_WORKERS_ENABLED"]==="true"||process.env["AI_DISPATCHER_ENABLED"]==="true"||
+     request.workerId!==configuredDeepSeekOneShotWorkerId()||
+     !gpt02ReviewTaskUuid.test(request.targetCommandId)||!digest.test(request.manifestSha256)||
+     request.targetCommandId!==process.env["AI_DEV_DEEPSEEK_ONE_SHOT_COMMAND_ID"]?.trim())
+    throw new Error("GPT02_BATCH_CLAIM_PIN_DENIED");
+  const result=await tx.execute(sql`
+    SELECT id::text,task_id::text,external_command_id,source,command_type,status,instruction,metadata_json
+    FROM ai_platform.ai_coding_bridge_commands
+    WHERE task_id=(SELECT task_id FROM ai_platform.ai_coding_bridge_commands WHERE id=${request.targetCommandId}::uuid)
+      AND (external_command_id LIKE 'deepseek-review-batch:%' OR external_command_id LIKE 'deepseek-review:%')
+    LIMIT 41
+  `);
+  const proof=reconstructGpt02DeepSeekBatchClaim((result.rows??[]) as Parameters<typeof reconstructGpt02DeepSeekBatchClaim>[0],request.targetCommandId,request.workerId);
+  if(!proof||proof.manifestSha256!==request.manifestSha256)throw new Error("GPT02_BATCH_CLAIM_MANIFEST_DENIED");
+  if(!await verifyCurrentGpt02Partial(tx,proof.input.intent,proof.input.pairing))throw new Error("GPT02_BATCH_CLAIM_CHECKPOINT_DENIED");
+  const task=await tx.execute(sql`
+    SELECT id::text AS id,repository,commit_sha,status
+    FROM ai_platform.ai_coding_tasks WHERE id=${proof.taskId}::uuid
+  `);
+  const row=task.rows?.[0];
+  if(task.rows?.length!==1||!record(row)||row["id"]!==proof.taskId||row["repository"]!=="Travelintrips/Core-AI-Foundation"||
+     row["commit_sha"]!==proof.sourceSha||(row["status"]!=="READY_REVIEW"&&row["status"]!=="PR_CREATED"))
+    throw new Error("GPT02_BATCH_CLAIM_TASK_DENIED");
+  return {targetCommandId:proof.targetCommandId,manifestSha256:proof.manifestSha256,sourceSha:proof.sourceSha,
+    taskId:proof.taskId,partIndex:proof.partIndex,partCount:proof.partCount};
+}
+export async function readGpt02DeepSeekBatchClaimPreflight(request:Parameters<typeof assertGpt02DeepSeekBatchClaimPreflight>[1]){
+  return db.transaction(async tx=>{
+    await tx.execute(sql`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY`);
+    return assertGpt02DeepSeekBatchClaimPreflight(tx,request);
   });
 }

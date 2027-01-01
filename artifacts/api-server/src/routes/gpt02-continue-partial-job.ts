@@ -4,7 +4,7 @@ import { requireAgentServiceScope } from "../middleware/agentServiceAuth.js";
 import { configuredDeepSeekOneShotWorkerId, verifyPersistedGpt02DeepSeekReview, isDeepSeekReviewBinding } from "../services/deepSeekReviewAttestation.js";
 import { DEV_WAKE_DELL_WORKER } from "../services/devChatGptWakeBindingService.js";
 import { queueDevBrowserWake, resolveVerifiedDevWakeTarget } from "../services/devChatGptWakeService.js";
-import { gpt02PartialWakeEventId, gpt02ReviewPrepareAllowed, readVerifiedGpt02PartialFromDb, readGpt02DeepSeekReviewBatchPreflight, readGpt02DeepSeekReviewBatchReceipt, type Gpt02ReviewPrepareProof, type Gpt02PartialIntent, type VerifiedGpt02Pairing } from "../services/gpt02PersistedPartialCheckpoint.js";
+import { gpt02PartialWakeEventId, gpt02ReviewPrepareAllowed, readVerifiedGpt02PartialFromDb, readGpt02DeepSeekReviewBatchPreflight, readGpt02DeepSeekReviewBatchReceipt, readGpt02DeepSeekBatchClaimPreflight, type Gpt02ReviewPrepareProof, type Gpt02PartialIntent, type VerifiedGpt02Pairing } from "../services/gpt02PersistedPartialCheckpoint.js";
 
 const PRINCIPAL_TOKEN_NAME = "openclaw-vps-dev-consumer";
 const ACCOUNT_ALIAS = "GPT02";
@@ -44,6 +44,7 @@ export type ContinuePartialDeps = {
   prepareReview?: (proof:Gpt02ReviewPrepareProof)=>Promise<{command:{id:string};created:boolean}>;
   preflightBatch?: typeof readGpt02DeepSeekReviewBatchPreflight;
   readBatchReceipt?: typeof readGpt02DeepSeekReviewBatchReceipt;
+  preflightBatchClaim?: typeof readGpt02DeepSeekBatchClaimPreflight;
 };
 
 export function createGpt02ContinuePartialRouter(deps: ContinuePartialDeps) {
@@ -226,6 +227,27 @@ export function createGpt02ContinuePartialRouter(deps: ContinuePartialDeps) {
     }catch{res.status(409).json({error:"GPT02_REVIEW_BATCH_PREPARE_DENIED",prepared:false});}
   });
 
+  // A pinned reviewer may inspect eligibility, never consume a command.
+  router.post("/preflight-review-batch-claim", requireAgentServiceScope("agent:work"),async(req,res)=>{
+    res.setHeader("Cache-Control","no-store");
+    if(req.hostname!==DEV_HOST||process.env["NODE_ENV"]==="production"||process.env["APP_ENV"]!=="development"){
+      res.status(403).json({error:"GPT02_DEV_ONLY"});return;
+    }
+    const workerId=configuredDeepSeekOneShotWorkerId(),service=res.locals["aiAgentService"] as VerifiedService|undefined;
+    if(!workerId||!service?.id||service.name!==workerId||!service.scopes?.includes("agent:work")){
+      res.status(403).json({error:"DEEPSEEK_REVIEW_WORKER_TOKEN_REQUIRED"});return;
+    }
+    if(process.env["AI_CORE_DEV_GPT02_DEEPSEEK_BATCH_CLAIM_PREFLIGHT_ENABLED"]!=="true"||!deps.preflightBatchClaim){
+      res.status(409).json({error:"GPT02_BATCH_CLAIM_PREFLIGHT_DISABLED",claimed:false});return;
+    }
+    const parsed=z.object({targetCommandId:z.string().uuid(),manifestSha256:z.string().regex(/^[a-f0-9]{64}$/)}).strict().safeParse(req.body??{});
+    if(!parsed.success){res.status(400).json({error:"GPT02_BATCH_CLAIM_PREFLIGHT_INVALID",claimed:false});return;}
+    try{
+      const proof=await deps.preflightBatchClaim({...parsed.data,workerId});
+      res.status(200).json({preflightVerified:true,proof,claimed:false,leaseIssued:false,dispatched:false});
+    }catch{res.status(409).json({error:"GPT02_BATCH_CLAIM_PREFLIGHT_DENIED",claimed:false});}
+  });
+
   // Aggregate receipt callback: authenticated reviewer, authoritative DB snapshot.
   // Does not enqueue a wake or authorize promotion. That needs separate atomic admission.
   router.post("/after-review-batch", requireAgentServiceScope("agent:work"),async(req,res)=>{
@@ -342,6 +364,7 @@ export function createDefaultGpt02ContinuePartialRouter() {
     readTrustedCheckpoint: readVerifiedGpt02PartialFromDb,
     preflightBatch: readGpt02DeepSeekReviewBatchPreflight,
     readBatchReceipt: readGpt02DeepSeekReviewBatchReceipt,
+    preflightBatchClaim: readGpt02DeepSeekBatchClaimPreflight,
     enqueue: queueDevBrowserWake,
     prepareReview: async (proof) => (await import("../services/localCodingControlBridgeService.js")).prepareGpt02DeepSeekReview(proof),
     readReviewResult: async (commandId) => (await import("../services/localCodingControlBridgeService.js")).getCodingBridgeCommandExecutionState(commandId),

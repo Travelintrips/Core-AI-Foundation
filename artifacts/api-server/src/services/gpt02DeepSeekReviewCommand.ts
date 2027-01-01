@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { isDeepSeekReviewBinding, readPersistedGpt02DeepSeekReviewBinding, verifyDeepSeekReviewAttestation } from "./deepSeekReviewAttestation.js";
 import type { Gpt02PartialIntent, VerifiedGpt02Pairing } from "./gpt02PersistedPartialCheckpoint.js";
 
@@ -186,4 +187,67 @@ export function buildGpt02DeepSeekReviewBatchPartCommand(input:ReviewInput, sele
       reviewPartSha256:part.sha256,reviewPartStart:part.start,reviewPartEnd:part.end,
       gpt02PartialReview:{intent:{...intent},pairing:{...pairing}},
     }};
+}
+
+type PersistedBatchPart={id:string;task_id:string;external_command_id:string;source:string;command_type:string;status:string;instruction:string;metadata_json:unknown};
+const object=(value:unknown):value is Record<string,unknown>=>value!==null&&typeof value==="object"&&!Array.isArray(value);
+/** Reconstruct all exact evidence bytes from persisted staged commands. Pure
+ * validation only: caller must verify signed checkpoint, pin, task and lease. */
+export function reconstructGpt02DeepSeekBatchClaim(rows:readonly PersistedBatchPart[],targetCommandId:string,workerId:string){
+  try{
+    if(!gpt02ReviewTaskUuid.test(targetCommandId)||rows.length<1||rows.length>BATCH_MAX_PARTS)return null;
+    const target=rows.find(row=>row.id===targetCommandId);
+    if(!target||target.status!=="RECEIVED"||!object(target.metadata_json))return null;
+    const meta=target.metadata_json,context=meta["gpt02PartialReview"];
+    if(!object(context)||!object(context["intent"])||!object(context["pairing"])||
+       typeof meta["browserProfile"]!=="string"||typeof meta["sourceSha"]!=="string"||
+       typeof meta["reviewBatchSha256"]!=="string"||!sha256.test(meta["reviewBatchSha256"]))return null;
+    const parts=new Map<number,{row:PersistedBatchPart;text:string;start:number;end:number}>();
+    const ids=new Set<string>();
+    let testEvidence:string|undefined;
+    for(const row of rows){
+      const m=row.metadata_json;
+      if(!object(m)||!gpt02ReviewTaskUuid.test(row.id)||ids.has(row.id)||row.task_id!==target.task_id||
+         row.source!=="ai-core-chat"||row.command_type!=="EXTERNAL_AGENT_WORK"||
+         !["RECEIVED","COMPLETED"].includes(row.status)||m["reviewBatchSha256"]!==meta["reviewBatchSha256"]||
+         m["assignedClientId"]!==workerId||m["browserProfile"]!==meta["browserProfile"]||
+         m["reviewPartCount"]!==rows.length||typeof row.instruction!=="string")return null;
+      const index=m["reviewPartIndex"],start=m["reviewPartStart"],end=m["reviewPartEnd"];
+      if(typeof index!=="number"||typeof start!=="number"||typeof end!=="number"||
+         !Number.isSafeInteger(index)||!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||
+         index<1||index>rows.length||parts.has(index)||start<0||end<=start||end>BATCH_MAX_BYTES||end-start>BATCH_PART_BYTES)return null;
+      // Header is reconstructed below; use byte lengths, never split on a
+      // delimiter that might occur in diff content or test evidence.
+      const header="\nExact diff bytes:\n",separator="\nTest evidence:\n";
+      const prefixEnd=row.instruction.indexOf(header);
+      if(prefixEnd<0||!row.instruction.startsWith("DEEPSEEK_REVIEW_BATCH_V1\n"))return null;
+      const bytes=Buffer.from(row.instruction.slice(prefixEnd+header.length),"utf8");
+      const slice=bytes.subarray(0,end-start),suffix=bytes.subarray(end-start).toString("utf8");
+      if(slice.length!==end-start||!Buffer.from(slice.toString("utf8"),"utf8").equals(slice)||
+         !suffix.startsWith(separator)||hash(slice)!==m["reviewPartSha256"])return null;
+      const evidence=suffix.slice(separator.length);
+      if(testEvidence!==undefined&&testEvidence!==evidence)return null;
+      testEvidence=evidence;
+      ids.add(row.id);parts.set(index,{row,text:slice.toString("utf8"),start,end});
+    }
+    let offset=0,diff="";
+    for(let i=1;i<=rows.length;i++){
+      const p=parts.get(i);
+      if(!p||p.start!==offset)return null;
+      offset=p.end;diff+=p.text;
+    }
+    const input:ReviewInput={intent:context["intent"] as Gpt02PartialIntent,pairing:context["pairing"] as VerifiedGpt02Pairing,
+      evidence:{sourceSha:meta["sourceSha"],diff,testEvidence:testEvidence??""},workerId,browserProfile:meta["browserProfile"]};
+    const plan=buildGpt02DeepSeekReviewBatchPlan(input);
+    if(plan.manifestSha256!==meta["reviewBatchSha256"]||plan.parts.length!==rows.length)return null;
+    for(const part of plan.parts){
+      const persisted=parts.get(part.index)?.row;
+      const expected=buildGpt02DeepSeekReviewBatchPartCommand(input,{manifestSha256:plan.manifestSha256,partIndex:part.index});
+      if(!persisted||!object(persisted.metadata_json)||persisted.external_command_id!==expected.externalCommandId||
+         persisted.instruction!==expected.instruction||
+         !Object.entries(expected.metadata).every(([key,value])=>isDeepStrictEqual((persisted.metadata_json as Record<string,unknown>)[key],value)))return null;
+    }
+    return {input,manifestSha256:plan.manifestSha256,taskId:plan.taskId,sourceSha:plan.sourceSha,
+      targetCommandId,partIndex:meta["reviewPartIndex"] as number,partCount:plan.parts.length};
+  }catch{return null;}
 }
