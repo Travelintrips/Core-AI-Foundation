@@ -549,3 +549,10 @@ describe("DeepSeek one-shot claim isolation", () => {
     ]) expect(claim).toContain(fragment);
   });
 });
+
+describe("reserved GPT02 review staging marker",()=>{
+  it.each([null,false,{},true])("rejects generic marker before DB access: %j",async marker=>{
+    const bridge=await import("../localCodingControlBridgeService.js");
+    await expect(bridge.submitCodingBridgeCommand({externalCommandId:"synthetic",instruction:"synthetic",metadata:{gpt02PartialReview:marker}})).rejects.toThrow("GPT02_REVIEW_RESERVED_PREPARE_REQUIRED");
+  });
+});

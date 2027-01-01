@@ -18,7 +18,7 @@ describe("GPT02 atomic bridge and browser-wake wiring", () => {
     expect(bridge).toContain("mcpChannel !== input.gpt02AtomicProof.pairing.ownerChannel");
     expect(guard).toBeGreaterThan(start);
     expect(insert).toBeGreaterThan(guard);
-    expect(bridge).toContain("if (existing && !input.gpt02AtomicProof)");
+    expect(bridge).toContain("if (existing && !input.gpt02AtomicProof && !prepare)");
     expect(bridge).toContain(".insert(aiCodingBridgeResponsesTable)");
     expect(bridge).toContain('stage = "GPT02_PARTIAL_ATOMIC_ADMISSION_FAILED"');
   });
@@ -67,5 +67,22 @@ describe("GPT02 PARTIAL issuer is only the existing attested SOP callback", () =
     expect(bridge).toContain('input.clientId !== DEV_WAKE_DELL_WORKER');
     expect(bridge).toContain('throw new Error("GPT02_PARTIAL_SOP_INTENT_INVALID")');
     expect(bridge).toContain('input.status === "FAILED" ? parseDevSopCheckpointIntent(input.message) : null');
+  });
+});
+
+describe("GPT02 staged DeepSeek candidate",()=>{
+  it("uses the existing writer and ACK transaction, excludes generic claim and suppresses fanout",()=>{
+    const bridge=readFileSync(new URL("../localCodingControlBridgeService.ts",import.meta.url),"utf8");
+    const tx=bridge.indexOf("const command = await db.transaction(async (tx) => {");
+    const guard=bridge.indexOf("await assertGpt02ReviewPrepareAdmission(tx,prepare)",tx);
+    const insert=bridge.indexOf(".insert(aiCodingBridgeCommandsTable)",tx);
+    const ack=bridge.indexOf(".insert(aiCodingBridgeResponsesTable)",insert);
+    const early=bridge.indexOf("if(prepare)return {command,created:true}",ack);
+    expect(tx).toBeGreaterThan(0);expect(guard).toBeGreaterThan(tx);expect(insert).toBeGreaterThan(guard);
+    expect(ack).toBeGreaterThan(insert);expect(early).toBeGreaterThan(ack);
+    expect(bridge.indexOf("publishSafe({",early)).toBeGreaterThan(early);
+    expect(bridge).toContain("NOT (metadata_json ? 'gpt02PartialReview')");
+    expect(bridge).toContain("GPT02_REVIEW_GENERIC_REPLAY_DENIED");
+    expect(bridge).toContain("GPT02_REVIEW_PREPARE_COLLISION");
   });
 });

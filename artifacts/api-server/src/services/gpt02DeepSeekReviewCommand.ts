@@ -4,15 +4,16 @@ import type { Gpt02PartialIntent, VerifiedGpt02Pairing } from "./gpt02PersistedP
 
 const sha40=/^[a-f0-9]{40}$/;
 const sha256=/^[a-f0-9]{64}$/;
+export const gpt02ReviewTaskUuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const noControl=(s:string)=>!/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(s);
 export type Gpt02ReviewEvidence={sourceSha:string;diff:string;testEvidence:string};
 export function gpt02ReviewEvidenceDigest(evidence:Gpt02ReviewEvidence):string{
   return createHash("sha256").update(JSON.stringify(["CST-DEV/GPT02/REVIEW-EVIDENCE/V1",evidence.sourceSha,evidence.diff,evidence.testEvidence])).digest("hex");
 }
-export function gpt02ReviewTaskId(intent:Pick<Gpt02PartialIntent,"jobId"|"checkpointRevision"|"sourceSha">):string{
-  const chars=createHash("sha256").update(JSON.stringify(["CST-DEV/GPT02/DEEPSEEK-REVIEW/V2",intent.jobId,intent.checkpointRevision,intent.sourceSha])).digest("hex").slice(0,32).split("");
-  chars[12]="5";chars[16]=((parseInt(chars[16]!,16)&3)|8).toString(16);
-  const v=chars.join("");return v.slice(0,8)+"-"+v.slice(8,12)+"-"+v.slice(12,16)+"-"+v.slice(16,20)+"-"+v.slice(20);
+export function gpt02ReviewTaskId(intent:Pick<Gpt02PartialIntent,"reviewTaskId">):string{
+  // A bridge task_id is a real FK, not a generated correlation identifier.
+  if(!intent.reviewTaskId||!gpt02ReviewTaskUuid.test(intent.reviewTaskId))throw new Error("GPT02_REVIEW_TASK_REQUIRED");
+  return intent.reviewTaskId;
 }
 /** Pure builder only. The caller must independently verify the signed checkpoint
  * and authorize sharing the exact source evidence. Does not enqueue, claim or submit. */
@@ -25,6 +26,7 @@ export function buildGpt02DeepSeekReviewCommand(input:{
      !Number.isSafeInteger(intent.checkpointRevision)||intent.checkpointRevision<1||intent.checkpointRevision>1000000||
      !intent.sourceSha||!sha40.test(intent.sourceSha)||evidence.sourceSha!==intent.sourceSha||
      typeof evidence.diff!=="string"||typeof evidence.testEvidence!=="string"||
+     !intent.reviewTaskId||!gpt02ReviewTaskUuid.test(intent.reviewTaskId)||
      !intent.reviewEvidenceSha256||!sha256.test(intent.reviewEvidenceSha256)||
      gpt02ReviewEvidenceDigest(evidence)!==intent.reviewEvidenceSha256||
      !isDeepSeekReviewBinding(workerId,browserProfile)||pairing.workerId!=="openclaw-dell-chatgpt-wake-dev"||
@@ -36,7 +38,7 @@ export function buildGpt02DeepSeekReviewCommand(input:{
     throw new Error("GPT02_REVIEW_EVIDENCE_BINDING_DENIED");
   }
   const taskId=gpt02ReviewTaskId(intent);
-  // One deterministic command per exact checkpoint/source. Revision is NOT an attempt number.
+  // One first attempt per existing coding task. A newer checkpoint cannot silently reuse it.
   // Repeated submission cannot allocate a new attempt or bypass the existing exact-command gate.
   const externalCommandId="deepseek-review:"+taskId+":1";
   const instruction=[
@@ -55,6 +57,7 @@ export function buildGpt02DeepSeekReviewCommand(input:{
   return {source:"ai-core-chat",clientId:workerId,taskId,externalCommandId,instruction,metadata:{
     assignedClientId:workerId,explicitWorkerTarget:true,capability:"deepseek:review",reviewType:"ADVISORY_READ_ONLY",
     devOnly:true,noTools:true,noApi:true,browserProfile,taskId,sourceSha:intent.sourceSha,headSha:intent.sourceSha,
+    conversationId:pairing.ownerChannel,targetConversationId:pairing.targetConversationId,
     workflow:"GPT02_PARTIAL_CONTINUATION_V1",correlationId:"gpt02-partial:"+eventId,
     reviewEvidenceSha256:intent.reviewEvidenceSha256,promptMarker,
     expectedPromptSha256:createHash("sha256").update(expectedPrompt,"utf8").digest("hex"),

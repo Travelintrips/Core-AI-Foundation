@@ -1,4 +1,6 @@
 import { randomUUID } from "crypto";
+import { isDeepStrictEqual } from "node:util";
+import { buildGpt02DeepSeekReviewCommand } from "./gpt02DeepSeekReviewCommand.js";
 import { and, asc, desc, eq, isNull, sql } from "drizzle-orm";
 import {
   aiCodingBridgeCommandsTable,
@@ -29,7 +31,7 @@ import {genericClaimNotGpt02RecoverySql,genericClaimNotReservedCandidateSql,
   from "./gpt02RecoveryGenericClaimQuarantine.js";
 import { genericClaimNotIssue238QaSql, isReservedIssue238GenericMetadata } from "./issue238GenericBridgeQuarantine.js";
 import { issueVerifiedDevSopCheckpoint, parseDevSopCheckpointIntent } from "./devSopCheckpointIssuer.js";
-import { assertGpt02PartialAtomicQueueAdmission, buildGpt02PartialFromVerifiedSop, gpt02PartialFeatureAllowed, type Gpt02AtomicWakeProof } from "./gpt02PersistedPartialCheckpoint.js";
+import { assertGpt02ReviewPrepareAdmission, gpt02ReviewPrepareAllowed, type Gpt02ReviewPrepareProof, assertGpt02PartialAtomicQueueAdmission, buildGpt02PartialFromVerifiedSop, gpt02PartialFeatureAllowed, type Gpt02AtomicWakeProof } from "./gpt02PersistedPartialCheckpoint.js";
 import { assertNoSelfAttestedCheckpoint } from "./devCheckpointClaimGuard.js";
 import { codingBridgeTerminalEventPredicate, codingBridgeSignedCheckpointCandidatePredicate } from "./codingBridgeTerminalEventPredicate.js";
 import { configuredDeepSeekOneShotWorkerId, DEEPSEEK_PCHP_WORKER_ID, DEEPSEEK_REVIEW_WORKER_ID, isDeepSeekReviewBinding, verifyDeepSeekReviewAttestation } from "./deepSeekReviewAttestation.js";
@@ -208,6 +210,16 @@ async function syncTerminalBridgeResponseToGitHub(input: {
   // Never close GitHub issues from an unverified bridge callback alone.
 }
 
+function hasGpt02ReviewMarker(metadata:unknown):boolean {
+  return metadata!==null && typeof metadata==="object" && Object.prototype.hasOwnProperty.call(metadata,"gpt02PartialReview");
+}
+
+export async function prepareGpt02DeepSeekReview(proof:Gpt02ReviewPrepareProof){
+  const command=buildGpt02DeepSeekReviewCommand(proof);
+  return submitCodingBridgeCommand({...command,assignedClientId:command.clientId,commandType:"EXTERNAL_AGENT_WORK",
+    authority:{authority:"ai-core",capabilities:["deepseek:review"],role:"advisory-review-only"},gpt02ReviewPrepareProof:proof});
+}
+
 export async function submitCodingBridgeCommand(input: {
   externalCommandId: string;
   instruction: string;
@@ -219,7 +231,12 @@ export async function submitCodingBridgeCommand(input: {
   metadata?: Record<string, unknown>;
   /** Internal-only proof; never pass from request body or generic metadata. */
   gpt02AtomicProof?: Gpt02AtomicWakeProof;
+  gpt02ReviewPrepareProof?: Gpt02ReviewPrepareProof;
 }) {
+  const prepare=input.gpt02ReviewPrepareProof;
+  if(prepare && !gpt02ReviewPrepareAllowed())throw new Error("GPT02_REVIEW_PREPARE_DISABLED");
+  if(hasGpt02ReviewMarker(input.metadata)!==Boolean(prepare) || (prepare && input.gpt02AtomicProof))
+    throw new Error("GPT02_REVIEW_RESERVED_PREPARE_REQUIRED");
   // Recovery cannot be submitted or re-notified by the generic bridge.
   // This guard runs before DB access, existing-command lookup or SSE fanout.
   if(isQuarantinedGpt02RecoveryMetadata(input.metadata))
@@ -250,7 +267,8 @@ export async function submitCodingBridgeCommand(input: {
   // A signed GPT02 replay cannot take the usual fast-path: a prior queued
   // command does not justify waking an obsolete checkpoint. Always revalidate
   // under the same transaction even if the command key already exists.
-  if (existing && !input.gpt02AtomicProof) {
+  if(existing && hasGpt02ReviewMarker(existing.metadataJson) && !prepare)throw new Error("GPT02_REVIEW_GENERIC_REPLAY_DENIED");
+  if (existing && !input.gpt02AtomicProof && !prepare) {
     stage = "EXISTING_COMMAND_NOTIFICATION_FAILED";
     if (input.assignedClientId) await notifyExternalAgentWork(input.assignedClientId, existing.id);
     return { command: existing, created: false };
@@ -296,6 +314,14 @@ export async function submitCodingBridgeCommand(input: {
     // signed checkpoint before INSERT + ACK. Both commit or neither does.
     stage = "GPT02_PARTIAL_ATOMIC_ADMISSION_FAILED";
     await assertGpt02PartialAtomicQueueAdmission(tx, input.gpt02AtomicProof);
+  }
+  if(prepare){
+    stage="GPT02_REVIEW_PREPARE_ADMISSION_FAILED";
+    if(mcpChannel!==prepare.pairing.ownerChannel)throw new Error("GPT02_REVIEW_PREPARE_OWNER_SCOPE_DENIED");
+    const expected=await assertGpt02ReviewPrepareAdmission(tx,prepare);
+    if(source!==expected.source || input.commandType!=="EXTERNAL_AGENT_WORK" || input.assignedClientId!==expected.clientId ||
+       input.taskId!==expected.taskId || input.externalCommandId!==expected.externalCommandId || input.instruction!==expected.instruction ||
+       !isDeepStrictEqual(input.metadata,expected.metadata))throw new Error("GPT02_REVIEW_PREPARE_COMMAND_MISMATCH");
   }
   stage = "COMMAND_INSERT_FAILED";
   const [command] = await tx
@@ -350,9 +376,17 @@ export async function submitCodingBridgeCommand(input: {
       )
       .limit(1);
     if (!winner) throw new Error("Concurrent bridge command is missing");
+    if(prepare){
+      const expected=buildGpt02DeepSeekReviewCommand(prepare);
+      if(winner.taskId!==expected.taskId || winner.instruction!==expected.instruction || winner.commandType!=="EXTERNAL_AGENT_WORK" ||
+         !Object.entries(expected.metadata).every(([key,value])=>isDeepStrictEqual((winner.metadataJson as Record<string,unknown>)[key],value)))
+        throw new Error("GPT02_REVIEW_PREPARE_COLLISION");
+    }else if(hasGpt02ReviewMarker(winner.metadataJson))throw new Error("GPT02_REVIEW_GENERIC_REPLAY_DENIED");
     return { command: winner, created: false };
   }
 
+  // Staged review commands remain inert until an independently pinned one-shot.
+  if(prepare)return {command,created:true};
   stage = "EVENT_PUBLISH_FAILED";
   publishSafe({
     eventType: "coding.bridge.command.received",
@@ -388,7 +422,7 @@ export async function submitCodingBridgeCommand(input: {
 
   return { command, created: true };
   } catch (error) {
-    console.error("[coding-bridge] submission stage failed", { stage, error: error instanceof Error ? error.message : String(error) });
+    console.error("[coding-bridge] submission stage failed", { stage, error: prepare ? "GPT02_REVIEW_PREPARE_DENIED" : error instanceof Error ? error.message : String(error) });
     const wrapped = new Error("Coding bridge submission failed at " + stage);
     Object.assign(wrapped, { bridgeStage: stage });
     throw wrapped;
@@ -1082,7 +1116,7 @@ export async function claimCodingBridgeCommand(input: {
   const configuredOneShotCommandId = process.env["AI_DEV_DEEPSEEK_ONE_SHOT_COMMAND_ID"]?.trim();
   const configuredOneShotWorkerId = configuredDeepSeekOneShotWorkerId();
   if (deepSeekOneShot && (
-    process.env["APP_ENV"] !== "development" ||
+    process.env["APP_ENV"] !== "development" || process.env["NODE_ENV"] === "production" ||
     input.clientId !== configuredOneShotWorkerId ||
     !input.targetCommandId ||
     input.targetCommandId !== configuredOneShotCommandId
@@ -1139,6 +1173,8 @@ export async function claimCodingBridgeCommand(input: {
             AND external_command_id ~ ('^deepseek-review:' || task_id::text || ':[1-5]$')
           )
         )
+        -- Reserved GPT02 review staging is never a generic claim, even after flags change.
+        AND (${deepSeekOneShot}::boolean OR NOT (metadata_json ? 'gpt02PartialReview'))
         AND command_type <> 'DEV_CONTINUITY_WATCH'
         -- A direct UUID target, SSE or expired claim cannot bypass
         -- the dedicated GPT02 recovery fencing issuer/worker protocol.

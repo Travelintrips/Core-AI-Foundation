@@ -1,10 +1,10 @@
 import { Router } from "express";
 import { z } from "zod";
 import { requireAgentServiceScope } from "../middleware/agentServiceAuth.js";
-import { configuredDeepSeekOneShotWorkerId, verifyPersistedGpt02DeepSeekReview } from "../services/deepSeekReviewAttestation.js";
+import { configuredDeepSeekOneShotWorkerId, verifyPersistedGpt02DeepSeekReview, isDeepSeekReviewBinding } from "../services/deepSeekReviewAttestation.js";
 import { DEV_WAKE_DELL_WORKER } from "../services/devChatGptWakeBindingService.js";
 import { queueDevBrowserWake, resolveVerifiedDevWakeTarget } from "../services/devChatGptWakeService.js";
-import { gpt02PartialWakeEventId, readVerifiedGpt02PartialFromDb, type Gpt02PartialIntent, type VerifiedGpt02Pairing } from "../services/gpt02PersistedPartialCheckpoint.js";
+import { gpt02PartialWakeEventId, gpt02ReviewPrepareAllowed, readVerifiedGpt02PartialFromDb, type Gpt02ReviewPrepareProof, type Gpt02PartialIntent, type VerifiedGpt02Pairing } from "../services/gpt02PersistedPartialCheckpoint.js";
 
 const PRINCIPAL_TOKEN_NAME = "openclaw-vps-dev-consumer";
 const ACCOUNT_ALIAS = "GPT02";
@@ -22,8 +22,10 @@ const bodySchema = z.object({
 
 const isRecord=(value:unknown):value is Record<string,unknown>=>value!==null&&typeof value==="object"&&!Array.isArray(value);
 const callbackBodySchema=z.object({reviewCommandId:z.string().uuid(),reviewResponseId:z.string().uuid()}).strict();
-const reviewIntentSchema=bodySchema.pick({jobId:true,checkpointRevision:true,reportSummary:true,nextStep:true}).extend({sourceSha:z.string().regex(/^[a-f0-9]{40}$/),reviewEvidenceSha256:z.string().regex(/^[a-f0-9]{64}$/)}).strict();
+const reviewIntentSchema=bodySchema.pick({jobId:true,checkpointRevision:true,reportSummary:true,nextStep:true}).extend({sourceSha:z.string().regex(/^[a-f0-9]{40}$/),reviewEvidenceSha256:z.string().regex(/^[a-f0-9]{64}$/),reviewTaskId:z.string().uuid()}).strict();
 const reviewPairingSchema=z.object({ownerChannel:z.string().min(1).max(200),targetConversationId:z.string().regex(/^[A-Za-z0-9-]{30,64}$/),workerId:z.literal(DEV_WAKE_DELL_WORKER),bindingFingerprint:z.string().regex(/^[a-f0-9]{64}$/i)}).strict();
+
+const prepareReviewBodySchema=z.object({intent:reviewIntentSchema,browserProfile:z.enum(["deepseek-dev","deepseek-vps-dev"]),evidence:z.object({sourceSha:z.string().regex(/^[a-f0-9]{40}$/),diff:z.string().min(1).max(20000),testEvidence:z.string().min(10).max(20000)}).strict()}).strict();
 
 type VerifiedService = { id?: string; name?: string; scopes?: string[] };
 type Target = Awaited<ReturnType<typeof resolveVerifiedDevWakeTarget>>;
@@ -33,6 +35,7 @@ export type ContinuePartialDeps = {
   readTrustedCheckpoint: (intent: Gpt02PartialIntent, pairing: VerifiedGpt02Pairing) => Promise<boolean>;
   enqueue: (input: Parameters<typeof queueDevBrowserWake>[0]) => Promise<DispatchResult>;
   readReviewResult?: (commandId:string)=>Promise<unknown>;
+  prepareReview?: (proof:Gpt02ReviewPrepareProof)=>Promise<{command:{id:string};created:boolean}>;
 };
 
 export function createGpt02ContinuePartialRouter(deps: ContinuePartialDeps) {
@@ -130,6 +133,29 @@ export function createGpt02ContinuePartialRouter(deps: ContinuePartialDeps) {
     }
   });
 
+  // Stage only; independently pinning the exact command remains a separate gate.
+  router.post("/prepare-review", requireAgentServiceScope("agent:work"),async(req,res)=>{
+    res.setHeader("Cache-Control","no-store");
+    if(req.hostname!==DEV_HOST || process.env["NODE_ENV"]==="production" || process.env["APP_ENV"]!=="development"){
+      res.status(403).json({error:"GPT02_DEV_ONLY"});return;
+    }
+    const service=res.locals["aiAgentService"] as VerifiedService | undefined;
+    if(service?.name!==PRINCIPAL_TOKEN_NAME || !service.id || !service.scopes?.includes("agent:work")){
+      res.status(403).json({error:"OPENCLAW_VPS_SERVICE_TOKEN_REQUIRED"});return;
+    }
+    if(!gpt02ReviewPrepareAllowed() || !deps.prepareReview){res.status(409).json({error:"GPT02_REVIEW_PREPARE_DISABLED",prepared:false});return;}
+    const parsed=prepareReviewBodySchema.safeParse(req.body??{});
+    const workerId=configuredDeepSeekOneShotWorkerId();
+    if(!parsed.success || !workerId || !isDeepSeekReviewBinding(workerId,parsed.data.browserProfile)){res.status(400).json({error:"GPT02_REVIEW_PREPARE_INVALID",prepared:false});return;}
+    try{
+      const target=await deps.resolveTarget();
+      if(!target.wakeBinding || target.workerId!==DEV_WAKE_DELL_WORKER || target.wakeBinding.accountAlias!==ACCOUNT_ALIAS){res.status(409).json({error:"VERIFIED_GPT02_DELL_SESSION_REQUIRED",prepared:false});return;}
+      const pairing={ownerChannel:target.ownerChannel,targetConversationId:target.targetConversationId,workerId:target.workerId,bindingFingerprint:target.wakeBinding.bindingFingerprint};
+      const result=await deps.prepareReview({...parsed.data,pairing,workerId});
+      res.status(result.created?202:200).json({prepared:true,alreadyPrepared:!result.created,commandId:result.command.id,dispatched:false,browserConfirmed:false});
+    }catch{res.status(409).json({error:"GPT02_REVIEW_PREPARE_DENIED",prepared:false});}
+  });
+
   // Existing GPT02 DEV continuation lane; no dispatch without the exact persisted
   // review receipt plus a fresh signed source-bound checkpoint under atomic admission.
   router.post("/after-review", requireAgentServiceScope("agent:work"), async (req, res) => {
@@ -208,6 +234,7 @@ export function createDefaultGpt02ContinuePartialRouter() {
     resolveTarget: () => resolveVerifiedDevWakeTarget(ACCOUNT_ALIAS, DEV_HOST, undefined, DEV_WAKE_DELL_WORKER),
     readTrustedCheckpoint: readVerifiedGpt02PartialFromDb,
     enqueue: queueDevBrowserWake,
+    prepareReview: async (proof) => (await import("../services/localCodingControlBridgeService.js")).prepareGpt02DeepSeekReview(proof),
     readReviewResult: async (commandId) => (await import("../services/localCodingControlBridgeService.js")).getCodingBridgeCommandExecutionState(commandId),
   });
 }

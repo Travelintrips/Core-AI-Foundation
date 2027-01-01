@@ -8,11 +8,11 @@ import { db } from "@workspace/db";
 import { verifyDevSopCheckpointReceipt } from "./devSopCheckpointIssuer.js";
 import { configuredDeepSeekOneShotWorkerId, verifyPersistedGpt02DeepSeekReview } from "./deepSeekReviewAttestation.js";
 
-import { gpt02ReviewTaskId } from "./gpt02DeepSeekReviewCommand.js";
+import { gpt02ReviewTaskId, gpt02ReviewTaskUuid, buildGpt02DeepSeekReviewCommand, type Gpt02ReviewEvidence } from "./gpt02DeepSeekReviewCommand.js";
 
 export type Gpt02PartialIntent = {
   jobId: string; checkpointRevision: number;
-  reportSummary: string; nextStep: string; sourceSha?: string; reviewEvidenceSha256?: string;
+  reportSummary: string; nextStep: string; sourceSha?: string; reviewEvidenceSha256?: string; reviewTaskId?: string;
 };
 export type VerifiedGpt02Pairing = {
   ownerChannel: string; targetConversationId: string;
@@ -69,6 +69,7 @@ export function gpt02PartialDigest(
   ];
   if(request.sourceSha!==undefined) fields.push("sourceSha",request.sourceSha);
   if(request.reviewEvidenceSha256!==undefined) fields.push("reviewEvidenceSha256",request.reviewEvidenceSha256);
+  if(request.reviewTaskId!==undefined) fields.push("reviewTaskId",request.reviewTaskId);
   return createHash("sha256").update(JSON.stringify(fields)).digest("hex");
 }
 
@@ -104,6 +105,7 @@ export function buildGpt02PartialFromVerifiedSop(
       !noControl(sopIntent["nextStep"]) ||
       (sopIntent["sourceSha"] !== undefined && (typeof sopIntent["sourceSha"] !== "string" || !sourceShaPattern.test(sopIntent["sourceSha"]))) ||
       (sopIntent["reviewEvidenceSha256"] !== undefined && (typeof sopIntent["reviewEvidenceSha256"] !== "string" || !digest.test(sopIntent["reviewEvidenceSha256"]) || typeof sopIntent["sourceSha"] !== "string")) ||
+      (sopIntent["reviewTaskId"] !== undefined && (typeof sopIntent["reviewTaskId"] !== "string" || !gpt02ReviewTaskUuid.test(sopIntent["reviewTaskId"]) || typeof sopIntent["reviewEvidenceSha256"] !== "string")) ||
       typeof sopIntent["nextStepId"] !== "string" ||
       !sopStepId.test(sopIntent["nextStepId"]) ||
       typeof sopIntent["checkpointId"] !== "string" ||
@@ -115,6 +117,7 @@ export function buildGpt02PartialFromVerifiedSop(
     nextStep:sopIntent["nextStep"],
     ...(typeof sopIntent["sourceSha"] === "string" ? {sourceSha:sopIntent["sourceSha"]} : {}),
     ...(typeof sopIntent["reviewEvidenceSha256"] === "string" ? {reviewEvidenceSha256:sopIntent["reviewEvidenceSha256"]} : {}),
+    ...(typeof sopIntent["reviewTaskId"] === "string" ? {reviewTaskId:sopIntent["reviewTaskId"]} : {}),
   };
   if (sopIntent["checkpointId"] !== gpt02PartialDigest(
     request, pairing, sopIntent["nextStepId"],
@@ -170,6 +173,8 @@ export function verifyPersistedGpt02PartialCheckpoint(
       cp["nextStep"] !== request.nextStep ||
       cp["sourceSha"] !== request.sourceSha ||
       cp["reviewEvidenceSha256"] !== request.reviewEvidenceSha256 ||
+      cp["reviewTaskId"] !== request.reviewTaskId ||
+      (request.reviewTaskId !== undefined && (!request.reviewEvidenceSha256 || !gpt02ReviewTaskUuid.test(request.reviewTaskId))) ||
       (request.reviewEvidenceSha256 !== undefined && (!request.sourceSha || !digest.test(request.reviewEvidenceSha256))) ||
       (request.sourceSha !== undefined && !sourceShaPattern.test(request.sourceSha)) ||
       typeof cp["nextStepId"] !== "string" ||
@@ -291,6 +296,7 @@ async function verifyCurrentGpt02DeepSeekReview(executor: CheckpointQueryExecuto
   if(!expected || !sourceSha || !sourceShaPattern.test(sourceSha) || expected.sourceSha!==sourceSha ||
      expected.workerId!==configuredDeepSeekOneShotWorkerId() ||
      !proof.intent.reviewEvidenceSha256 || !digest.test(proof.intent.reviewEvidenceSha256) ||
+     !proof.intent.reviewTaskId || !gpt02ReviewTaskUuid.test(proof.intent.reviewTaskId) ||
      expected.taskId!==gpt02ReviewTaskId(proof.intent) ||
      expected.externalCommandId!=="deepseek-review:"+expected.taskId+":1") return false;
   const result=await executor.execute(sql`
@@ -317,7 +323,7 @@ async function verifyCurrentGpt02DeepSeekReview(executor: CheckpointQueryExecuto
   if(!record(intent)||!record(pairing)||
      intent["jobId"]!==proof.intent.jobId||intent["checkpointRevision"]!==proof.intent.checkpointRevision||
      intent["reportSummary"]!==proof.intent.reportSummary||intent["nextStep"]!==proof.intent.nextStep||
-     intent["sourceSha"]!==sourceSha||intent["reviewEvidenceSha256"]!==proof.intent.reviewEvidenceSha256||pairing["ownerChannel"]!==proof.pairing.ownerChannel||
+     intent["sourceSha"]!==sourceSha||intent["reviewEvidenceSha256"]!==proof.intent.reviewEvidenceSha256||intent["reviewTaskId"]!==proof.intent.reviewTaskId||pairing["ownerChannel"]!==proof.pairing.ownerChannel||
      pairing["targetConversationId"]!==proof.pairing.targetConversationId||pairing["workerId"]!==proof.pairing.workerId||
      pairing["bindingFingerprint"]!==proof.pairing.bindingFingerprint)return false;
   return verifyPersistedGpt02DeepSeekReview({expected,state:{
@@ -350,7 +356,7 @@ export async function assertGpt02PartialAtomicQueueAdmission(
     throw new Error("GPT02_PARTIAL_ATOMIC_DISABLED");
   }
   const reviewFirst=process.env["AI_CORE_DEV_GPT02_DEEPSEEK_REVIEW_FIRST_ENABLED"]==="true";
-  if(reviewFirst && (!proof.review || !proof.intent.sourceSha || !proof.intent.reviewEvidenceSha256)) throw new Error("GPT02_PARTIAL_ATOMIC_REVIEW_REQUIRED");
+  if(reviewFirst && (!proof.review || !proof.intent.sourceSha || !proof.intent.reviewEvidenceSha256 || !proof.intent.reviewTaskId)) throw new Error("GPT02_PARTIAL_ATOMIC_REVIEW_REQUIRED");
   if(!reviewFirst && proof.review) throw new Error("GPT02_PARTIAL_ATOMIC_REVIEW_DISABLED");
   // Abort rather than waiting for a busy shared bridge table.
   await executor.execute(sql`SET LOCAL lock_timeout = '1000ms'`);
@@ -362,4 +368,44 @@ export async function assertGpt02PartialAtomicQueueAdmission(
   if(reviewFirst && !await verifyCurrentGpt02DeepSeekReview(executor,proof)) {
     throw new Error("GPT02_PARTIAL_ATOMIC_REVIEW_DENIED");
   }
+}
+
+// Default-off, internal proof for staging a single advisory command only.
+// No provider access, worker start, pinning, or notification is authorized here.
+export type Gpt02ReviewPrepareProof={
+  intent:Gpt02PartialIntent; pairing:VerifiedGpt02Pairing; evidence:Gpt02ReviewEvidence;
+  workerId:string; browserProfile:string;
+};
+export function gpt02ReviewPrepareAllowed():boolean{
+  return gpt02PartialFeatureAllowed() &&
+    process.env["AI_CORE_DEV_GPT02_DEEPSEEK_REVIEW_FIRST_ENABLED"]==="true" &&
+    process.env["AI_CORE_DEV_GPT02_DEEPSEEK_PREPARE_ENABLED"]==="true" &&
+    process.env["AI_DEV_SAFE_WORKERS_ENABLED"]!=="true" &&
+    process.env["AI_DISPATCHER_ENABLED"]!=="true" &&
+    !process.env["AI_DEV_DEEPSEEK_ONE_SHOT_COMMAND_ID"]?.trim();
+}
+export async function assertGpt02ReviewPrepareAdmission(executor:CheckpointQueryExecutor,proof:Gpt02ReviewPrepareProof){
+  if(!gpt02ReviewPrepareAllowed() || proof.workerId!==configuredDeepSeekOneShotWorkerId())
+    throw new Error("GPT02_REVIEW_PREPARE_DISABLED");
+  const command=buildGpt02DeepSeekReviewCommand(proof);
+  await executor.execute(sql`SET LOCAL lock_timeout = '1000ms'`);
+  await executor.execute(sql`LOCK TABLE ai_platform.ai_coding_bridge_commands,
+    ai_platform.ai_coding_bridge_responses IN SHARE ROW EXCLUSIVE MODE NOWAIT`);
+  if(!await verifyCurrentGpt02Partial(executor,proof.intent,proof.pairing))
+    throw new Error("GPT02_REVIEW_PREPARE_CHECKPOINT_DENIED");
+  // The signed checkpoint must name the existing coding task for this exact
+  // commit. Lock the row until the caller's command + ACK transaction commits.
+  const task=await executor.execute(sql`
+    SELECT id::text AS id, repository, commit_sha, status
+    FROM ai_platform.ai_coding_tasks
+    WHERE id=${command.taskId}::uuid
+    FOR SHARE NOWAIT
+  `);
+  const row=task.rows?.[0];
+  if(task.rows?.length!==1 || !record(row) || row["id"]!==command.taskId ||
+     row["repository"]!=="Travelintrips/Core-AI-Foundation" ||
+     row["commit_sha"]!==proof.intent.sourceSha ||
+     (row["status"]!=="READY_REVIEW" && row["status"]!=="PR_CREATED"))
+    throw new Error("GPT02_REVIEW_PREPARE_TASK_DENIED");
+  return command;
 }
