@@ -2,6 +2,7 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import pg from "pg";
 import * as schema from "./schema";
 import { resolveDatabaseUrl } from "./env";
+import { assertIsolatedQaDatabaseSession, isolatedQaDatabaseModeRequested } from "./isolatedQaDatabase.ts";
 import { createCstDevOneJobSocketOptions } from "./cstOneJobDevSocketTransport";
 
 const { Pool } = pg;
@@ -11,6 +12,7 @@ const { Pool } = pg;
 // path to our dedicated schema instead of "public".
 //
 const databaseUrl = resolveDatabaseUrl();
+const isolatedQaDatabase = isolatedQaDatabaseModeRequested();
 // Strict opt-in for one-job CST-DEV only. Disabled for all existing pools,
 // unless an approved dedicated pilot identity and fixed Unix transport exist.
 const oneJobSocketOptions = createCstDevOneJobSocketOptions(databaseUrl);
@@ -42,10 +44,13 @@ const poolConfig = {
   connectionTimeoutMillis: isProduction ? 3_000 : 8_000,
   application_name: "core-ai-foundation",
   verify: (
-    client: { query: (sql: string) => Promise<unknown> },
+    client: { query: (sql: string) => Promise<{ rows: Record<string, unknown>[] }> },
     done: (err?: Error) => void,
   ) => {
     const initializeSession = async (): Promise<void> => {
+      if (isolatedQaDatabase) {
+        await assertIsolatedQaDatabaseSession(client, databaseUrl);
+      }
       // The DEV Supabase role currently advertises default_transaction_read_only
       // = on even though the server is not in recovery. Queue lifecycle writes
       // and SELECT ... FOR UPDATE SKIP LOCKED require an explicit read-write

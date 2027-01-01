@@ -11,6 +11,10 @@
  */
 
 import { bootstrapGcpSecrets } from "./lib/gcpSecretsBootstrap.js";
+import { isolatedQaDatabaseModeRequested, resolveIsolatedQaDatabaseUrl } from "../../../lib/db/src/isolatedQaDatabase.js";
+
+// Reject mixed QA/live configuration before any cloud secret bootstrap.
+if (isolatedQaDatabaseModeRequested()) resolveIsolatedQaDatabaseUrl();
 
 // ── Step 1: Inject secrets from GCP Secret Manager (no-op in dev) ─────────────
 await bootstrapGcpSecrets();
