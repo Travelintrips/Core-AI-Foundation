@@ -103,7 +103,8 @@ def main():
               commit_sha text NOT NULL, status text NOT NULL);
             INSERT INTO ai_platform.ai_coding_tasks VALUES
               ('55555555-5555-4555-8555-555555555555','Travelintrips/Core-AI-Foundation',repeat('a',40),'READY_REVIEW'),
-              ('66666666-6666-4666-8666-666666666666','Travelintrips/Core-AI-Foundation',repeat('b',40),'READY_REVIEW');
+              ('66666666-6666-4666-8666-666666666666','Travelintrips/Core-AI-Foundation',repeat('b',40),'READY_REVIEW'),
+              ('88888888-8888-4888-8888-888888888888','Travelintrips/Core-AI-Foundation',repeat('a',40),'READY_REVIEW');
             CREATE TABLE ai_platform.ai_coding_bridge_commands (
               id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
               task_id uuid REFERENCES ai_platform.ai_coding_tasks(id) ON DELETE SET NULL,
@@ -130,6 +131,18 @@ def main():
               ai_platform.ai_coding_bridge_commands,
               ai_platform.ai_coding_bridge_responses
               TO gpt02_partial_e2e_runtime;
+            -- Disposable fixture equivalents of existing read-only guards.
+            CREATE TABLE ai_platform.ai_coding_bridge_reconciliation_ledger (command_id uuid PRIMARY KEY);
+            CREATE TABLE ai_platform.gpt02_dev_recovery_reservations (candidate_command_id uuid PRIMARY KEY);
+            CREATE TABLE ai_platform.gpt02_dev_recovery_command_links (child_command_id uuid PRIMARY KEY);
+            CREATE FUNCTION ai_platform.is_dev_bridge_command_reconciled(uuid) RETURNS boolean
+              LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,ai_platform AS
+              'SELECT EXISTS(SELECT 1 FROM ai_platform.ai_coding_bridge_reconciliation_ledger WHERE command_id=$1)';
+            CREATE FUNCTION ai_platform.gpt02_dev_generic_claim_allowed(uuid) RETURNS boolean
+              LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,ai_platform AS
+              'SELECT $1 IS NOT NULL AND NOT EXISTS(SELECT 1 FROM ai_platform.gpt02_dev_recovery_reservations WHERE candidate_command_id=$1) AND NOT EXISTS(SELECT 1 FROM ai_platform.gpt02_dev_recovery_command_links WHERE child_command_id=$1)';
+            REVOKE ALL ON FUNCTION ai_platform.is_dev_bridge_command_reconciled(uuid),ai_platform.gpt02_dev_generic_claim_allowed(uuid) FROM PUBLIC;
+            GRANT EXECUTE ON FUNCTION ai_platform.is_dev_bridge_command_reconciled(uuid),ai_platform.gpt02_dev_generic_claim_allowed(uuid) TO gpt02_partial_e2e_runtime;
             ALTER TABLE ai_platform.ai_coding_bridge_commands
               ENABLE ROW LEVEL SECURITY;
             ALTER TABLE ai_platform.ai_coding_bridge_responses
@@ -172,7 +185,9 @@ def main():
                 pnpm, "--filter", "@workspace/api-server", "exec", "vitest",
                 "run", "src/routes/__tests__/gpt02-partial-http-pg17-integration.test.ts",
                 "--reporter=dot", "--no-cache",
-                * (["-t", "batch aggregate readback rejects incomplete"]
+                * (["-t", "batch claim atomically binds each part"]
+                   if os.environ.get("CST_GPT02_PG17_BATCH_CLAIM_ONLY") == "true" else
+                   ["-t", "batch aggregate readback rejects incomplete"]
                    if os.environ.get("CST_GPT02_PG17_BATCH_RECEIPT_ONLY") == "true" else
                    ["-t", "batch staging atomically persists exact parts"]
                    if os.environ.get("CST_GPT02_PG17_BATCH_STAGE_ONLY") == "true" else

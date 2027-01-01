@@ -63,7 +63,7 @@ import {
   type Gpt02PartialIntent, type VerifiedGpt02Pairing,
 } from "../../services/gpt02PersistedPartialCheckpoint.js";
 import { createGpt02ContinuePartialRouter } from "../gpt02-continue-partial-job.js";
-import { prepareGpt02DeepSeekReview, submitCodingBridgeCommand } from "../../services/localCodingControlBridgeService.js";
+import { claimCodingBridgeCommand, prepareGpt02DeepSeekReview, submitCodingBridgeCommand } from "../../services/localCodingControlBridgeService.js";
 import { gpt02ReviewEvidenceDigest, buildGpt02DeepSeekReviewBatchPlan } from "../../services/gpt02DeepSeekReviewCommand.js";
 
 const pairing: VerifiedGpt02Pairing = {
@@ -366,6 +366,53 @@ suite("GPT02 local HTTP to real SQL and Ed25519 verifier",()=>{
       const before=await count();
       await expect(readGpt02DeepSeekReviewBatchReceipt(proof)).rejects.toThrow("RECEIPT_UNVERIFIED");
       expect(await count()).toBe(before);
+      expect(stagedEffects.notify).not.toHaveBeenCalled();expect(stagedEffects.publish).not.toHaveBeenCalled();expect(stagedEffects.start).not.toHaveBeenCalled();
+    }finally{vi.unstubAllEnvs();}
+  });
+
+
+  it("batch claim atomically binds each part and refuses competing lock and replay in PG17",async()=>{
+    const workerId="openclaw-pc-worker-dev",sourceSha="a".repeat(40),reviewTaskId="88888888-8888-4888-8888-888888888888";
+    const flags={APP_ENV:"development",NODE_ENV:"test",AI_CORE_DEV_GPT02_DEEPSEEK_REVIEW_FIRST_ENABLED:"true",
+      AI_CORE_DEV_GPT02_DEEPSEEK_PREPARE_ENABLED:"true",AI_CORE_DEV_GPT02_DEEPSEEK_BATCH_PREPARE_ENABLED:"true",
+      AI_CORE_DEV_GPT02_DEEPSEEK_BATCH_CLAIM_PREFLIGHT_ENABLED:"true",AI_CORE_DEV_GPT02_DEEPSEEK_BATCH_CLAIM_ENABLED:"false",
+      AI_DEV_SAFE_WORKERS_ENABLED:"false",AI_DISPATCHER_ENABLED:"false",AI_DEV_DEEPSEEK_ONE_SHOT_WORKER_ID:workerId,
+      AI_DEV_DEEPSEEK_ONE_SHOT_COMMAND_ID:"",AI_DEV_DEEPSEEK_ONE_SHOT_BATCH_MANIFEST_SHA256:""};
+    for(const [name,value] of Object.entries(flags))vi.stubEnv(name,value);
+    try{
+      const evidence={sourceSha,diff:"diff --git a/synthetic.txt b/synthetic.txt\n--- a/synthetic.txt\n+++ b/synthetic.txt\n@@ -1 +1 @@\n-old\n+"+"x".repeat(13000),testEvidence:"Synthetic local PG17 claim fixture, never dispatch."};
+      const intent={...newIntent("GPT02-BATCH-CLAIM-PG17",25),sourceSha,reviewTaskId,reviewEvidenceSha256:gpt02ReviewEvidenceDigest(evidence)};
+      await insertSignedCheckpoint(intent);
+      const input={intent,pairing,evidence,workerId,browserProfile:"deepseek-dev"};
+      const plan=buildGpt02DeepSeekReviewBatchPlan(input);expect(plan.parts.length).toBeGreaterThan(1);
+      const ids:string[]=[];
+      for(const part of plan.parts){const prepared=await prepareGpt02DeepSeekReview({...input,batchPart:{partIndex:part.index,manifestSha256:plan.manifestSha256}});ids.push(prepared.command.id);}
+      const claim=(id:string)=>claimCodingBridgeCommand({clientId:workerId,targetCommandId:id,deepSeekReviewOneShot:true});
+      const status=async(id:string)=>(await pool.query("SELECT status,metadata_json->>'claimToken' AS token FROM ai_platform.ai_coding_bridge_commands WHERE id=$1",[id])).rows[0];
+      vi.stubEnv("AI_DEV_DEEPSEEK_ONE_SHOT_COMMAND_ID",ids[0]!);
+      vi.stubEnv("AI_DEV_DEEPSEEK_ONE_SHOT_BATCH_MANIFEST_SHA256",plan.manifestSha256);
+      await expect(claim(ids[0]!)).resolves.toBeNull();
+      expect(await status(ids[0]!)).toEqual({status:"RECEIVED",token:null});
+      vi.stubEnv("AI_CORE_DEV_GPT02_DEEPSEEK_BATCH_CLAIM_ENABLED","true");
+      await expect(claim(ids[1]!)).rejects.toThrow("DEEPSEEK_ONE_SHOT_AUTHORIZATION_MISMATCH");
+      vi.stubEnv("AI_DEV_DEEPSEEK_ONE_SHOT_BATCH_MANIFEST_SHA256","f".repeat(64));
+      await expect(claim(ids[0]!)).rejects.toThrow("MANIFEST_DENIED");
+      vi.stubEnv("AI_DEV_DEEPSEEK_ONE_SHOT_BATCH_MANIFEST_SHA256",plan.manifestSha256);
+      const locker=await pool.connect();
+      try{
+        await locker.query("BEGIN");
+        await locker.query("LOCK TABLE ai_platform.ai_coding_bridge_commands IN SHARE ROW EXCLUSIVE MODE NOWAIT");
+        await expect(claim(ids[0]!)).rejects.toThrow();
+      }finally{await locker.query("ROLLBACK");locker.release();}
+      expect(await status(ids[0]!)).toEqual({status:"RECEIVED",token:null});
+      const first=await claim(ids[0]!);expect(first).toMatchObject({commandId:ids[0],taskId:reviewTaskId,status:"PROCESSING"});
+      expect(first?.claimToken).toBeTruthy();expect(await status(ids[0]!)).toEqual({status:"PROCESSING",token:first?.claimToken});
+      await expect(claim(ids[0]!)).rejects.toThrow("MANIFEST_DENIED");
+      expect(await status(ids[1]!)).toEqual({status:"RECEIVED",token:null});
+      // Only the synthetic fixture changes pin, not any runtime configuration.
+      vi.stubEnv("AI_DEV_DEEPSEEK_ONE_SHOT_COMMAND_ID",ids[1]!);
+      await expect(claim(ids[1]!)).rejects.toThrow("MANIFEST_DENIED");
+      expect(await status(ids[1]!)).toEqual({status:"RECEIVED",token:null});
       expect(stagedEffects.notify).not.toHaveBeenCalled();expect(stagedEffects.publish).not.toHaveBeenCalled();expect(stagedEffects.start).not.toHaveBeenCalled();
     }finally{vi.unstubAllEnvs();}
   });
