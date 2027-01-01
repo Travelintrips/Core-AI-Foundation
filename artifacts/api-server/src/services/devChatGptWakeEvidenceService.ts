@@ -9,7 +9,7 @@ export function devWakeAttestationExpected(metadata: unknown): Parameters<typeof
   if (!record(metadata)) return null;
   const worker = metadata["assignedClientId"];
   if (worker !== "openclaw-travelintrips-dev" && worker !== "openclaw-dell-chatgpt-wake-dev" &&
-      worker !== "openclaw-pchp-dev" && worker !== "openclaw-pc-worker-2" && worker !== "openclaw-vmsc-chatgpt-wake-dev") return null;
+      worker !== "openclaw-pchp-dev" && worker !== "openclaw-pc-worker-2" && worker !== "openclaw-vmsc-chatgpt-wake-dev" && worker !== "openclaw-vps-chatgpt-wake-dev") return null;
   const ownerChannel = metadata["conversationId"];
   const targetConversationId = metadata["targetConversationId"];
   const eventId = metadata["eventId"];
@@ -36,6 +36,7 @@ export function devWakeAttestationExpected(metadata: unknown): Parameters<typeof
     ...(record(continuity) ? { watchCommandId: continuity["parentWatchCommandId"] as string,
       jobId: continuity["jobId"] as string, checkpointRevision: continuity["checkpointRevision"] as number } : {}),
     ...(wakeBinding ? { bindingFingerprint: wakeBinding.bindingFingerprint, browserProfile: wakeBinding.browserProfile } : {}),
+    ...(worker === "openclaw-vps-chatgpt-wake-dev" ? { claimAttemptDigest: metadata["vpsWakeCompletedAttemptDigest"] as string, configRevision: metadata["vpsWakeConfigRevision"] as string } : {}),
   };
   try {
     return deriveDevAssistantChallenge(expected) === metadata["assistantAttestationChallenge"] ? expected : null;

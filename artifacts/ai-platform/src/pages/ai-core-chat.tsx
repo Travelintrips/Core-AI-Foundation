@@ -33,7 +33,7 @@ import {
 import { apiEventStream, apiFetch, HttpError } from "@/lib/apiFetch";
 import { formatAiCoreInboxForChat } from "@/lib/aiCoreChatResultSummary";
 import { isInboxFollowUp, markOneInboxRead, selectInboxFollowUp, type InboxFollowUpFilter } from "@/lib/aiCoreInboxFollowUp";
-import { externalJobStatusLabel, externalWorkRouteLabel, isExternalJobTerminal, type ExternalJobStatus } from "@/lib/aiCoreExternalWorkState";
+import { externalJobStatusLabel, externalWorkRouteLabel, resolveExternalWorkDelivery, canRetryExternalWorkAck, isExternalWorkReadBlocked, recoverExternalWorkWatchers, type ExternalJobStatus } from "@/lib/aiCoreExternalWorkState";
 import { useToast } from "@/hooks/use-toast";
 import {
   PWA_APP_INSTALLED_EVENT,
@@ -108,11 +108,14 @@ type ExternalWorkState = {
   command: {
     id: string;
     externalCommandId?: string;
+    source?: string;
+    commandType?: string;
     status: string;
     metadataJson?: Record<string, unknown>;
   };
   latestResponse: {
     id: string;
+    commandId: string;
     kind: string;
     message: string;
     metadataJson?: Record<string, unknown>;
@@ -479,6 +482,7 @@ export default function AiCoreChat() {
   const speechQueueActiveRef = useRef(false);
   const resumeListeningAfterSpeechRef = useRef(false);
   const externalPollTimersRef = useRef<Set<number>>(new Set());
+  const externalWatchTokensRef = useRef<Map<string, symbol>>(new Map());
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(() => getDeferredPwaInstallPrompt());
   const isStandalone =
     window.matchMedia("(display-mode: standalone)").matches ||
@@ -600,6 +604,7 @@ export default function AiCoreChat() {
         window.clearTimeout(timer);
       }
       externalPollTimersRef.current.clear();
+      externalWatchTokensRef.current.clear();
       window.speechSynthesis?.cancel();
     };
   }, []);
@@ -1430,71 +1435,121 @@ export default function AiCoreChat() {
       .trim();
   }
 
-  function watchExternalWork(commandId: string, assistantId: string) {
+  function watchExternalWork(commandId: string, assistantId: string, previousResponseId?: string, restoring = false) {
+    if (externalWatchTokensRef.current.has(commandId)) return;
+    const token = Symbol(commandId);
+    externalWatchTokensRef.current.set(commandId, token);
+    const current = () => externalWatchTokensRef.current.get(commandId) === token;
+    const finish = () => { if (current()) externalWatchTokensRef.current.delete(commandId); };
     let attempts = 0;
     let lastStatus: ExternalJobStatus | null = null;
+    let ackAttempts = 0;
+    let ackSubmitted = false;
+    let terminalResponseId: string | null = previousResponseId ?? null;
     const maxAttempts = 150;
 
     const poll = async () => {
+      if (!current()) return;
       attempts += 1;
       try {
         const state = await apiFetch<ExternalWorkState>(
-          "/api/ai/core-chat/external-work/" + encodeURIComponent(commandId),
+          "/api/ai/core-chat/external-work/" + encodeURIComponent(commandId) +
+          (restoring ? "?resumeConversationId=" + encodeURIComponent(conversationId) : ""),
         );
+        if (!current()) return;
         const status = state.callbackProcessingState;
-        const terminal = isExternalJobTerminal(status);
-        if (status !== lastStatus) {
-          lastStatus = status;
+        const delivery = resolveExternalWorkDelivery(state, commandId, conversationId);
+        if (delivery === "IDENTITY_MISMATCH" || delivery === "UNBOUND") {
           updateMessage(assistantId, (message) => ({
             ...message,
-            meta: { ...message.meta, commandId, jobStatus: status },
+            text: "Hasil belum dapat diterima: identitas command atau binding percakapan tidak terverifikasi.",
+            meta: { ...message.meta, commandId, jobStatus: "UNKNOWN" },
           }));
+          finish();
+          return;
         }
-
-        if (terminal && state.latestResponse) {
+        // A terminal label alone must not overwrite pending status before the
+        // exact terminal response is read back from the server.
+        if (delivery === "WAIT") {
+          if ((status === "QUEUED" || status === "PROCESSING") && status !== lastStatus) {
+            lastStatus = status;
+            updateMessage(assistantId, (message) => ({
+              ...message,
+              meta: { ...message.meta, commandId, jobStatus: status },
+            }));
+          }
+        } else if (state.latestResponse) {
           const resultText = cleanExternalReply(state.latestResponse.message || "");
           const responseId = state.latestResponse.id;
+          if (terminalResponseId !== null && terminalResponseId !== responseId) {
+            updateMessage(assistantId, (message) => ({
+              ...message,
+              meta: { ...message.meta, commandId, jobStatus: "UNKNOWN" },
+            }));
+            finish();
+            return;
+          }
+          terminalResponseId = responseId;
           updateMessage(assistantId, (message) => ({
             ...message,
-            text:
-              resultText ||
-              (state.callbackProcessingState === "FAILED"
-                ? "Job gagal tanpa detail hasil."
-                : "Job selesai."),
-            error: state.callbackProcessingState === "FAILED",
+            text: resultText || (status === "FAILED" ? "Job gagal tanpa detail hasil." : "Job selesai."),
+            error: status === "FAILED",
             meta: {
               ...message.meta,
               commandId,
-              jobStatus: status,
+              jobStatus: delivery === "ACK_REQUIRED" ? "PROCESSING" : status,
               responseId,
             },
           }));
-          if (
-            state.command.externalCommandId?.startsWith("ai-core-chat-") &&
-            !state.latestResponse.acknowledgedAt &&
-            state.latestResponse.kind === status
-          ) {
-            void apiFetch<{ acknowledged: boolean }>(
-              `/api/ai/core-chat/external-work/${commandId}/ack`,
-              {
-                method: "POST",
-                body: JSON.stringify({ responseId, conversationId }),
-              },
-            ).catch((error: unknown) => {
-              console.warn("AI Core callback acknowledgment failed", error);
-            });
+          if (delivery === "ACKED" || delivery === "DISPLAY_ONLY") { finish(); return; }
+          // A recovered observed receipt may already have been posted before restart.
+          // Reconcile it by GET only; do not reopen an uncertain ACK attempt.
+
+          if (!ackSubmitted && !previousResponseId) {
+            ackAttempts += 1;
+            try {
+              const receipt = await apiFetch<{ acknowledged: boolean }>(
+                `/api/ai/core-chat/external-work/${commandId}/ack`,
+                { method: "POST", body: JSON.stringify({ responseId, conversationId }) },
+              );
+              if (!current()) return;
+              if (receipt.acknowledged !== true) throw new Error("CALLBACK_ACK_NOT_CONFIRMED");
+              ackSubmitted = true;
+              // Do not mark the job delivered until the persisted ACK is read back.
+            } catch (error) {
+              if (!current()) return;
+              if (!canRetryExternalWorkAck(ackAttempts, error, error instanceof HttpError ? error.status : undefined)) {
+                updateMessage(assistantId, (message) => ({
+                  ...message,
+                  meta: { ...message.meta, commandId, jobStatus: "UNKNOWN" },
+                }));
+                finish();
+                return;
+              }
+              // The next GET reconciles ambiguous ACK delivery before retrying.
+            }
           }
+        }
+      } catch (error) {
+        if (!current()) return;
+        if (error instanceof HttpError && isExternalWorkReadBlocked(error.status)) {
+          updateMessage(assistantId, (message) => ({
+            ...message,
+            meta: { ...message.meta, commandId, jobStatus: "UNKNOWN" },
+          }));
+          finish();
           return;
         }
-      } catch {
-        // Keep polling transient read failures; the original routing ACK remains visible.; the original routing ACK remains visible.
+        // Read failures are bounded by maxAttempts; never resubmit the job.
       }
 
+      if (!current()) return;
       if (attempts >= maxAttempts) {
         updateMessage(assistantId, (message) => ({
           ...message,
           meta: { ...message.meta, commandId, jobStatus: "UNKNOWN" },
         }));
+        finish();
         return;
       }
       const timer = window.setTimeout(() => {
@@ -1506,6 +1561,12 @@ export default function AiCoreChat() {
 
     void poll();
   }
+
+  useEffect(() => {
+    for (const item of recoverExternalWorkWatchers(loadHistory())) {
+      watchExternalWork(item.commandId, item.assistantId, item.previousResponseId, true);
+    }
+  }, [conversationId]);
 
   async function submit(
     event?: FormEvent,
@@ -1867,6 +1928,9 @@ export default function AiCoreChat() {
   }
 
   function clearChat() {
+    externalWatchTokensRef.current.clear();
+    for (const timer of externalPollTimersRef.current) window.clearTimeout(timer);
+    externalPollTimersRef.current.clear();
     setMessages([]);
     setProgress(null);
     setActiveTaskId(null);

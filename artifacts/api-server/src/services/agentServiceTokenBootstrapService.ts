@@ -32,126 +32,97 @@ function workerTokenHash(): string {
 }
 
 async function ensureInternal(): Promise<void> {
-  await db.execute(sql`
-    CREATE TABLE IF NOT EXISTS ai_platform.ai_agent_service_tokens (
-      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-      name TEXT NOT NULL,
-      token_hash TEXT NOT NULL,
-      scopes TEXT[] NOT NULL,
-      is_active BOOLEAN NOT NULL DEFAULT TRUE,
-      last_used_at TIMESTAMPTZ,
-      expires_at TIMESTAMPTZ,
-      metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    )
+  // The Owner/issuer provisions and rotates canonical service-token rows.
+  // Runtime only verifies the owner-issued row; it never creates or mutates credentials.
+  const schema = await db.execute(sql`
+    SELECT
+      EXISTS (
+        SELECT 1
+        FROM pg_catalog.pg_class AS relation
+        JOIN pg_catalog.pg_namespace AS namespace
+          ON namespace.oid = relation.relnamespace
+        WHERE namespace.nspname = 'ai_platform'
+          AND relation.relname = 'ai_agent_service_tokens'
+          AND relation.relkind = 'r'
+      ) AS table_exists,
+      COALESCE((
+        SELECT has_table_privilege(relation.oid, 'SELECT')
+        FROM pg_catalog.pg_class AS relation
+        JOIN pg_catalog.pg_namespace AS namespace
+          ON namespace.oid = relation.relnamespace
+        WHERE namespace.nspname = 'ai_platform'
+          AND relation.relname = 'ai_agent_service_tokens'
+          AND relation.relkind = 'r'
+      ), FALSE) AS can_select
   `);
-
-  await db.execute(sql`
-    CREATE UNIQUE INDEX IF NOT EXISTS ai_agent_service_tokens_name_uidx
-      ON ai_platform.ai_agent_service_tokens(name)
-  `);
-
-  await db.execute(sql`
-    CREATE UNIQUE INDEX IF NOT EXISTS ai_agent_service_tokens_hash_uidx
-      ON ai_platform.ai_agent_service_tokens(token_hash)
-  `);
-
-  await db.execute(sql`
-    CREATE INDEX IF NOT EXISTS ai_agent_service_tokens_active_idx
-      ON ai_platform.ai_agent_service_tokens(is_active)
-  `);
+  const schemaRow = schema.rows?.[0] as
+    | {
+        table_exists?: boolean;
+        can_select?: boolean;
+      }
+    | undefined;
+  if (schemaRow?.table_exists !== true) {
+    throw new Error("AI_AGENT_SERVICE_TOKENS_SCHEMA_NOT_MIGRATED");
+  }
+  if (schemaRow.can_select !== true) {
+    throw new Error("AI_AGENT_SERVICE_TOKENS_RUNTIME_SELECT_PRIVILEGE_MISSING");
+  }
 
   const tokenHash = workerTokenHash();
 
-  // Keep an existing canonical row aligned when the configured worker token is
-  // rotated, but never overwrite another row that already owns the new hash.
-  await db.execute(sql`
-    UPDATE ai_platform.ai_agent_service_tokens AS token
-    SET token_hash = ${tokenHash},
-        scopes = ARRAY['model:chat','agent:presence','agent:work']::text[],
-        is_active = TRUE,
-        expires_at = NULL,
-        metadata = token.metadata || '{"source":"gcp-ai-workers-bootstrap"}'::jsonb,
-        updated_at = NOW()
-    WHERE token.name = ${WORKER_TOKEN_NAME}
-      AND token.token_hash <> ${tokenHash}
-      AND NOT EXISTS (
-        SELECT 1
-        FROM ai_platform.ai_agent_service_tokens AS existing
-        WHERE existing.token_hash = ${tokenHash}
-      )
+  // Runtime verifies the issuer-managed row; hash rotation is performed only
+  // through the existing Owner credential issuer, never by API startup.
+  const workerToken = await db.execute(sql`
+    SELECT
+      token_hash = ${tokenHash} AS token_hash_matches,
+      (scopes @> ARRAY['model:chat','agent:presence','agent:work']::text[]
+        AND scopes <@ ARRAY['model:chat','agent:presence','agent:work']::text[]
+        AND cardinality(scopes) = 3) AS scopes_match,
+      (is_active IS TRUE AND expires_at IS NULL) AS active_permanent
+    FROM ai_platform.ai_agent_service_tokens
+    WHERE name = ${WORKER_TOKEN_NAME}
+    LIMIT 1
   `);
-
-  // The same scoped token can already exist under the legacy ai-workers stack
-  // name. The credential hash is the stable identity, so make bootstrap
-  // idempotent on token_hash instead of failing on a second descriptive name.
-  await db.execute(sql`
-    INSERT INTO ai_platform.ai_agent_service_tokens (
-      name, token_hash, scopes, is_active, metadata, created_at, updated_at
-    )
-    VALUES (
-      ${WORKER_TOKEN_NAME},
-      ${tokenHash},
-      ARRAY['model:chat','agent:presence','agent:work']::text[],
-      TRUE,
-      '{"source":"gcp-ai-workers-bootstrap"}'::jsonb,
-      NOW(),
-      NOW()
-    )
-    ON CONFLICT (token_hash) DO UPDATE
-      SET scopes = EXCLUDED.scopes,
-          is_active = TRUE,
-          expires_at = NULL,
-          metadata =
-            ai_agent_service_tokens.metadata || EXCLUDED.metadata,
-          updated_at = NOW()
-  `);
+  const workerState = workerToken.rows?.[0] as
+    | { token_hash_matches?: boolean; scopes_match?: boolean; active_permanent?: boolean }
+    | undefined;
+  if (!workerState) {
+    throw new Error("AI_CORE_WORKER_OWNER_ISSUED_TOKEN_ROW_MISSING");
+  }
+  if (workerState.token_hash_matches !== true) {
+    throw new Error("AI_CORE_WORKER_TOKEN_HASH_MISMATCH_REQUIRES_OWNER_ROTATION");
+  }
+  if (workerState.scopes_match !== true || workerState.active_permanent !== true) {
+    throw new Error("AI_CORE_WORKER_TOKEN_POLICY_MISMATCH_REQUIRES_OWNER_REVIEW");
+  }
 
   const pc2TokenHash = devPc2TokenHash();
   if (pc2TokenHash) {
-    // DEV-only PC2 bootstrap uses a pre-provisioned token hash. The plaintext
-    // token remains only on PC2. Preserve token_hash as the stable identity and
-    // refuse to steal a hash already owned by another named service.
-    await db.execute(sql`
-      UPDATE ai_platform.ai_agent_service_tokens AS token
-      SET token_hash = ${pc2TokenHash},
-          scopes = ARRAY['agent:presence','agent:work']::text[],
-          is_active = TRUE,
-          expires_at = NULL,
-          metadata = token.metadata || '{"source":"dev-pc2-hash-bootstrap"}'::jsonb,
-          updated_at = NOW()
-      WHERE token.name = ${DEV_PC2_TOKEN_NAME}
-        AND token.token_hash <> ${pc2TokenHash}
-        AND NOT EXISTS (
-          SELECT 1
-          FROM ai_platform.ai_agent_service_tokens AS existing
-          WHERE existing.token_hash = ${pc2TokenHash}
-        )
+    // DEV-only PC2 token is also provisioned and rotated by the Owner issuer.
+    const pc2Token = await db.execute(sql`
+      SELECT
+        token_hash = ${pc2TokenHash} AS token_hash_matches,
+        (scopes @> ARRAY['agent:presence','agent:work']::text[]
+          AND scopes <@ ARRAY['agent:presence','agent:work']::text[]
+          AND cardinality(scopes) = 2) AS scopes_match,
+        (is_active IS TRUE AND expires_at IS NULL) AS active_permanent
+      FROM ai_platform.ai_agent_service_tokens
+      WHERE name = ${DEV_PC2_TOKEN_NAME}
+      LIMIT 1
     `);
-
-    await db.execute(sql`
-      INSERT INTO ai_platform.ai_agent_service_tokens (
-        name, token_hash, scopes, is_active, expires_at, metadata, created_at, updated_at
-      )
-      VALUES (
-        ${DEV_PC2_TOKEN_NAME},
-        ${pc2TokenHash},
-        ARRAY['agent:presence','agent:work']::text[],
-        TRUE,
-        NULL,
-        '{"source":"dev-pc2-hash-bootstrap"}'::jsonb,
-        NOW(),
-        NOW()
-      )
-      ON CONFLICT (token_hash) DO UPDATE
-        SET scopes = EXCLUDED.scopes,
-            is_active = TRUE,
-            expires_at = NULL,
-            metadata = ai_agent_service_tokens.metadata || EXCLUDED.metadata,
-            updated_at = NOW()
-    `);
-    logger.info({ name: DEV_PC2_TOKEN_NAME }, "[agent-runtime] DEV PC2 token hash bootstrap ensured");
+    const pc2State = pc2Token.rows?.[0] as
+      | { token_hash_matches?: boolean; scopes_match?: boolean; active_permanent?: boolean }
+      | undefined;
+    if (!pc2State) {
+      throw new Error("AI_CORE_DEV_PC2_OWNER_ISSUED_TOKEN_ROW_MISSING");
+    }
+    if (pc2State.token_hash_matches !== true) {
+      throw new Error("AI_CORE_DEV_PC2_TOKEN_HASH_MISMATCH_REQUIRES_OWNER_ROTATION");
+    }
+    if (pc2State.scopes_match !== true || pc2State.active_permanent !== true) {
+      throw new Error("AI_CORE_DEV_PC2_TOKEN_POLICY_MISMATCH_REQUIRES_OWNER_REVIEW");
+    }
+    logger.info({ name: DEV_PC2_TOKEN_NAME }, "[agent-runtime] DEV PC2 owner-issued token verified");
   }
 
   logger.info({ name: WORKER_TOKEN_NAME }, "[agent-runtime] worker token bootstrap ensured");

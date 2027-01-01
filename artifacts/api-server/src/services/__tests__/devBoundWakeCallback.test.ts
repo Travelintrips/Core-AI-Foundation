@@ -272,3 +272,19 @@ test('continuity context drift is rejected by receipt, callback, restore and ret
     claimToken:'lease', status:'COMPLETED', message:'test', details }), /CALLBACK_ATTESTATION_INVALID/);
   assert.equal(commits, committedBefore); assert.equal(inserts.length, 0); assert.equal(rollbacks, 1);
 });
+
+test('VPS callback without signed exact enabled binding rolls back even when worker is dedicated', async () => {
+  const vps = { ...entry, workerId: binding.DEV_WAKE_VPS_WORKER, browserProfile: 'vps-dev' };
+  const vpsBinding = binding.parseDevWakeAccountBindings(raw([vps]), legacy)[0];
+  vi.stubEnv('AI_CORE_DEV_BROWSER_WAKE_ACCOUNT_BINDINGS_JSON', raw([vps]));
+  const vpsMeta = { ...meta, assignedClientId: vps.workerId, wakeBinding: vpsBinding };
+  callbackRow = { id: '88888888-8888-4888-8888-888888888888', source:'ai-core',
+    command_type:'EXTERNAL_AGENT_WORK', metadata_json: {...vpsMeta, wakeBinding: undefined}, received_at:new Date(Date.now()-1000) };
+  const input = {clientId:vps.workerId,commandId:callbackRow.id,claimToken:'lease',status:'COMPLETED' as const,message:'synthetic fixture',details:receipt()};
+  await assert.rejects(bridge.completeCodingBridgeCommand(input), /VPS_WAKE_LOCKED_CONFIGURATION_MISSING/);
+  assert.equal(commits,0); assert.equal(inserts.length,0); assert.equal(rollbacks,1);
+  callbackRow.metadata_json = vpsMeta;
+  vi.stubEnv('AI_CORE_DEV_BROWSER_WAKE_ACCOUNT_BINDINGS_JSON', raw([{...vps, enabled:false}]));
+  await assert.rejects(bridge.completeCodingBridgeCommand(input), /VPS_WAKE_LOCKED_CONFIGURATION_MISSING/);
+  assert.equal(commits,0); assert.equal(inserts.length,0); assert.equal(rollbacks,2);
+});

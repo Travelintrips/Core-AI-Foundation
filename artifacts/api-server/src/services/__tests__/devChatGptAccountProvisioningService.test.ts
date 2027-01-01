@@ -180,3 +180,14 @@ describe("devChatGptAccountProvisioningService", () => {
     }, undefined, legacy)).toThrow("DEV_CHATGPT_BINDING_LEGACY_CONFLICT");
   });
 });
+
+it("stages VPS with its own identity and never enables it on staging", () => {
+  const staged = stageDevChatGptAccountBinding({
+    ownerChannel: "ai-engine-oauth:" + "f".repeat(64),
+    targetConversationId: "22222222-2222-4222-8222-222222222222",
+    workerId: "openclaw-vps-chatgpt-wake-dev", browserProfile: "vps-dev",
+  }, undefined, legacy);
+  expect(staged.workerId).toBe("openclaw-vps-chatgpt-wake-dev");
+  expect(staged.enabled).toBe(false);
+  expect(parseDevWakeAccountBindings(staged.registryJson, legacy)).toEqual([]);
+});

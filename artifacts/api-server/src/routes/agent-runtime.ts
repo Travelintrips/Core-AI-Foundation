@@ -19,6 +19,7 @@ import { chooseActivePc } from "../services/openClawPcLeaderService.js";
 import { submitCodingBridgeCommand } from "../services/localCodingControlBridgeService.js";
 import { acknowledgeNativeCheckpoint, readNativeCheckpointAck } from "../services/nativeCheckpointAckService.js";
 import { getExternalAgentRule } from "../services/externalAgentRegistryService.js";
+import { configuredDeepSeekOneShotWorkerId } from "../services/deepSeekReviewAttestation.js";
 import { subscribeExternalAgentWork } from "../services/externalAgentWorkEventService.js";
 import { DEV_DELL_WAKE_CLIENT_ID, listDevDellQueuedWakeCommandIds } from "../services/gpt02DevQueuedWakeService.js";
 import { createGpt02ReaderCustodyWorkerIssuerRouter } from "./gpt02-reader-custody-worker-issuer.js";
@@ -86,7 +87,7 @@ const B00106ReviewerIssueRequest = z.object({}).strict();
 const B00106ReviewerRevokeRequest = z.object({ generationId: z.string().uuid().nullable() }).strict();
 const credentialAdmin = [requireAuth, requireInternalRole("owner", "admin")];
 const CredentialCreate = z.object({
-  name: z.string().regex(/^(?:openclaw-pc-worker-[1-9][0-9]*|openclaw-pc-worker-dev|openclaw-travelintrips-dev|openclaw-pc-worker-dell-(?:browser|recovery|verifier)|openclaw-vps-dev-consumer|openclaw-dell-chatgpt-wake-dev|openclaw-vmsc-chatgpt-wake-dev|openclaw-pchp-dev)$/).max(100),
+  name: z.string().regex(/^(?:openclaw-pc-worker-[1-9][0-9]*|openclaw-pc-worker-dev|openclaw-travelintrips-dev|openclaw-pc-worker-dell-(?:browser|recovery|verifier)|openclaw-vps-dev-consumer|openclaw-dell-chatgpt-wake-dev|openclaw-vmsc-chatgpt-wake-dev|openclaw-vps-chatgpt-wake-dev|openclaw-pchp-dev)$/).max(100),
   scopes: z.array(z.enum(["agent:presence", "agent:work", "model:chat"])).min(1).max(3),
 }).strict();
 
@@ -100,7 +101,7 @@ router.get("/ai/agent-runtime/credentials", ...credentialAdmin, async (_req, res
     lastUsedAt: aiAgentServiceTokensTable.lastUsedAt,
   }).from(aiAgentServiceTokensTable).orderBy(desc(aiAgentServiceTokensTable.createdAt));
   res.setHeader("Cache-Control", "no-store");
-  res.json({ credentials: rows.filter(row => !isB00106ReviewerIdentity(row) && (row.name.startsWith("openclaw-pc-worker-") || row.name === "openclaw-vps-dev-consumer" || row.name === "openclaw-dell-chatgpt-wake-dev" || row.name === "openclaw-vmsc-chatgpt-wake-dev" || row.name === "openclaw-pchp-dev")) });
+  res.json({ credentials: rows.filter(row => !isB00106ReviewerIdentity(row) && (row.name.startsWith("openclaw-pc-worker-") || row.name === "openclaw-vps-dev-consumer" || row.name === "openclaw-dell-chatgpt-wake-dev" || row.name === "openclaw-vmsc-chatgpt-wake-dev" || row.name === "openclaw-vps-chatgpt-wake-dev" || row.name === "openclaw-pchp-dev")) });
 });
 
 router.post("/ai/agent-runtime/credentials", ...credentialAdmin, requireSameOrigin, async (req, res): Promise<void> => {
@@ -772,7 +773,7 @@ router.post("/ai/agent-runtime/credentials/:id/revoke", ...credentialAdmin, requ
     id: aiAgentServiceTokensTable.id,
     name: aiAgentServiceTokensTable.name,
   }).from(aiAgentServiceTokensTable).where(eq(aiAgentServiceTokensTable.id, id.data)).limit(1);
-  if (!candidate || isB00106ReviewerIdentity(candidate) || !(candidate.name.startsWith("openclaw-pc-worker-") || candidate.name === "openclaw-vps-dev-consumer" || candidate.name === "openclaw-dell-chatgpt-wake-dev" || candidate.name === "openclaw-vmsc-chatgpt-wake-dev" || candidate.name === "openclaw-pchp-dev")) { res.status(404).json({ error: "Worker credential not found" }); return; }
+  if (!candidate || isB00106ReviewerIdentity(candidate) || !(candidate.name.startsWith("openclaw-pc-worker-") || candidate.name === "openclaw-vps-dev-consumer" || candidate.name === "openclaw-dell-chatgpt-wake-dev" || candidate.name === "openclaw-vmsc-chatgpt-wake-dev" || candidate.name === "openclaw-vps-chatgpt-wake-dev" || candidate.name === "openclaw-pchp-dev")) { res.status(404).json({ error: "Worker credential not found" }); return; }
   const [row] = await db.update(aiAgentServiceTokensTable)
     .set({ isActive: false, updatedAt: new Date() })
     .where(and(eq(aiAgentServiceTokensTable.id, id.data), eq(aiAgentServiceTokensTable.name, candidate.name), eq(aiAgentServiceTokensTable.isActive, true)))
@@ -1535,7 +1536,9 @@ router.get(
     const close = (): void => {
       if (closed) return;
       closed = true;
-      unsubscribe?.();
+      const cleanupSubscription = unsubscribe;
+      unsubscribe = undefined;
+      cleanupSubscription?.();
       clearInterval(heartbeat);
       clearTimeout(lifetime);
       res.end();
@@ -1587,12 +1590,23 @@ router.post(
     }
     // DEV dispatch remains globally OFF. Permit only the single explicitly pinned,
     // typed DeepSeek advisory command; the service query revalidates every field.
+    const configuredOneShotCommandId = process.env["AI_DEV_DEEPSEEK_ONE_SHOT_COMMAND_ID"]?.trim();
     const deepSeekOneShotClaim =
       process.env["APP_ENV"] === "development" &&
-      parsed.data.clientId === "openclaw-pc-worker-dev" &&
+      parsed.data.clientId === configuredDeepSeekOneShotWorkerId() &&
       typeof parsed.data.targetCommandId === "string" &&
       /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(parsed.data.targetCommandId) &&
-      parsed.data.targetCommandId === process.env["AI_DEV_DEEPSEEK_ONE_SHOT_COMMAND_ID"]?.trim();
+      parsed.data.targetCommandId === configuredOneShotCommandId;
+    // A target UUID is never a generic queue selector. It is accepted only
+    // for the exact DEV DeepSeek command pinned by the one-shot environment.
+    if (parsed.data.targetCommandId && !deepSeekOneShotClaim) {
+      res.status(403).json({ error: "DEEPSEEK_ONE_SHOT_TARGET_MISMATCH" });
+      return;
+    }
+    if (deepSeekOneShotClaim && res.locals["aiAgentService"]?.name !== parsed.data.clientId) {
+      res.status(403).json({ error: "DEEPSEEK_ONE_SHOT_CREDENTIAL_MISMATCH" });
+      return;
+    }
     if (process.env["APP_ENV"] === "development" && (
       process.env["AI_DEV_SAFE_WORKERS_ENABLED"] !== "true" ||
       process.env["AI_DISPATCHER_ENABLED"] !== "true"

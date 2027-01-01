@@ -5,17 +5,44 @@
  * Safe to run multiple times; does not delete existing data.
  */
 
+import { sql } from "drizzle-orm";
 import { db } from "@workspace/db";
 import { logger } from "../../lib/logger.js";
 import { upsertCategory, upsertMaterial, countMaterials } from "./materialLibraryRepository.js";
 import { DEFAULT_CATEGORIES } from "@workspace/db/schema";
 import { ALL_MATERIALS } from "./seedData.js";
 
+async function hasMaterialLibrarySeedDmlPrivileges(): Promise<boolean> {
+  const privileges = await db.execute(sql`
+    SELECT
+      has_table_privilege(current_user, 'ai_platform.material_categories', 'INSERT') AS categories_insert,
+      has_table_privilege(current_user, 'ai_platform.material_categories', 'UPDATE') AS categories_update,
+      has_table_privilege(current_user, 'ai_platform.materials', 'INSERT') AS materials_insert,
+      has_table_privilege(current_user, 'ai_platform.materials', 'UPDATE') AS materials_update
+  `);
+  const grantState = privileges.rows?.[0] as
+    | {
+        categories_insert?: boolean;
+        categories_update?: boolean;
+        materials_insert?: boolean;
+        materials_update?: boolean;
+      }
+    | undefined;
+  return grantState?.categories_insert === true &&
+    grantState.categories_update === true &&
+    grantState.materials_insert === true &&
+    grantState.materials_update === true;
+}
+
 export async function seedMaterialLibrary(): Promise<{
   categories: number;
   materials: number;
   total: number;
 }> {
+  if (!(await hasMaterialLibrarySeedDmlPrivileges())) {
+    throw new Error("MATERIAL_LIBRARY_SEED_DML_PRIVILEGES_MISSING");
+  }
+
   let categoriesSeeded = 0;
   let materialsSeeded = 0;
 
@@ -81,57 +108,84 @@ export async function seedMaterialLibraryIfEmpty(): Promise<void> {
     );
     return;
   }
+
+  if (!(await hasMaterialLibrarySeedDmlPrivileges())) {
+    logger.warn(
+      { domain: "material-library-seed", currentCount: current, baseline: SEED_BASELINE },
+      "Material library seed skipped — runtime role lacks explicit DML grants",
+    );
+    return;
+  }
+
   logger.info(
     { domain: "material-library-seed", currentCount: current, baseline: SEED_BASELINE },
-    "Material library below baseline — seeding now",
+    "Material library below baseline — seeding with verified DML grants",
   );
   await seedMaterialLibrary();
 }
 
 /**
- * ensureMaterialLibraryTables — run DDL idempotently at startup.
- * This prevents the service from crashing if the tables don't exist yet.
+ * Verifies the migration-owned Material Library schema.
+ * Runtime database credentials are DML-only and must never create tables or indexes.
  */
 export async function ensureMaterialLibraryTables(): Promise<void> {
-  await db.execute(`
-    CREATE TABLE IF NOT EXISTS ai_platform.material_categories (
-      id            SERIAL PRIMARY KEY,
-      name          TEXT NOT NULL UNIQUE,
-      icon          TEXT NOT NULL DEFAULT '',
-      display_order INTEGER NOT NULL DEFAULT 0,
-      created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    );
-
-    CREATE TABLE IF NOT EXISTS ai_platform.materials (
-      id               SERIAL PRIMARY KEY,
-      material_code    TEXT NOT NULL UNIQUE,
-      name             TEXT NOT NULL,
-      slug             TEXT NOT NULL UNIQUE,
-      category         TEXT NOT NULL,
-      subcategory      TEXT,
-      brand            TEXT,
-      material_type    TEXT,
-      color            TEXT,
-      finish           TEXT,
-      texture          TEXT,
-      pattern          TEXT,
-      description      TEXT,
-      price_tier       TEXT NOT NULL DEFAULT 'Standard',
-      thumbnail_url    TEXT,
-      preview_images   JSONB,
-      technical_data   JSONB,
-      search_keywords  JSONB,
-      status           TEXT NOT NULL DEFAULT 'active',
-      created_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      updated_at       TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    );
-
-    CREATE INDEX IF NOT EXISTS idx_materials_category   ON ai_platform.materials (category);
-    CREATE INDEX IF NOT EXISTS idx_materials_brand      ON ai_platform.materials (brand);
-    CREATE INDEX IF NOT EXISTS idx_materials_price_tier ON ai_platform.materials (price_tier);
-    CREATE INDEX IF NOT EXISTS idx_materials_status     ON ai_platform.materials (status);
-    CREATE INDEX IF NOT EXISTS idx_materials_finish     ON ai_platform.materials (finish);
-    CREATE INDEX IF NOT EXISTS idx_materials_color      ON ai_platform.materials (color);
-    CREATE INDEX IF NOT EXISTS idx_materials_name_lower ON ai_platform.materials (LOWER(name));
+  const schema = await db.execute(sql`
+    SELECT
+      EXISTS (
+        SELECT 1
+        FROM pg_catalog.pg_class AS relation
+        JOIN pg_catalog.pg_namespace AS namespace
+          ON namespace.oid = relation.relnamespace
+        WHERE namespace.nspname = 'ai_platform'
+          AND relation.relname = 'material_categories'
+          AND relation.relkind = 'r'
+      ) AS categories_table_exists,
+      EXISTS (
+        SELECT 1
+        FROM pg_catalog.pg_class AS relation
+        JOIN pg_catalog.pg_namespace AS namespace
+          ON namespace.oid = relation.relnamespace
+        WHERE namespace.nspname = 'ai_platform'
+          AND relation.relname = 'materials'
+          AND relation.relkind = 'r'
+      ) AS materials_table_exists,
+      COALESCE((
+        SELECT has_table_privilege(relation.oid, 'SELECT')
+        FROM pg_catalog.pg_class AS relation
+        JOIN pg_catalog.pg_namespace AS namespace
+          ON namespace.oid = relation.relnamespace
+        WHERE namespace.nspname = 'ai_platform'
+          AND relation.relname = 'material_categories'
+          AND relation.relkind = 'r'
+      ), FALSE) AS categories_select,
+      COALESCE((
+        SELECT has_table_privilege(relation.oid, 'SELECT')
+        FROM pg_catalog.pg_class AS relation
+        JOIN pg_catalog.pg_namespace AS namespace
+          ON namespace.oid = relation.relnamespace
+        WHERE namespace.nspname = 'ai_platform'
+          AND relation.relname = 'materials'
+          AND relation.relkind = 'r'
+      ), FALSE) AS materials_select
   `);
+  const schemaRow = schema.rows?.[0] as
+    | {
+        categories_table_exists?: boolean;
+        materials_table_exists?: boolean;
+        categories_select?: boolean;
+        materials_select?: boolean;
+      }
+    | undefined;
+  if (
+    schemaRow?.categories_table_exists !== true ||
+    schemaRow.materials_table_exists !== true
+  ) {
+    throw new Error("MATERIAL_LIBRARY_SCHEMA_NOT_MIGRATED");
+  }
+  if (
+    schemaRow.categories_select !== true ||
+    schemaRow.materials_select !== true
+  ) {
+    throw new Error("MATERIAL_LIBRARY_RUNTIME_SELECT_PRIVILEGES_MISSING");
+  }
 }

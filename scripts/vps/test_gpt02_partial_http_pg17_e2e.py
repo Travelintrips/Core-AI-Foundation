@@ -2,20 +2,37 @@
 """Run real HTTP/Drizzle/Ed25519 checks against disposable loopback PG17.
 
 DEV and PROD are never connected. This is a local integration proof, NOT
-live browser callback/OTP/worker delivery. The Vitest file mocks only HTTP
-authentication, browser pairing, enqueue side effects and the DB module
-binding; the binding points to a REAL PostgreSQL17 Drizzle pool.
+live browser callback/OTP/worker delivery. The Vitest file uses synthetic HTTP
+authentication and pairing, blocks notification/model side effects, and binds
+the REAL PostgreSQL17 Drizzle pool to the actual staged command/ACK writer.
+The older continuation cases use a synthetic wake queue.
 """
 from pathlib import Path
 import os
 import shutil
 import socket
 import subprocess
-import tempfile
+import uuid
+from contextlib import contextmanager
 
 BIN = Path(r"C:\Program Files\PostgreSQL\17\bin")
 ROOT = Path(__file__).resolve().parents[2]
-EXITED = False
+
+@contextmanager
+def fixture_directory():
+    # Python 3.13+ TemporaryDirectory uses a private ACL on Windows that
+    # PostgreSQL's restricted initdb token cannot traverse. Create a unique
+    # disposable directory under this authorized worktree, inheriting its ACL.
+    directory = ROOT / (".gpt02-http-pg17-e2e-" + uuid.uuid4().hex)
+    directory.mkdir()
+    try:
+        yield directory
+    finally:
+        # Never remove a live private database if pg_ctl stop failed.
+        if (directory / "data" / "postmaster.pid").exists():
+            print("PRIVATE_PG17_FIXTURE_RETAINED=" + str(directory), flush=True)
+        else:
+            shutil.rmtree(directory)
 
 
 def call(argv, timeout=60, env=None, cwd=None):
@@ -50,8 +67,7 @@ def main():
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
-    with tempfile.TemporaryDirectory(prefix="gpt02-http-pg17-e2e-") as temp:
-        directory = Path(temp)
+    with fixture_directory() as directory:
         data = directory / "data"
         log = directory / "postgres.log"
         must(call([init, "-D", data, "-U", "gpt02_test_admin",
@@ -82,22 +98,51 @@ def main():
               NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION;
             GRANT CONNECT ON DATABASE gpt02_partial_e2e
               TO gpt02_partial_e2e_runtime;
+            CREATE TABLE ai_platform.ai_coding_tasks (
+              id uuid PRIMARY KEY, repository text NOT NULL,
+              commit_sha text NOT NULL, status text NOT NULL);
+            INSERT INTO ai_platform.ai_coding_tasks VALUES
+              ('55555555-5555-4555-8555-555555555555','Travelintrips/Core-AI-Foundation',repeat('a',40),'READY_REVIEW'),
+              ('66666666-6666-4666-8666-666666666666','Travelintrips/Core-AI-Foundation',repeat('b',40),'READY_REVIEW'),
+              ('88888888-8888-4888-8888-888888888888','Travelintrips/Core-AI-Foundation',repeat('a',40),'READY_REVIEW');
             CREATE TABLE ai_platform.ai_coding_bridge_commands (
-              id uuid PRIMARY KEY, source text NOT NULL,
-              command_type text NOT NULL, status text NOT NULL,
-              metadata_json jsonb NOT NULL);
+              id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+              task_id uuid REFERENCES ai_platform.ai_coding_tasks(id) ON DELETE SET NULL,
+              external_command_id text NOT NULL DEFAULT gen_random_uuid()::text,
+              source text NOT NULL, command_type text NOT NULL,
+              instruction text NOT NULL DEFAULT '', authority_json jsonb NOT NULL DEFAULT '{}',
+              status text NOT NULL DEFAULT 'RECEIVED', metadata_json jsonb NOT NULL,
+              received_at timestamptz NOT NULL DEFAULT now(), processed_at timestamptz,
+              created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(),
+              UNIQUE(source,external_command_id));
             CREATE TABLE ai_platform.ai_coding_bridge_responses (
-              id uuid PRIMARY KEY,
+              id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+              task_id uuid REFERENCES ai_platform.ai_coding_tasks(id) ON DELETE SET NULL,
               command_id uuid NOT NULL REFERENCES
                 ai_platform.ai_coding_bridge_commands(id),
-              kind text NOT NULL,
+              kind text NOT NULL, message text NOT NULL DEFAULT '', acknowledged_at timestamptz,
               created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-              checkpoint_json jsonb NOT NULL, metadata_json jsonb NOT NULL);
+              checkpoint_json jsonb NOT NULL DEFAULT '{}', metadata_json jsonb NOT NULL DEFAULT '{}');
             GRANT USAGE ON SCHEMA ai_platform TO gpt02_partial_e2e_runtime;
+            -- SELECT FOR SHARE requires UPDATE on at least one column;
+            -- fixture-only grants, not a production/runtime migration.
+            GRANT SELECT, UPDATE(id) ON ai_platform.ai_coding_tasks TO gpt02_partial_e2e_runtime;
             GRANT SELECT,INSERT,UPDATE ON
               ai_platform.ai_coding_bridge_commands,
               ai_platform.ai_coding_bridge_responses
               TO gpt02_partial_e2e_runtime;
+            -- Disposable fixture equivalents of existing read-only guards.
+            CREATE TABLE ai_platform.ai_coding_bridge_reconciliation_ledger (command_id uuid PRIMARY KEY);
+            CREATE TABLE ai_platform.gpt02_dev_recovery_reservations (candidate_command_id uuid PRIMARY KEY);
+            CREATE TABLE ai_platform.gpt02_dev_recovery_command_links (child_command_id uuid PRIMARY KEY);
+            CREATE FUNCTION ai_platform.is_dev_bridge_command_reconciled(uuid) RETURNS boolean
+              LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,ai_platform AS
+              'SELECT EXISTS(SELECT 1 FROM ai_platform.ai_coding_bridge_reconciliation_ledger WHERE command_id=$1)';
+            CREATE FUNCTION ai_platform.gpt02_dev_generic_claim_allowed(uuid) RETURNS boolean
+              LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,ai_platform AS
+              'SELECT $1 IS NOT NULL AND NOT EXISTS(SELECT 1 FROM ai_platform.gpt02_dev_recovery_reservations WHERE candidate_command_id=$1) AND NOT EXISTS(SELECT 1 FROM ai_platform.gpt02_dev_recovery_command_links WHERE child_command_id=$1)';
+            REVOKE ALL ON FUNCTION ai_platform.is_dev_bridge_command_reconciled(uuid),ai_platform.gpt02_dev_generic_claim_allowed(uuid) FROM PUBLIC;
+            GRANT EXECUTE ON FUNCTION ai_platform.is_dev_bridge_command_reconciled(uuid),ai_platform.gpt02_dev_generic_claim_allowed(uuid) TO gpt02_partial_e2e_runtime;
             ALTER TABLE ai_platform.ai_coding_bridge_commands
               ENABLE ROW LEVEL SECURITY;
             ALTER TABLE ai_platform.ai_coding_bridge_responses
@@ -139,7 +184,15 @@ def main():
             result = call([
                 pnpm, "--filter", "@workspace/api-server", "exec", "vitest",
                 "run", "src/routes/__tests__/gpt02-partial-http-pg17-integration.test.ts",
-                "--reporter=dot",
+                "--reporter=dot", "--no-cache",
+                * (["-t", "batch claim atomically binds each part"]
+                   if os.environ.get("CST_GPT02_PG17_BATCH_CLAIM_ONLY") == "true" else
+                   ["-t", "batch aggregate readback rejects incomplete"]
+                   if os.environ.get("CST_GPT02_PG17_BATCH_RECEIPT_ONLY") == "true" else
+                   ["-t", "batch staging atomically persists exact parts"]
+                   if os.environ.get("CST_GPT02_PG17_BATCH_STAGE_ONLY") == "true" else
+                   ["-t", "batch preflight validates large exact evidence"]
+                   if os.environ.get("CST_GPT02_PG17_BATCH_ONLY") == "true" else []),
             ], 180, env=env, cwd=ROOT)
             print("GPT02_HTTP_PG17_TEST_EXIT=" + str(result.returncode),
                   flush=True)

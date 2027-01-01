@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { EXTERNAL_AGENT_RULES, getExternalAgentRule } from "../externalAgentRegistryService.js";
 
 describe("external agent registry policy", () => {
@@ -63,5 +63,23 @@ describe("external agent registry policy", () => {
     for (const rule of Object.values(EXTERNAL_AGENT_RULES)) {
       expect(rule.permissions.productionDeploy).toBe(false);
     }
+  });
+});
+
+describe("PCHP standby capability", () => {
+  it("is DEV exact-command only and retains all original permissions", () => {
+    vi.stubEnv("APP_ENV", "development");
+    vi.stubEnv("AI_DEV_DEEPSEEK_ONE_SHOT_WORKER_ID", "openclaw-pchp-dev");
+    vi.stubEnv("AI_DEV_DEEPSEEK_ONE_SHOT_COMMAND_ID", "");
+    try {
+      expect(getExternalAgentRule("openclaw-pchp-dev")?.capabilities).not.toContain("deepseek:review");
+      vi.stubEnv("AI_DEV_DEEPSEEK_ONE_SHOT_COMMAND_ID", "2ac2b8ff-9247-464a-8855-8526f990f390");
+      const enabled = getExternalAgentRule("openclaw-pchp-dev");
+      expect(enabled?.capabilities).toEqual(["tools:bounded", "device:hostname", "chatgpt:wake", "deepseek:review"]);
+      expect(enabled?.permissions).toEqual(EXTERNAL_AGENT_RULES["openclaw-pchp-dev"].permissions);
+      expect(EXTERNAL_AGENT_RULES["openclaw-pchp-dev"].capabilities).not.toContain("deepseek:review");
+      vi.stubEnv("APP_ENV", "production");
+      expect(getExternalAgentRule("openclaw-pchp-dev")?.capabilities).not.toContain("deepseek:review");
+    } finally { vi.unstubAllEnvs(); }
   });
 });

@@ -1,4 +1,5 @@
-﻿import { eq } from "drizzle-orm";
+﻿import { configuredDeepSeekOneShotWorkerId, DEEPSEEK_PCHP_WORKER_ID } from "./deepSeekReviewAttestation.js";
+import { eq } from "drizzle-orm";
 import { aiCodingBridgePresenceTable, db } from "@workspace/db";
 import { ensureCodingControlBridgeTables } from "./codingControlBridgeSchemaService.js";
 import { renewCodingBridgePresence } from "./localCodingControlBridgeService.js";
@@ -54,6 +55,12 @@ export const EXTERNAL_AGENT_RULES = {
     source: "openclaw",
     role: "bounded_device_executor",
     capabilities: ["tools:bounded", "device:hostname", "chatgpt:wake"],
+    permissions: { codingWorkspaceWrite: false, gitCommit: false, gitPush: false, productionDeploy: false },
+  },
+  "openclaw-vps-chatgpt-wake-dev": {
+    source: "openclaw",
+    role: "bounded_device_executor",
+    capabilities: ["chatgpt:wake"],
     permissions: { codingWorkspaceWrite: false, gitCommit: false, gitPush: false, productionDeploy: false },
   },
   "openclaw-vmsc-chatgpt-wake-dev": {
@@ -188,7 +195,15 @@ export class ExternalAgentRegistryError extends Error {
 }
 
 export function getExternalAgentRule(clientId: string) {
-  return EXTERNAL_AGENT_RULES[clientId as ExternalAgentClientId] ?? null;
+  const rule = EXTERNAL_AGENT_RULES[clientId as ExternalAgentClientId] ?? null;
+  if (!rule) return null;
+  if (clientId === DEEPSEEK_PCHP_WORKER_ID &&
+      process.env["APP_ENV"] === "development" &&
+      configuredDeepSeekOneShotWorkerId() === DEEPSEEK_PCHP_WORKER_ID &&
+      /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(process.env["AI_DEV_DEEPSEEK_ONE_SHOT_COMMAND_ID"]?.trim() ?? "")) {
+    return { ...rule, capabilities: [...rule.capabilities, "deepseek:review" as const] };
+  }
+  return rule;
 }
 
 function safeDetails(details: Record<string, unknown> | undefined): Record<string, unknown> {
@@ -251,7 +266,8 @@ export async function getExternalAgentRegistrySnapshot(options: { skipSchemaEnsu
   const now = Date.now();
 
   return Promise.all(
-    Object.entries(EXTERNAL_AGENT_RULES).map(async ([clientId, rule]) => {
+    Object.entries(EXTERNAL_AGENT_RULES).map(async ([clientId, baseRule]) => {
+      const rule = getExternalAgentRule(clientId) ?? baseRule;
       const [row] = await db
         .select()
         .from(aiCodingBridgePresenceTable)

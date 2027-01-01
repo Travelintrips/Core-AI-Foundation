@@ -1,5 +1,5 @@
 import { Router, type NextFunction, type Request, type Response } from "express";
-import { eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { db, aiSettingsTable } from "@workspace/db";
 import {
   DEV_WAKE_DELL_WORKER,
@@ -7,6 +7,7 @@ import {
   DEV_WAKE_PCHP_WORKER,
   DEV_WAKE_PC2_WORKER,
   DEV_WAKE_VMSC_WORKER,
+  DEV_WAKE_VPS_WORKER,
   isDevWakeRuntime,
   loadDevWakeRuntimeConfig,
 } from "../services/devChatGptWakeBindingService.js";
@@ -50,7 +51,7 @@ router.post("/ai/core-chat/dev/accounts/stage", requireDevRuntime, requireAgentS
 
   try {
     const workerId = body["workerId"];
-    if (workerId !== undefined && workerId !== DEV_WAKE_DELL_WORKER && workerId !== DEV_WAKE_DEFAULT_WORKER && workerId !== DEV_WAKE_PCHP_WORKER && workerId !== DEV_WAKE_PC2_WORKER && workerId !== DEV_WAKE_VMSC_WORKER) {
+    if (workerId !== undefined && workerId !== DEV_WAKE_DELL_WORKER && workerId !== DEV_WAKE_DEFAULT_WORKER && workerId !== DEV_WAKE_PCHP_WORKER && workerId !== DEV_WAKE_PC2_WORKER && workerId !== DEV_WAKE_VMSC_WORKER && workerId !== DEV_WAKE_VPS_WORKER) {
       res.status(400).json({ error: "DEV_CHATGPT_PROVISIONING_WORKER_INVALID" });
       return;
     }
@@ -60,7 +61,7 @@ router.post("/ai/core-chat/dev/accounts/stage", requireDevRuntime, requireAgentS
       return;
     }
     const runtime = await loadDevWakeRuntimeConfig(req.hostname);
-    const [existing] = await db.select().from(aiSettingsTable)
+    const [existing] = await db.select({ id: aiSettingsTable.id, value: aiSettingsTable.value, revision: sql<string>`xmin::text` }).from(aiSettingsTable)
       .where(eq(aiSettingsTable.key, REGISTRY_KEY))
       .limit(1);
 
@@ -69,18 +70,20 @@ router.post("/ai/core-chat/dev/accounts/stage", requireDevRuntime, requireAgentS
       targetConversationId: body["targetConversationId"],
       ...(typeof body["accountAlias"] === "string" ? { accountAlias: body["accountAlias"] } : {}),
       ...(typeof body["browserProfile"] === "string" ? { browserProfile: body["browserProfile"] } : {}),
-      ...(workerId === DEV_WAKE_DELL_WORKER || workerId === DEV_WAKE_DEFAULT_WORKER || workerId === DEV_WAKE_PCHP_WORKER || workerId === DEV_WAKE_PC2_WORKER || workerId === DEV_WAKE_VMSC_WORKER ? { workerId } : {}),
+      ...(workerId === DEV_WAKE_DELL_WORKER || workerId === DEV_WAKE_DEFAULT_WORKER || workerId === DEV_WAKE_PCHP_WORKER || workerId === DEV_WAKE_PC2_WORKER || workerId === DEV_WAKE_VMSC_WORKER || workerId === DEV_WAKE_VPS_WORKER ? { workerId } : {}),
     }, existing?.value, runtime.legacyTargets);
 
     if (!staged.alreadyStaged) {
       if (existing) {
-        await db.update(aiSettingsTable).set({
+        const updated = await db.update(aiSettingsTable).set({
           value: staged.registryJson,
           valueType: "json",
           category: "guardrail",
           isSecret: false,
           description: "DEV ChatGPT account bindings. New accounts are staged disabled until live E2E verification.",
-        }).where(eq(aiSettingsTable.key, REGISTRY_KEY));
+        }).where(and(eq(aiSettingsTable.id, existing.id), eq(aiSettingsTable.value, existing.value),
+          sql`xmin::text = ${existing.revision}::text`)).returning({ id: aiSettingsTable.id });
+        if (updated.length !== 1) throw new Error("DEV_CHATGPT_PROVISIONING_REGISTRY_CONFLICT");
       } else {
         await db.insert(aiSettingsTable).values({
           key: REGISTRY_KEY,
@@ -127,7 +130,7 @@ router.post("/ai/core-chat/dev/accounts/session/challenge", requireDevRuntime, r
   }
   try {
     const runtime = await loadDevWakeRuntimeConfig(req.hostname);
-    const [existing] = await db.select().from(aiSettingsTable)
+    const [existing] = await db.select({ id: aiSettingsTable.id, value: aiSettingsTable.value, revision: sql<string>`xmin::text` }).from(aiSettingsTable)
       .where(eq(aiSettingsTable.key, REGISTRY_KEY)).limit(1);
     const authenticatedWorker = (res.locals["aiAgentService"] as { name?: unknown } | undefined)?.name;
     if (typeof authenticatedWorker !== "string") {
@@ -139,6 +142,7 @@ router.post("/ai/core-chat/dev/accounts/session/challenge", requireDevRuntime, r
       bindingFingerprint: body["bindingFingerprint"],
       legacyTargets: runtime.legacyTargets,
       expectedWorkerId: authenticatedWorker,
+      registryRevision: existing?.revision,
     });
     res.status(201).json({
       challengeId: challenge.challengeId,
@@ -186,21 +190,25 @@ router.post("/ai/core-chat/dev/accounts/session/activate", requireDevRuntime, re
       expectedWorkerId: authenticatedWorker,
     });
     const runtime = await loadDevWakeRuntimeConfig(req.hostname);
-    const [existing] = await db.select().from(aiSettingsTable)
+    const [existing] = await db.select({ id: aiSettingsTable.id, value: aiSettingsTable.value, revision: sql<string>`xmin::text` }).from(aiSettingsTable)
       .where(eq(aiSettingsTable.key, REGISTRY_KEY)).limit(1);
     if (!existing) throw new Error("DEV_CHATGPT_SESSION_REGISTRY_MISSING");
     const activated = activateDevChatGptSessionBinding({
       rawRegistry: existing.value,
       bindingFingerprint: verified.bindingFingerprint,
       legacyTargets: runtime.legacyTargets,
+      verifiedChallenge: verified,
+      registryRevision: existing.revision,
     });
-    await db.update(aiSettingsTable).set({
+    const updated = await db.update(aiSettingsTable).set({
       value: activated.registryJson,
       valueType: "json",
       category: "guardrail",
       isSecret: false,
       description: "DEV ChatGPT account bindings with Ed25519-verified active sessions.",
-    }).where(eq(aiSettingsTable.key, REGISTRY_KEY));
+    }).where(and(eq(aiSettingsTable.id, existing.id), eq(aiSettingsTable.value, existing.value),
+      sql`xmin::text = ${existing.revision}::text`)).returning({ id: aiSettingsTable.id });
+    if (updated.length !== 1) throw new Error("DEV_CHATGPT_SESSION_REGISTRY_CHANGED");
     const receiptFingerprint = sessionRegistrationReceiptFingerprint({
       bindingFingerprint: verified.bindingFingerprint,
       signature: body["signature"],

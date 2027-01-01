@@ -1,4 +1,5 @@
 ﻿import { randomUUID } from "node:crypto";
+import { DEV_WAKE_VPS_WORKER, readDevWakeBinding, isDevWakeRuntime, loadDevWakeRuntimeConfig, resolveConfiguredDevWakeTarget } from "./devChatGptWakeBindingService.js";
 import { type Gpt02AtomicWakeProof } from "./gpt02PersistedPartialCheckpoint.js";
 import { AI_CORE_BLOCKER_SOP } from "./aiCoreOperationalSop.js";
 import { OPENCLAW_PC_CLIENT_IDS, selectOpenClawExecutor } from "./openClawFailoverSelectionService.js";
@@ -38,6 +39,7 @@ const REQUIRED_CAPABILITY: Record<ExternalAgentClientId, string> = {
   [OPENCLAW_PC2_CLIENT_ID]: "tools:bounded",
   [OPENCLAW_PC3_CLIENT_ID]: "tools:bounded",
   [OPENCLAW_VMSC_CHATGPT_CLIENT_ID]: "tools:bounded",
+  [DEV_WAKE_VPS_WORKER]: "chatgpt:wake",
   "openclaw-dell-chatgpt-wake-dev": "tools:bounded",
   "openclaw-dell-admcst001-dev": "tools:bounded",
   "openclaw-pc-worker-dell-browser": "tools:bounded",
@@ -52,6 +54,7 @@ const EXPLICIT_AGENT_PATTERNS: Array<{
   agent: RegExp;
 }> = [
   // Host-specific requests must take precedence over the generic OpenClaw alias.
+  { clientId: DEV_WAKE_VPS_WORKER, agent: /\bopenclaw-vps-chatgpt-wake-dev\b/i },
   { clientId: "openclaw-dell-chatgpt-wake-dev", agent: /\bopenclaw-dell-chatgpt-wake-dev\b/i },
   { clientId: "openclaw-dell-admcst001-dev", agent: /\bopenclaw-dell-admcst001-dev\b/i },
   { clientId: OPENCLAW_TRAVELINTRIPS_TOOLS_DEV_CLIENT_ID, agent: /\bopenclaw-travelintrips-tools-dev\b/i },
@@ -258,6 +261,7 @@ export async function dispatchExternalAgentWork(input: {
     resolvedClientId === "openclaw-dell-chatgpt-wake-dev" ||
     resolvedClientId === OPENCLAW_PC2_CLIENT_ID ||
     resolvedClientId === OPENCLAW_VMSC_CHATGPT_CLIENT_ID ||
+    resolvedClientId === DEV_WAKE_VPS_WORKER ||
     // PCHP also runs bounded tools: make it a dedicated browser worker only for signed DEV wake.
     (resolvedClientId === OPENCLAW_PCHP_DEV_CLIENT_ID && isDevChatGptWake);
   if (isDedicatedDevWakeWorker &&
@@ -269,6 +273,23 @@ export async function dispatchExternalAgentWork(input: {
       "CAPABILITY_DENIED",
       "DEV_CHATGPT_WAKE_PREFLIGHT_REQUIRED: issue a server-authorized challenge-bound DEV_CHATGPT_WAKE_V1/V2 command; do not queue natural language on a model-free worker.",
     );
+  }
+
+  if (resolvedClientId === DEV_WAKE_VPS_WORKER) {
+    const binding = readDevWakeBinding(input.metadata?.["wakeBinding"]);
+    if (!isDevWakeRuntime() || !binding || binding.workerId !== DEV_WAKE_VPS_WORKER ||
+        input.metadata?.["conversationId"] !== binding.ownerChannel ||
+        input.metadata?.["targetConversationId"] !== binding.targetConversationId ||
+        input.metadata?.["explicitWorkerTarget"] !== true || input.metadata?.["devOnly"] !== true) {
+      throw new ExternalAgentDispatchError("CAPABILITY_DENIED", "VPS_DEV_WAKE_EXACT_BINDING_REQUIRED");
+    }
+    const config = await loadDevWakeRuntimeConfig().catch(() => null);
+    const target = config && resolveConfiguredDevWakeTarget(config, binding);
+    if (!target?.wakeBinding || target.workerId !== DEV_WAKE_VPS_WORKER ||
+        target.wakeBinding.browserProfile !== binding.browserProfile ||
+        target.wakeBinding.bindingFingerprint !== binding.bindingFingerprint) {
+      throw new ExternalAgentDispatchError("CAPABILITY_DENIED", "VPS_DEV_WAKE_ACTIVE_BINDING_REQUIRED");
+    }
   }
 
   // A browser-write capability must be explicitly granted to one of the isolated

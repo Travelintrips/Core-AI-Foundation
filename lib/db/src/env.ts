@@ -6,6 +6,8 @@
  * mode (port 6543) shares the backend pool safely.
  */
 
+import { isolatedQaDatabaseModeRequested, resolveIsolatedQaDatabaseUrl } from "./isolatedQaDatabase.ts";
+
 function normalizedEnvironmentValue(value: unknown): string {
   return typeof value === "string" ? value.trim().toLowerCase() : "";
 }
@@ -117,6 +119,8 @@ export function normalizeProductionPoolerUrl(
 export function resolveDatabaseUrl(
   env: NodeJS.ProcessEnv = process.env,
 ): string {
+  if (isolatedQaDatabaseModeRequested(env)) return resolveIsolatedQaDatabaseUrl(env);
+
   const isProduction = isProductionDatabaseEnvironment(env);
 
   const url = isProduction

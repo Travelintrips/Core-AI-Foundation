@@ -85,3 +85,23 @@ describe("exact DEV account binding", () => {
     }
   });
 });
+
+describe("VPS dedicated DEV wake tuple", () => {
+  it("requires the exact bound tuple, no legacy downgrade and no other owner", () => {
+    const vps = { ...entry, workerId: "openclaw-vps-chatgpt-wake-dev" as const, browserProfile: "vps-dev" };
+    const wakeBinding = parseDevWakeAccountBindings(raw([vps]), legacy)[0]!;
+    const config: DevWakeRuntimeConfig = { enabled: true, legacyTargets: [legacy], bindings: [wakeBinding], bindingConfigInvalid: false };
+    const target = resolveConfiguredDevWakeTarget(config, vps)!;
+    expect(target.workerId).toBe(vps.workerId);
+    expect(resolveConfiguredDevWakeTarget({ ...config, enabled: false }, vps)).toBeNull();
+    expect(resolveConfiguredDevWakeTarget(config, { ...vps, ownerChannel: legacy.ownerChannel })).toBeNull();
+    const metadata = { conversationId: vps.ownerChannel, targetConversationId: vps.targetConversationId,
+      assignedClientId: vps.workerId, capability: "chatgpt:wake", explicitWorkerTarget: true,
+      devOnly: true, eventId: "b".repeat(64), assistantAttestationChallenge: "c".repeat(64), wakeBinding };
+    expect(commandMatchesDevWakeTarget(metadata, target)).toBe(true);
+    expect(commandMatchesDevWakeTarget({ ...metadata, wakeBinding: undefined }, { ...target, wakeBinding: undefined })).toBe(false);
+    expect(commandMatchesDevWakeTarget({ ...metadata, wakeBinding: { ...wakeBinding, workerId: DEV_WAKE_DELL_WORKER } }, target)).toBe(false);
+    expect(isOwnedDevWakeProgressCommand({ source: "ai-core", commandType: "EXTERNAL_AGENT_WORK", metadataJson: { ...metadata, wakeBinding: undefined } }, vps.ownerChannel)).toBe(false);
+    expect(parseDevWakeAccountBindings(raw([{ ...vps, enabled: false }]), legacy)).toEqual([]);
+  });
+});

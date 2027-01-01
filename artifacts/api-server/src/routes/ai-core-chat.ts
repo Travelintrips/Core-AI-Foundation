@@ -87,6 +87,7 @@ import {
   OPENCLAW_AGENT_CLIENT_ID,
   OPENHANDS_AGENT_CLIENT_ID,
 } from "../services/externalAgentDispatchService.js";
+import { canReadRestoredExternalWork } from "../services/externalWorkRecoveryAuthorization.js";
 import {
   dispatchDirectChatGptAccountWork,
   isDirectChatGptAccountReset,
@@ -4285,8 +4286,15 @@ router.get("/ai/core-chat/external-work/:id", async (req, res): Promise<void> =>
     return;
   }
 
+  const resumeConversationId = req.query["resumeConversationId"];
+  if (resumeConversationId !== undefined && !req.internalUser) {
+    res.status(401).json({ error: "Authenticated chat session required" });
+    return;
+  }
   const state = await getExternalAgentWorkState(commandId.data);
-  if (!state) {
+  if (!state || (resumeConversationId !== undefined && !canReadRestoredExternalWork(
+    state.command, req.internalUser ? String(req.internalUser.id) : undefined, resumeConversationId,
+  ))) {
     res.status(404).json({ error: "External work item not found" });
     return;
   }

@@ -3,12 +3,18 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { describeRequestFailure, shouldRetryResultDelivery, resultDeliveryOutcome } from './deepseek-transport-diagnostics.mjs';
+import { createGpt02CallbackOutbox } from './gpt02-deepseek-callback-outbox.mjs';
 import { createOpenClawWorkLeaseHeartbeat } from '../../deploy/ai-workers/openclaw-work-lease.mjs';
 import { executeDeepSeekChatReview, isDeepSeekChatReviewWork } from './deepseek-chat-review.mjs';
-const workerId = 'openclaw-pc-worker-dev';
+const workerId = (process.env.AI_CORE_OPENCLAW_REVIEW_WORKER_ID || 'openclaw-pc-worker-dev').trim();
+const pchpReviewer = workerId === 'openclaw-pchp-dev';
+if (!pchpReviewer && workerId !== 'openclaw-pc-worker-dev') throw Error('REVIEW_WORKER_ID_DENIED');
 const targetCommandId = (process.env.AI_CORE_OPENCLAW_TARGET_COMMAND_ID || '').trim();
 const oneShotTarget = Boolean(targetCommandId && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(targetCommandId));
-if (!oneShotTarget) throw Error('EXPLICIT_TARGET_COMMAND_REQUIRED');
+const flushCallbackOutboxOnly=process.env.AI_CORE_OPENCLAW_FLUSH_CALLBACK_OUTBOX_ONLY==='true';
+if(flushCallbackOutboxOnly&&(targetCommandId||pchpReviewer))throw Error('CALLBACK_OUTBOX_TARGET_CONFLICT');
+if (!oneShotTarget&&!flushCallbackOutboxOnly) throw Error('EXPLICIT_TARGET_COMMAND_REQUIRED');
 if (process.env.AI_CORE_DEV_BRIDGE_TEST_MODE || process.env.AI_CORE_DEV_BRIDGE_TEST_BASE_URL) {
  throw Error('LIVE_WORKER_MOCK_MODE_DENIED');
 }
@@ -19,21 +25,30 @@ function verifiedServerCallbackReceipt(receipt, work, expectedStatus) {
 }
 const home = os.homedir();
 const envFile = path.join(home, 'aicore-worker-bootstrap', 'ai-worker-dev.env');
-const settings = Object.fromEntries(fs.readFileSync(envFile, 'utf8').split(/\r?\n/).filter(Boolean).map(line => { const n=line.indexOf('='); return [line.slice(0,n),line.slice(n+1).trim().replace(/^["']|["']$/g,'')]; }));
+// PCHP already has a DPAPI-backed scoped worker launcher. Receive its token
+// exclusively in process environment; never create a plaintext credential file.
+const settings = pchpReviewer
+ ? { AI_CORE_OPENCLAW_CLIENT_ID: process.env.AI_CORE_OPENCLAW_CLIENT_ID,
+     AI_CORE_BASE_URL: process.env.AI_CORE_BASE_URL,
+     AI_CORE_SCOPED_AGENT_TOKEN: process.env.AI_CORE_SCOPED_AGENT_TOKEN }
+ : Object.fromEntries(fs.readFileSync(envFile, 'utf8').split(/\r?\n/).filter(Boolean).map(line => { const n=line.indexOf('='); return [line.slice(0,n),line.slice(n+1).trim().replace(/^["']|["']$/g,'')]; }));
 if (settings.AI_CORE_OPENCLAW_CLIENT_ID !== workerId || !settings.AI_CORE_BASE_URL?.startsWith('https://') || !settings.AI_CORE_SCOPED_AGENT_TOKEN) throw Error('Worker config incomplete');
 const configuredBase = settings.AI_CORE_BASE_URL.replace(/\/$/,'');
+if (pchpReviewer && configuredBase !== 'https://127.0.0.1:18445/api') throw Error('PCHP_REVIEW_CANARY_ONLY');
 const base = configuredBase;
 const node = path.join(process.env.LOCALAPPDATA, 'OpenClaw','deps','portable-node','node.exe');
 const entry = path.join(process.env.LOCALAPPDATA, 'OpenClaw','deps','portable-node','node_modules','openclaw-known-good-20260909','dist','index.js');
 async function request(route, payload) {
- const response = await fetch(base + route, { method:'POST', headers:{Authorization:'Bearer ' + settings.AI_CORE_SCOPED_AGENT_TOKEN,'content-type':'application/json'}, body:JSON.stringify(payload), signal:AbortSignal.timeout(20000) });
+ const response = await fetch(base + route, { method:'POST', headers:{Authorization:'Bearer ' + settings.AI_CORE_SCOPED_AGENT_TOKEN,'content-type':'application/json'}, body:JSON.stringify(payload), redirect:'manual', signal:AbortSignal.timeout(20000) });
  if (response.status === 204) return null;
- if (!response.ok) throw Error('AI Core HTTP ' + response.status);
+ if (!response.ok) throw Object.assign(Error('AI_CORE_HTTP_FAILURE'),{httpStatus:response.status});
  return response.json();
 }
 async function requestResponse(route, init) {
- return fetch(base + route, { ...init, headers:{Authorization:'Bearer ' + settings.AI_CORE_SCOPED_AGENT_TOKEN,'content-type':'application/json',...(init?.headers||{})}, signal:AbortSignal.timeout(15000) });
+ return fetch(base + route, { ...init, headers:{Authorization:'Bearer ' + settings.AI_CORE_SCOPED_AGENT_TOKEN,'content-type':'application/json',...(init?.headers||{})}, redirect:'manual', signal:AbortSignal.timeout(15000) });
 }
+const callbackOutbox=createGpt02CallbackOutbox({directory:path.join(home,'CST','OpenClaw','gpt02-deepseek-callback-outbox'),requestResponse});
+if(flushCallbackOutboxOnly){const summary=await callbackOutbox.flush();console.log('CALLBACK_OUTBOX_SUMMARY resolved='+summary.resolved+' pending='+summary.pending);if(summary.pending===0){console.log('CALLBACK_OUTBOX_FLUSH_ONLY_COMPLETE');process.exit(0);}console.log('CALLBACK_OUTBOX_RECONCILIATION_REQUIRED');process.exit(1);}
 function readCstDevelopmentSop(work) {
  const metadata = work.metadata;
  const pin = metadata?.developmentSop;
@@ -61,11 +76,28 @@ function readCstDevelopmentSop(work) {
  return {ok:true,message:'CST_SOP_DEV_READ_PASS '+JSON.stringify(checkpoint),details:{runtime:'openclaw-pc2',exitCode:0,developmentSopCheckpoint:checkpoint}};
 }
 
+function resolvePinnedDeepSeekTargetId(browserProfile) {
+ const sessionPath = path.join(process.env.LOCALAPPDATA || home, 'CST', 'OpenClaw', pchpReviewer ? 'deepseek-review-session-pchp.json' : 'deepseek-review-session.json');
+ let state;
+ try { state = JSON.parse(fs.readFileSync(sessionPath, 'utf8').replace(/^\uFEFF/, '')); }
+ catch { throw Error('DEEPSEEK_SESSION_STATE_UNAVAILABLE'); }
+ if (state?.browserProfile !== browserProfile ||
+     typeof state?.tabTargetId !== 'string' ||
+     !/^[a-f0-9]{32}$/i.test(state.tabTargetId)) {
+  throw Error('DEEPSEEK_PINNED_TAB_BINDING_MISMATCH');
+ }
+ return state.tabTargetId;
+}
+
 async function execute(work, runtime = {}) {
  if (work?.metadata?.capability === 'deepseek:review' || work?.metadata?.reviewType === 'ADVISORY_READ_ONLY') {
   if (!isDeepSeekChatReviewWork(work, workerId)) return {ok:false,message:'DEEPSEEK_REVIEW_SCOPE_DENIED',details:{reason:'typed_review_contract_mismatch'}};
-  return executeDeepSeekChatReview(work, { workerId, signal:runtime.signal, isLeaseValid:runtime.isLeaseValid });
+  const pinnedTargetId = resolvePinnedDeepSeekTargetId(work.metadata.browserProfile);
+  return executeDeepSeekChatReview(work, { workerId, signal:runtime.signal, isLeaseValid:runtime.isLeaseValid, pinnedTargetId,
+    batchExecution:{enabled:process.env.AI_CORE_OPENCLAW_BATCH_EXECUTION_ENABLED==='true' && oneShotTarget,
+      targetCommandId,manifestSha256:(process.env.AI_CORE_OPENCLAW_BATCH_MANIFEST_SHA256||'').trim()} });
  }
+ if (pchpReviewer) return {ok:false,message:'PCHP_DEEPSEEK_ONLY_SCOPE_DENIED',details:{reason:'typed_review_contract_required'}};
  let message=String(work.instruction||'').trim();
  if (/^SOP_DEV_READ_V1 [A-Z0-9-]{1,50}$/.test(message)) return readCstDevelopmentSop(work);
  const directBrowserE2e = message === 'AI_CORE_CHATGPT_BROWSER_E2E';
@@ -219,7 +251,7 @@ while (true) {
  let claimedWork = false;
  try {
   const now = Date.now();
-  if (now - lastHeartbeatAt >= 60000) {
+  if (!pchpReviewer && now - lastHeartbeatAt >= 60000) {
    await request('/ai/agent-runtime/presence/'+encodeURIComponent(workerId)+'/heartbeat',{health:'healthy',version:'2026.10.19-backoff'});
    lastHeartbeatAt = now;
   }
@@ -235,19 +267,20 @@ while (true) {
      reviewAbortController = new AbortController();
      workHeartbeat = createOpenClawWorkLeaseHeartbeat({
       work, clientId:workerId, request:requestResponse,
-      onLeaseLost:(reason)=>{ reviewAbortController.abort(); console.log('DeepSeek review lease lost '+work.commandId+' '+reason); },
-      onError:(error)=>console.log('DeepSeek review heartbeat error '+String(error?.message||error).slice(0,120)),
+      onLeaseLost:()=>{ reviewAbortController.abort(); console.log('DeepSeek review lease lost '+work.commandId); },
+      onError:(error)=>console.log('DeepSeek review heartbeat error '+describeRequestFailure(error)),
      });
      const heartbeatStart = await workHeartbeat.start();
      if (heartbeatStart.status !== 'renewed' || workHeartbeat.leaseLost) {
       console.log('DeepSeek review not started because claim lease is not verified '+work.commandId);
-      if (workHeartbeat.leaseLost) { if (oneShotTarget) break; continue; }
+      if (workHeartbeat.leaseLost) { process.exitCode=1; if (oneShotTarget) break; continue; }
       answer = {ok:false,message:'DEEPSEEK_REVIEW_LEASE_RENEWAL_NOT_CONFIRMED',details:{reason:'initial_claim_renewal_failed'}};
      }
     }
     if (!answer) answer = await execute(work, { signal:reviewAbortController?.signal, isLeaseValid:() => workHeartbeat?.leaseValid === true });
     if (workHeartbeat?.leaseLost) {
      console.log('DeepSeek review result suppressed after lease loss '+work.commandId);
+     process.exitCode=1;
      if (oneShotTarget) break;
      continue;
     }
@@ -256,7 +289,14 @@ while (true) {
    } finally {
     workHeartbeat?.stop();
    }
+   let outboxPending=false;
+   const batchPart=typeof work.externalCommandId==='string' && work.externalCommandId.startsWith('deepseek-review-batch:');
+   if(answer.ok && !batchPart && !pchpReviewer && work?.metadata?.workflow==='GPT02_PARTIAL_CONTINUATION_V1'){
+    try{callbackOutbox.begin(work.commandId);outboxPending=true;}
+    catch{answer={ok:false,message:'GPT02_CALLBACK_OUTBOX_PERSIST_FAILED',details:{reason:'outbox_not_durable'}};}
+   }
    let delivered = false;
+   let deliveredReceipt=null;
    for(let attempt=1;attempt<=8;attempt++) {
      try {
        const receipt = await request('/ai/agent-runtime/work/'+encodeURIComponent(work.commandId)+'/result',{clientId:workerId,claimToken:work.claimToken,status:answer.ok?'COMPLETED':'FAILED',message:answer.message,details:answer.details});
@@ -266,18 +306,43 @@ while (true) {
          break;
        }
        delivered = true;
+       deliveredReceipt=receipt;
        break;
      } catch(error) {
-       console.log('result delivery attempt '+attempt+' failed: '+error.name+' '+String(error.message).slice(0,80));
+       console.log('result delivery attempt '+attempt+' failed: '+describeRequestFailure(error));
+       if(!shouldRetryResultDelivery(error))break;
        if(attempt<8) await new Promise(resolve=>setTimeout(resolve,Math.min(attempt*2500,15000)));
      }
    }
-   if(!delivered) console.log('UNDELIVERED '+work.commandId+' -- requires claim recovery; do not silently claim completed');
-   console.log('reported command '+work.commandId);
+   if(delivered&&outboxPending){
+    try{if(!verifiedServerCallbackReceipt(deliveredReceipt,work,'COMPLETED'))throw Error('GPT02_CALLBACK_RECEIPT_INVALID');callbackOutbox.confirmReceipt(work.commandId,deliveredReceipt.response.id);const outcome=await callbackOutbox.attempt(work.commandId);console.log('GPT02_CALLBACK_OUTBOX_STATUS '+outcome.status);if(outcome.status!=='QUEUED')delivered=false;}
+    catch{delivered=false;}
+   }
+   if(delivered && answer.ok && batchPart){
+    console.log('GPT02_BATCH_PART_RECEIPT_PERSISTED '+work.commandId);
+    // Each successful part makes one read-only aggregate probe. Earlier parts
+    // may return incomplete. No retries, wake, or legacy outbox dispatch.
+    if(process.env.AI_CORE_OPENCLAW_BATCH_AGGREGATE_READBACK_ENABLED==='true'){
+     try{
+      const aggregate=await request('/ai/agent-runtime/dev/gpt02/continue-partial/after-review-batch',{
+       reviewCommandId:work.commandId,reviewResponseId:deliveredReceipt.response.id,manifestSha256:work.metadata.reviewBatchSha256});
+      const receipt=aggregate?.aggregateReceipt;
+      if(aggregate?.verified!==true||aggregate.queued!==false||aggregate.releaseAuthorized!==false||aggregate.finalAck!==false||
+         receipt?.manifestSha256!==work.metadata.reviewBatchSha256||receipt.taskId!==work.taskId||receipt.sourceSha!==work.metadata.sourceSha||
+         receipt.verifiedParts!==work.metadata.reviewPartCount||!['PASS','REVISE'].includes(receipt.decision)||!/^[a-f0-9]{64}$/.test(String(receipt.aggregateSha256)))
+       throw Error('GPT02_BATCH_AGGREGATE_RECEIPT_MISMATCH');
+      console.log('GPT02_BATCH_AGGREGATE_VERIFIED '+receipt.aggregateSha256+' '+receipt.decision);
+     }catch(error){console.log('GPT02_BATCH_AGGREGATE_PENDING '+describeRequestFailure(error));}
+    }
+   }
+   const delivery=resultDeliveryOutcome(delivered,work.commandId);
+   console.log(delivery.marker);
+   if(delivery.exitCode!==0)process.exitCode=delivery.exitCode;
   }
   if (oneShotTarget) break;
  } catch(err) {
-  console.log('worker cycle error '+err.name+' '+String(err.message).slice(0,100));
+  console.log('worker cycle error '+describeRequestFailure(err));
+  process.exitCode=1;
   if (oneShotTarget) break;
  }
  if (oneShotTarget) break;

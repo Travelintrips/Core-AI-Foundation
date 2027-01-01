@@ -30,6 +30,8 @@ export type SessionChallenge = {
   bindingFingerprint: string;
   expiresAt: number;
   consumed: boolean;
+  registryDigest: string;
+  registryRevision?: string;
 };
 
 const challenges = new Map<string, SessionChallenge>();
@@ -90,6 +92,7 @@ export function issueDevChatGptSessionChallenge(input: {
   bindingFingerprint: string;
   legacyTargets: DevWakeTarget[];
   expectedWorkerId?: string;
+  registryRevision?: string;
   now?: number;
 }): SessionChallenge {
   const registry = parseRegistry(input.rawRegistry);
@@ -104,6 +107,7 @@ export function issueDevChatGptSessionChallenge(input: {
   if (input.expectedWorkerId !== undefined && input.expectedWorkerId !== row.workerId) {
     throw new Error("DEV_CHATGPT_SESSION_WORKER_MISMATCH");
   }
+  if (row.workerId === "openclaw-vps-chatgpt-wake-dev" && !/^\d+$/.test(input.registryRevision ?? "")) throw new Error("DEV_CHATGPT_SESSION_REGISTRY_REVISION_REQUIRED");
   if (!devAssistantPublicKeyForWorker(row.workerId)) {
     throw new Error("DEV_CHATGPT_SESSION_WORKER_UNTRUSTED");
   }
@@ -119,6 +123,8 @@ export function issueDevChatGptSessionChallenge(input: {
     bindingFingerprint: input.bindingFingerprint,
     expiresAt: now + CHALLENGE_TTL_MS,
     consumed: false,
+    registryDigest: createHash("sha256").update(input.rawRegistry!).digest("hex"),
+    registryRevision: input.registryRevision,
   };
   challenges.set(challenge.challengeId, challenge);
   return { ...challenge };
@@ -185,11 +191,21 @@ export function activateDevChatGptSessionBinding(input: {
   rawRegistry: string | undefined;
   bindingFingerprint: string;
   legacyTargets: DevWakeTarget[];
+  verifiedChallenge?: SessionChallenge;
+  registryRevision?: string;
 }): { registryJson: string; binding: StoredBindingRow } {
   const registry = parseRegistry(input.rawRegistry);
   const index = registry.bindings.findIndex((row) => fingerprint(row) === input.bindingFingerprint);
   if (index < 0) throw new Error("DEV_CHATGPT_SESSION_BINDING_NOT_FOUND");
   const row = registry.bindings[index]!;
+  const proof = input.verifiedChallenge;
+  if (row.workerId === "openclaw-vps-chatgpt-wake-dev" || proof?.workerId === "openclaw-vps-chatgpt-wake-dev") {
+    if (!proof || !proof.consumed || proof.bindingFingerprint !== input.bindingFingerprint ||
+        !/^\d+$/.test(input.registryRevision ?? "") || proof.registryRevision !== input.registryRevision ||
+        proof.registryDigest !== createHash("sha256").update(input.rawRegistry!).digest("hex") ||
+        (["accountAlias", "ownerChannel", "targetConversationId", "workerId", "browserProfile"] as const)
+           .some(key => proof[key] !== row[key])) throw new Error("DEV_CHATGPT_SESSION_REGISTRY_CHANGED");
+  }
   const next: BindingRegistry = {
     version: 1,
     bindings: registry.bindings.map((candidate, candidateIndex) =>
