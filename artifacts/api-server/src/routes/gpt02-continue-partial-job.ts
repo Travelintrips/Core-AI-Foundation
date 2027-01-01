@@ -22,7 +22,7 @@ const bodySchema = z.object({
 
 const isRecord=(value:unknown):value is Record<string,unknown>=>value!==null&&typeof value==="object"&&!Array.isArray(value);
 const callbackBodySchema=z.object({reviewCommandId:z.string().uuid(),reviewResponseId:z.string().uuid()}).strict();
-const reviewIntentSchema=bodySchema.pick({jobId:true,checkpointRevision:true,reportSummary:true,nextStep:true}).extend({sourceSha:z.string().regex(/^[a-f0-9]{40}$/)}).strict();
+const reviewIntentSchema=bodySchema.pick({jobId:true,checkpointRevision:true,reportSummary:true,nextStep:true}).extend({sourceSha:z.string().regex(/^[a-f0-9]{40}$/),reviewEvidenceSha256:z.string().regex(/^[a-f0-9]{64}$/)}).strict();
 const reviewPairingSchema=z.object({ownerChannel:z.string().min(1).max(200),targetConversationId:z.string().regex(/^[A-Za-z0-9-]{30,64}$/),workerId:z.literal(DEV_WAKE_DELL_WORKER),bindingFingerprint:z.string().regex(/^[a-f0-9]{64}$/i)}).strict();
 
 type VerifiedService = { id?: string; name?: string; scopes?: string[] };
