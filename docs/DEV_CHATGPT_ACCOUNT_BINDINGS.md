@@ -114,3 +114,88 @@ the generic dispatch allowlist, grant shell access, or enable a wake.
 
 Offline tests and green CI are component evidence. They are not `E2E_VERIFIED`
 and do not establish that the second account is connected or running.
+
+## Isolated VPS candidate (2027-01-01)
+
+The candidate adds the dedicated identity `openclaw-vps-chatgpt-wake-dev` for
+additional, exact bound DEV sessions only. It is not a GPT01 legacy worker, a
+PC failover target, a generic shell executor, or the existing VPS review
+consumer. It declares only `chatgpt:wake`. Dispatch requires the exact
+owner/conversation/worker binding and explicit DEV routing. Successful
+completion must verify a v2 browser receipt even if metadata is missing or
+malformed. The public key is selected from
+`AI_CORE_DEV_VPS_ASSISTANT_ATTESTATION_PUBLIC_KEY_DER_B64`, with key ID
+`openclaw-vps-chatgpt-wake-dev-ed25519-v1`; there is no DELL or other key
+fallback. No credential, principal, profile, database policy or live
+configuration is created by the source change. OAuth pairing, worker-side
+session registration, protected DEV callback provisioning, restricted DB
+policies, independent review and a supported cross-turn wake remain separate
+activation requirements.
+
+The first real local DeepSeek consultation (correlation
+`9cb0bf423c79d24d4a7d7f618ee2accb578137c671a9ac5b980a7a8d8dde7656`)
+returned a security REVISE: a stable challenge is not proof of the current
+claim attempt, and separately loaded revocation state is not an atomic
+authorization fence. Do not deploy or enable this candidate until the
+VPS-specific attempt-bound signed receipt and atomic configuration revision
+fence have been designed, implemented, negatively tested and independently
+reviewed. Also extend continuity result/restore only after those checks;
+its existing worker set does not include VPS and its DELL public-key fallback
+must not be reused for VPS. The local response and recipient ACK are not
+AI Core signed callback, native review receipt, or official Final ACK.
+
+### VPS attempt fence candidate (follow-up REVISE)
+
+VPS claim, lease renewal and successful terminal callback acquire shared row
+locks on the five existing nonsecret central guardrail settings. Missing or
+duplicate rows, conflicting environment overrides, disabled bindings and missing
+VPS public key fail closed. The configuration revision hashes the locked row ID,
+MVCC row revision, update timestamp, value and pinned VPS public key. The claim
+persists this revision; renewal and terminal UPDATE require the same revision.
+A successful terminal UPDATE verifies the live claim token and lease against
+the wall clock and records only the proof digest, not the claim token.
+
+For VPS only, extend the existing v2 canonical signed lines by
+`claimAttemptDigest=<sha256>` and `configRevision=<sha256>`. The digest is
+SHA-256 of UTF-8 compact JSON array:
+`["vps-wake-claim/v1",commandId,"openclaw-vps-chatgpt-wake-dev",claimToken,configRevision]`.
+This binds the immutable claim token (which changes on reclaim); renewal does
+not alter the attempt identity. The existing live lease check remains mandatory.
+Continuity restore takes both proof fields from the committed command, not from
+a callback assertion; VPS is never allowed a DELL key fallback.
+
+The Windows-only native browser transport cannot be reused as a Linux VPS
+runtime merely by changing its worker ID. An independently reviewed Linux
+transport, trusted worker registration, exact OAuth owner/session pairing, scoped
+DB access, callback authentication and actual cross-turn wake/ACK are still
+required. Keep deployment and activation held.
+
+### Dedicated Linux VPS native transport (candidate; activation denied by default)
+
+The existing bound executor has a Linux-only branch for
+`openclaw-vps-chatgpt-wake-dev`, with its own Ed25519 identity. It requires
+an explicit non-legacy OAuth binding (account alias, owner channel, exact
+conversation, worker, browser profile, fingerprint), the server's locked claim
+configuration revision, and the normal scoped DEV worker credential. It does
+not use a DELL/PCHP identity or grant generic dispatcher admission.
+
+Run the candidate worker in the same private PID/network namespace as its
+existing Chrome process, using Node 22+, with the same profile mount at
+`/var/lib/cst-chatgpt-desktop`. Private state directory
+`/var/lib/cst-chatgpt-wake` must be owned by the execution UID (0700); settings
+and allowlist files must be 0600, with a separate 0700 receipt directory.
+The required settings are the existing scoped DEV settings plus
+`AI_CORE_VPS_NATIVE_WAKE_ENABLED=true`, `AI_CORE_VPS_BROWSER_PID`, and
+`AI_CORE_VPS_CDP_PORT`. The worker checks the exact Chrome process and an
+exclusive PID-owned IPv4 loopback CDP listener, exact existing conversation tab,
+visible idle composer and unique signed reply. No automatic launch, tab creation,
+secret export or retry after a reserved send. A reserved event requires
+reconciliation if the result is ambiguous. The existing profile must be
+preserved; do not expose a CDP port through Docker or a public relay.
+
+Activation requires official OAuth principal readback/pairing, scoped credential
+and registered public key, native receipt and independent exact-SHA review,
+authorized isolated DEV deployment, and controlled browser restart if Chrome
+does not already have a supported loopback CDP listener. A browser login or a
+local bridge callback does not establish those conditions. No live activation
+is part of the candidate source change.

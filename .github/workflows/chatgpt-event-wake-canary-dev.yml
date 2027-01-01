@@ -1,0 +1,29 @@
+name: DEV ChatGPT Event Wake Canary Source Gate
+
+# Source-only candidate: environment development has no protection rules.
+# Never expose credential inputs to this job; historical PROD workflow unchanged.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dev-chatgpt-event-wake-canary-readback
+  cancel-in-progress: false
+
+jobs:
+  readback:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify observer contract (source only)
+        run: node --test scripts/dev-event-wake-canary-readback.test.mjs
+      - name: Preserve fail-closed activation status
+        run: echo "::notice::Source checks only; callback provisioning and official Final ACK remain BLOCKED."

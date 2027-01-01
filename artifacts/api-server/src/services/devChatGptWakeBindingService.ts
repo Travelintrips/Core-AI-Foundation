@@ -1,11 +1,13 @@
 import { createHash } from "node:crypto";
+import type { SQL } from "drizzle-orm";
 
 export const DEV_WAKE_DEFAULT_WORKER = "openclaw-travelintrips-dev" as const;
 export const DEV_WAKE_DELL_WORKER = "openclaw-dell-chatgpt-wake-dev" as const;
 export const DEV_WAKE_PCHP_WORKER = "openclaw-pchp-dev" as const;
 export const DEV_WAKE_PC2_WORKER = "openclaw-pc-worker-2" as const;
 export const DEV_WAKE_VMSC_WORKER = "openclaw-vmsc-chatgpt-wake-dev" as const;
-export type DevWakeWorker = typeof DEV_WAKE_DEFAULT_WORKER | typeof DEV_WAKE_DELL_WORKER | typeof DEV_WAKE_PCHP_WORKER | typeof DEV_WAKE_PC2_WORKER | typeof DEV_WAKE_VMSC_WORKER;
+export const DEV_WAKE_VPS_WORKER = "openclaw-vps-chatgpt-wake-dev" as const;
+export type DevWakeWorker = typeof DEV_WAKE_DEFAULT_WORKER | typeof DEV_WAKE_DELL_WORKER | typeof DEV_WAKE_PCHP_WORKER | typeof DEV_WAKE_PC2_WORKER | typeof DEV_WAKE_VMSC_WORKER | typeof DEV_WAKE_VPS_WORKER;
 const OWNER = /^ai-engine-oauth:[a-f0-9]{64}$/;
 const UUID = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
 const DIGEST = /^[a-f0-9]{64}$/;
@@ -62,7 +64,7 @@ function validTuple(value: Record<string, unknown>): boolean {
     /^GPT[0-9]{2,4}$/.test(value["accountAlias"]) && value["accountAlias"] !== "GPT01" &&
     typeof value["ownerChannel"] === "string" && OWNER.test(value["ownerChannel"]) &&
     typeof value["targetConversationId"] === "string" && UUID.test(value["targetConversationId"]) &&
-    (value["workerId"] === DEV_WAKE_DELL_WORKER || value["workerId"] === DEV_WAKE_DEFAULT_WORKER || value["workerId"] === DEV_WAKE_PCHP_WORKER || value["workerId"] === DEV_WAKE_PC2_WORKER || value["workerId"] === DEV_WAKE_VMSC_WORKER) &&
+    (value["workerId"] === DEV_WAKE_DELL_WORKER || value["workerId"] === DEV_WAKE_DEFAULT_WORKER || value["workerId"] === DEV_WAKE_PCHP_WORKER || value["workerId"] === DEV_WAKE_PC2_WORKER || value["workerId"] === DEV_WAKE_VMSC_WORKER || value["workerId"] === DEV_WAKE_VPS_WORKER) &&
     typeof value["browserProfile"] === "string" && DEV_WAKE_BROWSER_PROFILE.test(value["browserProfile"]);
 }
 
@@ -145,7 +147,10 @@ async function loadCentralDevWakeSettings(requestHost?: string): Promise<Record<
 
 /** Read revocable gates on every boundary; never write settings or register accounts. */
 export async function loadDevWakeRuntimeConfig(requestHost?: string): Promise<DevWakeRuntimeConfig> {
-  const central = await loadCentralDevWakeSettings(requestHost);
+  return resolveDevWakeRuntimeConfig(await loadCentralDevWakeSettings(requestHost), requestHost);
+}
+
+function resolveDevWakeRuntimeConfig(central: Record<string, string>, requestHost?: string): DevWakeRuntimeConfig {
   const setting = (env: string, key: string): string => process.env[env]?.trim() || central[key]?.trim() || "";
   const channels = [...new Set(setting("AI_CORE_DEV_BROWSER_WAKE_CHANNELS", "dev.chatgpt_wake.owner_channel").split(",").map(x => x.trim()).filter(Boolean))];
   const conversations = setting("AI_CORE_DEV_BROWSER_WAKE_CONVERSATIONS", "dev.chatgpt_wake.gpt01_conversation_id").split(",").map(x => x.trim().toLowerCase()).filter(Boolean);
@@ -198,7 +203,7 @@ export function commandMatchesDevWakeTarget(metadata: unknown, target: DevWakeTa
   if (!record(metadata) || metadata["conversationId"] !== target.ownerChannel ||
       metadata["targetConversationId"] !== target.targetConversationId || metadata["assignedClientId"] !== target.workerId ||
       metadata["capability"] !== "chatgpt:wake" || metadata["explicitWorkerTarget"] !== true) return false;
-  if (!target.wakeBinding) return metadata["wakeBinding"] === undefined;
+  if (!target.wakeBinding) return target.workerId !== DEV_WAKE_VPS_WORKER && metadata["wakeBinding"] === undefined;
   const binding = readDevWakeBinding(metadata["wakeBinding"]);
   return !!binding &&
     binding.bindingFingerprint === target.wakeBinding.bindingFingerprint &&
@@ -220,13 +225,60 @@ export async function allowedDevWakeOwners(requestHost?: string): Promise<string
 export function isOwnedDevWakeProgressCommand(command: { source: string; commandType: string; metadataJson: unknown }, ownerChannel: string): boolean {
   const metadata = command.metadataJson;
   if (ownerChannel.length !== 80 || !OWNER.test(ownerChannel) || command.source !== "ai-core" || command.commandType !== "EXTERNAL_AGENT_WORK" ||
-      !record(metadata) || (metadata["assignedClientId"] !== DEV_WAKE_DELL_WORKER && metadata["assignedClientId"] !== DEV_WAKE_DEFAULT_WORKER && metadata["assignedClientId"] !== DEV_WAKE_PCHP_WORKER && metadata["assignedClientId"] !== DEV_WAKE_PC2_WORKER && metadata["assignedClientId"] !== DEV_WAKE_VMSC_WORKER) ||
+      !record(metadata) || (metadata["assignedClientId"] !== DEV_WAKE_DELL_WORKER && metadata["assignedClientId"] !== DEV_WAKE_DEFAULT_WORKER && metadata["assignedClientId"] !== DEV_WAKE_PCHP_WORKER && metadata["assignedClientId"] !== DEV_WAKE_PC2_WORKER && metadata["assignedClientId"] !== DEV_WAKE_VMSC_WORKER && metadata["assignedClientId"] !== DEV_WAKE_VPS_WORKER) ||
       metadata["conversationId"] !== ownerChannel || metadata["devOnly"] !== true ||
       metadata["capability"] !== "chatgpt:wake" || metadata["explicitWorkerTarget"] !== true ||
       typeof metadata["targetConversationId"] !== "string" || metadata["targetConversationId"].length !== 36 || !UUID.test(metadata["targetConversationId"]) ||
       typeof metadata["eventId"] !== "string" || metadata["eventId"].length !== 64 || !DIGEST.test(metadata["eventId"]) ||
       typeof metadata["assistantAttestationChallenge"] !== "string" || metadata["assistantAttestationChallenge"].length !== 64 || !DIGEST.test(metadata["assistantAttestationChallenge"])) return false;
-  if (metadata["wakeBinding"] === undefined) return true;
+  if (metadata["wakeBinding"] === undefined) return metadata["assignedClientId"] !== DEV_WAKE_VPS_WORKER;
   const binding = readDevWakeBinding(metadata["wakeBinding"]);
   return !!binding && binding.ownerChannel === ownerChannel && binding.targetConversationId === metadata["targetConversationId"] && binding.workerId === metadata["assignedClientId"];
+}
+
+/** VPS-only, called inside the caller's claim/terminal transaction.
+ * All authority rows must already exist; FOR SHARE prevents UPDATE/DELETE of
+ * those rows until commit. Missing/duplicate/malformed rows fail closed.
+ * The row MVCC revision prevents revoke/re-enable ABA during an attempt.
+ */
+export async function lockVpsWakeConfiguration(tx: { execute(query: SQL): PromiseLike<{ rows?: unknown[] }> }): Promise<{config: DevWakeRuntimeConfig; revision: string}> {
+  if (process.env.APP_ENV !== "development" || process.env.NODE_ENV === "production") throw new Error("VPS_WAKE_DEV_REQUIRED");
+  const { sql } = await import("drizzle-orm");
+  const keys = [
+    ["dev.chatgpt_wake.enabled", "AI_CORE_DEV_BROWSER_WAKE_ENABLED"],
+    ["dev.chatgpt_wake.owner_channel", "AI_CORE_DEV_BROWSER_WAKE_CHANNELS"],
+    ["dev.chatgpt_wake.gpt01_conversation_id", "AI_CORE_DEV_BROWSER_WAKE_CONVERSATIONS"],
+    ["dev.chatgpt_wake.worker_id", "AI_CORE_DEV_BROWSER_WAKE_WORKER_ID"],
+    ["dev.chatgpt_wake.account_bindings", "AI_CORE_DEV_BROWSER_WAKE_ACCOUNT_BINDINGS_JSON"],
+  ] as const;
+  const result = await tx.execute(sql`SELECT id::text AS id, key, value, xmin::text AS row_revision,
+    updated_at::text AS updated_at FROM ai_platform.ai_settings
+    WHERE is_secret IS FALSE AND category = 'guardrail'
+    AND key IN ('dev.chatgpt_wake.enabled','dev.chatgpt_wake.owner_channel',
+      'dev.chatgpt_wake.gpt01_conversation_id','dev.chatgpt_wake.worker_id','dev.chatgpt_wake.account_bindings')
+    ORDER BY key FOR SHARE`);
+  const central: Record<string,string> = {};
+  const revisions: string[][] = [];
+  for (const [key, env] of keys) {
+    const matches = (result.rows ?? []).filter(row => record(row) && row["key"] === key);
+    const row = matches[0];
+    if (matches.length !== 1 || !record(row) ||
+        !["id","value","row_revision","updated_at"].every(k => typeof row[k] === "string" && row[k] !== ""))
+      throw new Error("VPS_WAKE_LOCKED_CONFIGURATION_MISSING");
+    const value = row["value"] as string;
+    if (process.env[env]?.trim() && process.env[env]?.trim() !== value.trim())
+      throw new Error("VPS_WAKE_CONFIGURATION_OVERRIDE_DENIED");
+    central[key] = value;
+    revisions.push([key, row["id"] as string, row["row_revision"] as string, row["updated_at"] as string, value]);
+  }
+  const key = process.env["AI_CORE_DEV_VPS_ASSISTANT_ATTESTATION_PUBLIC_KEY_DER_B64"]?.trim();
+  if (!key) throw new Error("VPS_WAKE_ATTESTATION_KEY_REQUIRED");
+  const config = resolveDevWakeRuntimeConfig(central);
+  if (!config.enabled || config.bindingConfigInvalid) throw new Error("VPS_WAKE_CONFIGURATION_REVOKED");
+  return { config, revision: createHash("sha256").update(JSON.stringify(["vps-wake-config/v1", revisions, key])).digest("hex") };
+}
+
+export function vpsWakeClaimAttemptDigest(commandId: string, claimToken: string, configRevision: string): string {
+  if (!UUID.test(commandId) || !UUID.test(claimToken) || !DIGEST.test(configRevision)) throw new Error("VPS_WAKE_ATTEMPT_INVALID");
+  return createHash("sha256").update(JSON.stringify(["vps-wake-claim/v1", commandId, DEV_WAKE_VPS_WORKER, claimToken, configRevision])).digest("hex");
 }

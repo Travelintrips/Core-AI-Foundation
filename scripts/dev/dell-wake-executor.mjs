@@ -10,10 +10,11 @@ const DELL_WORKER_ID = "openclaw-dell-chatgpt-wake-dev";
 const TRAVELINTRIPS_WORKER_ID = "openclaw-travelintrips-dev";
 const PC2_WORKER_ID = "openclaw-pc-worker-2";
 const VMSC_WORKER_ID = "openclaw-vmsc-chatgpt-wake-dev";
-const SUPPORTED_WORKERS = new Set([DELL_WORKER_ID, TRAVELINTRIPS_WORKER_ID, PC2_WORKER_ID, VMSC_WORKER_ID]);
+const VPS_WORKER_ID = "openclaw-vps-chatgpt-wake-dev";
+const SUPPORTED_WORKERS = new Set([DELL_WORKER_ID, TRAVELINTRIPS_WORKER_ID, PC2_WORKER_ID, VMSC_WORKER_ID, VPS_WORKER_ID]);
 export const workerId = process.env.AI_CORE_DEV_WAKE_WORKER_ID?.trim() || DELL_WORKER_ID;
-if (!SUPPORTED_WORKERS.has(workerId)) throw new Error("Unsupported bound DEV wake worker");
-const keyId = workerId === DELL_WORKER_ID
+if (!SUPPORTED_WORKERS.has(workerId) || (workerId === VPS_WORKER_ID && process.platform !== "linux")) throw new Error("Unsupported bound DEV wake worker");
+const keyId = workerId === VPS_WORKER_ID ? "openclaw-vps-chatgpt-wake-dev-ed25519-v1" : workerId === DELL_WORKER_ID
   ? "openclaw-dell-chatgpt-wake-dev-ed25519-v1"
   : workerId === PC2_WORKER_ID
     ? "openclaw-pc-worker-2-ed25519-v1"
@@ -21,12 +22,12 @@ const keyId = workerId === DELL_WORKER_ID
       ? "openclaw-vmsc-chatgpt-wake-dev-ed25519-v1"
       : "openclaw-travelintrips-dev-ed25519-v1";
 const allowlistFileName = process.env.AI_CORE_DEV_WAKE_ALLOWLIST_FILE?.trim() ||
-  (workerId === DELL_WORKER_ID ? "dell-chatgpt-wake-allowlist.json"
+  (workerId === VPS_WORKER_ID ? "vps-chatgpt-wake-allowlist.json" : workerId === DELL_WORKER_ID ? "dell-chatgpt-wake-allowlist.json"
     : workerId === PC2_WORKER_ID ? "pc2-chatgpt-wake-allowlist.json"
     : workerId === VMSC_WORKER_ID ? "vmsc-chatgpt-wake-allowlist.json"
     : "chatgpt-wake-dev-allowlist.json");
 const privateKeyFileName = process.env.AI_CORE_DEV_WAKE_PRIVATE_KEY_FILE?.trim() ||
-  (workerId === DELL_WORKER_ID ? "dell-chatgpt-wake-attestation-ed25519.pem"
+  (workerId === VPS_WORKER_ID ? "vps-chatgpt-wake-attestation-ed25519.pem" : workerId === DELL_WORKER_ID ? "dell-chatgpt-wake-attestation-ed25519.pem"
     : workerId === PC2_WORKER_ID ? "pc2-chatgpt-wake-attestation-ed25519.pem"
     : workerId === VMSC_WORKER_ID ? "vmsc-chatgpt-wake-attestation-ed25519.pem"
     : "dev-assistant-attestation-ed25519.pem");
@@ -178,6 +179,7 @@ export function resolveWorkBinding(work, config) {
   }
   const entries = localBindings(config);
   const bound = Object.hasOwn(metadata, "wakeBinding");
+  if (workerId === VPS_WORKER_ID && !bound) throw new Error("VPS worker requires exact nonlegacy binding");
   let selected;
   let wakeBinding;
   if (bound) {
@@ -195,7 +197,7 @@ export function resolveWorkBinding(work, config) {
     selected = entries.find(entry => entry.legacy && entry.enabled && entry.workerId === workerId &&
       entry.ownerChannel === metadata.conversationId && entry.targetConversationId === conversationId);
   }
-  if (!selected) throw new Error("Exact local DEV wake binding not enabled");
+  if (!selected || (workerId === VPS_WORKER_ID && (selected.bindingFingerprint !== wakeBinding.bindingFingerprint || !matches(DIGEST, metadata.vpsWakeConfigRevision)))) throw new Error("Exact local DEV wake binding not enabled");
   if (assistantChallenge(metadata, wakeBinding?.bindingFingerprint) !== challenge) {
     throw new Error("Wake challenge does not match binding");
   }
@@ -205,20 +207,35 @@ export function resolveWorkBinding(work, config) {
 }
 
 function loadRuntime() {
-  const root = path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local"), "AI-Core");
+  const vps = workerId === VPS_WORKER_ID;
+  const root = vps ? "/var/lib/cst-chatgpt-wake" : path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local"), "AI-Core");
   const envFile = process.env.AI_CORE_DEV_WAKE_ENV_FILE?.trim() ||
-    (workerId === DELL_WORKER_ID ? path.join(root, "dell-chatgpt-wake-dev.env") : "");
+    (vps ? path.join(root,"vps-chatgpt-wake-dev.env") : workerId === DELL_WORKER_ID ? path.join(root, "dell-chatgpt-wake-dev.env") : "");
   if (!envFile) throw new Error("AI_CORE_DEV_WAKE_ENV_FILE is required for the Travelintrips bound worker");
   const helper = path.join(root, "dev-chatgpt-wake-once.py");
-  const settings = Object.fromEntries(fs.readFileSync(envFile, "utf8").split(/\r?\n/)
+  // For VPS, refuse symlinks or permissive state/credential files.
+  const secureRead = file => {
+    const fd=fs.openSync(file,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW);
+    try{const st=fs.fstatSync(fd);if(!st.isFile()||st.uid!==process.getuid()||(st.mode&0o077)!==0||st.size>131072)throw new Error("VPS state file unsafe");
+      return fs.readFileSync(fd,"utf8");}finally{fs.closeSync(fd);}
+  };
+  if(vps){const st=fs.lstatSync(root);if(!st.isDirectory()||st.isSymbolicLink()||st.uid!==process.getuid()||(st.mode&0o077)!==0||fs.realpathSync(root)!==root)throw new Error("VPS state directory unsafe");}
+  const settings = Object.fromEntries((vps?secureRead(envFile):fs.readFileSync(envFile, "utf8")).split(/\r?\n/)
     .filter(line => line.trim() && !line.trim().startsWith("#"))
     .map(line => { const n = line.indexOf("="); return [line.slice(0, n), line.slice(n + 1).trim().replace(/^[\"']|[\"']$/g, "")]; }));
   if (settings.AI_CORE_OPENCLAW_CLIENT_ID !== workerId ||
     settings.AI_CORE_BASE_URL?.replace(/\/$/, "") !== "https://dev.cstlogistic.co.id/api" ||
     !settings.AI_CORE_SCOPED_AGENT_TOKEN) throw new Error("Worker config incomplete");
-  if (!fs.existsSync(helper)) throw new Error("Wake helper missing");
+  if (!vps && !fs.existsSync(helper)) throw new Error("Wake helper missing");
 
   const base = settings.AI_CORE_BASE_URL.replace(/\/$/, "");
+  if(vps){
+    if(settings.AI_CORE_VPS_NATIVE_WAKE_ENABLED!=="true"||allowlistFileName!=="vps-chatgpt-wake-allowlist.json"||privateKeyFileName!=="vps-chatgpt-wake-attestation-ed25519.pem")throw new Error("VPS native activation absent");
+    const pid=Number(settings.AI_CORE_VPS_BROWSER_PID),port=Number(settings.AI_CORE_VPS_CDP_PORT);
+    return {root,settings,base,readPairings:()=>JSON.parse(secureRead(path.join(root,allowlistFileName))),
+      vps:{explicitlyEnabled:true,pid,port,receiptDir:path.join(root,"chatgpt-wake-dev-receipts"),privateKeyPath:path.join(root,privateKeyFileName)}};
+  }
+
   const python = settings.AI_CORE_PYTHON?.trim() || (() => {
     const programs = path.join(process.env.LOCALAPPDATA || "", "Programs", "Python");
     if (fs.existsSync(programs)) {
@@ -264,8 +281,10 @@ function helperEnvironment(root, browserProfile) {
 }
 
 export function execute(work, runtime) {
+  if(workerId===VPS_WORKER_ID)throw new Error("VPS requires bound native execution");
   const { root, helper, python } = runtime;
-  const readPairings = runtime.readPairings || (() => JSON.parse(fs.readFileSync(path.join(root, allowlistFileName), "utf8")));
+  if(workerId===VPS_WORKER_ID&&!runtime.readPairings)throw new Error("VPS pairing reader required");
+    const readPairings = runtime.readPairings || (() => JSON.parse(fs.readFileSync(path.join(root, allowlistFileName), "utf8")));
   let context;
   try { context = resolveWorkBinding(work, readPairings()); }
   catch (error) {
@@ -471,7 +490,7 @@ export class BoundClaimLease {
     this.presencePending = true;
     try {
       await this.http(this.runtime, "/ai/agent-runtime/presence/" + encodeURIComponent(workerId) + "/heartbeat",
-        { health: "healthy", version: "dell-wake-executor-3", details: { activeJobs: 1, availableSlots: 0 } },
+        { health: "healthy", version: workerId===VPS_WORKER_ID?"vps-native-wake-executor-1":"dell-wake-executor-3", details: { activeJobs: 1, availableSlots: 0 } },
         { signal: this.abort.signal });
     } catch {
       // Presence's 90s lease is separate. Its success or failure never renews
@@ -666,7 +685,7 @@ async function deliverBoundAnswer(work, runtime, lease, answer) {
       // Durable proof only after exact server receipt verification. No response text or credentials.
       const stageRecord = JSON.stringify({stage: "RESULT_DELIVERED", commandId: work.commandId,
         workerId, responseId: committed.response.id, at: new Date().toISOString()}) + "\n";
-      const auditFd = fs.openSync(path.join(runtime.root, "dell-wake-delivery-evidence.jsonl"), "a", 0o600);
+      const auditFd = fs.openSync(path.join(runtime.root, workerId===VPS_WORKER_ID?"vps-wake-delivery-evidence.jsonl":"dell-wake-delivery-evidence.jsonl"), "a", 0o600);
       try { fs.writeSync(auditFd, stageRecord); fs.fsyncSync(auditFd); }
       finally { fs.closeSync(auditFd); }
       lease.stop();
@@ -689,6 +708,7 @@ export async function executeBoundClaim(work, runtime) {
   let answer;
   let lease;
   try {
+    if(workerId===VPS_WORKER_ID&&!runtime.readPairings)throw new Error("VPS pairing reader required");
     const readPairings = runtime.readPairings || (() => JSON.parse(fs.readFileSync(path.join(runtime.root,
       "dell-chatgpt-wake-allowlist.json"), "utf8")));
     try {
@@ -698,7 +718,11 @@ export async function executeBoundClaim(work, runtime) {
       answer = { ok: false, message: "Bound wake binding mismatch", details: { reason: "binding_mismatch" } };
     }
     lease = await new BoundClaimLease(work, runtime).start();
-    if (context && !answer) {
+    if (context && !answer && workerId === VPS_WORKER_ID) {
+      const {executeVpsNative}=await import("./vps-chatgpt-native-transport.mjs");
+      lease.presenceEnabled=true;void lease.pulsePresence();
+      answer=await executeVpsNative(context,work,runtime,lease);
+    } else if (context && !answer) {
       const run = await runBoundChild(context, work, runtime, lease);
       if (!run.terminationConfirmed) {
         lease.stop();
@@ -732,8 +756,15 @@ export async function executeBoundClaim(work, runtime) {
 
 export async function runWorker() {
   const runtime = loadRuntime();
-  const reconciliationMarker = path.join(runtime.root, 'dell-wake-reconciliation-required.json');
-  const auditLog = path.join(runtime.root, 'dell-wake-reconciliation-audit.jsonl');
+  if(workerId===VPS_WORKER_ID){
+    const rows=localBindings(runtime.readPairings()).filter(r=>!r.legacy&&r.enabled&&r.workerId===workerId);
+    if(rows.length!==1||!matches(DIGEST,rows[0].bindingFingerprint))throw new Error("VPS exact local pairing required");
+    const b=rows[0], {probeVpsNative}=await import("./vps-chatgpt-native-transport.mjs");
+    const session=await probeVpsNative(runtime,{conversationId:b.targetConversationId,wakeBinding:b},null);
+    session.cdp.close();session.controller.abort();
+  }
+  const reconciliationMarker = path.join(runtime.root, workerId===VPS_WORKER_ID?'vps-wake-reconciliation-required.json':'dell-wake-reconciliation-required.json');
+  const auditLog = path.join(runtime.root, workerId===VPS_WORKER_ID?'vps-wake-reconciliation-audit.jsonl':'dell-wake-reconciliation-audit.jsonl');
   function recordIncident(work, reason) {
     const event = {commandId: work.commandId, workerId, reason,
       recordedAt: new Date().toISOString(), status: "RECONCILIATION_REQUIRED"};
@@ -749,7 +780,7 @@ export async function runWorker() {
   while (true) {
     try {
       await request(runtime, "/ai/agent-runtime/presence/" + encodeURIComponent(workerId) + "/heartbeat",
-        { health: "healthy", version: "dell-wake-executor-3" });
+        { health: "healthy", version: workerId===VPS_WORKER_ID?"vps-native-wake-executor-1":"dell-wake-executor-3" });
       const work = await request(runtime, "/ai/agent-runtime/work/claim", { clientId: workerId, leaseSeconds: 300 });
       if (work?.commandId && work?.claimToken) {
         if (record(work.metadata) && Object.hasOwn(work.metadata, "wakeBinding")) {
@@ -762,6 +793,7 @@ export async function runWorker() {
             return;
           }
         } else {
+          if(workerId===VPS_WORKER_ID){recordIncident(work,"unbound_vps_claim");return;}
           let answer;
           try { answer = execute(work, runtime); }
           catch (error) { answer = { ok: false, message: "Worker execution failed", details: { errorType: error?.name || "Error" } }; }

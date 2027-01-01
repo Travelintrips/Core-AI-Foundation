@@ -184,3 +184,24 @@ describe("DEV assistant response attestation", () => {
     })).toEqual({ verified: false, reason: "ATTESTATION_MISSING" });
   });
 });
+
+describe("VPS dedicated bound attestation", () => {
+  it("rejects wrong worker, wrong key, profile mutation and v1 downgrade", () => {
+    const vps = { ...expected, workerId: "openclaw-vps-chatgpt-wake-dev" as const,
+      bindingFingerprint: "d".repeat(64), browserProfile: "vps-dev", claimAttemptDigest: "a".repeat(64), configRevision: "b".repeat(64) };
+    const key = signed({ version: 2, workerId: vps.workerId,
+      keyId: "openclaw-vps-chatgpt-wake-dev-ed25519-v1", challenge: deriveDevAssistantChallenge(vps),
+      bindingFingerprint: vps.bindingFingerprint, browserProfile: vps.browserProfile, claimAttemptDigest: vps.claimAttemptDigest, configRevision: vps.configRevision, nativeProcessEvidenceDigest: "f".repeat(64) });
+    const args = { ...key, expected: vps, notBefore: "2026-10-18T12:00:00.000Z", receivedAt: "2026-10-18T12:00:40.000Z" };
+    expect(verifyDevAssistantAttestation(args).verified).toBe(true);
+    expect(verifyDevAssistantAttestation({ ...args, details: { attestation: { ...key.details.attestation, nativeProcessEvidenceDigest: "e".repeat(64) } } }).verified).toBe(false);
+    expect(verifyDevAssistantAttestation({ ...args, details: { attestation: { ...key.details.attestation, nativeProcessEvidenceDigest: undefined } } }).verified).toBe(false);
+    expect(verifyDevAssistantAttestation({ ...args, publicKeyDerBase64: signed().publicKeyDerBase64 }).verified).toBe(false);
+    expect(verifyDevAssistantAttestation({ ...args, expected: { ...vps, workerId: "openclaw-dell-chatgpt-wake-dev" } }).verified).toBe(false);
+    expect(verifyDevAssistantAttestation({ ...args, expected: { ...vps, browserProfile: "other-dev" } }).verified).toBe(false);
+    expect(verifyDevAssistantAttestation({ ...args, expected: { ...vps, claimAttemptDigest: "e".repeat(64) } }).verified).toBe(false);
+    expect(verifyDevAssistantAttestation({ ...args, expected: { ...vps, configRevision: "e".repeat(64) } }).verified).toBe(false);
+    expect(verifyDevAssistantAttestation({ ...args, expected: { ...vps, claimAttemptDigest: undefined } }).verified).toBe(false);
+    expect(verifyDevAssistantAttestation({ ...args, expected: { ...vps, bindingFingerprint: undefined, browserProfile: undefined } }).verified).toBe(false);
+  });
+});

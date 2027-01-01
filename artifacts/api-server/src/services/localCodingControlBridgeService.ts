@@ -23,7 +23,7 @@ import { lifecycleEventBridgeEnabled, mapPersistedResponseToLifecycleEvent, sign
 import { notifyExternalAgentWork } from "./externalAgentWorkEventService.js";
 import { devContinuityResultFromCommittedCommand, emitDevContinuityWakeResult, isDevContinuityWakeWorker } from "./devContinuityWakeEvents.js";
 import { devAssistantPublicKeyForWorker } from "./devAssistantAttestation.js";
-import { commandMatchesDevWakeTarget, DEV_WAKE_DEFAULT_WORKER, DEV_WAKE_DELL_WORKER, DEV_WAKE_PCHP_WORKER, DEV_WAKE_PC2_WORKER, DEV_WAKE_VMSC_WORKER, loadDevWakeRuntimeConfig, readDevWakeBinding, resolveConfiguredDevWakeTarget, type DevWakeBinding } from "./devChatGptWakeBindingService.js";
+import { commandMatchesDevWakeTarget, DEV_WAKE_DEFAULT_WORKER, DEV_WAKE_DELL_WORKER, DEV_WAKE_PCHP_WORKER, DEV_WAKE_PC2_WORKER, DEV_WAKE_VMSC_WORKER, DEV_WAKE_VPS_WORKER, lockVpsWakeConfiguration, vpsWakeClaimAttemptDigest, loadDevWakeRuntimeConfig, readDevWakeBinding, resolveConfiguredDevWakeTarget, type DevWakeBinding } from "./devChatGptWakeBindingService.js";
 import { verifyDevWakeCommandReceipt } from "./devChatGptWakeEvidenceService.js";
 import {genericClaimNotGpt02RecoverySql,genericClaimNotReservedCandidateSql,
   isQuarantinedGpt02RecoveryMetadata}
@@ -1014,7 +1014,7 @@ export async function getVerifiedMcpHandshakeEvidenceForConversation(
       responseMetadata: row["response_metadata_json"],
       responseCreatedAt: row["response_created_at"],
       acknowledgedAt: row["acknowledged_at"],
-    }, options?.publicKeyDerBase64 ?? devAssistantPublicKeyForWorker(target.workerId) ?? (target.workerId === DEV_WAKE_DELL_WORKER ? config.attestationPublicKeyDerB64 : undefined));
+    }, target.workerId === DEV_WAKE_VPS_WORKER ? devAssistantPublicKeyForWorker(target.workerId) : options?.publicKeyDerBase64 ?? devAssistantPublicKeyForWorker(target.workerId) ?? (target.workerId === DEV_WAKE_DELL_WORKER ? config.attestationPublicKeyDerB64 : undefined));
     if (verified) return verified;
   }
   return null;
@@ -1131,7 +1131,7 @@ export async function claimCodingBridgeCommand(input: {
 
   const batchClaim = deepSeekOneShot && process.env["AI_CORE_DEV_GPT02_DEEPSEEK_BATCH_CLAIM_ENABLED"] === "true";
   // The batch proof is server-derived in the same transaction as the claim.
-  const claimQuery = (proof: Awaited<ReturnType<typeof assertGpt02DeepSeekBatchClaimAdmission>> | null) => sql`
+  const claimQuery = (proof: Awaited<ReturnType<typeof assertGpt02DeepSeekBatchClaimAdmission>> | null, vpsRevision?: string) => sql`
     WITH candidate AS (
       SELECT id, metadata_json ->> 'assignedClientId' AS assigned_client_id
       FROM ai_platform.ai_coding_bridge_commands
@@ -1235,7 +1235,7 @@ export async function claimCodingBridgeCommand(input: {
           'claimLeaseExpiresAt', (NOW() + (${leaseSeconds}::integer * INTERVAL '1 second'))::text,
           'claimedBy', candidate.assigned_client_id,
           'claimedAt', NOW()::text
-        ) || ${proof ? sql`jsonb_build_object('gpt02BatchClaimVerified',true)` : sql`'{}'::jsonb`},
+        ) || ${proof ? sql`jsonb_build_object('gpt02BatchClaimVerified',true)` : sql`'{}'::jsonb`} || ${vpsRevision ? sql`jsonb_build_object('vpsWakeConfigRevision',${vpsRevision}::text)` : sql`'{}'::jsonb`},
         updated_at = NOW()
     FROM candidate
     WHERE command.id = candidate.id
@@ -1251,7 +1251,20 @@ export async function claimCodingBridgeCommand(input: {
       command.status,
       command.received_at
   `;
-  const result = batchClaim ? await db.transaction(async tx => {
+  const result = input.clientId === DEV_WAKE_VPS_WORKER ? await db.transaction(async tx => {
+    const locked = await lockVpsWakeConfiguration(tx);
+    const claimed = await tx.execute(claimQuery(null, locked.revision));
+    const row = claimed.rows?.[0] as Record<string, unknown> | undefined;
+    if (row) {
+      const metadata = row["metadata_json"];
+      const binding = isRecord(metadata) ? readDevWakeBinding(metadata["wakeBinding"]) : null;
+      const target = binding && resolveConfiguredDevWakeTarget(locked.config, binding);
+      if (row["source"] !== "ai-core" || row["command_type"] !== "EXTERNAL_AGENT_WORK" ||
+          !target || target.workerId !== DEV_WAKE_VPS_WORKER || !commandMatchesDevWakeTarget(metadata, target))
+        throw new Error("VPS_WAKE_CLAIM_BINDING_INVALID");
+    }
+    return claimed;
+  }) : batchClaim ? await db.transaction(async tx => {
     const proof = await assertGpt02DeepSeekBatchClaimAdmission(tx, {
       targetCommandId: input.targetCommandId ?? "",
       manifestSha256: process.env["AI_DEV_DEEPSEEK_ONE_SHOT_BATCH_MANIFEST_SHA256"]?.trim() ?? "",
@@ -1332,7 +1345,7 @@ export async function renewCodingBridgeCommandClaim(input: {
     DEFAULT_COMMAND_LEASE_SECONDS,
   );
 
-  const result = await db.execute(sql`
+  const renewalQuery = (vpsRevision?: string) => sql`
     UPDATE ai_platform.ai_coding_bridge_commands
     SET metadata_json = metadata_json || jsonb_build_object(
           'claimLeaseExpiresAt', (NOW() + (${leaseSeconds}::integer * INTERVAL '1 second'))::text
@@ -1343,9 +1356,14 @@ export async function renewCodingBridgeCommandClaim(input: {
       AND command_type <> 'DEV_CONTINUITY_WATCH'
       AND metadata_json ->> 'assignedClientId' = ${input.clientId}::text
       AND metadata_json ->> 'claimToken' = ${input.claimToken}::text
-      AND (metadata_json ->> 'claimLeaseExpiresAt')::timestamptz > NOW()
+      AND (metadata_json ->> 'claimLeaseExpiresAt')::timestamptz > ${vpsRevision ? sql`clock_timestamp()` : sql`NOW()`}
+      AND ${vpsRevision ? sql`metadata_json ->> 'vpsWakeConfigRevision' = ${vpsRevision}::text` : sql`true`}
     RETURNING id
-  `);
+  `;
+  const result = input.clientId === DEV_WAKE_VPS_WORKER ? await db.transaction(async tx => {
+    const locked = await lockVpsWakeConfiguration(tx);
+    return tx.execute(renewalQuery(locked.revision));
+  }) : await db.execute(renewalQuery());
 
   return Boolean(result.rows?.[0]);
 }
@@ -1445,13 +1463,16 @@ export async function completeCodingBridgeCommand(input: {
   if (encoded.length > 64_000) {
     throw new Error("Bridge command result details exceed 64000 bytes");
   }
-  const wakeConfig = (input.clientId === DEV_WAKE_DELL_WORKER || input.clientId === DEV_WAKE_DEFAULT_WORKER || input.clientId === DEV_WAKE_PCHP_WORKER || input.clientId === DEV_WAKE_PC2_WORKER || input.clientId === DEV_WAKE_VMSC_WORKER)
+  const wakeConfig = (input.clientId === DEV_WAKE_DELL_WORKER || input.clientId === DEV_WAKE_DEFAULT_WORKER || input.clientId === DEV_WAKE_PCHP_WORKER || input.clientId === DEV_WAKE_PC2_WORKER || input.clientId === DEV_WAKE_VMSC_WORKER )
     ? await loadDevWakeRuntimeConfig(input.requestHost).catch(() => null) : null;
 
   // Command terminal status and durable response must commit together.
   // If insert fails, the PROCESSING claim remains retryable after rollback.
   let verifiedDeepSeekReview = false;
   const persisted = await db.transaction(async (tx) => {
+  const vpsLocked = input.clientId === DEV_WAKE_VPS_WORKER && (input.status === "COMPLETED" || sopCheckpointIntent !== null)
+    ? await lockVpsWakeConfiguration(tx) : null;
+  const vpsAttempt = vpsLocked ? vpsWakeClaimAttemptDigest(input.commandId, input.claimToken, vpsLocked.revision) : null;
   const result = await tx.execute(sql`
     UPDATE ai_platform.ai_coding_bridge_commands
     SET status = ${verifiedStatus},
@@ -1464,14 +1485,15 @@ export async function completeCodingBridgeCommand(input: {
           'statusCode', ${evidence.statusCode}::text,
           'deliveryCode', ${evidence.deliveryCode}::text,
           'e2eCode', ${evidence.e2eCode}::text
-        ),
+        ) || ${vpsAttempt ? sql`jsonb_build_object('vpsWakeCompletedAttemptDigest', ${vpsAttempt}::text)` : sql`'{}'::jsonb`},
         updated_at = NOW()
     WHERE id = ${input.commandId}::uuid
       AND status = 'PROCESSING'
       AND command_type <> 'DEV_CONTINUITY_WATCH'
       AND metadata_json ->> 'assignedClientId' = ${input.clientId}::text
       AND metadata_json ->> 'claimToken' = ${input.claimToken}::text
-      AND (metadata_json ->> 'claimLeaseExpiresAt')::timestamptz > NOW()
+      AND (metadata_json ->> 'claimLeaseExpiresAt')::timestamptz > ${vpsLocked ? sql`clock_timestamp()` : sql`NOW()`}
+      AND ${vpsLocked ? sql`metadata_json ->> 'vpsWakeConfigRevision' = ${vpsLocked.revision}::text` : sql`true`}
     RETURNING id, task_id, source, command_type, external_command_id, metadata_json, received_at
   `);
     const row = result.rows?.[0] as Record<string, unknown> | undefined;
@@ -1509,13 +1531,14 @@ export async function completeCodingBridgeCommand(input: {
     if (input.status === "COMPLETED" || sopCheckpointIntent !== null) {
       const metadata = row["metadata_json"];
       const wakeBinding = isRecord(metadata) ? readDevWakeBinding(metadata["wakeBinding"]) : null;
-      const mustVerifyWake = input.clientId === DEV_WAKE_DELL_WORKER || wakeBinding !== null;
+      const mustVerifyWake = input.clientId === DEV_WAKE_DELL_WORKER || input.clientId === DEV_WAKE_VPS_WORKER || wakeBinding !== null;
       if (sopCheckpointIntent && !mustVerifyWake) throw new Error("DEV_SOP_CHECKPOINT_WORKER_BINDING_REQUIRED");
       if (mustVerifyWake) {
         const targetId = isRecord(metadata) ? metadata["targetConversationId"] : null;
         const owner = isRecord(metadata) ? metadata["conversationId"] : null;
-        const target = wakeConfig && typeof targetId === "string" && typeof owner === "string"
-          ? resolveConfiguredDevWakeTarget(wakeConfig, {
+        const effectiveWakeConfig = vpsLocked?.config ?? wakeConfig;
+        const target = effectiveWakeConfig && typeof targetId === "string" && typeof owner === "string"
+          ? resolveConfiguredDevWakeTarget(effectiveWakeConfig, {
               ownerChannel: owner,
               targetConversationId: targetId,
               ...(wakeBinding ? { bindingFingerprint: wakeBinding.bindingFingerprint } : {}),

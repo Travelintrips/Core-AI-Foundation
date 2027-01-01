@@ -6,7 +6,7 @@ import {
   type DevContinuityWakeResult,
 } from "./devContinuityWakeEvents.js";
 import { devAssistantPublicKeyForWorker, verifyDevAssistantAttestation } from "./devAssistantAttestation.js";
-import { loadDevWakeRuntimeConfig, readDevWakeBinding, resolveConfiguredDevWakeTarget } from "./devChatGptWakeBindingService.js";
+import { DEV_WAKE_VPS_WORKER, lockVpsWakeConfiguration, loadDevWakeRuntimeConfig, readDevWakeBinding, resolveConfiguredDevWakeTarget } from "./devChatGptWakeBindingService.js";
 
 export const DEV_CONTINUITY_WATCH_TYPE = "DEV_CONTINUITY_WATCH";
 export const DEV_CONTINUITY_MAX_ACTIVE = 32;
@@ -289,7 +289,7 @@ export class DevContinuityWatchRepository {
     });
   }
 
-  private async resultState(current: DevContinuityWatch, result: DevContinuityWakeResult, at: number): Promise<DevContinuityWatch | null> {
+  private async resultState(tx: DevContinuityTransaction, current: DevContinuityWatch, result: DevContinuityWakeResult, at: number): Promise<DevContinuityWatch | null> {
     if (current.commandId !== result.parentWatchCommandId || current.ownerChannel !== result.ownerChannel ||
         current.jobId !== result.jobId || current.wakeEventId !== result.eventId || !isDevContinuityWakeWorker(result.workerId) ||
         (current.wakeCommandId !== null && current.wakeCommandId !== result.childCommandId) ||
@@ -298,15 +298,19 @@ export class DevContinuityWatchRepository {
     const wakeBinding = readDevWakeBinding(result.wakeBinding);
     let bindingAllowed = result.wakeBinding === undefined;
     let boundPublicKey: string | undefined;
-    if (result.workerId === "openclaw-dell-chatgpt-wake-dev" || wakeBinding) {
-      const config = await loadDevWakeRuntimeConfig().catch(() => null);
+    const vps = result.workerId === DEV_WAKE_VPS_WORKER;
+    if (vps || result.workerId === "openclaw-dell-chatgpt-wake-dev" || wakeBinding) {
+      const locked = vps ? await lockVpsWakeConfiguration(tx).catch(() => null) : null;
+      const config = vps ? locked?.config : await loadDevWakeRuntimeConfig().catch(() => null);
       const target = config ? resolveConfiguredDevWakeTarget(config, current) : null;
       bindingAllowed = !!target && target.workerId === result.workerId && (target.wakeBinding
         ? !!wakeBinding && target.wakeBinding.bindingFingerprint === wakeBinding.bindingFingerprint &&
           wakeBinding.ownerChannel === current.ownerChannel && wakeBinding.targetConversationId === current.targetConversationId &&
           wakeBinding.workerId === result.workerId
         : result.wakeBinding === undefined);
-      boundPublicKey = config?.attestationPublicKeyDerB64;
+      if (vps) bindingAllowed = bindingAllowed && !!wakeBinding && !!locked &&
+        locked.revision === result.configRevision && target?.wakeBinding?.browserProfile === wakeBinding.browserProfile;
+      boundPublicKey = result.workerId === "openclaw-dell-chatgpt-wake-dev" ? config?.attestationPublicKeyDerB64 : undefined;
     }
     const confirmed = result.status === "COMPLETED" && details["browserConfirmed"] === true &&
       details["chatgptSubmitted"] === true && details["browserPairingVerified"] === true && details["exitCode"] === 0 &&
@@ -324,6 +328,7 @@ export class DevContinuityWatchRepository {
         checkpointRevision: current.revision,
         workerId: result.workerId,
         ...(wakeBinding ? { bindingFingerprint: wakeBinding.bindingFingerprint, browserProfile: wakeBinding.browserProfile } : {}),
+        ...(vps ? { claimAttemptDigest: result.claimAttemptDigest, configRevision: result.configRevision } : {}),
       },
       notBefore: current.triggeredAt ?? String(current.evidence["detectedAt"] ?? current.lastProgressAt),
       receivedAt: callbackReceivedAt,
@@ -349,7 +354,7 @@ export class DevContinuityWatchRepository {
     return this.withOwner(input.ownerChannel, async tx => {
       const current = await this.select(tx, input.ownerChannel, input.jobId, true);
       if (!current) return null;
-      const next = await this.resultState(current, input, at);
+      const next = await this.resultState(tx, current, input, at);
       return next ? this.save(tx, current, next, at) : null;
     });
   }
@@ -363,7 +368,7 @@ export class DevContinuityWatchRepository {
         JOIN ai_platform.ai_coding_bridge_responses response ON response.command_id = child.id AND response.kind = child.status
         WHERE child.source = 'ai-core' AND child.command_type = 'EXTERNAL_AGENT_WORK'
           AND child.metadata_json ->> 'conversationId' = ${current.ownerChannel}::text
-          AND child.metadata_json ->> 'assignedClientId' IN (${DEV_CONTINUITY_WORKER}::text, ${DEV_DELL_CONTINUITY_WORKER}::text)
+          AND child.metadata_json ->> 'assignedClientId' IN (${DEV_CONTINUITY_WORKER}::text, ${DEV_DELL_CONTINUITY_WORKER}::text, ${DEV_WAKE_VPS_WORKER}::text)
           AND child.metadata_json ->> 'completedBy' = child.metadata_json ->> 'assignedClientId'
           AND child.metadata_json #>> '{devContinuity,parentWatchCommandId}' = ${current.commandId}::text
           AND child.metadata_json #>> '{devContinuity,jobId}' = ${current.jobId}::text
@@ -375,7 +380,7 @@ export class DevContinuityWatchRepository {
       if (record(child) && (child["status"] === "COMPLETED" || child["status"] === "FAILED") && record(child["result_details"])) {
         const event = devContinuityResultFromCommittedCommand({ id: child["id"], source: child["source"], commandType: child["command_type"],
           metadata: child["metadata_json"], authenticatedWorkerId: record(child["metadata_json"]) && typeof child["metadata_json"]["completedBy"] === "string" ? child["metadata_json"]["completedBy"] : "", status: child["status"], details: child["result_details"] });
-        const next = event ? await this.resultState(current, event, at) : null;
+        const next = event ? await this.resultState(tx, current, event, at) : null;
         if (next) current = await this.save(tx, current, next, at);
       }
     }
