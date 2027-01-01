@@ -1,6 +1,5 @@
 import { randomUUID } from "crypto";
 import { isDeepStrictEqual } from "node:util";
-import { buildGpt02DeepSeekReviewCommand } from "./gpt02DeepSeekReviewCommand.js";
 import { and, asc, desc, eq, isNull, sql } from "drizzle-orm";
 import {
   aiCodingBridgeCommandsTable,
@@ -31,7 +30,7 @@ import {genericClaimNotGpt02RecoverySql,genericClaimNotReservedCandidateSql,
   from "./gpt02RecoveryGenericClaimQuarantine.js";
 import { genericClaimNotIssue238QaSql, isReservedIssue238GenericMetadata } from "./issue238GenericBridgeQuarantine.js";
 import { issueVerifiedDevSopCheckpoint, parseDevSopCheckpointIntent } from "./devSopCheckpointIssuer.js";
-import { assertGpt02ReviewPrepareAdmission, gpt02ReviewPrepareAllowed, type Gpt02ReviewPrepareProof, assertGpt02PartialAtomicQueueAdmission, buildGpt02PartialFromVerifiedSop, gpt02PartialFeatureAllowed, type Gpt02AtomicWakeProof } from "./gpt02PersistedPartialCheckpoint.js";
+import { buildGpt02PreparedReviewCommand, assertGpt02ReviewPrepareAdmission, gpt02ReviewPrepareAllowed, type Gpt02ReviewPrepareProof, assertGpt02PartialAtomicQueueAdmission, buildGpt02PartialFromVerifiedSop, gpt02PartialFeatureAllowed, type Gpt02AtomicWakeProof } from "./gpt02PersistedPartialCheckpoint.js";
 import { assertNoSelfAttestedCheckpoint } from "./devCheckpointClaimGuard.js";
 import { codingBridgeTerminalEventPredicate, codingBridgeSignedCheckpointCandidatePredicate } from "./codingBridgeTerminalEventPredicate.js";
 import { configuredDeepSeekOneShotWorkerId, DEEPSEEK_PCHP_WORKER_ID, DEEPSEEK_REVIEW_WORKER_ID, isDeepSeekReviewBinding, verifyDeepSeekReviewAttestation } from "./deepSeekReviewAttestation.js";
@@ -215,7 +214,7 @@ function hasGpt02ReviewMarker(metadata:unknown):boolean {
 }
 
 export async function prepareGpt02DeepSeekReview(proof:Gpt02ReviewPrepareProof){
-  const command=buildGpt02DeepSeekReviewCommand(proof);
+  const command=buildGpt02PreparedReviewCommand(proof);
   return submitCodingBridgeCommand({...command,assignedClientId:command.clientId,commandType:"EXTERNAL_AGENT_WORK",
     authority:{authority:"ai-core",capabilities:["deepseek:review"],role:"advisory-review-only"},gpt02ReviewPrepareProof:proof});
 }
@@ -235,7 +234,8 @@ export async function submitCodingBridgeCommand(input: {
 }) {
   const prepare=input.gpt02ReviewPrepareProof;
   if(prepare && !gpt02ReviewPrepareAllowed())throw new Error("GPT02_REVIEW_PREPARE_DISABLED");
-  if(hasGpt02ReviewMarker(input.metadata)!==Boolean(prepare) || (prepare && input.gpt02AtomicProof))
+  if((input.externalCommandId.toLowerCase().startsWith("deepseek-review-batch:") && !prepare) ||
+     hasGpt02ReviewMarker(input.metadata)!==Boolean(prepare) || (prepare && input.gpt02AtomicProof))
     throw new Error("GPT02_REVIEW_RESERVED_PREPARE_REQUIRED");
   // Recovery cannot be submitted or re-notified by the generic bridge.
   // This guard runs before DB access, existing-command lookup or SSE fanout.
@@ -377,7 +377,7 @@ export async function submitCodingBridgeCommand(input: {
       .limit(1);
     if (!winner) throw new Error("Concurrent bridge command is missing");
     if(prepare){
-      const expected=buildGpt02DeepSeekReviewCommand(prepare);
+      const expected=buildGpt02PreparedReviewCommand(prepare);
       if(winner.taskId!==expected.taskId || winner.instruction!==expected.instruction || winner.commandType!=="EXTERNAL_AGENT_WORK" ||
          !Object.entries(expected.metadata).every(([key,value])=>isDeepStrictEqual((winner.metadataJson as Record<string,unknown>)[key],value)))
         throw new Error("GPT02_REVIEW_PREPARE_COLLISION");

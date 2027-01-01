@@ -74,9 +74,7 @@ export function buildGpt02DeepSeekReviewCommand(input:{
 }
 
 
-// Prepare-only: this contract deliberately does not produce an executable bridge
-// command. Each future batch part requires its own exact authorized pin and
-// durable admission; the existing single-command path must not accept it.
+// Deterministic manifest; building it never queues or dispatches a command.
 const BATCH_PART_BYTES=12000;
 const BATCH_MAX_BYTES=384000;
 const BATCH_MAX_PARTS=40;
@@ -166,4 +164,26 @@ export function verifyGpt02DeepSeekReviewBatch(input:ReviewInput,receipts:readon
   if(!checked||!checked.bindings.every(binding=>verifyDeepSeekReviewAttestation(binding)))return null;
   return {manifestSha256:checked.manifestSha256,aggregateSha256:checked.aggregateSha256,
     decision:checked.decision,verifiedParts:checked.records.length};
+}
+
+// A part is an inert staging candidate; only the signed transactional admission
+// may persist it. Separate exact-command claim authorization remains required.
+export function buildGpt02DeepSeekReviewBatchPartCommand(input:ReviewInput, selection:{manifestSha256:string;partIndex:number}){
+  const plan=buildGpt02DeepSeekReviewBatchPlan(input);
+  const part=plan.parts[selection.partIndex-1];
+  if(selection.manifestSha256!==plan.manifestSha256 || !Number.isInteger(selection.partIndex) || !part || part.index!==selection.partIndex)
+    throw new Error("GPT02_REVIEW_BATCH_PART_DENIED");
+  const {intent,pairing,workerId,browserProfile}=input;
+  const eventId=createHash("sha256").update(["CST-DEV/gpt02/partial-continuation/v1",intent.jobId,String(intent.checkpointRevision)].join("|")).digest("hex");
+  return {source:"ai-core-chat",clientId:workerId,taskId:plan.taskId,externalCommandId:part.externalCommandId,
+    instruction:"DEEPSEEK_REVIEW_BATCH_V1\n"+part.prompt,metadata:{
+      assignedClientId:workerId,explicitWorkerTarget:true,capability:"deepseek:review",reviewType:"ADVISORY_READ_ONLY",
+      devOnly:true,noTools:true,noApi:true,browserProfile,taskId:plan.taskId,sourceSha:plan.sourceSha,headSha:plan.sourceSha,
+      conversationId:pairing.ownerChannel,targetConversationId:pairing.targetConversationId,
+      workflow:"GPT02_PARTIAL_CONTINUATION_V1",correlationId:"gpt02-partial:"+eventId,
+      reviewEvidenceSha256:intent.reviewEvidenceSha256,promptMarker:part.marker,expectedPromptSha256:part.expectedPromptSha256,
+      reviewBatchSha256:plan.manifestSha256,reviewPartIndex:part.index,reviewPartCount:plan.parts.length,
+      reviewPartSha256:part.sha256,reviewPartStart:part.start,reviewPartEnd:part.end,
+      gpt02PartialReview:{intent:{...intent},pairing:{...pairing}},
+    }};
 }

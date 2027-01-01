@@ -8,7 +8,7 @@ import { db } from "@workspace/db";
 import { verifyDevSopCheckpointReceipt } from "./devSopCheckpointIssuer.js";
 import { configuredDeepSeekOneShotWorkerId, verifyPersistedGpt02DeepSeekReview } from "./deepSeekReviewAttestation.js";
 
-import { gpt02ReviewTaskId, gpt02ReviewTaskUuid, buildGpt02DeepSeekReviewCommand, buildGpt02DeepSeekReviewBatchPlan, type Gpt02ReviewEvidence } from "./gpt02DeepSeekReviewCommand.js";
+import { gpt02ReviewTaskId, gpt02ReviewTaskUuid, buildGpt02DeepSeekReviewCommand, buildGpt02DeepSeekReviewBatchPartCommand, buildGpt02DeepSeekReviewBatchPlan, type Gpt02ReviewEvidence } from "./gpt02DeepSeekReviewCommand.js";
 
 export type Gpt02PartialIntent = {
   jobId: string; checkpointRevision: number;
@@ -375,6 +375,7 @@ export async function assertGpt02PartialAtomicQueueAdmission(
 export type Gpt02ReviewPrepareProof={
   intent:Gpt02PartialIntent; pairing:VerifiedGpt02Pairing; evidence:Gpt02ReviewEvidence;
   workerId:string; browserProfile:string;
+  batchPart?:{manifestSha256:string;partIndex:number};
 };
 export function gpt02ReviewPrepareAllowed():boolean{
   return gpt02PartialFeatureAllowed() &&
@@ -384,10 +385,14 @@ export function gpt02ReviewPrepareAllowed():boolean{
     process.env["AI_DISPATCHER_ENABLED"]!=="true" &&
     !process.env["AI_DEV_DEEPSEEK_ONE_SHOT_COMMAND_ID"]?.trim();
 }
+export function buildGpt02PreparedReviewCommand(proof:Gpt02ReviewPrepareProof){
+  if(proof.batchPart){assertBatchPreflightAllowed(proof);return buildGpt02DeepSeekReviewBatchPartCommand(proof,proof.batchPart);}
+  return buildGpt02DeepSeekReviewCommand(proof);
+}
 export async function assertGpt02ReviewPrepareAdmission(executor:CheckpointQueryExecutor,proof:Gpt02ReviewPrepareProof){
   if(!gpt02ReviewPrepareAllowed() || proof.workerId!==configuredDeepSeekOneShotWorkerId())
     throw new Error("GPT02_REVIEW_PREPARE_DISABLED");
-  const command=buildGpt02DeepSeekReviewCommand(proof);
+  const command=buildGpt02PreparedReviewCommand(proof);
   await executor.execute(sql`SET LOCAL lock_timeout = '1000ms'`);
   await executor.execute(sql`LOCK TABLE ai_platform.ai_coding_bridge_commands,
     ai_platform.ai_coding_bridge_responses IN SHARE ROW EXCLUSIVE MODE NOWAIT`);
@@ -407,6 +412,18 @@ export async function assertGpt02ReviewPrepareAdmission(executor:CheckpointQuery
      row["commit_sha"]!==proof.intent.sourceSha ||
      (row["status"]!=="READY_REVIEW" && row["status"]!=="PR_CREATED"))
     throw new Error("GPT02_REVIEW_PREPARE_TASK_DENIED");
+  // No competing manifest or legacy attempt may be staged for this task.
+  // Same-manifest part IDs remain idempotent via the existing unique key.
+  const competing=await executor.execute(sql`
+    SELECT id FROM ai_platform.ai_coding_bridge_commands
+    WHERE task_id=${command.taskId}::uuid AND (
+      (${Boolean(proof.batchPart)}::boolean AND external_command_id LIKE 'deepseek-review:%') OR
+      (external_command_id LIKE 'deepseek-review-batch:%' AND
+       (${proof.batchPart?.manifestSha256??null}::text IS NULL OR
+        metadata_json->>'reviewBatchSha256' IS DISTINCT FROM ${proof.batchPart?.manifestSha256??null}::text))
+    ) LIMIT 1
+  `);
+  if(competing.rows?.length)throw new Error("GPT02_REVIEW_BATCH_COMPETING_ATTEMPT_DENIED");
   return command;
 }
 

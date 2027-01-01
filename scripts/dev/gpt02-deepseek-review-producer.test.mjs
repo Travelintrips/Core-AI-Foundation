@@ -3,12 +3,12 @@ import assert from "node:assert/strict";
 import {createHash,generateKeyPairSync,sign} from "node:crypto";
 import {verifyDeepSeekReviewAttestation as verifyAttestation} from "../../artifacts/api-server/src/services/deepSeekReviewAttestation.ts";
 import {registerHooks} from "node:module";
-import {isDeepSeekChatReviewWork} from "../windows/deepseek-chat-review.mjs";
+import {isDeepSeekChatReviewWork,readDeepSeekBatchPrompt,executeDeepSeekChatReview} from "../windows/deepseek-chat-review.mjs";
 const hook=registerHooks({resolve(specifier,context,nextResolve){
  if(context.parentURL?.endsWith("/gpt02DeepSeekReviewCommand.ts")&&specifier==="./deepSeekReviewAttestation.js")return {url:new URL("./deepSeekReviewAttestation.ts",context.parentURL).href,shortCircuit:true};
  return nextResolve(specifier,context);
 }});
-const {buildGpt02DeepSeekReviewCommand:build,gpt02ReviewEvidenceDigest:digest,gpt02ReviewTaskId,buildGpt02DeepSeekReviewBatchPlan:buildBatch,readGpt02DeepSeekReviewBatchBindings:readBatch,verifyGpt02DeepSeekReviewBatch:verifyBatch}=await import("../../artifacts/api-server/src/services/gpt02DeepSeekReviewCommand.ts");
+const {buildGpt02DeepSeekReviewCommand:build,gpt02ReviewEvidenceDigest:digest,gpt02ReviewTaskId,buildGpt02DeepSeekReviewBatchPlan:buildBatch,buildGpt02DeepSeekReviewBatchPartCommand:buildPart,readGpt02DeepSeekReviewBatchBindings:readBatch,verifyGpt02DeepSeekReviewBatch:verifyBatch}=await import("../../artifacts/api-server/src/services/gpt02DeepSeekReviewCommand.ts");
 hook.deregister();
 const evidence={sourceSha:"a".repeat(40),diff:"diff --git a/synthetic.txt b/synthetic.txt\n--- a/synthetic.txt\n+++ b/synthetic.txt\n@@ -1 +1 @@\n-old\n+new",testEvidence:"Synthetic fixture only: offline test evidence."};
 const intent={jobId:"GPT02-SYNTHETIC",checkpointRevision:17,sourceSha:evidence.sourceSha,reviewEvidenceSha256:digest(evidence),reviewTaskId:"55555555-5555-4555-8555-555555555555",reportSummary:"Synthetic report.",nextStep:"Verify synthetic change."};
@@ -113,4 +113,25 @@ test("batch cryptographic verification detects altered reply and rejects unpinne
  assert.notEqual(changed.aggregateSha256,first.aggregateSha256);
  assert.equal(verifyAttestation({...changed.bindings[0],publicKeyDerBase64}),false);
  assert.equal(verifyBatch(batchInput,receipts),null);
+});
+
+test("batch part producer and OpenClaw adapter agree on exact byte-bound contract",()=>{
+ const p=plan();
+ for(const part of p.parts){
+  const c=buildPart(batchInput,{manifestSha256:p.manifestSha256,partIndex:part.index});
+  const w={...c,commandType:"EXTERNAL_AGENT_WORK"};
+  assert.equal(isDeepSeekChatReviewWork(w),true);
+  assert.deepEqual(readDeepSeekBatchPrompt(w),{marker:part.marker,prompt:part.prompt,promptSha256:part.expectedPromptSha256});
+  for(const patch of [{reviewPartIndex:99},{reviewPartSha256:"f".repeat(64)},{reviewPartEnd:part.end+1},{expectedPromptSha256:"f".repeat(64)},{reviewBatchSha256:"f".repeat(64)}])
+    assert.equal(isDeepSeekChatReviewWork({...w,metadata:{...w.metadata,...patch}}),false);
+  assert.equal(isDeepSeekChatReviewWork({...w,instruction:w.instruction+"tamper"}),false);
+ }
+ assert.throws(()=>buildPart(batchInput,{manifestSha256:"f".repeat(64),partIndex:1}),/PART_DENIED/);
+ assert.throws(()=>buildPart(batchInput,{manifestSha256:p.manifestSha256,partIndex:0}),/PART_DENIED/);
+});
+test("batch adapter refuses browser execution until authorized claim and aggregate callback",async()=>{
+ const p=plan(),c=buildPart(batchInput,{manifestSha256:p.manifestSha256,partIndex:1});
+ let calls=0;
+ const result=await executeDeepSeekChatReview({...c,commandType:"EXTERNAL_AGENT_WORK"},{fetchImpl:async()=>{calls++;throw Error("no browser");},WebSocketImpl:class{}});
+ assert.equal(result.ok,false);assert.equal(result.message,"DEEPSEEK_BATCH_EXECUTION_NOT_AUTHORIZED");assert.equal(calls,0);
 });

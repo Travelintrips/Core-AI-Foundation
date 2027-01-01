@@ -172,7 +172,9 @@ def main():
                 pnpm, "--filter", "@workspace/api-server", "exec", "vitest",
                 "run", "src/routes/__tests__/gpt02-partial-http-pg17-integration.test.ts",
                 "--reporter=dot", "--no-cache",
-                * (["-t", "batch preflight validates large exact evidence"]
+                * (["-t", "batch staging atomically persists exact parts"]
+                   if os.environ.get("CST_GPT02_PG17_BATCH_STAGE_ONLY") == "true" else
+                   ["-t", "batch preflight validates large exact evidence"]
                    if os.environ.get("CST_GPT02_PG17_BATCH_ONLY") == "true" else []),
             ], 180, env=env, cwd=ROOT)
             print("GPT02_HTTP_PG17_TEST_EXIT=" + str(result.returncode),

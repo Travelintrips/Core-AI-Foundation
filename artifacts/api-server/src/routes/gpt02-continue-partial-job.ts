@@ -29,6 +29,8 @@ const prepareReviewBodySchema=z.object({intent:reviewIntentSchema,browserProfile
 
 const batchPreflightBodySchema=prepareReviewBodySchema.extend({evidence:z.object({sourceSha:z.string().regex(/^[a-f0-9]{40}$/),diff:z.string().min(1).max(384000),testEvidence:z.string().min(10).max(2000)}).strict()}).strict();
 
+const batchPartBodySchema=batchPreflightBodySchema.extend({batchPart:z.object({manifestSha256:z.string().regex(/^[a-f0-9]{64}$/),partIndex:z.number().int().min(1).max(40)}).strict()}).strict();
+
 type VerifiedService = { id?: string; name?: string; scopes?: string[] };
 type Target = Awaited<ReturnType<typeof resolveVerifiedDevWakeTarget>>;
 type DispatchResult = Awaited<ReturnType<typeof queueDevBrowserWake>>;
@@ -160,6 +162,36 @@ export function createGpt02ContinuePartialRouter(deps: ContinuePartialDeps) {
   });
 
 
+  // Batch staging reuses the exact same signed transactional command+ACK
+  // path, never the generic submission or notification route.
+  router.post("/prepare-review-batch-part", requireAgentServiceScope("agent:work"),async(req,res)=>{
+    res.setHeader("Cache-Control","no-store");
+    if(req.hostname!==DEV_HOST || process.env["NODE_ENV"]==="production" || process.env["APP_ENV"]!=="development"){
+      res.status(403).json({error:"GPT02_DEV_ONLY"});return;
+    }
+    const service=res.locals["aiAgentService"] as VerifiedService | undefined;
+    if(service?.name!==PRINCIPAL_TOKEN_NAME || !service.id || !service.scopes?.includes("agent:work")){
+      res.status(403).json({error:"OPENCLAW_VPS_SERVICE_TOKEN_REQUIRED"});return;
+    }
+    if(process.env["AI_CORE_DEV_GPT02_DEEPSEEK_BATCH_PREPARE_ENABLED"]!=="true" || !gpt02ReviewPrepareAllowed() || !deps.prepareReview){
+      res.status(409).json({error:"GPT02_REVIEW_BATCH_PREPARE_DISABLED",prepared:false});return;
+    }
+    const parsed=batchPartBodySchema.safeParse(req.body??{});
+    const workerId=configuredDeepSeekOneShotWorkerId();
+    if(!parsed.success || !workerId || !isDeepSeekReviewBinding(workerId,parsed.data.browserProfile)){
+      res.status(400).json({error:"GPT02_REVIEW_BATCH_PART_INVALID",prepared:false});return;
+    }
+    try{
+      const target=await deps.resolveTarget();
+      if(!target.wakeBinding || target.workerId!==DEV_WAKE_DELL_WORKER || target.wakeBinding.accountAlias!==ACCOUNT_ALIAS){
+        res.status(409).json({error:"VERIFIED_GPT02_DELL_SESSION_REQUIRED",prepared:false});return;
+      }
+      const pairing={ownerChannel:target.ownerChannel,targetConversationId:target.targetConversationId,workerId:target.workerId,bindingFingerprint:target.wakeBinding.bindingFingerprint};
+      const result=await deps.prepareReview({...parsed.data,pairing,workerId});
+      res.status(result.created?202:200).json({prepared:true,alreadyPrepared:!result.created,commandId:result.command.id,dispatched:false,officialReceipt:false});
+    }catch{res.status(409).json({error:"GPT02_REVIEW_BATCH_PART_DENIED",prepared:false});}
+  });
+
   // Read-only manifest validation: never prepares/queues a bridge command.
   router.post("/preflight-review-batch", requireAgentServiceScope("agent:work"),async(req,res)=>{
     res.setHeader("Cache-Control","no-store");
@@ -216,6 +248,10 @@ export function createGpt02ContinuePartialRouter(deps: ContinuePartialDeps) {
         res.status(409).json({error:"DEEPSEEK_REVIEW_RESULT_NOT_FOUND",queued:false});return;
       }
       const command=state["command"], metadata=command["metadataJson"] as Record<string,unknown>;
+      // A part receipt cannot wake GPT or masquerade as the aggregate.
+      if(typeof command["externalCommandId"]==="string" && command["externalCommandId"].startsWith("deepseek-review-batch:")){
+        res.status(409).json({error:"GPT02_REVIEW_BATCH_AGGREGATE_REQUIRED",queued:false});return;
+      }
       const context=metadata["gpt02PartialReview"];
       const intentResult=reviewIntentSchema.safeParse(isRecord(context)?context["intent"]:null);
       const pairingResult=reviewPairingSchema.safeParse(isRecord(context)?context["pairing"]:null);

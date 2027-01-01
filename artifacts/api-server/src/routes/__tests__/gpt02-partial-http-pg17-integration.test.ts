@@ -64,7 +64,7 @@ import {
 } from "../../services/gpt02PersistedPartialCheckpoint.js";
 import { createGpt02ContinuePartialRouter } from "../gpt02-continue-partial-job.js";
 import { prepareGpt02DeepSeekReview, submitCodingBridgeCommand } from "../../services/localCodingControlBridgeService.js";
-import { gpt02ReviewEvidenceDigest } from "../../services/gpt02DeepSeekReviewCommand.js";
+import { gpt02ReviewEvidenceDigest, buildGpt02DeepSeekReviewBatchPlan } from "../../services/gpt02DeepSeekReviewCommand.js";
 
 const pairing: VerifiedGpt02Pairing = {
   ownerChannel:owner,targetConversationId,workerId:worker,bindingFingerprint,
@@ -316,6 +316,36 @@ suite("GPT02 local HTTP to real SQL and Ed25519 verifier",()=>{
     }finally{vi.unstubAllEnvs();}
   });
 
+
+  it("batch staging atomically persists exact parts and one ACK each in PG17",async()=>{
+    const flags={APP_ENV:"development",NODE_ENV:"test",AI_CORE_DEV_GPT02_DEEPSEEK_REVIEW_FIRST_ENABLED:"true",
+      AI_CORE_DEV_GPT02_DEEPSEEK_PREPARE_ENABLED:"true",AI_CORE_DEV_GPT02_DEEPSEEK_BATCH_PREPARE_ENABLED:"true",
+      AI_DEV_SAFE_WORKERS_ENABLED:"false",AI_DISPATCHER_ENABLED:"false",AI_DEV_DEEPSEEK_ONE_SHOT_WORKER_ID:"openclaw-pc-worker-dev",AI_DEV_DEEPSEEK_ONE_SHOT_COMMAND_ID:""};
+    for(const [name,value] of Object.entries(flags))vi.stubEnv(name,value);
+    try{
+      const sourceSha="a".repeat(40),reviewTaskId="55555555-5555-4555-8555-555555555555";
+      const evidence={sourceSha,diff:"diff --git a/synthetic.txt b/synthetic.txt\n--- a/synthetic.txt\n+++ b/synthetic.txt\n@@ -1 +1 @@\n-old\n+"+"x".repeat(24500),testEvidence:"Synthetic PG17 fixture only; no provider call."};
+      const intent={...newIntent("GPT02-BATCH-STAGE-PG17",22),sourceSha,reviewTaskId,reviewEvidenceSha256:gpt02ReviewEvidenceDigest(evidence)};
+      const {app,enqueue}=httpRig();
+      await insertSignedCheckpoint(intent);
+      const plan=buildGpt02DeepSeekReviewBatchPlan({intent,pairing,evidence,workerId:"openclaw-pc-worker-dev",browserProfile:"deepseek-dev"});
+      const call=(partIndex:number,manifestSha256=plan.manifestSha256,requestIntent=intent)=>request(app).post(route+"/prepare-review-batch-part").set(headers).send({intent:requestIntent,evidence,browserProfile:"deepseek-dev",batchPart:{partIndex,manifestSha256}});
+      expect((await call(1,"f".repeat(64))).status).toBe(409);
+      for(const part of plan.parts){
+        const response=await call(part.index);expect(response.status).toBe(202);
+        expect(response.body).toMatchObject({prepared:true,dispatched:false,officialReceipt:false});
+        const row=await pool.query("SELECT c.status,c.external_command_id,c.metadata_json->>'expectedPromptSha256' AS prompt_hash,(SELECT count(*)::int FROM ai_platform.ai_coding_bridge_responses r WHERE r.command_id=c.id AND r.kind='ACK') AS ack_count FROM ai_platform.ai_coding_bridge_commands c WHERE c.id=$1",[response.body.commandId]);
+        expect(row.rows[0]).toMatchObject({status:"RECEIVED",external_command_id:part.externalCommandId,prompt_hash:part.expectedPromptSha256,ack_count:1});
+        await expect(submitCodingBridgeCommand({source:"ai-core-chat",externalCommandId:part.externalCommandId,instruction:"Synthetic reserved prefix probe"})).rejects.toThrow();
+      }
+      const newer={...intent,checkpointRevision:23};await insertSignedCheckpoint(newer);
+      const competing=buildGpt02DeepSeekReviewBatchPlan({intent:newer,pairing,evidence,workerId:"openclaw-pc-worker-dev",browserProfile:"deepseek-dev"});
+      expect((await call(1,competing.manifestSha256,newer)).status).toBe(409);
+      const count=await pool.query("SELECT count(*)::int AS n FROM ai_platform.ai_coding_bridge_commands WHERE task_id=$1 AND external_command_id LIKE 'deepseek-review-batch:%'",[reviewTaskId]);
+      expect(count.rows[0].n).toBe(plan.parts.length);
+      expect(enqueue).not.toHaveBeenCalled();expect(stagedEffects.notify).not.toHaveBeenCalled();expect(stagedEffects.publish).not.toHaveBeenCalled();expect(stagedEffects.start).not.toHaveBeenCalled();
+    }finally{vi.unstubAllEnvs();}
+  });
 
   it("batch preflight validates large exact evidence against signed task in read-only PG17",async()=>{
     const flags={APP_ENV:"development",NODE_ENV:"test",AI_CORE_DEV_GPT02_DEEPSEEK_REVIEW_FIRST_ENABLED:"true",
