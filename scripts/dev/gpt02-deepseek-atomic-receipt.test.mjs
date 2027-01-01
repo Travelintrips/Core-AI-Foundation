@@ -17,7 +17,7 @@ const {issueVerifiedDevSopCheckpoint}=await import("../../artifacts/api-server/s
 const {gpt02ReviewTaskId,gpt02ReviewEvidenceDigest}=await import("../../artifacts/api-server/src/services/gpt02DeepSeekReviewCommand.ts");
 hook.deregister();
 const {gpt02PartialDigest,gpt02PartialWakeEventId,verifyPersistedGpt02PartialCheckpoint,buildGpt02PartialFromVerifiedSop,assertGpt02PartialAtomicQueueAdmission,assertGpt02ReviewPrepareAdmission}=svc;
-const keys=["APP_ENV","NODE_ENV","AI_CORE_DEV_GPT02_SIGNED_PARTIAL_WAKE_ENABLED","AI_CORE_DEV_CHECKPOINT_PRIVATE_KEY_PKCS8_DER_B64","AI_CORE_DEV_GPT02_DEEPSEEK_REVIEW_FIRST_ENABLED","AI_DEV_DEEPSEEK_ONE_SHOT_WORKER_ID","AI_CORE_DEV_GPT02_DEEPSEEK_PREPARE_ENABLED","AI_DEV_DEEPSEEK_ONE_SHOT_COMMAND_ID","AI_DEV_SAFE_WORKERS_ENABLED","AI_DISPATCHER_ENABLED"];
+const keys=["APP_ENV","NODE_ENV","AI_CORE_DEV_GPT02_SIGNED_PARTIAL_WAKE_ENABLED","AI_CORE_DEV_CHECKPOINT_PRIVATE_KEY_PKCS8_DER_B64","AI_CORE_DEV_GPT02_DEEPSEEK_REVIEW_FIRST_ENABLED","AI_DEV_DEEPSEEK_ONE_SHOT_WORKER_ID","AI_CORE_DEV_GPT02_DEEPSEEK_PREPARE_ENABLED","AI_DEV_DEEPSEEK_ONE_SHOT_COMMAND_ID","AI_DEV_SAFE_WORKERS_ENABLED","AI_DISPATCHER_ENABLED","AI_CORE_DEV_GPT02_DEEPSEEK_BATCH_PREPARE_ENABLED"];
 const sha=x=>createHash("sha256").update(x).digest("hex");
 const pairing={ownerChannel:"ai-engine-oauth:"+"a".repeat(64),targetConversationId:"c816f67b-d56b-4c27-8391-44c082c7e6a1",workerId:"openclaw-dell-chatgpt-wake-dev",bindingFingerprint:"b".repeat(64)};
 function fixture(t,{reviewFirst=false,sourceBound=true}={}){
@@ -102,4 +102,18 @@ test("task ID is signed, not merely a caller-provided UUID",t=>{
   assert.equal(verifyPersistedGpt02PartialCheckpoint({...f.intent,reviewTaskId},pairing,f.row,{nowMs:f.now,issuerPrivateKeyDerBase64:f.key}),false);
   assert.equal(buildGpt02PartialFromVerifiedSop({...f.sop,reviewTaskId},pairing),null);
  }
+});
+
+test("batch preflight accepts only signed checkpoint and real task binding and performs reads only",async t=>{
+ const f=fixture(t,{reviewFirst:true}),proof={intent:f.intent,pairing,evidence:f.evidence,workerId:f.review.workerId,browserProfile:f.review.browserProfile};
+ Object.assign(process.env,{AI_CORE_DEV_GPT02_DEEPSEEK_PREPARE_ENABLED:"true",AI_CORE_DEV_GPT02_DEEPSEEK_BATCH_PREPARE_ENABLED:"true",AI_DEV_SAFE_WORKERS_ENABLED:"false",AI_DISPATCHER_ENABLED:"false"});
+ delete process.env.AI_DEV_DEEPSEEK_ONE_SHOT_COMMAND_ID;
+ const calls=[];let task={id:f.review.taskId,repository:"Travelintrips/Core-AI-Foundation",commit_sha:f.intent.sourceSha,status:"PR_CREATED"};
+ const tx={execute:async query=>{calls.push(query.text);assert.match(query.text,/^\s*SELECT/);return {rows:query.text.includes("SELECT r.command_id")?[f.row]:[task]};}};
+ const result=await svc.assertGpt02DeepSeekReviewBatchPreflight(tx,proof);assert.equal(result.parts.length,1);assert.equal(result.sourceSha,f.intent.sourceSha);assert.equal(calls.length,2);
+ task={...task,commit_sha:"f".repeat(40)};await assert.rejects(svc.assertGpt02DeepSeekReviewBatchPreflight(tx,proof),/TASK_DENIED/);
+ task={...task,commit_sha:f.intent.sourceSha,status:"COMPLETED"};await assert.rejects(svc.assertGpt02DeepSeekReviewBatchPreflight(tx,proof),/TASK_DENIED/);
+ await assert.rejects(svc.assertGpt02DeepSeekReviewBatchPreflight(tx,{...proof,intent:{...f.intent,checkpointRevision:f.intent.checkpointRevision+1}}),/CHECKPOINT_DENIED/);
+ const before=calls.length;delete process.env.AI_CORE_DEV_GPT02_DEEPSEEK_BATCH_PREPARE_ENABLED;
+ await assert.rejects(svc.assertGpt02DeepSeekReviewBatchPreflight(tx,proof),/PREPARE_DISABLED/);assert.equal(calls.length,before);
 });

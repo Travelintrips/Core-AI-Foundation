@@ -8,7 +8,7 @@ import { db } from "@workspace/db";
 import { verifyDevSopCheckpointReceipt } from "./devSopCheckpointIssuer.js";
 import { configuredDeepSeekOneShotWorkerId, verifyPersistedGpt02DeepSeekReview } from "./deepSeekReviewAttestation.js";
 
-import { gpt02ReviewTaskId, gpt02ReviewTaskUuid, buildGpt02DeepSeekReviewCommand, type Gpt02ReviewEvidence } from "./gpt02DeepSeekReviewCommand.js";
+import { gpt02ReviewTaskId, gpt02ReviewTaskUuid, buildGpt02DeepSeekReviewCommand, buildGpt02DeepSeekReviewBatchPlan, type Gpt02ReviewEvidence } from "./gpt02DeepSeekReviewCommand.js";
 
 export type Gpt02PartialIntent = {
   jobId: string; checkpointRevision: number;
@@ -408,4 +408,37 @@ export async function assertGpt02ReviewPrepareAdmission(executor:CheckpointQuery
      (row["status"]!=="READY_REVIEW" && row["status"]!=="PR_CREATED"))
     throw new Error("GPT02_REVIEW_PREPARE_TASK_DENIED");
   return command;
+}
+
+/** Read-only batch preflight. A snapshot is not a dispatch grant. */
+function assertBatchPreflightAllowed(proof:Gpt02ReviewPrepareProof){
+  if(!gpt02ReviewPrepareAllowed() ||
+     process.env["AI_CORE_DEV_GPT02_DEEPSEEK_BATCH_PREPARE_ENABLED"]!=="true" ||
+     proof.workerId!==configuredDeepSeekOneShotWorkerId())
+    throw new Error("GPT02_REVIEW_BATCH_PREPARE_DISABLED");
+}
+export async function assertGpt02DeepSeekReviewBatchPreflight(tx:CheckpointQueryExecutor,proof:Gpt02ReviewPrepareProof){
+    assertBatchPreflightAllowed(proof);
+    const plan=buildGpt02DeepSeekReviewBatchPlan(proof);
+    if(!await verifyCurrentGpt02Partial(tx,proof.intent,proof.pairing))
+      throw new Error("GPT02_REVIEW_BATCH_CHECKPOINT_DENIED");
+    const task=await tx.execute(sql`
+      SELECT id::text AS id, repository, commit_sha, status
+      FROM ai_platform.ai_coding_tasks WHERE id=${plan.taskId}::uuid
+    `);
+    const row=task.rows?.[0];
+    if(task.rows?.length!==1 || !record(row) || row["id"]!==plan.taskId ||
+       row["repository"]!=="Travelintrips/Core-AI-Foundation" || row["commit_sha"]!==plan.sourceSha ||
+       (row["status"]!=="READY_REVIEW" && row["status"]!=="PR_CREATED"))
+      throw new Error("GPT02_REVIEW_BATCH_TASK_DENIED");
+    return {manifestSha256:plan.manifestSha256,sourceSha:plan.sourceSha,
+      sourceDiffSha256:plan.sourceDiffSha256,sourceDiffBytes:plan.sourceDiffBytes,
+      parts:plan.parts.map(p=>({index:p.index,start:p.start,end:p.end,sha256:p.sha256,expectedPromptSha256:p.expectedPromptSha256}))};
+}
+export async function readGpt02DeepSeekReviewBatchPreflight(proof:Gpt02ReviewPrepareProof){
+  assertBatchPreflightAllowed(proof);
+  return db.transaction(async tx=>{
+    await tx.execute(sql`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY`);
+    return assertGpt02DeepSeekReviewBatchPreflight(tx,proof);
+  });
 }

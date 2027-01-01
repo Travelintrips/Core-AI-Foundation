@@ -59,7 +59,7 @@ import { db, pool } from "@workspace/db";
 import { issueVerifiedDevSopCheckpoint } from "../../services/devSopCheckpointIssuer.js";
 import {
   buildGpt02PartialFromVerifiedSop, gpt02PartialDigest,
-  readVerifiedGpt02PartialFromDb, assertGpt02PartialAtomicQueueAdmission,
+  readVerifiedGpt02PartialFromDb, assertGpt02PartialAtomicQueueAdmission, readGpt02DeepSeekReviewBatchPreflight,
   type Gpt02PartialIntent, type VerifiedGpt02Pairing,
 } from "../../services/gpt02PersistedPartialCheckpoint.js";
 import { createGpt02ContinuePartialRouter } from "../gpt02-continue-partial-job.js";
@@ -156,7 +156,7 @@ suite("GPT02 local HTTP to real SQL and Ed25519 verifier",()=>{
       commandId:randomUUID(),clientId:worker,created:true,
     }));
     const app=express();
-    app.use(express.json());
+    app.use(express.json({limit:"1mb"}));
     app.use(route,createGpt02ContinuePartialRouter({
       resolveTarget:async()=>({
         ownerChannel:owner,targetConversationId,workerId:worker,
@@ -165,6 +165,7 @@ suite("GPT02 local HTTP to real SQL and Ed25519 verifier",()=>{
       readTrustedCheckpoint:readVerifiedGpt02PartialFromDb,
       enqueue:enqueue as never,
       prepareReview:prepareGpt02DeepSeekReview,
+      preflightBatch:readGpt02DeepSeekReviewBatchPreflight,
     }));
     return {app,enqueue};
   }
@@ -315,4 +316,30 @@ suite("GPT02 local HTTP to real SQL and Ed25519 verifier",()=>{
     }finally{vi.unstubAllEnvs();}
   });
 
+
+  it("batch preflight validates large exact evidence against signed task in read-only PG17",async()=>{
+    const flags={APP_ENV:"development",NODE_ENV:"test",AI_CORE_DEV_GPT02_DEEPSEEK_REVIEW_FIRST_ENABLED:"true",
+      AI_CORE_DEV_GPT02_DEEPSEEK_PREPARE_ENABLED:"true",AI_CORE_DEV_GPT02_DEEPSEEK_BATCH_PREPARE_ENABLED:"true",
+      AI_DEV_SAFE_WORKERS_ENABLED:"false",AI_DISPATCHER_ENABLED:"false",AI_DEV_DEEPSEEK_ONE_SHOT_WORKER_ID:"openclaw-pc-worker-dev",AI_DEV_DEEPSEEK_ONE_SHOT_COMMAND_ID:""};
+    for(const [name,value] of Object.entries(flags))vi.stubEnv(name,value);
+    try{
+      const sourceSha="a".repeat(40),reviewTaskId="55555555-5555-4555-8555-555555555555";
+      const evidence={sourceSha,diff:"diff --git a/synthetic.txt b/synthetic.txt\n--- a/synthetic.txt\n+++ b/synthetic.txt\n@@ -1 +1 @@\n-old\n+"+"x".repeat(253500),testEvidence:"Synthetic PG17 fixture only; no provider call."};
+      const intent={...newIntent("GPT02-BATCH-PREFLIGHT-PG17",21),sourceSha,reviewTaskId,reviewEvidenceSha256:gpt02ReviewEvidenceDigest(evidence)};
+      await insertSignedCheckpoint(intent);
+      const {app,enqueue}=httpRig();
+      const call=(body:object)=>request(app).post(route+"/preflight-review-batch").set(headers).send(body);
+      const count=async()=>Number((await pool.query("SELECT COUNT(*)::int AS n FROM ai_platform.ai_coding_bridge_commands WHERE source='ai-core-chat'")).rows[0].n);
+      const before=await count(),body={intent,evidence,browserProfile:"deepseek-dev"};
+      const response=await call(body);expect(response.status).toBe(200);
+      expect(response.body).toMatchObject({preflightVerified:true,queued:false,prepared:false,dispatched:false,officialReceipt:false});
+      expect(response.body.manifest.parts.length).toBeGreaterThan(20);
+      expect(response.body.manifest.sourceDiffSha256).toBe(createHash("sha256").update(evidence.diff).digest("hex"));
+      expect((await call({...body,evidence:{...evidence,diff:evidence.diff+"tampered"}})).status).toBe(409);
+      const wrong={...intent,jobId:"GPT02-BATCH-WRONG-TASK-PG17",reviewTaskId:"66666666-6666-4666-8666-666666666666"};
+      await insertSignedCheckpoint(wrong);expect((await call({...body,intent:wrong})).status).toBe(409);
+      expect(await count()).toBe(before);expect(enqueue).not.toHaveBeenCalled();
+      expect(stagedEffects.notify).not.toHaveBeenCalled();expect(stagedEffects.publish).not.toHaveBeenCalled();expect(stagedEffects.start).not.toHaveBeenCalled();
+    }finally{vi.unstubAllEnvs();}
+  });
 });
