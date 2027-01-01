@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { describeRequestFailure, shouldRetryResultDelivery, resultDeliveryOutcome } from './deepseek-transport-diagnostics.mjs';
 import { createOpenClawWorkLeaseHeartbeat } from '../../deploy/ai-workers/openclaw-work-lease.mjs';
 import { executeDeepSeekChatReview, isDeepSeekChatReviewWork } from './deepseek-chat-review.mjs';
 const workerId = (process.env.AI_CORE_OPENCLAW_REVIEW_WORKER_ID || 'openclaw-pc-worker-dev').trim();
@@ -35,13 +36,13 @@ const base = configuredBase;
 const node = path.join(process.env.LOCALAPPDATA, 'OpenClaw','deps','portable-node','node.exe');
 const entry = path.join(process.env.LOCALAPPDATA, 'OpenClaw','deps','portable-node','node_modules','openclaw-known-good-20260909','dist','index.js');
 async function request(route, payload) {
- const response = await fetch(base + route, { method:'POST', headers:{Authorization:'Bearer ' + settings.AI_CORE_SCOPED_AGENT_TOKEN,'content-type':'application/json'}, body:JSON.stringify(payload), signal:AbortSignal.timeout(20000) });
+ const response = await fetch(base + route, { method:'POST', headers:{Authorization:'Bearer ' + settings.AI_CORE_SCOPED_AGENT_TOKEN,'content-type':'application/json'}, body:JSON.stringify(payload), redirect:'manual', signal:AbortSignal.timeout(20000) });
  if (response.status === 204) return null;
- if (!response.ok) throw Error('AI Core HTTP ' + response.status);
+ if (!response.ok) throw Object.assign(Error('AI_CORE_HTTP_FAILURE'),{httpStatus:response.status});
  return response.json();
 }
 async function requestResponse(route, init) {
- return fetch(base + route, { ...init, headers:{Authorization:'Bearer ' + settings.AI_CORE_SCOPED_AGENT_TOKEN,'content-type':'application/json',...(init?.headers||{})}, signal:AbortSignal.timeout(15000) });
+ return fetch(base + route, { ...init, headers:{Authorization:'Bearer ' + settings.AI_CORE_SCOPED_AGENT_TOKEN,'content-type':'application/json',...(init?.headers||{})}, redirect:'manual', signal:AbortSignal.timeout(15000) });
 }
 function readCstDevelopmentSop(work) {
  const metadata = work.metadata;
@@ -259,19 +260,20 @@ while (true) {
      reviewAbortController = new AbortController();
      workHeartbeat = createOpenClawWorkLeaseHeartbeat({
       work, clientId:workerId, request:requestResponse,
-      onLeaseLost:(reason)=>{ reviewAbortController.abort(); console.log('DeepSeek review lease lost '+work.commandId+' '+reason); },
-      onError:(error)=>console.log('DeepSeek review heartbeat error '+String(error?.message||error).slice(0,120)),
+      onLeaseLost:()=>{ reviewAbortController.abort(); console.log('DeepSeek review lease lost '+work.commandId); },
+      onError:(error)=>console.log('DeepSeek review heartbeat error '+describeRequestFailure(error)),
      });
      const heartbeatStart = await workHeartbeat.start();
      if (heartbeatStart.status !== 'renewed' || workHeartbeat.leaseLost) {
       console.log('DeepSeek review not started because claim lease is not verified '+work.commandId);
-      if (workHeartbeat.leaseLost) { if (oneShotTarget) break; continue; }
+      if (workHeartbeat.leaseLost) { process.exitCode=1; if (oneShotTarget) break; continue; }
       answer = {ok:false,message:'DEEPSEEK_REVIEW_LEASE_RENEWAL_NOT_CONFIRMED',details:{reason:'initial_claim_renewal_failed'}};
      }
     }
     if (!answer) answer = await execute(work, { signal:reviewAbortController?.signal, isLeaseValid:() => workHeartbeat?.leaseValid === true });
     if (workHeartbeat?.leaseLost) {
      console.log('DeepSeek review result suppressed after lease loss '+work.commandId);
+     process.exitCode=1;
      if (oneShotTarget) break;
      continue;
     }
@@ -292,16 +294,19 @@ while (true) {
        delivered = true;
        break;
      } catch(error) {
-       console.log('result delivery attempt '+attempt+' failed: '+error.name+' '+String(error.message).slice(0,80));
+       console.log('result delivery attempt '+attempt+' failed: '+describeRequestFailure(error));
+       if(!shouldRetryResultDelivery(error))break;
        if(attempt<8) await new Promise(resolve=>setTimeout(resolve,Math.min(attempt*2500,15000)));
      }
    }
-   if(!delivered) console.log('UNDELIVERED '+work.commandId+' -- requires claim recovery; do not silently claim completed');
-   console.log('reported command '+work.commandId);
+   const delivery=resultDeliveryOutcome(delivered,work.commandId);
+   console.log(delivery.marker);
+   if(delivery.exitCode!==0)process.exitCode=delivery.exitCode;
   }
   if (oneShotTarget) break;
  } catch(err) {
-  console.log('worker cycle error '+err.name+' '+String(err.message).slice(0,100));
+  console.log('worker cycle error '+describeRequestFailure(err));
+  process.exitCode=1;
   if (oneShotTarget) break;
  }
  if (oneShotTarget) break;
