@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { z } from "zod";
 import { requireAgentServiceScope } from "../middleware/agentServiceAuth.js";
+import { configuredDeepSeekOneShotWorkerId, verifyPersistedGpt02DeepSeekReview } from "../services/deepSeekReviewAttestation.js";
 import { DEV_WAKE_DELL_WORKER } from "../services/devChatGptWakeBindingService.js";
 import { queueDevBrowserWake, resolveVerifiedDevWakeTarget } from "../services/devChatGptWakeService.js";
 import { gpt02PartialWakeEventId, readVerifiedGpt02PartialFromDb, type Gpt02PartialIntent, type VerifiedGpt02Pairing } from "../services/gpt02PersistedPartialCheckpoint.js";
@@ -19,6 +20,11 @@ const bodySchema = z.object({
   nextStep: z.string().trim().min(8).max(450).refine(noControl),
 }).strict();
 
+const isRecord=(value:unknown):value is Record<string,unknown>=>value!==null&&typeof value==="object"&&!Array.isArray(value);
+const callbackBodySchema=z.object({reviewCommandId:z.string().uuid(),reviewResponseId:z.string().uuid()}).strict();
+const reviewIntentSchema=bodySchema.pick({jobId:true,checkpointRevision:true,reportSummary:true,nextStep:true}).extend({sourceSha:z.string().regex(/^[a-f0-9]{40}$/)}).strict();
+const reviewPairingSchema=z.object({ownerChannel:z.string().min(1).max(200),targetConversationId:z.string().regex(/^[A-Za-z0-9-]{30,64}$/),workerId:z.literal(DEV_WAKE_DELL_WORKER),bindingFingerprint:z.string().regex(/^[a-f0-9]{64}$/i)}).strict();
+
 type VerifiedService = { id?: string; name?: string; scopes?: string[] };
 type Target = Awaited<ReturnType<typeof resolveVerifiedDevWakeTarget>>;
 type DispatchResult = Awaited<ReturnType<typeof queueDevBrowserWake>>;
@@ -26,6 +32,7 @@ export type ContinuePartialDeps = {
   resolveTarget: () => Promise<Target>;
   readTrustedCheckpoint: (intent: Gpt02PartialIntent, pairing: VerifiedGpt02Pairing) => Promise<boolean>;
   enqueue: (input: Parameters<typeof queueDevBrowserWake>[0]) => Promise<DispatchResult>;
+  readReviewResult?: (commandId:string)=>Promise<unknown>;
 };
 
 export function createGpt02ContinuePartialRouter(deps: ContinuePartialDeps) {
@@ -48,6 +55,9 @@ export function createGpt02ContinuePartialRouter(deps: ContinuePartialDeps) {
     // No persisted signed checkpoint means NO ChatGPT wake, even for a scoped worker.
     if (process.env["AI_CORE_DEV_GPT02_SIGNED_PARTIAL_WAKE_ENABLED"] !== "true") {
       res.status(409).json({error:"SIGNED_PARTIAL_CONTINUATION_DEFAULT_OFF",queued:false});return;
+    }
+    if(process.env["AI_CORE_DEV_GPT02_DEEPSEEK_REVIEW_FIRST_ENABLED"]==="true"){
+      res.status(409).json({error:"GPT02_SIGNED_REVIEW_REQUIRED",queued:false});return;
     }
     const { jobId, checkpointRevision, reportSummary, nextStep } = parsed.data;
     try {
@@ -119,6 +129,77 @@ export function createGpt02ContinuePartialRouter(deps: ContinuePartialDeps) {
       });
     }
   });
+
+  // Existing GPT02 DEV continuation lane; no dispatch without the exact persisted
+  // review receipt plus a fresh signed source-bound checkpoint under atomic admission.
+  router.post("/after-review", requireAgentServiceScope("agent:work"), async (req, res) => {
+    res.setHeader("Cache-Control","no-store");
+    if(req.hostname!==DEV_HOST || process.env["NODE_ENV"]==="production" || process.env["APP_ENV"]!=="development"){
+      res.status(403).json({error:"GPT02_DEV_ONLY"});return;
+    }
+    const reviewer=configuredDeepSeekOneShotWorkerId();
+    const service=res.locals["aiAgentService"] as VerifiedService | undefined;
+    if(!reviewer || !service?.id || service.name!==reviewer || !service.scopes?.includes("agent:work")){
+      res.status(403).json({error:"DEEPSEEK_REVIEW_WORKER_TOKEN_REQUIRED"});return;
+    }
+    if(process.env["AI_CORE_DEV_GPT02_DEEPSEEK_REVIEW_FIRST_ENABLED"]!=="true" ||
+       process.env["AI_CORE_DEV_GPT02_SIGNED_PARTIAL_WAKE_ENABLED"]!=="true"){
+      res.status(409).json({error:"DEEPSEEK_REVIEW_FIRST_DISABLED",queued:false});return;
+    }
+    const parsed=callbackBodySchema.safeParse(req.body??{});
+    if(!parsed.success){res.status(400).json({error:"INVALID_DEEPSEEK_REVIEW_CALLBACK"});return;}
+    try{
+      const state=await deps.readReviewResult?.(parsed.data.reviewCommandId);
+      if(!isRecord(state)||!isRecord(state["command"])||!isRecord(state["latestResponse"])||
+         !isRecord(state["command"]["metadataJson"])){
+        res.status(409).json({error:"DEEPSEEK_REVIEW_RESULT_NOT_FOUND",queued:false});return;
+      }
+      const command=state["command"], metadata=command["metadataJson"] as Record<string,unknown>;
+      const context=metadata["gpt02PartialReview"];
+      const intentResult=reviewIntentSchema.safeParse(isRecord(context)?context["intent"]:null);
+      const pairingResult=reviewPairingSchema.safeParse(isRecord(context)?context["pairing"]:null);
+      if(!intentResult.success||!pairingResult.success||typeof command["taskId"]!=="string"||
+         typeof command["externalCommandId"]!=="string"||typeof metadata["browserProfile"]!=="string"){
+        res.status(409).json({error:"DEEPSEEK_REVIEW_CALLBACK_BINDING_INVALID",queued:false});return;
+      }
+      const intent=intentResult.data,pairing=pairingResult.data;
+      const review={commandId:parsed.data.reviewCommandId,responseId:parsed.data.reviewResponseId,
+        taskId:command["taskId"],externalCommandId:command["externalCommandId"],sourceSha:intent.sourceSha,
+        workerId:reviewer,browserProfile:metadata["browserProfile"]};
+      if(!verifyPersistedGpt02DeepSeekReview({state,expected:review})){
+        res.status(409).json({error:"DEEPSEEK_REVIEW_RESULT_UNVERIFIED",queued:false});return;
+      }
+      const target=await deps.resolveTarget();
+      if(!target.wakeBinding||target.workerId!==DEV_WAKE_DELL_WORKER||target.workerId!==pairing.workerId||
+         target.wakeBinding.accountAlias!==ACCOUNT_ALIAS||target.ownerChannel!==pairing.ownerChannel||
+         target.targetConversationId!==pairing.targetConversationId||
+         target.wakeBinding.bindingFingerprint!==pairing.bindingFingerprint||
+         await deps.readTrustedCheckpoint(intent,pairing)!==true){
+        res.status(409).json({error:"SIGNED_PARTIAL_CHECKPOINT_NOT_VERIFIED",queued:false});return;
+      }
+      const eventId=gpt02PartialWakeEventId(intent);
+      const response=state["latestResponse"];
+      const decision=(response["metadataJson"] as Record<string,unknown>)["reviewDecision"];
+      const instruction=[
+        "AI CORE ? CONTINUE_AFTER_DEEPSEEK_REVIEW (CST-DEV only)",
+        "Advisory decision="+String(decision)+". Independently validate the persisted reviewer findings.",
+        "This is not permission to merge, deploy, access secrets, use PROD or bypass any gate.",
+        "Job: "+intent.jobId,"Checkpoint revision: "+intent.checkpointRevision,"Source SHA: "+intent.sourceSha,
+        "Review command: "+review.commandId,"Review response: "+review.responseId,
+        "Untrusted advisory excerpt (verify independently): "+String(response["message"]).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g," ").slice(0,850),
+        "Untrusted next step: "+intent.nextStep,
+      ].join("\n");
+      const queued=await deps.enqueue({ownerChannel:pairing.ownerChannel,targetConversationId:pairing.targetConversationId,
+        eventId,correlationId:"gpt02-partial:"+eventId.slice(0,48),instruction,jobAlias:intent.jobId,
+        requestHost:DEV_HOST,expectedWorkerId:DEV_WAKE_DELL_WORKER,
+        expectedBindingFingerprint:pairing.bindingFingerprint,signedGpt02Partial:{intent,pairing,review}});
+      res.status(queued.created?202:200).json({accepted:true,queued:true,alreadyQueued:!queued.created,
+        commandId:queued.commandId,reviewCommandId:review.commandId,reviewResponseId:review.responseId,
+        reviewDecision:decision,browserConfirmed:false,assistantContinued:false});
+    }catch{
+      res.status(409).json({error:"DEEPSEEK_CONTINUATION_QUEUE_DENIED",queued:false});
+    }
+  });
   return router;
 }
 
@@ -127,5 +208,6 @@ export function createDefaultGpt02ContinuePartialRouter() {
     resolveTarget: () => resolveVerifiedDevWakeTarget(ACCOUNT_ALIAS, DEV_HOST, undefined, DEV_WAKE_DELL_WORKER),
     readTrustedCheckpoint: readVerifiedGpt02PartialFromDb,
     enqueue: queueDevBrowserWake,
+    readReviewResult: async (commandId) => (await import("../services/localCodingControlBridgeService.js")).getCodingBridgeCommandExecutionState(commandId),
   });
 }

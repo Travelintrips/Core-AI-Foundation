@@ -131,3 +131,56 @@ export function verifyDeepSeekReviewAttestation(input: {
     return false;
   }
 }
+
+/** Read-only precondition for a future GPT02 continuation. This is not a
+ * queue receipt, feature enablement, checkpoint verification, or wake authority.
+ * The caller must derive expected identities from a trusted signed checkpoint
+ * and exact command/response receipt, never from untrusted request metadata. */
+export function readPersistedGpt02DeepSeekReviewBinding(input: {
+  state: unknown;
+  expected: {
+    commandId: string; responseId: string; taskId: string; externalCommandId: string;
+    sourceSha: string; workerId: string; browserProfile: string;
+  };
+}): Parameters<typeof verifyDeepSeekReviewAttestation>[0] | null {
+  const { state, expected } = input;
+  const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
+  if (!uuid.test(expected.commandId) || !uuid.test(expected.responseId) ||
+      !uuid.test(expected.taskId) || !SHA40.test(expected.sourceSha) ||
+      !isDeepSeekReviewBinding(expected.workerId, expected.browserProfile) ||
+      !isRecord(state) || state["callbackProcessingState"] !== "COMPLETED" ||
+      !isRecord(state["command"]) || !isRecord(state["latestResponse"])) return null;
+  const command = state["command"];
+  const response = state["latestResponse"];
+  const metadata = command["metadataJson"];
+  const details = response["metadataJson"];
+  if (!isRecord(metadata) || !isRecord(details) || !isRecord(response["checkpointJson"]) ||
+      command["id"] !== expected.commandId || command["taskId"] !== expected.taskId ||
+      command["externalCommandId"] !== expected.externalCommandId ||
+      command["source"] !== "ai-core-chat" || command["commandType"] !== "EXTERNAL_AGENT_WORK" ||
+      command["status"] !== "COMPLETED" || metadata["workflow"] !== "GPT02_PARTIAL_CONTINUATION_V1" ||
+      metadata["assignedClientId"] !== expected.workerId || metadata["completedBy"] !== expected.workerId ||
+      metadata["browserProfile"] !== expected.browserProfile ||
+      metadata["sourceSha"] !== expected.sourceSha ||
+      metadata["capability"] !== "deepseek:review" || metadata["reviewType"] !== "ADVISORY_READ_ONLY" ||
+      metadata["devOnly"] !== true || metadata["noTools"] !== true || metadata["noApi"] !== true ||
+      response["id"] !== expected.responseId || response["commandId"] !== expected.commandId ||
+      response["taskId"] !== expected.taskId || response["kind"] !== "COMPLETED" ||
+      response["checkpointJson"]["clientId"] !== expected.workerId ||
+      response["checkpointJson"]["status"] !== "COMPLETED" ||
+      details["reviewAttestationVerified"] !== true || typeof response["message"] !== "string") return null;
+  const decision = /^decision=(PASS|REVISE)$/i.exec(response["message"].split(/\r?\n/, 1)[0]?.trim() || "")?.[1]?.toUpperCase();
+  if (!decision || details["reviewDecision"] !== decision) return null;
+  // Structural binding only: this does not verify the cryptographic signature.
+  return {
+    attestation: details["reviewerAttestation"], commandId: expected.commandId,
+    taskId: expected.taskId, externalCommandId: expected.externalCommandId,
+    message: response["message"], commandMetadata: metadata, responseDetails: details,
+  };
+}
+
+/** Production verification always uses the worker's pinned key. */
+export function verifyPersistedGpt02DeepSeekReview(input: Parameters<typeof readPersistedGpt02DeepSeekReviewBinding>[0]): boolean {
+  const bound = readPersistedGpt02DeepSeekReviewBinding(input);
+  return bound !== null && verifyDeepSeekReviewAttestation(bound);
+}

@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { describeRequestFailure, shouldRetryResultDelivery, resultDeliveryOutcome } from './deepseek-transport-diagnostics.mjs';
+import { createGpt02CallbackOutbox } from './gpt02-deepseek-callback-outbox.mjs';
 import { createOpenClawWorkLeaseHeartbeat } from '../../deploy/ai-workers/openclaw-work-lease.mjs';
 import { executeDeepSeekChatReview, isDeepSeekChatReviewWork } from './deepseek-chat-review.mjs';
 const workerId = (process.env.AI_CORE_OPENCLAW_REVIEW_WORKER_ID || 'openclaw-pc-worker-dev').trim();
@@ -11,7 +12,9 @@ const pchpReviewer = workerId === 'openclaw-pchp-dev';
 if (!pchpReviewer && workerId !== 'openclaw-pc-worker-dev') throw Error('REVIEW_WORKER_ID_DENIED');
 const targetCommandId = (process.env.AI_CORE_OPENCLAW_TARGET_COMMAND_ID || '').trim();
 const oneShotTarget = Boolean(targetCommandId && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(targetCommandId));
-if (!oneShotTarget) throw Error('EXPLICIT_TARGET_COMMAND_REQUIRED');
+const flushCallbackOutboxOnly=process.env.AI_CORE_OPENCLAW_FLUSH_CALLBACK_OUTBOX_ONLY==='true';
+if(flushCallbackOutboxOnly&&(targetCommandId||pchpReviewer))throw Error('CALLBACK_OUTBOX_TARGET_CONFLICT');
+if (!oneShotTarget&&!flushCallbackOutboxOnly) throw Error('EXPLICIT_TARGET_COMMAND_REQUIRED');
 if (process.env.AI_CORE_DEV_BRIDGE_TEST_MODE || process.env.AI_CORE_DEV_BRIDGE_TEST_BASE_URL) {
  throw Error('LIVE_WORKER_MOCK_MODE_DENIED');
 }
@@ -44,6 +47,8 @@ async function request(route, payload) {
 async function requestResponse(route, init) {
  return fetch(base + route, { ...init, headers:{Authorization:'Bearer ' + settings.AI_CORE_SCOPED_AGENT_TOKEN,'content-type':'application/json',...(init?.headers||{})}, redirect:'manual', signal:AbortSignal.timeout(15000) });
 }
+const callbackOutbox=createGpt02CallbackOutbox({directory:path.join(home,'CST','OpenClaw','gpt02-deepseek-callback-outbox'),requestResponse});
+if(flushCallbackOutboxOnly){const summary=await callbackOutbox.flush();console.log('CALLBACK_OUTBOX_SUMMARY resolved='+summary.resolved+' pending='+summary.pending);if(summary.pending===0){console.log('CALLBACK_OUTBOX_FLUSH_ONLY_COMPLETE');process.exit(0);}console.log('CALLBACK_OUTBOX_RECONCILIATION_REQUIRED');process.exit(1);}
 function readCstDevelopmentSop(work) {
  const metadata = work.metadata;
  const pin = metadata?.developmentSop;
@@ -282,7 +287,13 @@ while (true) {
    } finally {
     workHeartbeat?.stop();
    }
+   let outboxPending=false;
+   if(answer.ok && !pchpReviewer && work?.metadata?.workflow==='GPT02_PARTIAL_CONTINUATION_V1'){
+    try{callbackOutbox.begin(work.commandId);outboxPending=true;}
+    catch{answer={ok:false,message:'GPT02_CALLBACK_OUTBOX_PERSIST_FAILED',details:{reason:'outbox_not_durable'}};}
+   }
    let delivered = false;
+   let deliveredReceipt=null;
    for(let attempt=1;attempt<=8;attempt++) {
      try {
        const receipt = await request('/ai/agent-runtime/work/'+encodeURIComponent(work.commandId)+'/result',{clientId:workerId,claimToken:work.claimToken,status:answer.ok?'COMPLETED':'FAILED',message:answer.message,details:answer.details});
@@ -292,12 +303,17 @@ while (true) {
          break;
        }
        delivered = true;
+       deliveredReceipt=receipt;
        break;
      } catch(error) {
        console.log('result delivery attempt '+attempt+' failed: '+describeRequestFailure(error));
        if(!shouldRetryResultDelivery(error))break;
        if(attempt<8) await new Promise(resolve=>setTimeout(resolve,Math.min(attempt*2500,15000)));
      }
+   }
+   if(delivered&&outboxPending){
+    try{if(!verifiedServerCallbackReceipt(deliveredReceipt,work,'COMPLETED'))throw Error('GPT02_CALLBACK_RECEIPT_INVALID');callbackOutbox.confirmReceipt(work.commandId,deliveredReceipt.response.id);const outcome=await callbackOutbox.attempt(work.commandId);console.log('GPT02_CALLBACK_OUTBOX_STATUS '+outcome.status);if(outcome.status!=='QUEUED')delivered=false;}
+    catch{delivered=false;}
    }
    const delivery=resultDeliveryOutcome(delivered,work.commandId);
    console.log(delivery.marker);

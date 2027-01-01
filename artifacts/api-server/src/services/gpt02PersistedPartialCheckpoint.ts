@@ -6,10 +6,11 @@ import { createHash } from "node:crypto";
 import { sql, type SQL } from "drizzle-orm";
 import { db } from "@workspace/db";
 import { verifyDevSopCheckpointReceipt } from "./devSopCheckpointIssuer.js";
+import { configuredDeepSeekOneShotWorkerId, verifyPersistedGpt02DeepSeekReview } from "./deepSeekReviewAttestation.js";
 
 export type Gpt02PartialIntent = {
   jobId: string; checkpointRevision: number;
-  reportSummary: string; nextStep: string;
+  reportSummary: string; nextStep: string; sourceSha?: string;
 };
 export type VerifiedGpt02Pairing = {
   ownerChannel: string; targetConversationId: string;
@@ -20,6 +21,8 @@ export type VerifiedGpt02Pairing = {
 export type Gpt02AtomicWakeProof = {
   intent: Gpt02PartialIntent;
   pairing: VerifiedGpt02Pairing;
+  /** Server-derived identity only; never accepted as client authorization. */
+  review?: Parameters<typeof verifyPersistedGpt02DeepSeekReview>[0]["expected"];
 };
 
 /** QueryExecutor is shared by normal reads and the existing bridge transaction. */
@@ -45,6 +48,7 @@ export function gpt02PartialWakeEventId(intent: Gpt02PartialIntent): string {
 const maxAgeMs = 15 * 60 * 1000;
 const futureSkewMs = 30 * 1000;
 const digest = /^[0-9a-f]{64}$/;
+const sourceShaPattern = /^[a-f0-9]{40}$/;
 const partialJobId = /^[A-Za-z0-9][A-Za-z0-9_-]{2,79}$/;
 const sopStepId = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}$/;
 const noControl = (value: string) => !/[\u0000-\u001f\u007f]/.test(value);
@@ -55,12 +59,14 @@ export function gpt02PartialDigest(
   request: Gpt02PartialIntent, pairing: VerifiedGpt02Pairing, nextStepId: string,
 ): string {
   // Bind ALL fields and exact browser pairing inside the signed checkpointId.
-  return createHash("sha256").update(JSON.stringify([
+  const fields: unknown[] = [
     purpose, request.jobId, request.checkpointRevision,
     request.reportSummary, request.nextStep, nextStepId,
     pairing.ownerChannel, pairing.targetConversationId,
     pairing.workerId, pairing.bindingFingerprint,
-  ])).digest("hex");
+  ];
+  if(request.sourceSha!==undefined) fields.push("sourceSha",request.sourceSha);
+  return createHash("sha256").update(JSON.stringify(fields)).digest("hex");
 }
 
 /** Accept a PARTIAL only as an extension of the existing, attested SOP PAUSED
@@ -93,6 +99,7 @@ export function buildGpt02PartialFromVerifiedSop(
       sopIntent["nextStep"].length > 450 ||
       sopIntent["nextStep"] !== sopIntent["nextStep"].trim() ||
       !noControl(sopIntent["nextStep"]) ||
+      (sopIntent["sourceSha"] !== undefined && (typeof sopIntent["sourceSha"] !== "string" || !sourceShaPattern.test(sopIntent["sourceSha"]))) ||
       typeof sopIntent["nextStepId"] !== "string" ||
       !sopStepId.test(sopIntent["nextStepId"]) ||
       typeof sopIntent["checkpointId"] !== "string" ||
@@ -102,6 +109,7 @@ export function buildGpt02PartialFromVerifiedSop(
     checkpointRevision:sopIntent["checkpointRevision"],
     reportSummary:sopIntent["reportSummary"],
     nextStep:sopIntent["nextStep"],
+    ...(typeof sopIntent["sourceSha"] === "string" ? {sourceSha:sopIntent["sourceSha"]} : {}),
   };
   if (sopIntent["checkpointId"] !== gpt02PartialDigest(
     request, pairing, sopIntent["nextStepId"],
@@ -155,6 +163,8 @@ export function verifyPersistedGpt02PartialCheckpoint(
       cp["checkpointRevision"] !== request.checkpointRevision ||
       cp["reportSummary"] !== request.reportSummary ||
       cp["nextStep"] !== request.nextStep ||
+      cp["sourceSha"] !== request.sourceSha ||
+      (request.sourceSha !== undefined && !sourceShaPattern.test(request.sourceSha)) ||
       typeof cp["nextStepId"] !== "string" ||
       typeof cp["checkpointId"] !== "string" ||
       !digest.test(cp["checkpointId"])) return false;
@@ -264,6 +274,59 @@ export async function readVerifiedGpt02PartialFromDb(
   } catch { return false; }
 }
 
+
+function deterministicReviewTaskId(jobId: string): string {
+  const chars = createHash("sha256").update("CST-DEV/GPT02/DEEPSEEK-REVIEW/V1|" + jobId).digest("hex").slice(0,32).split("");
+  chars[12]="5"; chars[16]=((parseInt(chars[16]!,16)&3)|8).toString(16);
+  const v=chars.join("");
+  return v.slice(0,8)+"-"+v.slice(8,12)+"-"+v.slice(12,16)+"-"+v.slice(16,20)+"-"+v.slice(20);
+}
+
+/** Recheck the latest signed review response using the same locked
+ * transaction as the signed PARTIAL checkpoint. */
+async function verifyCurrentGpt02DeepSeekReview(executor: CheckpointQueryExecutor, proof: Gpt02AtomicWakeProof): Promise<boolean> {
+  const expected=proof.review;
+  const sourceSha=proof.intent.sourceSha;
+  if(!expected || !sourceSha || !sourceShaPattern.test(sourceSha) || expected.sourceSha!==sourceSha ||
+     expected.workerId!==configuredDeepSeekOneShotWorkerId() ||
+     expected.taskId!==deterministicReviewTaskId(proof.intent.jobId) ||
+     expected.externalCommandId!=="deepseek-review:"+expected.taskId+":"+proof.intent.checkpointRevision) return false;
+  const result=await executor.execute(sql`
+    SELECT c.id::text AS command_id,c.task_id::text AS command_task_id,c.external_command_id,
+      c.source AS command_source,c.command_type,c.status AS command_status,c.metadata_json AS command_metadata,
+      r.id::text AS response_id,r.command_id::text AS response_command_id,r.task_id::text AS response_task_id,
+      r.kind AS response_kind,r.message AS response_message,r.checkpoint_json AS response_checkpoint,
+      r.metadata_json AS response_metadata
+    FROM ai_platform.ai_coding_bridge_commands c
+    JOIN LATERAL (
+      SELECT * FROM ai_platform.ai_coding_bridge_responses
+      WHERE command_id=c.id ORDER BY created_at DESC,id DESC LIMIT 1
+    ) r ON true
+    WHERE c.id=${expected.commandId}::uuid
+  `);
+  if(result.rows?.length!==1 || !record(result.rows[0]))return false;
+  const row=result.rows[0];
+  const metadata=row["command_metadata"];
+  if(!record(metadata) || metadata["correlationId"]!=="gpt02-partial:"+gpt02PartialWakeEventId(proof.intent) ||
+     !record(metadata["gpt02PartialReview"]))return false;
+  const context=metadata["gpt02PartialReview"];
+  const intent=context["intent"],pairing=context["pairing"];
+  if(!record(intent)||!record(pairing)||
+     intent["jobId"]!==proof.intent.jobId||intent["checkpointRevision"]!==proof.intent.checkpointRevision||
+     intent["reportSummary"]!==proof.intent.reportSummary||intent["nextStep"]!==proof.intent.nextStep||
+     intent["sourceSha"]!==sourceSha||pairing["ownerChannel"]!==proof.pairing.ownerChannel||
+     pairing["targetConversationId"]!==proof.pairing.targetConversationId||pairing["workerId"]!==proof.pairing.workerId||
+     pairing["bindingFingerprint"]!==proof.pairing.bindingFingerprint)return false;
+  return verifyPersistedGpt02DeepSeekReview({expected,state:{
+    callbackProcessingState:row["command_status"],
+    command:{id:row["command_id"],taskId:row["command_task_id"],externalCommandId:row["external_command_id"],
+      source:row["command_source"],commandType:row["command_type"],status:row["command_status"],metadataJson:metadata},
+    latestResponse:{id:row["response_id"],commandId:row["response_command_id"],taskId:row["response_task_id"],
+      kind:row["response_kind"],message:row["response_message"],checkpointJson:row["response_checkpoint"],
+      metadataJson:row["response_metadata"]},
+  }});
+}
+
 /**
  * The *last* authorization check is performed INSIDE the transaction that
  * atomically inserts the bridge command and ACK. SHARE ROW EXCLUSIVE locks
@@ -283,11 +346,17 @@ export async function assertGpt02PartialAtomicQueueAdmission(
   if (!gpt02PartialFeatureAllowed()) {
     throw new Error("GPT02_PARTIAL_ATOMIC_DISABLED");
   }
+  const reviewFirst=process.env["AI_CORE_DEV_GPT02_DEEPSEEK_REVIEW_FIRST_ENABLED"]==="true";
+  if(reviewFirst && (!proof.review || !proof.intent.sourceSha)) throw new Error("GPT02_PARTIAL_ATOMIC_REVIEW_REQUIRED");
+  if(!reviewFirst && proof.review) throw new Error("GPT02_PARTIAL_ATOMIC_REVIEW_DISABLED");
   // Abort rather than waiting for a busy shared bridge table.
   await executor.execute(sql`SET LOCAL lock_timeout = '1000ms'`);
   await executor.execute(sql`LOCK TABLE ai_platform.ai_coding_bridge_commands,
     ai_platform.ai_coding_bridge_responses IN SHARE ROW EXCLUSIVE MODE NOWAIT`);
   if (!await verifyCurrentGpt02Partial(executor, proof.intent, proof.pairing)) {
     throw new Error("GPT02_PARTIAL_ATOMIC_CHECKPOINT_DENIED");
+  }
+  if(reviewFirst && !await verifyCurrentGpt02DeepSeekReview(executor,proof)) {
+    throw new Error("GPT02_PARTIAL_ATOMIC_REVIEW_DENIED");
   }
 }
