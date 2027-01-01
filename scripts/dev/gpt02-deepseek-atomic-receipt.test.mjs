@@ -14,10 +14,10 @@ const hook=registerHooks({resolve(specifier,context,nextResolve){
 }});
 const svc=await import("../../artifacts/api-server/src/services/gpt02PersistedPartialCheckpoint.ts");
 const {issueVerifiedDevSopCheckpoint}=await import("../../artifacts/api-server/src/services/devSopCheckpointIssuer.ts");
-const {gpt02ReviewTaskId,gpt02ReviewEvidenceDigest}=await import("../../artifacts/api-server/src/services/gpt02DeepSeekReviewCommand.ts");
+const {gpt02ReviewTaskId,gpt02ReviewEvidenceDigest,buildGpt02DeepSeekReviewBatchPlan,buildGpt02DeepSeekReviewBatchPartCommand}=await import("../../artifacts/api-server/src/services/gpt02DeepSeekReviewCommand.ts");
 hook.deregister();
 const {gpt02PartialDigest,gpt02PartialWakeEventId,verifyPersistedGpt02PartialCheckpoint,buildGpt02PartialFromVerifiedSop,assertGpt02PartialAtomicQueueAdmission,assertGpt02ReviewPrepareAdmission}=svc;
-const keys=["APP_ENV","NODE_ENV","AI_CORE_DEV_GPT02_SIGNED_PARTIAL_WAKE_ENABLED","AI_CORE_DEV_CHECKPOINT_PRIVATE_KEY_PKCS8_DER_B64","AI_CORE_DEV_GPT02_DEEPSEEK_REVIEW_FIRST_ENABLED","AI_DEV_DEEPSEEK_ONE_SHOT_WORKER_ID","AI_CORE_DEV_GPT02_DEEPSEEK_PREPARE_ENABLED","AI_DEV_DEEPSEEK_ONE_SHOT_COMMAND_ID","AI_DEV_SAFE_WORKERS_ENABLED","AI_DISPATCHER_ENABLED","AI_CORE_DEV_GPT02_DEEPSEEK_BATCH_PREPARE_ENABLED"];
+const keys=["APP_ENV","NODE_ENV","AI_CORE_DEV_GPT02_SIGNED_PARTIAL_WAKE_ENABLED","AI_CORE_DEV_CHECKPOINT_PRIVATE_KEY_PKCS8_DER_B64","AI_CORE_DEV_GPT02_DEEPSEEK_REVIEW_FIRST_ENABLED","AI_DEV_DEEPSEEK_ONE_SHOT_WORKER_ID","AI_CORE_DEV_GPT02_DEEPSEEK_PREPARE_ENABLED","AI_DEV_DEEPSEEK_ONE_SHOT_COMMAND_ID","AI_DEV_SAFE_WORKERS_ENABLED","AI_DISPATCHER_ENABLED","AI_CORE_DEV_GPT02_DEEPSEEK_BATCH_PREPARE_ENABLED","AI_CORE_DEV_GPT02_DEEPSEEK_BATCH_RECEIPT_ENABLED"];
 const sha=x=>createHash("sha256").update(x).digest("hex");
 const pairing={ownerChannel:"ai-engine-oauth:"+"a".repeat(64),targetConversationId:"c816f67b-d56b-4c27-8391-44c082c7e6a1",workerId:"openclaw-dell-chatgpt-wake-dev",bindingFingerprint:"b".repeat(64)};
 function fixture(t,{reviewFirst=false,sourceBound=true}={}){
@@ -85,7 +85,9 @@ test("prepare requires fresh signed checkpoint and actual exact-commit reviewabl
  const task={id:f.intent.reviewTaskId,repository:"Travelintrips/Core-AI-Foundation",commit_sha:f.intent.sourceSha,status:"READY_REVIEW"};
  const calls=[];const tx={execute:async q=>{calls.push(q.text);return {rows:q.text.includes("SELECT r.command_id")?[f.row]:q.text.includes("FROM ai_platform.ai_coding_tasks")?[task]:[]};}};
  const c=await assertGpt02ReviewPrepareAdmission(tx,proof);
- assert.equal(c.taskId,task.id);assert.equal(calls.length,4);assert.match(calls[1],/NOWAIT/);assert.match(calls[3],/FOR SHARE NOWAIT/);
+ assert.equal(c.taskId,task.id);assert.equal(calls.length,5);assert.match(calls[1],/NOWAIT/);assert.match(calls[3],/FOR SHARE NOWAIT/);assert.match(calls[4],/FROM ai_platform.ai_coding_bridge_commands/);assert.match(calls[4],/reviewBatchSha256.*IS DISTINCT FROM/);
+ const competing={execute:async q=>({rows:q.text.includes("SELECT r.command_id")?[f.row]:q.text.includes("FROM ai_platform.ai_coding_tasks")?[task]:q.text.includes("reviewBatchSha256")?[{id:"synthetic-competing-attempt"}]:[]})};
+ await assert.rejects(assertGpt02ReviewPrepareAdmission(competing,proof),/BATCH_COMPETING_ATTEMPT_DENIED/);
  for(const patch of [{commit_sha:"b".repeat(40)},{repository:"unrelated/repo"},{status:"PENDING"},{id:"99999999-9999-4999-8999-999999999999"}]){
   const x={execute:async q=>({rows:q.text.includes("SELECT r.command_id")?[f.row]:q.text.includes("FROM ai_platform.ai_coding_tasks")?[{...task,...patch}]:[]})};
   await assert.rejects(assertGpt02ReviewPrepareAdmission(x,proof),/TASK_DENIED/);
@@ -116,4 +118,24 @@ test("batch preflight accepts only signed checkpoint and real task binding and p
  await assert.rejects(svc.assertGpt02DeepSeekReviewBatchPreflight(tx,{...proof,intent:{...f.intent,checkpointRevision:f.intent.checkpointRevision+1}}),/CHECKPOINT_DENIED/);
  const before=calls.length;delete process.env.AI_CORE_DEV_GPT02_DEEPSEEK_BATCH_PREPARE_ENABLED;
  await assert.rejects(svc.assertGpt02DeepSeekReviewBatchPreflight(tx,proof),/PREPARE_DISABLED/);assert.equal(calls.length,before);
+});
+
+test("batch receipt reloads exact authoritative rows and fails closed on missing or unverified signatures",async t=>{
+ const f=fixture(t,{reviewFirst:true});
+ const input={intent:f.intent,pairing,evidence:f.evidence,workerId:f.review.workerId,browserProfile:f.review.browserProfile};
+ const plan=buildGpt02DeepSeekReviewBatchPlan(input),proof={...input,manifestSha256:plan.manifestSha256};
+ delete process.env.AI_CORE_DEV_GPT02_DEEPSEEK_BATCH_RECEIPT_ENABLED;
+ const disabled=f.tx();await assert.rejects(svc.assertGpt02DeepSeekReviewBatchReceipt(disabled,proof),/RECEIPT_DISABLED/);assert.equal(disabled.calls.length,0);
+ process.env.AI_CORE_DEV_GPT02_DEEPSEEK_BATCH_RECEIPT_ENABLED="true";
+ const task={id:plan.taskId,repository:"Travelintrips/Core-AI-Foundation",commit_sha:plan.sourceSha,status:"READY_REVIEW"};
+ const calls=[];let rows=[];
+ const tx={execute:async q=>{calls.push(q.text);assert.match(q.text,/^\s*SELECT/);return {rows:q.text.includes("SELECT r.command_id")?[f.row]:q.text.includes("FROM ai_platform.ai_coding_tasks")?[task]:rows};}};
+ await assert.rejects(svc.assertGpt02DeepSeekReviewBatchReceipt(tx,{...proof,manifestSha256:"f".repeat(64)}),/MANIFEST_DENIED/);assert.equal(calls.length,0);
+ await assert.rejects(svc.assertGpt02DeepSeekReviewBatchReceipt(tx,proof),/BATCH_INCOMPLETE/);
+ assert.equal(calls.length,3);assert.match(calls[2],/LEFT JOIN LATERAL/);assert.match(calls[2],/ORDER BY created_at DESC,id DESC LIMIT 1/);
+ const c=buildGpt02DeepSeekReviewBatchPartCommand(input,{manifestSha256:plan.manifestSha256,partIndex:1});
+ const row={command_id:f.review.commandId,response_id:f.review.responseId,command_task_id:c.taskId,external_command_id:c.externalCommandId,command_source:c.source,command_type:"EXTERNAL_AGENT_WORK",command_status:"COMPLETED",command_metadata:c.metadata,instruction:c.instruction,response_command_id:f.review.commandId,response_task_id:c.taskId,response_kind:"COMPLETED",response_message:"decision=PASS",response_checkpoint:{},response_metadata:{}};
+ rows=[{...row,instruction:"tampered"}];await assert.rejects(svc.assertGpt02DeepSeekReviewBatchReceipt(tx,proof),/PART_BINDING_DENIED/);
+ rows=[row];await assert.rejects(svc.assertGpt02DeepSeekReviewBatchReceipt(tx,proof),/RECEIPT_UNVERIFIED/);
+ rows=[row,row];await assert.rejects(svc.assertGpt02DeepSeekReviewBatchReceipt(tx,proof),/BATCH_INCOMPLETE/);
 });

@@ -172,7 +172,9 @@ def main():
                 pnpm, "--filter", "@workspace/api-server", "exec", "vitest",
                 "run", "src/routes/__tests__/gpt02-partial-http-pg17-integration.test.ts",
                 "--reporter=dot", "--no-cache",
-                * (["-t", "batch staging atomically persists exact parts"]
+                * (["-t", "batch aggregate readback rejects incomplete"]
+                   if os.environ.get("CST_GPT02_PG17_BATCH_RECEIPT_ONLY") == "true" else
+                   ["-t", "batch staging atomically persists exact parts"]
                    if os.environ.get("CST_GPT02_PG17_BATCH_STAGE_ONLY") == "true" else
                    ["-t", "batch preflight validates large exact evidence"]
                    if os.environ.get("CST_GPT02_PG17_BATCH_ONLY") == "true" else []),

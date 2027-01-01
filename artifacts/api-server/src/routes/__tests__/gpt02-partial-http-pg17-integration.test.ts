@@ -59,7 +59,7 @@ import { db, pool } from "@workspace/db";
 import { issueVerifiedDevSopCheckpoint } from "../../services/devSopCheckpointIssuer.js";
 import {
   buildGpt02PartialFromVerifiedSop, gpt02PartialDigest,
-  readVerifiedGpt02PartialFromDb, assertGpt02PartialAtomicQueueAdmission, readGpt02DeepSeekReviewBatchPreflight,
+  readVerifiedGpt02PartialFromDb, assertGpt02PartialAtomicQueueAdmission, readGpt02DeepSeekReviewBatchPreflight, readGpt02DeepSeekReviewBatchReceipt,
   type Gpt02PartialIntent, type VerifiedGpt02Pairing,
 } from "../../services/gpt02PersistedPartialCheckpoint.js";
 import { createGpt02ContinuePartialRouter } from "../gpt02-continue-partial-job.js";
@@ -344,6 +344,29 @@ suite("GPT02 local HTTP to real SQL and Ed25519 verifier",()=>{
       const count=await pool.query("SELECT count(*)::int AS n FROM ai_platform.ai_coding_bridge_commands WHERE task_id=$1 AND external_command_id LIKE 'deepseek-review-batch:%'",[reviewTaskId]);
       expect(count.rows[0].n).toBe(plan.parts.length);
       expect(enqueue).not.toHaveBeenCalled();expect(stagedEffects.notify).not.toHaveBeenCalled();expect(stagedEffects.publish).not.toHaveBeenCalled();expect(stagedEffects.start).not.toHaveBeenCalled();
+    }finally{vi.unstubAllEnvs();}
+  });
+
+  it("batch aggregate readback rejects incomplete and ACK-only parts in PG17",async()=>{
+    const flags={APP_ENV:"development",NODE_ENV:"test",AI_CORE_DEV_GPT02_DEEPSEEK_REVIEW_FIRST_ENABLED:"true",
+      AI_CORE_DEV_GPT02_DEEPSEEK_PREPARE_ENABLED:"true",AI_CORE_DEV_GPT02_DEEPSEEK_BATCH_PREPARE_ENABLED:"true",
+      AI_CORE_DEV_GPT02_DEEPSEEK_BATCH_RECEIPT_ENABLED:"true",AI_DEV_SAFE_WORKERS_ENABLED:"false",
+      AI_DISPATCHER_ENABLED:"false",AI_DEV_DEEPSEEK_ONE_SHOT_WORKER_ID:"openclaw-pc-worker-dev",AI_DEV_DEEPSEEK_ONE_SHOT_COMMAND_ID:""};
+    for(const [name,value] of Object.entries(flags))vi.stubEnv(name,value);
+    try{
+      const sourceSha="a".repeat(40),reviewTaskId="55555555-5555-4555-8555-555555555555";
+      const evidence={sourceSha,diff:"diff --git a/synthetic.txt b/synthetic.txt\n--- a/synthetic.txt\n+++ b/synthetic.txt\n@@ -1 +1 @@\n-old\n+"+"x".repeat(13000),testEvidence:"Synthetic PG17 fixture only; no provider call."};
+      const intent={...newIntent("GPT02-BATCH-RECEIPT-PG17",24),sourceSha,reviewTaskId,reviewEvidenceSha256:gpt02ReviewEvidenceDigest(evidence)};
+      await insertSignedCheckpoint(intent);
+      const input={intent,pairing,evidence,workerId:"openclaw-pc-worker-dev",browserProfile:"deepseek-dev"};
+      const plan=buildGpt02DeepSeekReviewBatchPlan(input),proof={...input,manifestSha256:plan.manifestSha256};
+      await expect(readGpt02DeepSeekReviewBatchReceipt(proof)).rejects.toThrow("BATCH_INCOMPLETE");
+      for(const part of plan.parts)await prepareGpt02DeepSeekReview({...input,batchPart:{partIndex:part.index,manifestSha256:plan.manifestSha256}});
+      const count=async()=> (await pool.query("SELECT count(*)::int AS n FROM ai_platform.ai_coding_bridge_responses WHERE task_id=$1",[reviewTaskId])).rows[0].n;
+      const before=await count();
+      await expect(readGpt02DeepSeekReviewBatchReceipt(proof)).rejects.toThrow("RECEIPT_UNVERIFIED");
+      expect(await count()).toBe(before);
+      expect(stagedEffects.notify).not.toHaveBeenCalled();expect(stagedEffects.publish).not.toHaveBeenCalled();expect(stagedEffects.start).not.toHaveBeenCalled();
     }finally{vi.unstubAllEnvs();}
   });
 

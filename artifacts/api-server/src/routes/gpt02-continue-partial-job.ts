@@ -4,7 +4,7 @@ import { requireAgentServiceScope } from "../middleware/agentServiceAuth.js";
 import { configuredDeepSeekOneShotWorkerId, verifyPersistedGpt02DeepSeekReview, isDeepSeekReviewBinding } from "../services/deepSeekReviewAttestation.js";
 import { DEV_WAKE_DELL_WORKER } from "../services/devChatGptWakeBindingService.js";
 import { queueDevBrowserWake, resolveVerifiedDevWakeTarget } from "../services/devChatGptWakeService.js";
-import { gpt02PartialWakeEventId, gpt02ReviewPrepareAllowed, readVerifiedGpt02PartialFromDb, readGpt02DeepSeekReviewBatchPreflight, type Gpt02ReviewPrepareProof, type Gpt02PartialIntent, type VerifiedGpt02Pairing } from "../services/gpt02PersistedPartialCheckpoint.js";
+import { gpt02PartialWakeEventId, gpt02ReviewPrepareAllowed, readVerifiedGpt02PartialFromDb, readGpt02DeepSeekReviewBatchPreflight, readGpt02DeepSeekReviewBatchReceipt, type Gpt02ReviewPrepareProof, type Gpt02PartialIntent, type VerifiedGpt02Pairing } from "../services/gpt02PersistedPartialCheckpoint.js";
 
 const PRINCIPAL_TOKEN_NAME = "openclaw-vps-dev-consumer";
 const ACCOUNT_ALIAS = "GPT02";
@@ -31,6 +31,8 @@ const batchPreflightBodySchema=prepareReviewBodySchema.extend({evidence:z.object
 
 const batchPartBodySchema=batchPreflightBodySchema.extend({batchPart:z.object({manifestSha256:z.string().regex(/^[a-f0-9]{64}$/),partIndex:z.number().int().min(1).max(40)}).strict()}).strict();
 
+const batchReceiptBodySchema=batchPreflightBodySchema.extend({manifestSha256:z.string().regex(/^[a-f0-9]{64}$/)}).strict();
+
 type VerifiedService = { id?: string; name?: string; scopes?: string[] };
 type Target = Awaited<ReturnType<typeof resolveVerifiedDevWakeTarget>>;
 type DispatchResult = Awaited<ReturnType<typeof queueDevBrowserWake>>;
@@ -41,6 +43,7 @@ export type ContinuePartialDeps = {
   readReviewResult?: (commandId:string)=>Promise<unknown>;
   prepareReview?: (proof:Gpt02ReviewPrepareProof)=>Promise<{command:{id:string};created:boolean}>;
   preflightBatch?: typeof readGpt02DeepSeekReviewBatchPreflight;
+  readBatchReceipt?: typeof readGpt02DeepSeekReviewBatchReceipt;
 };
 
 export function createGpt02ContinuePartialRouter(deps: ContinuePartialDeps) {
@@ -223,6 +226,39 @@ export function createGpt02ContinuePartialRouter(deps: ContinuePartialDeps) {
     }catch{res.status(409).json({error:"GPT02_REVIEW_BATCH_PREPARE_DENIED",prepared:false});}
   });
 
+  // Aggregate receipt callback: authenticated reviewer, authoritative DB snapshot.
+  // Does not enqueue a wake or authorize promotion. That needs separate atomic admission.
+  router.post("/after-review-batch", requireAgentServiceScope("agent:work"),async(req,res)=>{
+    res.setHeader("Cache-Control","no-store");
+    if(req.hostname!==DEV_HOST || process.env["NODE_ENV"]==="production" || process.env["APP_ENV"]!=="development"){
+      res.status(403).json({error:"GPT02_DEV_ONLY"});return;
+    }
+    const workerId=configuredDeepSeekOneShotWorkerId();
+    const service=res.locals["aiAgentService"] as VerifiedService | undefined;
+    if(!workerId || !service?.id || service.name!==workerId || !service.scopes?.includes("agent:work")){
+      res.status(403).json({error:"DEEPSEEK_REVIEW_WORKER_TOKEN_REQUIRED"});return;
+    }
+    if(process.env["AI_CORE_DEV_GPT02_DEEPSEEK_BATCH_RECEIPT_ENABLED"]!=="true" ||
+       process.env["AI_CORE_DEV_GPT02_DEEPSEEK_REVIEW_FIRST_ENABLED"]!=="true" ||
+       process.env["AI_CORE_DEV_GPT02_SIGNED_PARTIAL_WAKE_ENABLED"]!=="true" || !deps.readBatchReceipt){
+      res.status(409).json({error:"GPT02_REVIEW_BATCH_RECEIPT_DISABLED",verified:false});return;
+    }
+    const parsed=batchReceiptBodySchema.safeParse(req.body??{});
+    if(!parsed.success||!isDeepSeekReviewBinding(workerId,parsed.data.browserProfile)){
+      res.status(400).json({error:"GPT02_REVIEW_BATCH_RECEIPT_INVALID",verified:false});return;
+    }
+    try{
+      const target=await deps.resolveTarget();
+      if(!target.wakeBinding||target.workerId!==DEV_WAKE_DELL_WORKER||target.wakeBinding.accountAlias!==ACCOUNT_ALIAS){
+        res.status(409).json({error:"VERIFIED_GPT02_DELL_SESSION_REQUIRED",verified:false});return;
+      }
+      const pairing={ownerChannel:target.ownerChannel,targetConversationId:target.targetConversationId,
+        workerId:target.workerId,bindingFingerprint:target.wakeBinding.bindingFingerprint};
+      const receipt=await deps.readBatchReceipt({...parsed.data,pairing,workerId});
+      res.status(200).json({verified:true,aggregateReceipt:receipt,queued:false,releaseAuthorized:false,finalAck:false});
+    }catch{res.status(409).json({error:"GPT02_REVIEW_BATCH_RECEIPT_UNVERIFIED",verified:false,queued:false});}
+  });
+
   // Existing GPT02 DEV continuation lane; no dispatch without the exact persisted
   // review receipt plus a fresh signed source-bound checkpoint under atomic admission.
   router.post("/after-review", requireAgentServiceScope("agent:work"), async (req, res) => {
@@ -305,6 +341,7 @@ export function createDefaultGpt02ContinuePartialRouter() {
     resolveTarget: () => resolveVerifiedDevWakeTarget(ACCOUNT_ALIAS, DEV_HOST, undefined, DEV_WAKE_DELL_WORKER),
     readTrustedCheckpoint: readVerifiedGpt02PartialFromDb,
     preflightBatch: readGpt02DeepSeekReviewBatchPreflight,
+    readBatchReceipt: readGpt02DeepSeekReviewBatchReceipt,
     enqueue: queueDevBrowserWake,
     prepareReview: async (proof) => (await import("../services/localCodingControlBridgeService.js")).prepareGpt02DeepSeekReview(proof),
     readReviewResult: async (commandId) => (await import("../services/localCodingControlBridgeService.js")).getCodingBridgeCommandExecutionState(commandId),

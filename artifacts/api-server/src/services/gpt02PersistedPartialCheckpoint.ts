@@ -3,12 +3,13 @@
  * checkpoint before a ChatGPT continuation. Read-only, no model calls/writes.
  */
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { sql, type SQL } from "drizzle-orm";
 import { db } from "@workspace/db";
 import { verifyDevSopCheckpointReceipt } from "./devSopCheckpointIssuer.js";
 import { configuredDeepSeekOneShotWorkerId, verifyPersistedGpt02DeepSeekReview } from "./deepSeekReviewAttestation.js";
 
-import { gpt02ReviewTaskId, gpt02ReviewTaskUuid, buildGpt02DeepSeekReviewCommand, buildGpt02DeepSeekReviewBatchPartCommand, buildGpt02DeepSeekReviewBatchPlan, type Gpt02ReviewEvidence } from "./gpt02DeepSeekReviewCommand.js";
+import { gpt02ReviewTaskId, gpt02ReviewTaskUuid, buildGpt02DeepSeekReviewCommand, buildGpt02DeepSeekReviewBatchPartCommand, buildGpt02DeepSeekReviewBatchPlan, verifyGpt02DeepSeekReviewBatch, type Gpt02ReviewEvidence } from "./gpt02DeepSeekReviewCommand.js";
 
 export type Gpt02PartialIntent = {
   jobId: string; checkpointRevision: number;
@@ -457,5 +458,82 @@ export async function readGpt02DeepSeekReviewBatchPreflight(proof:Gpt02ReviewPre
   return db.transaction(async tx=>{
     await tx.execute(sql`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY`);
     return assertGpt02DeepSeekReviewBatchPreflight(tx,proof);
+  });
+}
+
+// Authoritative receipt readback, not claim/dispatch authority. Caller supplies
+// evidence, never a verdict or receipt. The current signed checkpoint binds it.
+export type Gpt02BatchReceiptProof=Gpt02ReviewPrepareProof & {manifestSha256:string};
+function assertBatchReceiptAllowed(proof:Gpt02BatchReceiptProof){
+  if(!gpt02PartialFeatureAllowed() ||
+     process.env["AI_CORE_DEV_GPT02_DEEPSEEK_REVIEW_FIRST_ENABLED"]!=="true" ||
+     process.env["AI_CORE_DEV_GPT02_DEEPSEEK_BATCH_RECEIPT_ENABLED"]!=="true" ||
+     proof.workerId!==configuredDeepSeekOneShotWorkerId())
+    throw new Error("GPT02_REVIEW_BATCH_RECEIPT_DISABLED");
+}
+export async function assertGpt02DeepSeekReviewBatchReceipt(tx:CheckpointQueryExecutor,proof:Gpt02BatchReceiptProof){
+  assertBatchReceiptAllowed(proof);
+  const plan=buildGpt02DeepSeekReviewBatchPlan(proof);
+  if(plan.manifestSha256!==proof.manifestSha256)
+    throw new Error("GPT02_REVIEW_BATCH_MANIFEST_DENIED");
+  if(!await verifyCurrentGpt02Partial(tx,proof.intent,proof.pairing))
+    throw new Error("GPT02_REVIEW_BATCH_CHECKPOINT_DENIED");
+  const task=await tx.execute(sql`
+    SELECT id::text AS id, repository, commit_sha, status
+    FROM ai_platform.ai_coding_tasks WHERE id=${plan.taskId}::uuid
+  `);
+  const taskRow=task.rows?.[0];
+  if(task.rows?.length!==1 || !record(taskRow) || taskRow["id"]!==plan.taskId ||
+     taskRow["repository"]!=="Travelintrips/Core-AI-Foundation" ||
+     taskRow["commit_sha"]!==plan.sourceSha ||
+     (taskRow["status"]!=="READY_REVIEW" && taskRow["status"]!=="PR_CREATED"))
+    throw new Error("GPT02_REVIEW_BATCH_TASK_DENIED");
+  // Take every part of this task, not a caller-selected subset or a filtered
+  // list of PASS responses. Latest response only; duplicates and extra rows fail.
+  const result=await tx.execute(sql`
+    SELECT c.id::text AS command_id,c.task_id::text AS command_task_id,c.external_command_id,
+      c.source AS command_source,c.command_type,c.status AS command_status,c.metadata_json AS command_metadata,
+      c.instruction,r.id::text AS response_id,r.command_id::text AS response_command_id,
+      r.task_id::text AS response_task_id,r.kind AS response_kind,r.message AS response_message,
+      r.checkpoint_json AS response_checkpoint,r.metadata_json AS response_metadata
+    FROM ai_platform.ai_coding_bridge_commands c
+    LEFT JOIN LATERAL (
+      SELECT * FROM ai_platform.ai_coding_bridge_responses
+      WHERE command_id=c.id ORDER BY created_at DESC,id DESC LIMIT 1
+    ) r ON true
+    WHERE c.task_id=${plan.taskId}::uuid AND c.external_command_id LIKE 'deepseek-review-batch:%'
+    LIMIT 41
+  `);
+  if(result.rows?.length!==plan.parts.length)throw new Error("GPT02_REVIEW_BATCH_INCOMPLETE");
+  const rows=new Map<string,Record<string,unknown>>();
+  for(const row of result.rows){
+    if(!record(row)||typeof row["external_command_id"]!=="string"||rows.has(row["external_command_id"]))
+      throw new Error("GPT02_REVIEW_BATCH_DUPLICATE");
+    rows.set(row["external_command_id"],row);
+  }
+  const receipts=plan.parts.map(part=>{
+    const row=rows.get(part.externalCommandId);
+    const expected=buildGpt02DeepSeekReviewBatchPartCommand(proof,{manifestSha256:plan.manifestSha256,partIndex:part.index});
+    if(!row||!record(row["command_metadata"])||typeof row["command_id"]!=="string"||typeof row["response_id"]!=="string"||
+       row["instruction"]!==expected.instruction||
+       !Object.entries(expected.metadata).every(([k,v])=>isDeepStrictEqual((row["command_metadata"] as Record<string,unknown>)[k],v)))
+      throw new Error("GPT02_REVIEW_BATCH_PART_BINDING_DENIED");
+    return {commandId:row["command_id"],responseId:row["response_id"],state:{
+      callbackProcessingState:row["command_status"],
+      command:{id:row["command_id"],taskId:row["command_task_id"],externalCommandId:row["external_command_id"],
+        source:row["command_source"],commandType:row["command_type"],status:row["command_status"],metadataJson:row["command_metadata"]},
+      latestResponse:{id:row["response_id"],commandId:row["response_command_id"],taskId:row["response_task_id"],
+        kind:row["response_kind"],message:row["response_message"],checkpointJson:row["response_checkpoint"],metadataJson:row["response_metadata"]},
+    }};
+  });
+  const verified=verifyGpt02DeepSeekReviewBatch(proof,receipts);
+  if(!verified)throw new Error("GPT02_REVIEW_BATCH_RECEIPT_UNVERIFIED");
+  return {...verified,taskId:plan.taskId,sourceSha:plan.sourceSha};
+}
+export async function readGpt02DeepSeekReviewBatchReceipt(proof:Gpt02BatchReceiptProof){
+  assertBatchReceiptAllowed(proof);
+  return db.transaction(async tx=>{
+    await tx.execute(sql`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY`);
+    return assertGpt02DeepSeekReviewBatchReceipt(tx,proof);
   });
 }
