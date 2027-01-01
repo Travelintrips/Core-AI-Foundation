@@ -4,7 +4,7 @@ const TRANSPORT_CODES = Object.freeze({
   ETIMEDOUT:"TIMEOUT", UND_ERR_CONNECT_TIMEOUT:"TIMEOUT", UND_ERR_HEADERS_TIMEOUT:"TIMEOUT", UND_ERR_BODY_TIMEOUT:"TIMEOUT",
   UND_ERR_PRX_TLS:"PROXY", UND_ERR_PROXY:"PROXY",
   ERR_INVALID_URL:"CONFIGURATION", ERR_INVALID_ARG_TYPE:"CONFIGURATION", ERR_INVALID_PROTOCOL:"CONFIGURATION", UND_ERR_INVALID_ARG:"CONFIGURATION", DEEPSEEK_STREAM_CONTENT_TYPE:"CONFIGURATION",
-  ECONNRESET:"TRANSPORT", ECONNREFUSED:"TRANSPORT", EHOSTUNREACH:"TRANSPORT", ENETUNREACH:"TRANSPORT", EPIPE:"TRANSPORT", UND_ERR_SOCKET:"TRANSPORT", UND_ERR_ABORTED:"TRANSPORT", DEEPSEEK_SSE_FRAME_TOO_LARGE:"TRANSPORT",
+  ECONNRESET:"TRANSPORT", ECONNREFUSED:"TRANSPORT", EHOSTUNREACH:"TRANSPORT", ENETUNREACH:"TRANSPORT", EPIPE:"TRANSPORT", UND_ERR_SOCKET:"TRANSPORT", UND_ERR_ABORTED:"ABORTED", DEEPSEEK_SSE_FRAME_TOO_LARGE:"TRANSPORT",
 });
 // Only finite, allowlisted names and codes are logged; never message, stack, URL, headers or body.
 export function describeTransportError(error) {
@@ -21,7 +21,8 @@ export function describeTransportError(error) {
   }
   const categories = [...new Set(codes.map(c => TRANSPORT_CODES[c]))];
   if (timedOut && !categories.includes("TIMEOUT")) categories.push("TIMEOUT");
-  if (!categories.length) categories.push(aborted ? "ABORTED" : "UNKNOWN");
+  if (aborted && !categories.includes("ABORTED")) categories.push("ABORTED");
+  if (!categories.length) categories.push("UNKNOWN");
   return "type=" + type + " category=" + categories.join(",") + " code=" + (codes.join(",") || "NONE");
 }
 export function httpFailureCategory(status) {
@@ -35,7 +36,7 @@ export function describeRequestFailure(error) {
 export function shouldRetryResultDelivery(error) {
   if(Number.isInteger(error?.httpStatus))return error.httpStatus>=500 && error.httpStatus<=599;
   const diagnostic=describeTransportError(error);
-  return !/category=(?:[^ ]*,)?(?:CONFIGURATION|TLS|PROXY)(?:,| )/.test(diagnostic);
+  return !/category=(?:[^ ]*,)?(?:CONFIGURATION|TLS|PROXY|ABORTED)(?:,| )/.test(diagnostic);
 }
 export function resultDeliveryOutcome(delivered,commandId) {
   if(!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(commandId)) throw Error('DELIVERY_COMMAND_ID_INVALID');

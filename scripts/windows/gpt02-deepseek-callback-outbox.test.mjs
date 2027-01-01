@@ -23,7 +23,7 @@ test("persisted receipt is required and wrong receipt is rejected",async t=>{
  outbox.confirmReceipt(id,receipt);
  assert.throws(()=>outbox.confirmReceipt(id,queued),/CONFLICT/);
 });
-test("real loopback outbox retry retains record then matches durable queue receipt",async t=>{
+test("real loopback ambiguous 503 is retained and never sent twice",async t=>{
  let requests=0;
  const server=createServer((req,res)=>{
   assert.equal(req.url,route);assert.equal(req.method,"POST");
@@ -38,7 +38,19 @@ test("real loopback outbox retry retains record then matches durable queue recei
  outbox.begin(id);outbox.confirmReceipt(id,receipt);
  assert.deepEqual(await outbox.flush(),{resolved:0,pending:1});assert.equal(JSON.parse(fs.readFileSync(file)).attempts,1);
  const recovered=createGpt02CallbackOutbox({directory,requestResponse});
- assert.deepEqual(await recovered.flush(),{resolved:1,pending:0});assert.equal(requests,2);assert.equal(fs.existsSync(file),false);
+ assert.deepEqual(await recovered.flush(),{resolved:0,pending:1});assert.equal(requests,1);assert.equal(fs.existsSync(file),true);
+});
+test("prior or concurrent attempt fences prevent replay across process recovery",async t=>{
+ let calls=0,release;const {outbox,file,directory}=context(t,async()=>{calls++;await new Promise(r=>{release=r;});return Response.json(accepted());});
+ outbox.begin(id);outbox.confirmReceipt(id,receipt);
+ const first=outbox.attempt(id);const recovered=createGpt02CallbackOutbox({directory,requestResponse:async()=>{calls++;throw Error("unexpected replay");}});
+ assert.equal((await recovered.attempt(id)).status,"RECONCILIATION_REQUIRED");release();assert.equal((await first).status,"QUEUED");
+ assert.equal(calls,1);assert.equal(fs.existsSync(file),false);assert.throws(()=>recovered.begin(id),/PRIOR_ATTEMPT/);
+});
+test("legacy interrupted attempt remains blocked without network",async t=>{
+ let calls=0;const {outbox,file}=context(t,async()=>{calls++;throw Error("unexpected replay");});
+ const old={version:1,commandId:id,reviewResponseId:receipt,createdAt:"2026-12-31T00:00:00.000Z",attempts:1,lastStatus:"PENDING",lastError:null};
+ fs.writeFileSync(file,JSON.stringify(old));assert.equal((await outbox.attempt(id)).status,"RECONCILIATION_REQUIRED");assert.equal(calls,0);assert.deepEqual(JSON.parse(fs.readFileSync(file)),old);
 });
 test("mismatched server receipt never removes record",async t=>{
  const {outbox,file}=context(t,async()=>Response.json({...accepted(),reviewResponseId:queued}));
@@ -57,11 +69,11 @@ test("malformed legacy and interrupted write remain pending, no request",async t
  fs.writeFileSync(file,"invalid");fs.writeFileSync(path.join(directory,"interrupted.tmp"),"partial");
  assert.deepEqual(await outbox.flush(),{resolved:0,pending:2});assert.equal(calls,0);
 });
-test("transport failure safely classified; retry budget retained across attempts",async t=>{
+test("ambiguous transport failure is classified and never retried",async t=>{
  let calls=0;const {outbox,file}=context(t,async()=>{calls++;throw new TypeError("SYNTHETIC_SECRET",{cause:Object.assign(new Error("SYNTHETIC_SECRET"),{code:"ECONNRESET"})});});
  outbox.begin(id);outbox.confirmReceipt(id,receipt);
  for(let i=0;i<6;i++)assert.deepEqual(await outbox.flush(),{resolved:0,pending:1});
- assert.equal(calls,5);const stored=fs.readFileSync(file,"utf8");assert.ok(!stored.includes("SYNTHETIC_SECRET"));assert.match(stored,/category=TRANSPORT/);
+ assert.equal(calls,1);const stored=fs.readFileSync(file,"utf8");assert.ok(!stored.includes("SYNTHETIC_SECRET"));assert.match(stored,/category=TRANSPORT/);
 });
 
 for(const status of [401,403,404,405,409]){

@@ -38,9 +38,11 @@ export function createGpt02CallbackOutbox({directory,requestResponse}) {
     if(!valid(item)||item.commandId!==commandId)throw Error("GPT02_CALLBACK_OUTBOX_RECORD_INVALID");
     return item;
   }
+  function attemptFencePath(commandId) {return path.join(directory,commandId+".attempt");}
   function begin(commandId) {
     const prior=read(commandId);
     if(prior)return prior; // Never reset retry budget or overwrite prior evidence.
+    if(fs.existsSync(attemptFencePath(commandId)))throw Error("GPT02_CALLBACK_PRIOR_ATTEMPT_RECONCILIATION_REQUIRED");
     return write({version:1,commandId,createdAt:new Date().toISOString(),attempts:0,lastStatus:"PENDING",lastError:null});
   }
   function confirmReceipt(commandId,reviewResponseId) {
@@ -54,12 +56,18 @@ export function createGpt02CallbackOutbox({directory,requestResponse}) {
     const item=read(commandId);
     if(!item)return {status:"ABSENT"};
     if(item.attempts>=MAX_ATTEMPTS)return {status:"RETRY_BUDGET_EXHAUSTED"};
-    // A rejected route/authority or a mismatched receipt requires reconciliation.
-    // Never retry a possibly committed continuation or escalate worker credentials.
-    if(item.lastStatus==="REJECTED"||item.lastStatus==="RECEIPT_MISMATCH")
+    // A failed or interrupted POST may already have committed. Even legacy
+    // pending records with attempts > 0 must be reconciled, never retried.
+    if(item.attempts!==0||item.lastStatus!=="PENDING"||fs.existsSync(attemptFencePath(commandId)))
       return {status:"RECONCILIATION_REQUIRED"};
     // An older pre-receipt item is preserved for read-only reconciliation, never replayed.
     if(!item.reviewResponseId)return {status:"RECEIPT_REQUIRED"};
+    // Reserve exactly once across processes. Keep the fence even after success
+    // or a crash; an existing fence is never reset by begin/flush.
+    let fence;
+    try{fence=fs.openSync(attemptFencePath(commandId),"wx",0o600);}
+    catch(error){if(error?.code==="EEXIST")return {status:"RECONCILIATION_REQUIRED"};throw error;}
+    try{fs.writeFileSync(fence,JSON.stringify({version:1,commandId,reviewResponseId:item.reviewResponseId,createdAt:new Date().toISOString()})+"\n","utf8");fs.fsyncSync(fence);}finally{fs.closeSync(fence);}
     item.attempts++;item.lastStatus="PENDING";item.lastError=null;write(item);
     let result;
     try{

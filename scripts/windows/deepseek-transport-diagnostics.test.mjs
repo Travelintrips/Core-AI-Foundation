@@ -36,6 +36,12 @@ test("HTTP redirects and terminal 4xx do not retry",()=>{
  assert.equal(shouldRetryResultDelivery(Object.assign(Error(token),{httpStatus:503})),true);
  assert.equal(shouldRetryResultDelivery(Object.assign(Error(token),{code:"CERT_HAS_EXPIRED"})),false);
 });
+test("explicit aborts cannot trigger a second result delivery",()=>{
+ for(const error of [new DOMException("cancelled","AbortError"),Object.assign(Error("cancelled"),{code:"UND_ERR_ABORTED"}),new TypeError("nested",{cause:Object.assign(Error("cancelled"),{name:"AbortError",code:"ECONNRESET"})})]){
+  assert.match(describeTransportError(error),/ABORTED/);assert.equal(shouldRetryResultDelivery(error),false);
+ }
+ assert.equal(shouldRetryResultDelivery(new DOMException("timeout","TimeoutError")),true);
+});
 test("unverified delivery cannot produce reported command or success exit",()=>{
  assert.deepEqual(resultDeliveryOutcome(false,id),{exitCode:1,marker:"UNDELIVERED "+id+" -- requires claim recovery"});
  assert.deepEqual(resultDeliveryOutcome(true,id),{exitCode:0,marker:"reported command "+id});
