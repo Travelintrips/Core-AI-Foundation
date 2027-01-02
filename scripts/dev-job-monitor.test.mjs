@@ -210,3 +210,17 @@ test('bridge failure enrichment is bounded and returns allowlisted categories, n
   assert.ok(enrichment.includes('warnings.push("AI_CORE_FAILURE_DETAILS_UNAVAILABLE")'));
   assert.doesNotMatch(enrichment, /item\["(?:evidence|executionVerified|status|verifiedProgress)"\]\s*=(?!=)|SELECT\s+r\.\*|SELECT\s+r\.message|UPDATE\s|INSERT\s|DELETE\s/);
 });
+
+
+test('DEV bridge jobs remain visible when optional event SELECT is denied', () => {
+  const api = route('/dev-center/jobs');
+  const read = api.slice(api.indexOf('const readBridge = async'), api.indexOf('const [bridgeResult'));
+  assert.match(read, /e\?\.code !== "42501" && e\?\.cause\?\.code !== "42501"\) throw error/);
+  assert.equal((read.match(/FROM ai_task_bridge\.jobs/g) ?? []).length, 2);
+  assert.equal((read.match(/FROM ai_task_bridge\.job_events/g) ?? []).length, 1);
+  assert.match(read, /NULL::boolean AS worker_failed_recorded/);
+  assert.match(read, /eventEvidenceUnavailable: true/);
+  assert.match(api, /else if\(bridgeResult\.value\.eventEvidenceUnavailable\)warnings\.push\("AI_TASK_BRIDGE_EVENT_EVIDENCE_UNAVAILABLE"\)/);
+  assert.match(api, /bridgeResult\.status==="fulfilled"\?bridgeResult\.value\.rows:\[\]/);
+  assert.doesNotMatch(read, /GRANT |UPDATE |INSERT |DELETE /i);
+});
