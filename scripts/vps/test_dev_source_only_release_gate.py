@@ -677,6 +677,39 @@ class DevPushScopeTest(unittest.TestCase):
             self.assertEqual(self.route([(path, header)]), "shared")
         self.assertEqual(self.route([]), "shared")
 
+    def test_governance_sop_exact_route(self):
+        from dev_push_scope import GOVERNANCE_SOP, GOVERNANCE_BOOTSTRAP
+        modify = ":100644 100644 ab1 ab2 M"
+        sop = [(GOVERNANCE_SOP, modify)]
+        self.assertEqual(self.route(sop), "routing-only")
+        self.assertEqual(self.route([(p, modify) for p in GOVERNANCE_BOOTSTRAP]),
+                         "routing-only")
+        for path in ("CST-GLOBAL-DEVELOPMENT-SOP.md.bak", "AGENTS.md",
+                     "artifacts/api-server/src/app.ts",
+                     "artifacts/api-server/src/services/engineeringOwnerOtp.ts",
+                     "artifacts/api-server/src/services/engineeringStage2Review.ts",
+                     ".github/workflows/hostinger-dev-deploy.yml",
+                     ".github/workflows/dev-gemini-reviewer-secret-delivery.yml"):
+            with self.subTest(path=path):
+                self.assertEqual(self.route(sop + [(path, modify)]), "shared")
+        for path in GOVERNANCE_BOOTSTRAP - {GOVERNANCE_SOP}:
+            self.assertEqual(self.route(sop + [(path, modify)]), "shared")
+
+    def test_governance_sop_fail_closed(self):
+        from dev_push_scope import GOVERNANCE_SOP
+        modify = ":100644 100644 ab1 ab2 M"
+        sop = [(GOVERNANCE_SOP, modify)]
+        for options in (dict(event="workflow_dispatch"), dict(ref="refs/heads/main"),
+                        dict(before="0"*40), dict(parent="c"*40)):
+            with self.subTest(options=options):
+                self.assertEqual(self.route(sop, **options), "shared")
+        for header in (":000000 100644 000 ab2 A", ":100644 000000 ab1 000 D",
+                       ":100644 120000 ab1 ab2 T", ":100644 100755 ab1 ab2 M"):
+            with self.subTest(header=header):
+                self.assertEqual(self.route([(GOVERNANCE_SOP, header)]), "shared")
+        with self.assertRaises(ValueError):
+            self.route(sop, checkout="c"*40)
+
     def test_release_requires_positive_decision(self):
         workflow = (Path(__file__).resolve().parents[2] /
                     ".github/workflows/hostinger-dev-deploy.yml").read_text()

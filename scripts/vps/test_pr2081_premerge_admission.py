@@ -27,6 +27,16 @@ class AdmissionTest(unittest.TestCase):
     def deny(self, reason):
         with self.assertRaisesRegex(Denied, reason):
             self.run_gate()
+    def test_previous_exact_candidate_head_denied(self):
+        self.pr["head"]["sha"] = "e60897b59df95e682e8799a5ecaae3633024c1e4"
+        self.deny("HEAD_OR_BASE_CHANGED")
+    def test_previous_exact_base_denied(self):
+        self.pr["base"]["sha"] = "055bd275a7e3a6b907576e2a505274a26874a888"
+        self.base = "055bd275a7e3a6b907576e2a505274a26874a888"
+        self.deny("HEAD_OR_BASE_CHANGED")
+    def test_previous_exact_candidate_image_denied(self):
+        self.image = "sha256:6fc24c2f460878511d551fc6a51f90be568c2a4dca9802c7ea22272e47dcb2ef"
+        self.deny("IMAGE_ID_MISMATCH")
     def test_cli_paginated_json(self):
         self.assertEqual(decode_pages('[1]\n[2]'), [[1],[2]])
         self.assertEqual(decode_pages('{"check_runs":[]}'), [{"check_runs":[]}])

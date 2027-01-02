@@ -87,6 +87,15 @@ jobs:
           /tmp/cst-onejob-broker-ci-venv/bin/python -m pip install --disable-pip-version-check cryptography==41.0.7
           /tmp/cst-onejob-broker-ci-venv/bin/python -B scripts/dev/test_cst_team_onejob_operational_broker.py
           bash -n scripts/dev/cst-team-onejob-operational-broker-no-network-qa.sh
+      - name: Verify DEV Gemini custody source and disposable PG17 ledger
+        run: |
+          set -euo pipefail
+          python3 -m venv /tmp/cst-gemini-custody-ci-venv
+          /tmp/cst-gemini-custody-ci-venv/bin/python -m pip install --disable-pip-version-check cryptography==41.0.7 psycopg==3.1.17
+          export PATH="/tmp/cst-gemini-custody-ci-venv/bin:$PATH"
+          python3 -B -m unittest discover -s scripts/dev -p 'test_cst_gemini_reviewer_*.py'
+          docker image inspect postgres:17-alpine >/dev/null 2>&1 || docker pull postgres:17-alpine
+          scripts/vps/test_gemini_reviewer_custody_pg17.sh
       - name: Verify offline PostgreSQL TLS passes through fixed broker
         run: node --experimental-strip-types --test scripts/dev/cst-team-onejob-broker-pg-integration.test.mjs
       - name: Verify untrusted TLS certificate is rejected through offline broker

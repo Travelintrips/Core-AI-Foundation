@@ -14,7 +14,7 @@ class ExecutorTests(unittest.TestCase):
           "session_secret":"synthetic-"+"x"*32,"github_read_token":"synthetic-token",
           "reviewer_public_key":"-----BEGIN PUBLIC KEY-----\nsynthetic\n-----END PUBLIC KEY-----"}
         self.env=e.config_env(self.cfg)
-        self.snap={"core-ai-dev":("id","sha256:f393f29ce111c57bcf7791f5e45125f5b672fbf6c6cbe52f6db73a2cc4ed2089","start")}
+        self.snap={"core-ai-dev":("id","sha256:77871d876251b1b35d841596261f606feecc674e84d02b7f1b354310e30f2274","start")}
     def die(self,reason,fn):
         with self.assertRaisesRegex(Denied,reason): fn()
     def test_baseline_unknown_no_go(self):
@@ -25,6 +25,9 @@ class ExecutorTests(unittest.TestCase):
         self.die("BASELINE_SHA_UNVERIFIED",lambda:e.verify_baseline(self.snap,(200,"0f9f3508b359cdf03ff6271d53190d7ed19d6f68",b'{"status":"ok"}')))
     def test_old_baseline_image_denied_even_with_new_header(self):
         self.snap["core-ai-dev"]=("id","sha256:568a34c4068c5c99b493bcea7971e2a85524e89b050e1912511364721c3df2dd","start")
+        self.die("BASELINE_IMAGE_MISMATCH",lambda:e.verify_baseline(self.snap,(200,e.BASELINE,b'{"status":"ok"}')))
+    def test_previous_pinned_baseline_image_denied(self):
+        self.snap["core-ai-dev"]=("id","sha256:f393f29ce111c57bcf7791f5e45125f5b672fbf6c6cbe52f6db73a2cc4ed2089","start")
         self.die("BASELINE_IMAGE_MISMATCH",lambda:e.verify_baseline(self.snap,(200,e.BASELINE,b'{"status":"ok"}')))
     def test_wrong_runtime_image(self):
         self.snap["core-ai-dev"]=("id","wrong","start")

@@ -1,5 +1,5 @@
 # PR #2081: bounded pre-merge DEV admission evidence
-Keep the application PR open at e60897b59df95e682e8799a5ecaae3633024c1e4.
+Keep the application PR open at cd937563c3681a218c2362fd415841d5e6078fcc.
 The existing current-develop release script, watcher, timer, and PROD
 promotion gate are unchanged. The separate source-review change avoids
 invalidating the application PR review/build. This is a candidate admission
@@ -67,9 +67,9 @@ The regular release watcher and installed executables remain untouched.
 A separately verified baseline recovery is required.
 
 The exact current develop baseline artifact has now been built and verified:
-commit 055bd275a7e3a6b907576e2a505274a26874a888, immutable image
-sha256:f393f29ce111c57bcf7791f5e45125f5b672fbf6c6cbe52f6db73a2cc4ed2089.
-The executor pins that SHA and image ID together, not the historical 0f9f3508
+historical commit 055bd275a7e3a6b907576e2a505274a26874a888, immutable image
+sha256:f393f29ce111c57bcf7791f5e45125f5b672fbf6c6cbe52f6db73a2cc4ed2089. (Historical pin; superseded by R93 below.)
+At that checkpoint, the executor pinned that SHA and image ID together, not the historical 0f9f3508
 runtime. The build was artifact-only with official CI Verify and DEV Fast
 Verify at the same SHA; the embedded marker was extracted without networking.
 This does NOT certify the deployed baseline. Shared DEV remains held while
@@ -335,3 +335,30 @@ CST_TEST_ISOLATED_PG=1 PYTHONPATH=scripts/vps python3 -B scripts/vps/dev_recover
 Full operational cross-adapter target admission and authoritative isolation
 remain unproven. Keep live recovery, native review dispatch, and Final ACK on
 HOLD until the required operational evidence exists.
+
+
+### R93 exact artifact-binding refresh (source-only)
+
+SOP_READ: ChatGPT, 2027-01-02, job PR2081/PR2085 recovery,
+CST Global Development SOP v1.2.1, canonical develop
+f7be6a707cb3e1c57147657a32a08ea54617de1a, SOP blob
+99b3e5118fe572bfef2ea513f13d00f44da676ec, AGENTS blob
+3bbe392d3275f7ba63b2180c0f4dcc5a497e5e2d, communication SOP v1.1
+blob bd45ffb9e9d0bf0815e7019ad9d83f9deb4181df. Scope CST-DEV only,
+source pin refresh, no merge/PROD or activation. Prior SOP records above
+are historical, not current authority.
+
+R92 verified OCI artifact binds PR2081 head
+cd937563c3681a218c2362fd415841d5e6078fcc, canonical base
+f7be6a707cb3e1c57147657a32a08ea54617de1a, image
+sha256:ba074af5a84c32d88504762d24db23f7c762eab52a40097238c2f56aade41796
+(tag core-ai-dev:pr2081-candidate-r92-cd937563c368);
+canonical baseline image
+sha256:77871d876251b1b35d841596261f606feecc674e84d02b7f1b354310e30f2274.
+Both actual OCI artifacts have exact embedded markers and HEALTHCHECK.
+Old pins must fail closed. This refresh intentionally preserves every
+existing reviewer identity, 30-minute grant, context-bound recovery,
+complete authenticated fence/rollback, CI/ruleset and activation condition.
+It does not install an executor, attest an active baseline or provide
+a native receipt. Operational custody and independent exact-head review
+remain mandatory. Historical artifacts retained.

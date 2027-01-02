@@ -41,6 +41,12 @@ class RecoveryAdmissionTests(unittest.TestCase):
         self.assertFalse(r["activation_authorized"])
         self.assertFalse(r["prod_authorized"])
 
+    def test_previous_exact_baseline_image_denied(self):
+        self.kw["candidate_image"] = "sha256:f393f29ce111c57bcf7791f5e45125f5b672fbf6c6cbe52f6db73a2cc4ed2089"
+        self.deny("RECOVERY_TARGET_MISMATCH")
+    def test_previous_exact_develop_denied(self):
+        self.kw["current_develop"] = "055bd275a7e3a6b907576e2a505274a26874a888"
+        self.deny("RECOVERY_TARGET_MISMATCH")
     def test_active_job_denied(self):
         self.kw["fence"]["running_jobs"]=1; self.deny("RECOVERY_WORK_NOT_QUIESCENT")
 

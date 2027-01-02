@@ -13,9 +13,9 @@ from datetime import datetime, timezone, timedelta
 
 REPO = "Travelintrips/Core-AI-Foundation"
 PR = 2081
-HEAD = "e60897b59df95e682e8799a5ecaae3633024c1e4"
-BASE = "055bd275a7e3a6b907576e2a505274a26874a888"
-IMAGE = "sha256:6fc24c2f460878511d551fc6a51f90be568c2a4dca9802c7ea22272e47dcb2ef"
+HEAD = "cd937563c3681a218c2362fd415841d5e6078fcc"
+BASE = "f7be6a707cb3e1c57147657a32a08ea54617de1a"
+IMAGE = "sha256:ba074af5a84c32d88504762d24db23f7c762eab52a40097238c2f56aade41796"
 CUSTODIAN = "bizportal"
 MANDATORY = {"Finalize CI Verify": 15368, "OpenClaw Advisory Evidence": 15368}
 PREFIX = "CST_DEV_PR2081_PREMERGE_REVIEW_ONLY_V1"
@@ -160,7 +160,7 @@ def fetch():
     rules = gh(f"{p}/rules/branches/develop")
     checks = complete_pages(gh(f"{p}/commits/{HEAD}/check-runs?filter=all&per_page=100", True), "checks")
     reviews = complete_pages(gh(f"{p}/pulls/{PR}/reviews?per_page=100", True), "reviews")
-    image_id = subprocess.run(["docker", "image", "inspect", "ai-core-dev:pr2081-e60897b5",
+    image_id = subprocess.run(["docker", "image", "inspect", "core-ai-dev:pr2081-candidate-r92-cd937563c368",
                                "--format", "{{.Id}}"], check=True, capture_output=True,
                               text=True, timeout=10).stdout.strip()
     after = gh(f"{p}/pulls/{PR}")
