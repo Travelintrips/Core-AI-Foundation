@@ -1,0 +1,32 @@
+name: CST-DEV SOP_READ native one-shot source verification
+on:
+  pull_request:
+    paths:
+      - 'scripts/dev/local-first-sop-native-*.mjs'
+      - 'scripts/dev/local-first-sop-native-*.sql'
+      - 'scripts/dev/local-first-sop-openclaw-qa/**'
+      - 'scripts/dev/local-first-sop-http.mjs'
+      - 'scripts/dev/local-first-sop-pilot.mjs'
+      - 'scripts/dev/validate-sop-read.mjs'
+      - '.github/workflows/local-first-sop-native-client.yml'
+permissions:
+  contents: read
+concurrency:
+  group: sop-read-native-source-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  native-source:
+    name: Native one-shot role-bound client and local TLS source verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - name: Verify new native adapter tests only (no active services)
+        run: |
+          set -euo pipefail
+          node --test scripts/dev/local-first-sop-native-client.test.mjs scripts/dev/local-first-sop-native-authority.test.mjs scripts/dev/local-first-sop-native-tls.test.mjs scripts/dev/local-first-sop-native-public-github.test.mjs scripts/dev/local-first-sop-native-isolated-pg.test.mjs scripts/dev/local-first-sop-native-openclaw.test.mjs

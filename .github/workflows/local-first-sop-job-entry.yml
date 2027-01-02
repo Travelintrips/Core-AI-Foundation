@@ -1,0 +1,21 @@
+name: CST-DEV SOP_READ job-entry source verification
+on:
+  pull_request:
+    paths:
+      - 'scripts/dev/local-first-sop-job-entry*.mjs'
+      - '.github/workflows/local-first-sop-job-entry.yml'
+permissions:
+  contents: read
+jobs:
+  entry-source:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - name: Verify new isolated job-entry source tests only
+        run: node --test scripts/dev/local-first-sop-job-entry.test.mjs

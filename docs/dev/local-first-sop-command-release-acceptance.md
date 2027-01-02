@@ -1,0 +1,9 @@
+# SOP_READ command release — isolated PG17 candidate
+
+This follow-up preserves the approved #2042 HEAD b737b13d without modifications. Core's existing work/claim endpoint currently returns instruction after a claim; it needs to withhold that payload until authenticated SOP_READ evidence has been accepted for the current assignment. The existing recovery exclusions and authorization gates must remain intact.
+
+The disposable transaction locks the existing Hub job and Core command, checks explicit synthetic scope, current Core and Hub lease tokens, expiry, owner, expected authority and fixed no-op instruction, and consumes the #2042 evidence exactly once. It returns a no-op payload only on success. A forced Core-side write failure rolls back the Hub entry. The schema fixture is a source-derived Core command DDL with a minimal FK-parent stub, not an active deployment. The single-database fixture does not establish cross-service atomicity when real databases differ, nor independently authenticate sender labels; registered runtime routing and authenticated role binding remain necessary.
+
+Actual PG17 VPS srv1792369 run: PID 2206479 exit 0, COMMAND_RELEASE_15_OF_15_PASS, exactly 3 entry events (start, resume, handoff). Missing ACK, stale tokens, expiry, owner/authority mismatch, unsafe instruction, recovery scope, cross-job, duplicates and rollback covered. Combined fixture SHA256 268456ff50af (prefix). Image pinned to postgres@sha256:69bacad2d537e24ac7f3e54cf875c3f0c2e8a985a40db3f63d27ab777748cd67. Network none, no live mounts or ports, no live DB credentials. Container removed; staged SQL removed; AI Task DEV healthy. Prior PASS cases and native receipt not replayed.
+
+This is source-only QA, not a runtime grant, dispatch, schema migration, merge or deployment approval. Shared DEV runtime integration must pass official gate and verify no B001-06 interference before release; worker global remains OFF and PROD unchanged.

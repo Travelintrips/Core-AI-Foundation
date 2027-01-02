@@ -1,0 +1,1 @@
+{"id":"cst-sop-read-qa-receiver","name":"CST isolated SOP_READ receiver","description":"Read-only independent receiver for an isolated CST-DEV QA job","configSchema":{"type":"object","additionalProperties":false,"properties":{}},"cliCommands":[{"name":"cst-sop-read-qa-ack","description":"Read one isolated QA SOP_READ receipt","hasSubcommands":false}]}
