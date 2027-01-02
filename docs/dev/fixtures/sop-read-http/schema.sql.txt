@@ -1,0 +1,33 @@
+\set ON_ERROR_STOP on
+CREATE SCHEMA qa;
+REVOKE ALL ON SCHEMA qa FROM PUBLIC;
+CREATE ROLE qa_writer LOGIN PASSWORD :'writer_pw';
+CREATE ROLE qa_reader LOGIN PASSWORD :'reader_pw';
+GRANT USAGE ON SCHEMA qa TO qa_writer,qa_reader;
+CREATE TABLE qa.authority(job_id text PRIMARY KEY,ctx jsonb NOT NULL);
+CREATE TABLE qa.receipt(job_id text NOT NULL,event_id text NOT NULL,fingerprint text NOT NULL,evidence jsonb NOT NULL,PRIMARY KEY(job_id,event_id));
+GRANT SELECT ON qa.authority TO qa_writer;
+GRANT SELECT ON qa.receipt TO qa_reader;
+CREATE FUNCTION qa.commit_receipt(p_job text,p_ctx jsonb,p_evidence jsonb,p_fingerprint text)
+RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path TO pg_catalog,qa AS $$
+DECLARE live jsonb; existing text;
+BEGIN
+  SELECT ctx INTO live FROM qa.authority WHERE job_id=p_job FOR UPDATE;
+  IF live IS NULL OR live<>p_ctx OR (live->>'leaseExpiresAtMs')::bigint <= (extract(epoch FROM clock_timestamp())*1000)::bigint
+     OR p_evidence->>'jobId' IS DISTINCT FROM p_job
+     OR p_evidence->>'eventId' IS DISTINCT FROM live->>'eventId'
+     OR p_evidence->>'executorId' IS DISTINCT FROM live->>'executorId'
+     OR p_evidence->'leaseFence' IS DISTINCT FROM live->'leaseFence'
+     OR p_fingerprint !~ '^[a-f0-9]{64}$'
+  THEN RETURN 'conflict'; END IF;
+  SELECT fingerprint INTO existing FROM qa.receipt WHERE job_id=p_job AND event_id=p_evidence->>'eventId';
+  IF FOUND THEN
+    IF existing=p_fingerprint THEN RETURN 'duplicate'; ELSE RETURN 'conflict'; END IF;
+  END IF;
+  INSERT INTO qa.receipt VALUES(p_job,p_evidence->>'eventId',p_fingerprint,p_evidence);
+  RETURN 'inserted';
+END
+$$;
+REVOKE ALL ON FUNCTION qa.commit_receipt(text,jsonb,jsonb,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION qa.commit_receipt(text,jsonb,jsonb,text) TO qa_writer;
+INSERT INTO qa.authority(job_id,ctx) VALUES('SOP-RUNTIME-HTTP-QA', :'context'::jsonb);
