@@ -179,3 +179,39 @@ or PROD change is authorized by this delta.
 
 R70 tests: new isolated enrollment contract and affected existing runtime
 fixtures; no live database, issued credentials, native Gemini E2E or Final ACK.
+
+
+## R101 — enrollment attestation issuer (source only)
+
+SOP_READ: CST Global Development SOP v1.2.1 and communication SOP v1.1
+at canonical baseline f7be6a707cb3e1c57147657a32a08ea54617de1a;
+repository AGENTS.md at parent d7b2ed0ace42ea4726653cbf9f6ea71839c3e53f.
+Resource-first: extend this existing candidate, not the pinned PR #2081 or
+#2085 source or their OCI artifacts.
+
+`EnrollmentAttestationIssuer` implements the missing issuer-side attestation
+contract, not a machine-enrollment installer. It accepts no wire inputs.
+The protected technical mandate digest is distinct from the business approval;
+the independently authenticated mandate reader must validate actual mandate
+provenance, authorized scope, validity and revocation. The installation reader
+must observe actual enrollment, identity, role membership, pins and policy.
+Neither reader may echo expected scope or accept request-controlled data.
+The isolated signer must independently enforce the same mandate, exact scope,
+revocation and deadline at the signing effect; this module never loads a key.
+The issuer bounds validity to the existing 300-second maximum and the mandate
+expiry, verifies the returned signature and repeats both independent readbacks.
+A changed or invalid readback or signing failure is fail-closed. The signer
+must not itself publish an attestation; only successful returned bytes may be
+published through the authorized protected reader. Serve the same immutable
+signed bytes for the consumer's two reads; do not call issue() independently
+on each EnrollmentGate attestation read.
+
+No technical mandate, actual login membership, enrollment, signer backend,
+socket, release grant, credential, native review receipt, operational E2E or
+Final ACK is created by this patch. The existing canonical HOLD remains.
+Real custodian installation and authenticated effect-time backend checks remain
+mandatory. Tests use synthetic fixtures only, never operational evidence.
+
+R101 QA: isolated exact-parent VPS archive plus the two new Python files,
+Python cryptography 41.0.7, full reviewer suite 154/154 PASS, including private
+socket fixtures. Official exact-head CI and independent review are still required.
