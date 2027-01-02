@@ -1,0 +1,16 @@
+{
+  "name": "ccr-phase-e",
+  "version": "1.0.0",
+  "description": "CCR lifecycle isolated PG17 source-only checkpoint",
+  "scripts": {
+    "test": "node --test hardening.test.mjs hardened-http.test.mjs owner-pilot.test.mjs expiry-delay.test.mjs consent-scope.test.mjs sport-composition.test.mjs sport-pilot-scope-guard.test.mjs"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "dependencies": {
+    "@electric-sql/pglite": "0.3.14"
+  },
+  "private": true
+}
