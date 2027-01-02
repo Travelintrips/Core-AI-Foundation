@@ -123,3 +123,22 @@ class CustodyRepositoryTest(unittest.TestCase):
         self.r.row=self.row
         self.r.now=self.row[-1]
         with self.assertRaises(GrantDenied): self.read(service)
+
+    def test_expiry_between_read_and_sign_denied(self):
+        service=self.make_readback()
+        with patch.object(readback,"_role_and_clock",side_effect=[self.row[-1]-1,self.row[-1]]):
+            with self.assertRaises(GrantDenied):
+                self.read(service)
+
+    def test_source_has_no_operational_entrypoint_or_key_loading(self):
+        import ast
+        import pathlib
+        forbidden={"open","load_pem_private_key","load_ssh_private_key","getenv",
+                   "socket","listen","bind","accept","connect","main"}
+        for module in (repo,readback):
+            tree=ast.parse(pathlib.Path(module.__file__).read_text())
+            calls={n.func.id if isinstance(n.func,ast.Name) else n.func.attr
+                   for n in ast.walk(tree) if isinstance(n,ast.Call)
+                   and isinstance(n.func,(ast.Name,ast.Attribute))}
+            self.assertFalse(forbidden & calls)
+        self.assertFalse(hasattr(repo.CommittedReservation,"authorized"))
