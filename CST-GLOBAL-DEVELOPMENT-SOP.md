@@ -1,6 +1,6 @@
 # CST Global Development SOP & Auto-Recovery
 
-Versi 1.2.0 · 22 Desember 2026 · Pemilik: CST
+Versi 1.2.1 · 2 Januari 2027 · Pemilik: CST
 
 ## Sumber resmi dan cakupan
 
@@ -30,6 +30,21 @@ ChatGPT adalah coder sekaligus reviewer utama untuk pekerjaan yang diterima mela
 - CI, pembatasan akses, OTP Owner dan persetujuan PROD tidak berubah. Aktivasi kebijakan runtime dan ruleset memerlukan implementasi serta verifikasi; SOP ini sendiri bukan bypass.
 
 Format self-review PR (DEV): satu komentar JSON `CST_CHATGPT_SELF_REVIEW_V1` dengan `reviewer: ChatGPT`, `sourceSha`, `verdict: PASS_SELF_REVIEW`, dan `reviewedPaths` yang sama dengan daftar file PR. Ini deklarasi author, bukan bukti independen atau otorisasi rilis.
+
+## Single-Owner Governance — CST-DEV (pilot, keputusan Owner 2 Januari 2027)
+
+### Keputusan bisnis dan pemisahan tanggung jawab
+
+- Satu Owner menetapkan kebijakan, keputusan bisnis dan penerimaan risiko per objek keputusan yang terautentikasi, berversi, terikat tujuan, cakupan DEV, versi/digest kandidat, masa berlaku dan batas tindakan. Tidak diperlukan Owner kedua untuk mengulangi keputusan bisnis yang identik. Gunakan kembali bukti keputusan yang masih sah; perubahan material, tujuan/cakupan berbeda, kedaluwarsa atau pencabutan memerlukan keputusan baru dari pemegang kewenangan yang berlaku untuk objek tersebut. Keputusan bisnis, termasuk keputusan baru, tidak menggantikan review manusia untuk perubahan sensitif, security gate, critical approval, review teknis maupun otorisasi operasi/runtime.
+- GPT melakukan implementasi dan self-review yang secara jujur diberi label; self-review tidak memenuhi requirement review manusia yang berbeda dari author. Gemini DEV dapat menjadi reviewer teknis dengan identitas khusus, hak minimum dan isolasi dari author hanya jika aturan yang berlaku mengizinkan; penggantian review manusia wajib memerlukan perubahan kebijakan terpisah dan enforcement terverifikasi. DeepSeek memberi masukan advisory non-authorizing, bukan native receipt atau izin. Automated Security Gate memverifikasi sumber, identitas reviewer, native signed receipt dan bukti pemeriksaan secara independen. AI Core tetap pemegang otoritas operasional, audit, durable ledger, callback dan penerimaan hasil; peran ini tidak memberikan kewenangan governance, penerbitan mandat atau penandatanganan receipt yang bukan haknya. OpenClaw hanya dapat melakukan langkah worker yang secara eksplisit diotorisasi oleh AI Core sesuai kontrak dan lease yang berlaku. Tidak ada model atau executor yang dapat menyetujui sendiri pekerjaan, identitas, credential, grant atau lease-nya.
+- Review manusia GitHub yang diwajibkan oleh kebijakan berbasis risiko di atas, CODEOWNERS, branch protection, environment protection atau critical approval tetap berlaku. Reviewer manusia berbeda dari author bukan Owner kedua; akun alias yang dikendalikan orang sama tidak dihitung sebagai reviewer independen. Amendment ini tidak menambahkan persetujuan bisnis berulang atau kewajiban auditor administratif yang tidak ditetapkan aturan yang berlaku. Jangan menyatakan independensi jika bukti tidak cukup.
+- Review machine yang independen dapat digunakan untuk review teknis tambahan, dan untuk review rutin hanya jika kebijakan/repository gate yang berlaku mengizinkan. Penggantian suatu requirement review manusia yang berlaku memerlukan perubahan kebijakan spesifik melalui prosedur yang sah, review atas exact diff sesuai SOP incumbent, dan implementasi serta verifikasi enforcement yang terpisah; sebelum semuanya terpenuhi, requirement lama tetap berlaku fail-closed. Persetujuan dokumen ini sendiri tidak menyuspend review manusia.
+
+### Adopsi repository dan batas aktivasi
+
+- Adopsi keputusan kebijakan DEV dilakukan melalui perubahan pada sumber SOP kanonis `develop`: PR dengan exact diff yang terbuka untuk review, human review GitHub yang berbeda dari author dan terikat kandidat SHA untuk perubahan sensitif, pemeriksaan/CI yang diwajibkan, dan integrasi hanya melalui aturan repository serta branch protection yang berlaku. Keputusan Owner, review PR, dan keputusan adopsi harus dapat dibaca kembali secara auditable; masing-masing tidak menggantikan native receipt atau otorisasi runtime. Tidak ada persyaratan Owner kedua administratif yang ditambahkan.
+- Pilot dibatasi pada Core AI DEV, dengan PR #2089 sebagai konteks evaluasi pertama; dokumen ini tidak memberikan izin runtime bagi PR tersebut atau PR ini. Aktivasi machine reviewer, protected credential delivery, broker custody, ledger, OAuth, callback, sesi, grant, lease, release, deployment dan relock tetap memerlukan otorisasi sesuai scope, reviewer-only least privilege, verifikasi sumber/provenance dan signature independen, pemeriksaan deterministik, durable reservation/readback, kontrol replay, duplikasi, stale source, revocation/rollback, serta bukti runtime aktual. Tidak boleh menggunakan receipt sintetis, secret bersama berlebihan, atau bukti purpose lain.
+- Pertahankan seluruh kontrol autentikasi, credential/OTP purpose, database, worker scope, native signed receipt, branch protection, security gate dan pemisahan otorisasi release. E2E dan Final ACK hanya PASS bila acceptance resmi tercatat dan terverifikasi, bukan hanya berdasarkan hasil source/CI. Tidak ada perubahan atau otorisasi PROD; perluasan cakupan membutuhkan review serta otorisasi terpisah.
 
 ## Kebijakan LOCAL FIRST dan kesiapan PR — keputusan Owner 22 Desember 2026
 
