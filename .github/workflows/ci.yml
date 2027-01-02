@@ -94,6 +94,7 @@ jobs:
           /tmp/cst-gemini-custody-ci-venv/bin/python -m pip install --disable-pip-version-check cryptography==41.0.7 psycopg==3.1.17
           export PATH="/tmp/cst-gemini-custody-ci-venv/bin:$PATH"
           python3 -B -m unittest discover -s scripts/dev -p 'test_cst_gemini_reviewer_*.py'
+          PYTHONPATH=scripts/vps python3 -B -m unittest -q test_dev_recovery_operational_readback
           docker image inspect postgres:17-alpine >/dev/null 2>&1 || docker pull postgres:17-alpine
           scripts/vps/test_gemini_reviewer_custody_pg17.sh
       - name: Verify offline PostgreSQL TLS passes through fixed broker
