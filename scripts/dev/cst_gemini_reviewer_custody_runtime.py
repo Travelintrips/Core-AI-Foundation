@@ -20,6 +20,7 @@ from cst_gemini_reviewer_custody_repository import (
     reserve_verified_context, _role_and_clock, WRITER, READER,
 )
 from cst_gemini_reviewer_delivery import parse_command, read_frame, send_frame
+from cst_gemini_reviewer_enrollment import EnrollmentGate
 from cst_team_onejob_peercred import verify_unix_peer
 
 LEDGER_SOCKET = "/run/cst-reviewer-dev/ledger.sock"
@@ -188,7 +189,7 @@ class AdmissionCoordinator:
     """Single request on the original receiver socket; evidence only, not grant."""
     def __init__(self, *, writer, reader, resolver, ledger, context_key, context_pin,
                  grant_key, grant_pin, ledger_key, ledger_pin,
-                 broker_uid, broker_gid, receiver_uid, receiver_gid):
+                 broker_uid, broker_gid, receiver_uid, receiver_gid, enrollment_gate=None):
         ids=(broker_uid,broker_gid,receiver_uid,receiver_gid)
         if any(type(n) is not int or not 0<n<=60000 for n in ids):
             raise GrantDenied("RUNTIME_PEER_SCOPE")
@@ -210,6 +211,18 @@ class AdmissionCoordinator:
         self._trust=dict(context_key=context_key,context_pin=context_pin,
                          grant_key=grant_key,grant_pin=grant_pin,ledger_pin=ledger_pin)
         self._ledger_key=ledger_key
+        # Only the separately installed enrollment route may supply this gate.
+        # Legacy source fixtures remain callable; no live entrypoint is enabled.
+        if enrollment_gate is not None and type(enrollment_gate) is not EnrollmentGate:
+            raise GrantDenied("RUNTIME_ENROLLMENT_GATE")
+        self._enrollment_gate=enrollment_gate
+
+    @classmethod
+    def from_enrollment(cls, *, enrollment_gate, **dependencies):
+        """Unmounted source-only factory; enrollment path has no legacy fallback."""
+        if cls is not AdmissionCoordinator or type(enrollment_gate) is not EnrollmentGate:
+            raise GrantDenied("RUNTIME_ENROLLMENT_REQUIRED")
+        return cls(enrollment_gate=enrollment_gate,**dependencies)
 
     def reserve(self, connection, meta):
         try:
@@ -224,17 +237,27 @@ class AdmissionCoordinator:
                     connection,expected_uid=self._receiver[0],expected_gid=self._receiver[1]).accepted:
                 raise GrantDenied("RUNTIME_RECEIVER_PEER")
             _session_live(connection)
+            enrollment=None
+            if self._enrollment_gate is not None:
+                enrollment=self._enrollment_gate.verify(
+                    source_sha=expected["sourceSha"],workflow_sha=expected["workflowSha"],
+                    peers=(*self._broker,*self._receiver,*self._resolver._peer,*self._ledger._peer),
+                    pins=tuple(self._trust[k] for k in ("context_pin","grant_pin","ledger_pin")),
+                    clock=lambda:_role_and_clock(self._writer,WRITER))
             # Resolver is an internal authority dependency; request has only lookup identifiers.
             material=self._resolver.resolve(expected["runId"],expected["sourceSha"],expected["workflowSha"])
             if not isinstance(material,AuthorityEvidence):
                 raise GrantDenied("RUNTIME_AUTHORITY_MISSING")
             args=dict(**vars(material),**self._trust,connection=connection)
             now=_role_and_clock(self._writer,WRITER)
-            ctx,_=verify_reservation_context(**args,now=now)
+            ctx,grant=verify_reservation_context(**args,now=now)
             if any(ctx["binding"][k]!=expected[k] for k in ("runId","sourceSha","workflowSha")):
                 raise GrantDenied("RUNTIME_REQUEST_BINDING")
             if tuple(ctx["binding"][k] for k in ("brokerUid","brokerGid","receiverUid","receiverGid")) != (*self._broker,*self._receiver):
                 raise GrantDenied("RUNTIME_CONTEXT_PEER_BINDING")
+            if self._enrollment_gate is not None:
+                self._enrollment_gate.verify_context(enrollment,ctx["binding"],grant,
+                    _role_and_clock(self._writer,WRITER))
             committed=reserve_verified_context(self._writer,self._reader,**args)
             # Separate authenticated ledger RPCs; a SQL row is never a receipt.
             receipt=self._ledger.fetch(committed)
