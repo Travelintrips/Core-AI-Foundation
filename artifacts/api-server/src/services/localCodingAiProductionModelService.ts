@@ -10,14 +10,13 @@ const MIN_OUTPUT_TOKENS = 128;
 const MAX_OUTPUT_TOKENS = 8_192;
 
 export const DEFAULT_CODING_PROVIDER_ALLOWLIST = Object.freeze([
-  "openai",
-  "anthropic",
   "google",
   "google-gemini",
   "gemini",
-  "mistral",
-  "zerollm",
-  "ollama",
+]);
+export const DEFAULT_CODING_MODEL_ALLOWLIST = Object.freeze([
+  "gemini-3.5-flash-lite",
+  "gemini-3.5-flash",
 ]);
 
 export interface ProductionCodingModelConfig {
@@ -110,7 +109,10 @@ export function readProductionCodingModelConfig(
       providerAllowlist.length > 0
         ? providerAllowlist.map(normalizeSlug)
         : [...DEFAULT_CODING_PROVIDER_ALLOWLIST],
-    modelAllowlist,
+    modelAllowlist:
+      modelAllowlist.length > 0
+        ? modelAllowlist
+        : [...DEFAULT_CODING_MODEL_ALLOWLIST],
     timeoutMs: parseBoundedInt(
       env["AI_CODING_MODEL_TIMEOUT_MS"],
       DEFAULT_TIMEOUT_MS,

@@ -15,7 +15,10 @@ from temporalio.exceptions import WorkflowAlreadyStartedError
 from temporalio.common import RetryPolicy
 from temporalio.worker import Worker
 
-API_BASE = os.environ.get("AI_CORE_BASE_URL", "https://aicore.cstlogistic.co.id/api").rstrip("/")
+API_BASE = os.environ.get(
+    "TEMPORAL_CODING_AI_CORE_BASE_URL",
+    os.environ.get("AI_CORE_BASE_URL", "http://core-ai-dev:8080/api"),
+).rstrip("/")
 TOKEN = os.environ.get("AI_CORE_TEMPORAL_CODING_TOKEN", "").strip()
 TEMPORAL_ADDRESS = os.environ.get("TEMPORAL_ADDRESS", "temporal:7233").strip()
 TEMPORAL_NAMESPACE = os.environ.get("TEMPORAL_NAMESPACE", "default").strip()

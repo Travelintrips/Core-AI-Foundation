@@ -15,8 +15,6 @@ import {
 import { logAudit } from "./aiAuditService.js";
 import { mirrorAiTaskLedgerJob } from "./aiTaskLedgerBridgeService.js";
 import { computePriorityScore } from "./priorityEngine.js";
-import { getAvailableOllamaCodingSlots } from "./ollamaWorkerRegistryService.js";
-import { ensureGcpOllamaVmStarted } from "./gcpOllamaVmLifecycleService.js";
 import {
   completeRepositoryAnalyzerRun,
   executeRepositoryAnalyzerJob,
@@ -91,24 +89,9 @@ function stringArray(value: unknown): string[] {
 
 export function resolveCodingDispatchConcurrency(
   requestedMaxParallel: number | undefined,
-  availableOllamaSlots: number,
 ): number {
-  const available = Math.max(
-    0,
-    Math.min(8, Math.floor(Number.isFinite(availableOllamaSlots) ? availableOllamaSlots : 0)),
-  );
-  if (available === 0) return 0;
-  if (!Number.isFinite(requestedMaxParallel)) return available;
-
-  const requested = Math.max(1, Math.min(8, Math.floor(requestedMaxParallel!)));
-  return Math.min(requested, available);
-}
-
-export async function requestCodingWorkstreamCapacity(
-  availableOllamaSlots: number,
-): Promise<boolean> {
-  if (availableOllamaSlots > 0) return false;
-  return ensureGcpOllamaVmStarted().catch(() => false);
+  if (!Number.isFinite(requestedMaxParallel)) return 2;
+  return Math.max(1, Math.min(8, Math.floor(requestedMaxParallel!)));
 }
 
 function validateBaseSha(value: string): string {
@@ -560,44 +543,9 @@ export async function dispatchReadyCodingWorkstreams(
   const workerPoolId =
     options.workerPoolId?.trim() || "coding-workstream-pool";
   const manualReview = await markManualReviewWorkstreams(graphId);
-  const availableOllamaSlots = await getAvailableOllamaCodingSlots();
-  const effectiveMaxParallel = resolveCodingDispatchConcurrency(
-    options.maxParallel,
-    availableOllamaSlots,
-  );
-
-  if (effectiveMaxParallel === 0) {
-    // Workstream jobs cannot be created until a healthy Ollama worker is
-    // registered because dispatch concurrency is capacity-bounded. Request the
-    // configured GCP worker here to break the cold-start deadlock; the next
-    // autonomous cycle will observe the worker lease and dispatch normally.
-    const gcpAutoStartRequested = await requestCodingWorkstreamCapacity(availableOllamaSlots);
-
-    const [graph] = await db
-      .select()
-      .from(aiCodingTaskGraphsTable)
-      .where(eq(aiCodingTaskGraphsTable.id, graphId));
-
-    await logAudit(
-      "coding-multi-worker",
-      "workstream_dispatch_waiting_for_ollama_capacity",
-      graphId,
-      "coding_task_graph",
-      "success",
-      {
-        requestedMaxParallel: options.maxParallel ?? null,
-        availableOllamaSlots,
-        gcpAutoStartRequested,
-      },
-    ).catch(() => undefined);
-
-    return {
-      graphId,
-      graphStatus: graph?.status ?? "RUNNING",
-      dispatched: [],
-      manualReview,
-    };
-  }
+  // Bound concurrency by the existing workstream/operator limit. Provider
+  // selection and availability are enforced by the cloud coding execution gate.
+  const effectiveMaxParallel = resolveCodingDispatchConcurrency(options.maxParallel);
 
   const claims = await claimReadyCodingWorkstreams(
     graphId,

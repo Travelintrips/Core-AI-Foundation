@@ -19,10 +19,6 @@ vi.mock("../localCodingControlBridgeService.js", () => ({ appendCodingBridgeResp
 vi.mock("../localCodingTaskGraphService.js", () => ({ approveCodingTaskGraph: vi.fn(), getLatestCodingTaskGraph: vi.fn() }));
 vi.mock("../localCodingMultiWorkerExecutionService.js", () => ({
   dispatchReadyCodingWorkstreams: vi.fn(),
-  requestCodingWorkstreamCapacity: vi.fn(async () => false),
-}));
-vi.mock("../ollamaWorkerRegistryService.js", () => ({
-  getAvailableOllamaCodingSlots: vi.fn(async () => 1),
 }));
 vi.mock("../localCodingWorkstreamAiExecutionService.js", () => ({
   approveWorkstreamAiCandidatePatch: vi.fn(),
@@ -893,17 +889,13 @@ describe("autonomous action budget behavior", () => {
     expect(autonomous.cycle_count).toBe(40);
   });
 
-  it("releases idle file reservations while waiting for Ollama capacity", async () => {
+  it("dispatches ready workstreams without consulting an Ollama capacity gate", async () => {
     const { runAutonomousCodingCycle } = await import("../localCodingAutonomousRepairService.js");
     const { getLatestCodingTaskGraph } = await import("../localCodingTaskGraphService.js");
-    const {
-      dispatchReadyCodingWorkstreams,
-      requestCodingWorkstreamCapacity,
-    } = await import("../localCodingMultiWorkerExecutionService.js");
-    const { getAvailableOllamaCodingSlots } = await import("../ollamaWorkerRegistryService.js");
-    const { releaseCodingFileReservations } = await import("../codingConflictRegistryService.js");
+    const { dispatchReadyCodingWorkstreams } = await import("../localCodingMultiWorkerExecutionService.js");
+    const { reserveCodingFileSet, releaseCodingFileReservations } = await import("../codingConflictRegistryService.js");
 
-    autonomous.cycle_count = 40;
+    autonomous.cycle_count = 39;
     task = {
       id: taskId,
       status: "READY_REVIEW",
@@ -925,16 +917,29 @@ describe("autonomous action budget behavior", () => {
         headSha: null,
       }],
     } as never);
-    vi.mocked(getAvailableOllamaCodingSlots).mockResolvedValue(0);
-    vi.mocked(requestCodingWorkstreamCapacity).mockResolvedValue(true);
+    vi.mocked(dispatchReadyCodingWorkstreams).mockResolvedValue({
+      graphId: "graph-1",
+      graphStatus: "RUNNING",
+      dispatched: [],
+      manualReview: [],
+    });
 
     expect(await runAutonomousCodingCycle(taskId)).toMatchObject({
       status: "WAITING",
-      action: "WAIT_OLLAMA_CAPACITY:START_REQUESTED",
+      action: "WAIT_TASK_GRAPH",
     });
-    expect(releaseCodingFileReservations).toHaveBeenCalledWith(taskId);
-    expect(requestCodingWorkstreamCapacity).toHaveBeenCalledWith(0);
-    expect(dispatchReadyCodingWorkstreams).not.toHaveBeenCalled();
+    expect(reserveCodingFileSet).toHaveBeenCalledWith({
+      repository: "Travelintrips/Core-AI-Foundation",
+      branch: "main",
+      taskId,
+      files: ["src/a.ts", "src/b.ts"],
+    });
+    expect(dispatchReadyCodingWorkstreams).toHaveBeenCalledWith("graph-1", {
+      baseSha: "a".repeat(40),
+      maxParallel: 2,
+      workerPoolId: "autonomous-repair-loop",
+    });
+    expect(releaseCodingFileReservations).not.toHaveBeenCalled();
     expect(autonomous.cycle_count).toBe(40);
   });
 
@@ -942,7 +947,6 @@ describe("autonomous action budget behavior", () => {
     const { runAutonomousCodingCycle } = await import("../localCodingAutonomousRepairService.js");
     const { getLatestCodingTaskGraph } = await import("../localCodingTaskGraphService.js");
     const { dispatchReadyCodingWorkstreams } = await import("../localCodingMultiWorkerExecutionService.js");
-    const { getAvailableOllamaCodingSlots } = await import("../ollamaWorkerRegistryService.js");
     const { reserveCodingFileSet } = await import("../codingConflictRegistryService.js");
 
     autonomous.cycle_count = 39;
@@ -967,7 +971,6 @@ describe("autonomous action budget behavior", () => {
         headSha: null,
       }],
     } as never);
-    vi.mocked(getAvailableOllamaCodingSlots).mockResolvedValue(1);
     vi.mocked(reserveCodingFileSet).mockResolvedValueOnce({
       status: "CONFLICT",
       files: ["src/a.ts", "src/b.ts"],

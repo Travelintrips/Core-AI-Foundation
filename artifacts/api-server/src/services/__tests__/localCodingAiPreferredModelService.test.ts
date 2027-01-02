@@ -1,27 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
-  primary: {
-    ok: true as boolean,
-    failureReason: "NO_CONFIGURED_PROVIDER_KEY",
-  },
-  health: {
-    status: "ok" as "ok" | "disabled" | "fail",
-    detail: undefined as string | undefined,
-  },
-  cloudFallback: {
-    ok: false as boolean,
-  },
-  registeredWorker: null as null | {
-    id: number;
-    workerName: string;
-    modelId: string;
-    endpointUrl: string;
-    availableSlots: number;
-  },
-  remoteWorkerAvailable: false,
-  registeredLookupCalls: 0,
-  remoteLookupCalls: 0,
+  primaryOk: true,
+  fallbackOk: true,
+  primaryReason: "NO_CONFIGURED_PROVIDER_KEY",
+  cloudFallbackOk: false,
+  alternativeCalls: 0,
 }));
 
 vi.mock("../localCodingAiProductionModelService.js", async () => {
@@ -31,18 +15,19 @@ vi.mock("../localCodingAiProductionModelService.js", async () => {
     readProductionCodingModelConfig: vi.fn((env: NodeJS.ProcessEnv) => ({
       provider: env.AI_CODING_PROVIDER,
       model: env.AI_CODING_MODEL,
-      providerAllowlist: ["openai", "ollama", "anthropic"],
+      providerAllowlist: ["google", "google-gemini", "gemini"],
       modelAllowlist: [],
       timeoutMs: 45_000,
       maxOutputTokens: 4_096,
     })),
     resolveAlternativeCloudCodingModel: vi.fn(async () => {
-      if (mocks.cloudFallback.ok) {
+      mocks.alternativeCalls += 1;
+      if (mocks.cloudFallbackOk) {
         return {
           ok: true,
           selection: {
-            provider: { slug: "anthropic" },
-            model: { modelId: "claude-code", capabilities: ["code", "reasoning"] },
+            provider: { slug: "google" },
+            model: { modelId: "gemini-3.5-flash", capabilities: ["code", "reasoning", "text"] },
             timeoutMs: 45_000,
             maxOutputTokens: 4_096,
             selectionReason: "AUTO_CODING_CAPABILITY",
@@ -52,16 +37,18 @@ vi.mock("../localCodingAiProductionModelService.js", async () => {
       return {
         ok: false,
         reason: "NO_CODING_CAPABLE_MODEL",
-        message: "no cloud fallback",
+        message: "no allowed Gemini cloud fallback",
       };
     }),
     resolveProductionCodingModel: vi.fn(async (config: any) => {
-      if (mocks.primary.ok) {
+      const isFallback = config.model === "gemini-3.5-flash";
+      const succeeds = isFallback ? mocks.fallbackOk : mocks.primaryOk;
+      if (succeeds) {
         return {
           ok: true,
           selection: {
             provider: { slug: config.provider },
-            model: { modelId: config.model, capabilities: ["code", "reasoning"] },
+            model: { modelId: config.model, capabilities: ["code", "reasoning", "text"] },
             timeoutMs: config.timeoutMs,
             maxOutputTokens: config.maxOutputTokens,
             selectionReason: "EXPLICIT_PROVIDER_AND_MODEL",
@@ -70,41 +57,12 @@ vi.mock("../localCodingAiProductionModelService.js", async () => {
       }
       return {
         ok: false,
-        reason: mocks.primary.failureReason,
-        message: "primary unavailable",
+        reason: mocks.primaryReason,
+        message: "configured Gemini model unavailable",
       };
     }),
   };
 });
-
-vi.mock("../ollamaLocalService.js", () => ({
-  readOllamaLocalConfig: vi.fn((env: NodeJS.ProcessEnv) => ({
-    enabled: true,
-    required: false,
-    baseUrl: "http://127.0.0.1:11434/v1",
-    model: env.OLLAMA_MODEL || "qwen2.5-coder:7b",
-  })),
-  checkOllamaHealth: vi.fn(async (config: any) => ({
-    status: mocks.health.status,
-    latencyMs: 2,
-    model: config.model,
-    ...(mocks.health.detail ? { detail: mocks.health.detail } : {}),
-  })),
-}));
-
-vi.mock("../ollamaWorkerRegistryService.js", () => ({
-  getOllamaWorkerAvailability: vi.fn(async () => {
-    mocks.registeredLookupCalls += 1;
-    return mocks.registeredWorker;
-  }),
-}));
-
-vi.mock("../remoteOllamaWorkerService.js", () => ({
-  hasRemoteOllamaWorker: vi.fn(async () => {
-    mocks.remoteLookupCalls += 1;
-    return mocks.remoteWorkerAvailable;
-  }),
-}));
 
 import {
   describePreferredCodingModelConfig,
@@ -112,273 +70,131 @@ import {
   resolvePreferredCodingModel,
 } from "../localCodingAiPreferredModelService.js";
 
-describe("Preferred constrained coding model routing", () => {
+describe("Gemini-only constrained coding model routing", () => {
   beforeEach(() => {
-    mocks.primary.ok = true;
-    mocks.primary.failureReason = "NO_CONFIGURED_PROVIDER_KEY";
-    mocks.health.status = "ok";
-    mocks.health.detail = undefined;
-    mocks.cloudFallback.ok = false;
-    mocks.registeredWorker = null;
-    mocks.remoteWorkerAvailable = false;
-    mocks.registeredLookupCalls = 0;
-    mocks.remoteLookupCalls = 0;
+    mocks.primaryOk = true;
+    mocks.fallbackOk = true;
+    mocks.primaryReason = "NO_CONFIGURED_PROVIDER_KEY";
+    mocks.cloudFallbackOk = false;
+    mocks.alternativeCalls = 0;
   });
 
-  it("defaults to GPT-5.6 Sol primary and Ollama qwen coder fallback", () => {
-    expect(
-      describePreferredCodingModelConfig({} as NodeJS.ProcessEnv),
-    ).toMatchObject({
-      primaryProvider: "openai",
-      primaryModel: "gpt-5.6-sol",
-      fallbackEnabled: true,
-      fallbackProvider: "ollama",
-      fallbackModel: "qwen2.5-coder:7b",
+  it("defaults to Gemini 3.5 Flash Lite with cloud fallback disabled", () => {
+    expect(describePreferredCodingModelConfig({} as NodeJS.ProcessEnv)).toMatchObject({
+      primaryProvider: "google",
+      primaryModel: "gemini-3.5-flash-lite",
+      fallbackEnabled: false,
+      fallbackProvider: "google",
+      fallbackModel: "gemini-3.5-flash",
       apiKeysExposed: false,
     });
   });
 
-
-  it("prefers a healthy remote-pull Ollama worker without exposing an endpoint", async () => {
-    mocks.remoteWorkerAvailable = true;
-
-    await expect(
-      resolveConfiguredCodingFallbackModel({} as NodeJS.ProcessEnv),
-    ).resolves.toMatchObject({
+  it("resolves Gemini 3.5 Flash Lite as the primary coding model", async () => {
+    await expect(resolvePreferredCodingModel({} as NodeJS.ProcessEnv)).resolves.toMatchObject({
       ok: true,
-      fallback: { provider: "ollama", model: "qwen2.5-coder:7b" },
+      route: "PRIMARY",
+      primary: { provider: "google", model: "gemini-3.5-flash-lite" },
       selection: {
-        provider: { slug: "ollama" },
-        model: {
-          modelId: "qwen2.5-coder:7b",
-          capabilities: expect.arrayContaining(["remote_worker_pool"]),
-        },
+        provider: { slug: "google" },
+        model: { modelId: "gemini-3.5-flash-lite" },
       },
+      fallback: null,
     });
+    expect(mocks.alternativeCalls).toBe(0);
   });
 
-  it("routes a healthy registered Ollama worker through the scheduled adapter", async () => {
-    mocks.registeredWorker = {
-      id: 7,
-      workerName: "ollama-gpu-01",
-      modelId: "qwen2.5-coder:7b",
-      endpointUrl: "http://10.10.0.21:11434/v1",
-      availableSlots: 1,
-    };
-
-    await expect(
-      resolveConfiguredCodingFallbackModel({} as NodeJS.ProcessEnv),
-    ).resolves.toMatchObject({
-      ok: true,
-      fallback: { provider: "ollama", model: "qwen2.5-coder:7b" },
-      selection: {
-        provider: {
-          slug: "ollama",
-        },
-        model: {
-          modelId: "qwen2.5-coder:7b",
-          capabilities: expect.arrayContaining(["worker_pool"]),
-        },
-      },
-    });
-  });
-
-  it("fast-paths the configured hosted Ollama runtime without preliminary DB lookups", async () => {
-    await expect(
-      resolveConfiguredCodingFallbackModel({
-        OLLAMA_WORKER_RUNTIME_ENABLED: "true",
-        OLLAMA_WORKER_MODEL: "qwen2.5-coder:7b",
-      } as NodeJS.ProcessEnv),
-    ).resolves.toMatchObject({
-      ok: true,
-      fallback: { provider: "ollama", model: "qwen2.5-coder:7b" },
-      selection: {
-        provider: { slug: "ollama" },
-        model: {
-          modelId: "qwen2.5-coder:7b",
-          capabilities: expect.arrayContaining(["worker_pool"]),
-        },
-      },
-    });
-
-    expect(mocks.registeredLookupCalls).toBe(0);
-    expect(mocks.remoteLookupCalls).toBe(0);
-  });
-
-  it("resolves healthy Ollama as an explicit runtime fallback target", async () => {
-    await expect(
-      resolveConfiguredCodingFallbackModel({} as NodeJS.ProcessEnv),
-    ).resolves.toMatchObject({
-      ok: true,
-      fallback: { provider: "ollama", model: "qwen2.5-coder:7b" },
-      selection: {
-        provider: {
-          slug: "ollama",
-          baseUrl: "http://127.0.0.1:11434/v1",
-        },
-        model: { modelId: "qwen2.5-coder:7b" },
-        timeoutMs: 180_000,
-      },
-    });
-  });
-
-  it("allows a bounded local coding timeout override", async () => {
-    await expect(
-      resolveConfiguredCodingFallbackModel({
-        AI_CODING_LOCAL_TIMEOUT_MS: "240000",
-      } as NodeJS.ProcessEnv),
-    ).resolves.toMatchObject({
-      ok: true,
-      selection: { timeoutMs: 240_000 },
-    });
-  });
-
-  it("caps the local coding timeout override at five minutes", async () => {
-    await expect(
-      resolveConfiguredCodingFallbackModel({
-        AI_CODING_LOCAL_TIMEOUT_MS: "999999",
-      } as NodeJS.ProcessEnv),
-    ).resolves.toMatchObject({
-      ok: true,
-      selection: { timeoutMs: 300_000 },
-    });
-  });
-
-  it("refuses runtime fallback when fallback is explicitly disabled", async () => {
-    await expect(
-      resolveConfiguredCodingFallbackModel({
-        AI_CODING_FALLBACK_ENABLED: "false",
-      } as NodeJS.ProcessEnv),
-    ).resolves.toMatchObject({
+  it("does not enable fallback when no explicit fallback setting is present", async () => {
+    await expect(resolveConfiguredCodingFallbackModel({} as NodeJS.ProcessEnv)).resolves.toMatchObject({
       ok: false,
       reason: "FALLBACK_DISABLED",
     });
   });
 
-  it("uses primary GPT when it resolves", async () => {
-    await expect(
-      resolvePreferredCodingModel({} as NodeJS.ProcessEnv),
-    ).resolves.toMatchObject({
+  it("resolves an explicitly enabled Gemini cloud fallback", async () => {
+    await expect(resolveConfiguredCodingFallbackModel({
+      AI_CODING_FALLBACK_ENABLED: "true",
+      AI_CODING_FALLBACK_PROVIDER: "google",
+      AI_CODING_FALLBACK_MODEL: "gemini-3.5-flash",
+    } as NodeJS.ProcessEnv)).resolves.toMatchObject({
       ok: true,
-      route: "PRIMARY",
+      fallback: { provider: "google", model: "gemini-3.5-flash" },
       selection: {
-        provider: { slug: "openai" },
-        model: { modelId: "gpt-5.6-sol" },
-      },
-      fallback: {
-        provider: "ollama",
-        model: "qwen2.5-coder:7b",
+        provider: { slug: "google" },
+        model: { modelId: "gemini-3.5-flash" },
       },
     });
   });
 
-  it("prefers a healthy cloud fallback before default Ollama when the primary was not explicitly configured", async () => {
-    mocks.primary.ok = false;
-    mocks.cloudFallback.ok = true;
-
-    await expect(
-      resolvePreferredCodingModel({} as NodeJS.ProcessEnv),
-    ).resolves.toMatchObject({
-      ok: true,
-      route: "FALLBACK",
-      primary: { provider: "openai", model: "gpt-5.6-sol" },
-      fallback: { provider: "anthropic", model: "claude-code" },
-      selection: {
-        provider: { slug: "anthropic" },
-        model: { modelId: "claude-code" },
-      },
-    });
-
-    expect(mocks.registeredLookupCalls).toBe(0);
-    expect(mocks.remoteLookupCalls).toBe(0);
-  });
-
-  it("keeps the configured Ollama fallback ahead of cloud fallback for an explicit primary", async () => {
-    mocks.primary.ok = false;
-    mocks.cloudFallback.ok = true;
-
-    await expect(
-      resolvePreferredCodingModel({
-        AI_CODING_PRIMARY_PROVIDER: "openai",
-        AI_CODING_PRIMARY_MODEL: "gpt-5.6-sol",
-      } as NodeJS.ProcessEnv),
-    ).resolves.toMatchObject({
-      ok: true,
-      route: "FALLBACK",
-      fallback: { provider: "ollama", model: "qwen2.5-coder:7b" },
-      selection: {
-        provider: {
-          slug: "ollama",
-          baseUrl: "http://127.0.0.1:11434/v1",
-        },
-        model: { modelId: "qwen2.5-coder:7b" },
-      },
-    });
-  });
-
-  it("uses healthy loopback Ollama only when default primary resolution fails and cloud fallback is unavailable", async () => {
-    mocks.primary.ok = false;
-
-    await expect(
-      resolvePreferredCodingModel({} as NodeJS.ProcessEnv),
-    ).resolves.toMatchObject({
-      ok: true,
-      route: "FALLBACK",
-      primary: { provider: "openai", model: "gpt-5.6-sol" },
-      fallback: { provider: "ollama", model: "qwen2.5-coder:7b" },
-      selection: {
-        provider: {
-          slug: "ollama",
-          baseUrl: "http://127.0.0.1:11434/v1",
-        },
-        model: { modelId: "qwen2.5-coder:7b" },
-      },
-    });
-  });
-
-  it("uses a configured cloud fallback when primary and local fallback are unavailable", async () => {
-    mocks.primary.ok = false;
-    mocks.health.status = "fail";
-    mocks.health.detail = "connection refused";
-    mocks.cloudFallback.ok = true;
-
-    await expect(
-      resolvePreferredCodingModel({} as NodeJS.ProcessEnv),
-    ).resolves.toMatchObject({
-      ok: true,
-      route: "FALLBACK",
-      fallback: { provider: "anthropic", model: "claude-code" },
-      selection: {
-        provider: { slug: "anthropic" },
-        model: { modelId: "claude-code" },
-      },
-    });
-  });
-
-  it("fails closed when primary, local fallback, and cloud fallback are unavailable", async () => {
-    mocks.primary.ok = false;
-    mocks.health.status = "fail";
-    mocks.health.detail = "connection refused";
-
-    await expect(
-      resolvePreferredCodingModel({} as NodeJS.ProcessEnv),
-    ).resolves.toMatchObject({
+  it("rejects Ollama as a fallback provider even when explicitly configured", async () => {
+    await expect(resolveConfiguredCodingFallbackModel({
+      AI_CODING_FALLBACK_ENABLED: "true",
+      AI_CODING_FALLBACK_PROVIDER: "ollama",
+      AI_CODING_FALLBACK_MODEL: "qwen2.5-coder:7b",
+    } as NodeJS.ProcessEnv)).resolves.toMatchObject({
       ok: false,
-      reason: "LOCAL_FALLBACK_UNAVAILABLE",
-      fallbackFailure: expect.stringContaining("connection refused"),
+      reason: "FALLBACK_PROVIDER_UNSUPPORTED",
     });
   });
 
-  it("can explicitly disable fallback", async () => {
-    mocks.primary.ok = false;
-
-    await expect(
-      resolvePreferredCodingModel({
-        AI_CODING_FALLBACK_ENABLED: "false",
-      } as NodeJS.ProcessEnv),
-    ).resolves.toMatchObject({
+  it("fails closed when Gemini primary is unavailable and fallback is disabled", async () => {
+    mocks.primaryOk = false;
+    await expect(resolvePreferredCodingModel({} as NodeJS.ProcessEnv)).resolves.toMatchObject({
       ok: false,
       reason: "NO_CONFIGURED_PROVIDER_KEY",
+      primaryFailure: { reason: "NO_CONFIGURED_PROVIDER_KEY" },
+    });
+    expect(mocks.alternativeCalls).toBe(0);
+  });
+
+  it("uses only an allowed Gemini cloud alternative when fallback is explicitly enabled", async () => {
+    mocks.primaryOk = false;
+    mocks.cloudFallbackOk = true;
+    await expect(resolvePreferredCodingModel({
+      AI_CODING_FALLBACK_ENABLED: "true",
+    } as NodeJS.ProcessEnv)).resolves.toMatchObject({
+      ok: true,
+      route: "FALLBACK",
+      primary: { provider: "google", model: "gemini-3.5-flash-lite" },
+      fallback: { provider: "google", model: "gemini-3.5-flash" },
+      selection: {
+        provider: { slug: "google" },
+        model: { modelId: "gemini-3.5-flash" },
+      },
+    });
+    expect(mocks.alternativeCalls).toBe(1);
+  });
+
+  it("uses a configured Gemini fallback for an explicitly configured primary", async () => {
+    mocks.primaryOk = false;
+    await expect(resolvePreferredCodingModel({
+      AI_CODING_PRIMARY_PROVIDER: "google",
+      AI_CODING_PRIMARY_MODEL: "gemini-3.5-flash-lite",
+      AI_CODING_FALLBACK_ENABLED: "true",
+      AI_CODING_FALLBACK_PROVIDER: "google",
+      AI_CODING_FALLBACK_MODEL: "gemini-3.5-flash",
+    } as NodeJS.ProcessEnv)).resolves.toMatchObject({
+      ok: true,
+      route: "FALLBACK",
+      fallback: { provider: "google", model: "gemini-3.5-flash" },
+      selection: {
+        provider: { slug: "google" },
+        model: { modelId: "gemini-3.5-flash" },
+      },
+    });
+  });
+
+  it("does not fall back to OpenAI or Ollama when Gemini fails", async () => {
+    mocks.primaryOk = false;
+    mocks.fallbackOk = false;
+    await expect(resolvePreferredCodingModel({
+      AI_CODING_FALLBACK_ENABLED: "true",
+      AI_CODING_FALLBACK_PROVIDER: "google",
+      AI_CODING_FALLBACK_MODEL: "gemini-3.5-flash",
+    } as NodeJS.ProcessEnv)).resolves.toMatchObject({
+      ok: false,
+      reason: "NO_CONFIGURED_PROVIDER_KEY",
+      primaryFailure: { reason: "NO_CONFIGURED_PROVIDER_KEY" },
     });
   });
 });

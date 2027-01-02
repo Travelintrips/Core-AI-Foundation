@@ -299,8 +299,10 @@ function DevPingTestPanel() {
 }
 
 function AgentCredentialsPanel() {
-  const [items, setItems] = useState<Array<{ id: string; name: string; scopes: string[]; isActive: boolean }>>([]);
+  const [items, setItems] = useState<Array<{ id: string; name: string; scopes: string[]; isActive: boolean; expiresAt?: string | null }>>([]);
   const [issued, setIssued] = useState("");
+  const [temporalCodingToken, setTemporalCodingToken] = useState("");
+  const [temporalCodingExpiry, setTemporalCodingExpiry] = useState<string | null>(null);
   // Retain only the encrypted ciphertext in this page session for a direct user-initiated retry.
   const [encryptedPchpDownload, setEncryptedPchpDownload] = useState("");
   const [pchpTest, setPchpTest] = useState<{
@@ -347,6 +349,20 @@ function AgentCredentialsPanel() {
     void refresh();
     if (isB00106Dev) void refreshReviewerStatus();
   }, []);
+  useEffect(() => {
+    if (!temporalCodingExpiry) return;
+    const expiryMs = Date.parse(temporalCodingExpiry);
+    if (!Number.isFinite(expiryMs) || expiryMs <= Date.now()) {
+      setTemporalCodingToken("");
+      setTemporalCodingExpiry(null);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setTemporalCodingToken("");
+      setTemporalCodingExpiry(null);
+    }, expiryMs - Date.now());
+    return () => window.clearTimeout(timer);
+  }, [temporalCodingExpiry]);
   useEffect(() => {
     if (!reviewerTokenBinding) return;
     const expiresAt = Date.parse(reviewerTokenBinding.expiresAt);
@@ -581,6 +597,50 @@ function AgentCredentialsPanel() {
       await refresh();
     } catch (err) { setError(String(err)); } finally { setLoading(false); }
   }
+  async function issueTemporalCodingCredential() {
+    if (!isB00106Dev || loading || refreshing) return;
+    if (!window.confirm("Issue one DEV-only Temporal coding credential for the existing AI Core worker? It has only coding:orchestrate scope, expires in 24 hours, and the token is shown once. Do not paste it into chat.")) return;
+    setLoading(true);
+    setError("");
+    setIssued("");
+    setTemporalCodingToken("");
+    setTemporalCodingExpiry(null);
+    try {
+      const response = await fetch("/api/ai/agent-runtime/credentials", {
+        method: "POST", headers, credentials: "same-origin", cache: "no-store",
+        body: JSON.stringify({ name: "ai-core-temporal-coding-dev", scopes: ["coding:orchestrate"] }),
+      });
+      const payload: unknown = await response.json().catch(() => null);
+      const body = payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
+      if (!response.ok) throw new Error(String(body.error ?? "Temporal coding credential issuance failed (" + response.status + ")"));
+      const expiresAt = typeof body.expiresAt === "string" ? body.expiresAt : "";
+      const expiryMs = Date.parse(expiresAt);
+      if (body.name !== "ai-core-temporal-coding-dev" || typeof body.id !== "string" ||
+          typeof body.token !== "string" || body.token.length < 40 ||
+          !Number.isFinite(expiryMs) || expiryMs <= Date.now() ||
+          expiryMs > Date.now() + 24 * 60 * 60_000 + 30_000) {
+        throw new Error("Issued credential did not match the DEV identity and 24-hour expiry contract.");
+      }
+      await refresh();
+      setTemporalCodingToken(body.token);
+      setTemporalCodingExpiry(expiresAt);
+    } catch (err) {
+      setTemporalCodingToken("");
+      setTemporalCodingExpiry(null);
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
+    }
+  }
+  async function copyTemporalCodingToken() {
+    if (!temporalCodingToken || !temporalCodingExpiry || Date.parse(temporalCodingExpiry) <= Date.now()) return;
+    try {
+      await navigator.clipboard.writeText(temporalCodingToken);
+      setError("");
+    } catch {
+      setError("Clipboard unavailable. Do not paste the token into chat; use a secure terminal input instead.");
+    }
+  }
   async function startPchpSopTest() {
     if (pchpTestBusy || pchpTest) return;
     setPchpTestBusy(true);
@@ -659,6 +719,10 @@ function AgentCredentialsPanel() {
   async function revoke(id: string) {
     if (!window.confirm("Revoke this worker credential? Running workers using it will disconnect.")) return;
     setLoading(true); setError(""); setIssued(""); setEncryptedPchpDownload("");
+    if (items.find(item => item.id === id)?.name === "ai-core-temporal-coding-dev") {
+      setTemporalCodingToken("");
+      setTemporalCodingExpiry(null);
+    }
     try {
       const response = await fetch("/api/ai/agent-runtime/credentials/" + encodeURIComponent(id) + "/revoke", {
         method: "POST", headers, credentials: "same-origin",
@@ -767,6 +831,7 @@ function AgentCredentialsPanel() {
           <Button onClick={() => void issue("openclaw-pc-worker-3")} disabled={loading || refreshing || items.some(item => item.name === "openclaw-pc-worker-3" && item.isActive)}>Issue Worker 3 credential</Button>
           <Button onClick={() => void issue("openclaw-vps-dev-consumer")} disabled={loading || refreshing || items.some(item => item.name === "openclaw-vps-dev-consumer" && item.isActive)}>Issue VPS DEV credential</Button>
           <Button onClick={() => void issue("openclaw-dell-chatgpt-wake-dev")} disabled={loading || refreshing || items.some(item => item.name === "openclaw-dell-chatgpt-wake-dev" && item.isActive)}>Issue DELL Wake DEV credential</Button>
+          {isB00106Dev && <Button className="col-span-full" variant="outline" onClick={() => void issueTemporalCodingCredential()} disabled={loading || refreshing || items.some(item => item.name === "ai-core-temporal-coding-dev" && item.isActive)}>Issue DEV Temporal coding credential (Owner only)</Button>}
           <Button variant="outline" onClick={() => void refresh()} disabled={refreshing}>{refreshing ? "Refreshing…" : "Refresh credentials"}</Button>
         </div>
         {encryptedPchpDownload && (
@@ -777,9 +842,10 @@ function AgentCredentialsPanel() {
         )}
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
         {lastRefresh && !error && <p role="status" className="text-sm text-muted-foreground">Credentials refreshed at {lastRefresh}. {items.length} credential(s) found.</p>}
+        {temporalCodingToken && temporalCodingExpiry && <div className="space-y-2 rounded-md border p-3"><Label htmlFor="temporal-coding-token">One-time DEV Temporal token · keep out of chat</Label><Input id="temporal-coding-token" type="password" value={temporalCodingToken} readOnly autoComplete="off" /><p className="text-xs text-muted-foreground">Scope: coding:orchestrate only · expires {new Date(temporalCodingExpiry).toLocaleString()} · copy directly into the DEV worker secret store, then clear this page value.</p><div className="flex flex-wrap gap-2"><Button type="button" variant="outline" onClick={() => void copyTemporalCodingToken()}>Copy token</Button><Button type="button" variant="ghost" onClick={() => { setTemporalCodingToken(""); setTemporalCodingExpiry(null); }}>Clear token</Button></div></div>}
         {issued && <div className="space-y-2"><Label htmlFor="issued-worker-token">One-time token (store securely; do not send via chat)</Label><Input id="issued-worker-token" value={issued} readOnly autoComplete="off" /><Button variant="outline" onClick={() => setIssued("")}>Hide token</Button></div>}
         {items.map(item => <div key={item.id} className="flex items-center justify-between gap-3 border-b py-2 text-sm">
-          <span>{item.name} — {item.isActive ? "Active" : "Revoked"} ({item.scopes.join(", ")})</span>
+          <span>{item.name} — {item.isActive ? "Active" : "Revoked"} ({item.scopes.join(", ")}){item.expiresAt ? " · expires " + new Date(item.expiresAt).toLocaleString() : ""}</span>
           {item.isActive && <Button variant="outline" disabled={loading} onClick={() => void revoke(item.id)}>Revoke</Button>}
         </div>)}
       </CardContent>
