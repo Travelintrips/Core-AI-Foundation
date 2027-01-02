@@ -28,3 +28,24 @@ test('cannot claim without auth, correlation or DEV scope',()=>{
   assert.equal(store.claim(input).accepted,true);
  }finally{store.close();}
 });
+test('native result cannot be claimed across two different commands or after reopening',()=>{
+ const dir=mkdtempSync(join(tmpdir(),'dev-native-result-')),path=join(dir,'receipt.sqlite');
+ const first={environment:'DEV',commandId:'cmd1',callbackId:'cb1',resultId:'native-digest',authenticated:true,correlationVerified:true,uniqueResult:true};
+ const second={...first,commandId:'cmd2',callbackId:'cb2'};
+ const a=new DurableCallbackReceipts(path),b=new DurableCallbackReceipts(path);
+ try{
+  assert.equal(a.claim(first).accepted,true);
+  assert.equal(b.claim(second).reason,'native_result_already_claimed');
+  assert.equal(b.claim(first).reason,'duplicate_callback');
+  assert.equal(b.claim({...second,resultId:'different-digest'}).accepted,true);
+ }finally{a.close();b.close();}
+ const c=new DurableCallbackReceipts(path);
+ try{assert.equal(c.claim({...first,commandId:'cmd3'}).reason,'native_result_already_claimed');}
+ finally{c.close();rmSync(dir,{recursive:true,force:true});}
+});
+test('generic receipt callers keep existing per-command semantics',()=>{
+ const s=new DurableCallbackReceipts(':memory:');
+ const input={environment:'DEV',commandId:'cmd1',callbackId:'cb1',resultId:'shared-legacy-result',authenticated:true,correlationVerified:true};
+ try{assert.equal(s.claim(input).accepted,true);assert.equal(s.claim({...input,commandId:'cmd2'}).accepted,true);}
+ finally{s.close();}
+});

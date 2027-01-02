@@ -1727,6 +1727,15 @@ const NativeAckPayload = z.object({
   }).strict(),
   tabs:z.array(z.object({type:z.string(),url:z.string(),id:z.string()}).strict()).max(30),
 }).strict();
+// Dedicated receipt-only DEV transport, authenticated by the existing agent scope.
+router.post("/ai/agent-runtime/j04/native-receipt",
+  requireAgentServiceScope("agent:work"), async(req,res):Promise<void>=>{
+    const {acceptJ04ReceiptTransport}=await import("../../../../deploy/ai-workers/j04-receipt-transport.mjs");
+    const result=await acceptJ04ReceiptTransport({env:process.env,host:req.hostname,
+      principal:res.locals["aiAgentService"],event:req.body});
+    res.setHeader("Cache-Control","no-store");
+    res.status(result.status).json(result.body);
+  });
 router.get("/ai/agent-runtime/native-checkpoint/:commandId/:responseId/readback",
   requireAgentServiceScope("agent:work"),async(req,res):Promise<void>=>{
     const commandId=z.string().uuid().safeParse(req.params["commandId"]);
