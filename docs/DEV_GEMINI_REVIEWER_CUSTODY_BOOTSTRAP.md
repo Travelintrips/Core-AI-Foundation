@@ -133,3 +133,49 @@ issuer, protected runtime socket, service mount, IAM grants, release or
 activation exist by virtue of this candidate. The original deliver() and
 canonical workflow remain explicit HOLD. Do not claim actual E2E or Final
 ACK from fixture tests.
+
+## R70 — purpose-bound enrollment adapter (source only)
+
+The R68 live CST-DEV catalog readback established that the existing immutable
+reservation table, forced RLS, distinct NOLOGIN roles and restricted audit
+function are already present. There was no installed operational login
+membership, active purpose-bound reviewer credential, reservation, or socket.
+Do not repeat the migration or create a new approval/ledger store.
+
+The new enrollment gate composes with the existing `AdmissionCoordinator`.
+The separately approved service must use `AdmissionCoordinator.from_enrollment`
+with immutable, service-owned dependencies; the new factory rejects a missing
+or wrong gate without falling back to the prior source-only constructor.
+The wire request still has only the previous exact run/source/workflow fields.
+Before resolver or reservation, the gate obtains a canonical custodian-signed
+attestation from an independently authenticated reader; a fourth, distinct
+public trust pin must be provisioned outside the request. It binds the approved
+technical custodian and independently established service principal, exact
+source/workflow/artifact digests, policy/approval/isolation digests, fixed
+DEV reviewer/profile/purpose, existing writer/reader roles, all three fixed
+socket endpoints, separate receiver/broker/authority/ledger UID/GID pairs and
+the distinct context/grant/ledger pins. The independent installation reader
+must read actual authorized principal, role membership, pins, protected
+identity/socket configuration and policy, not echo expected inputs. Missing,
+revoked, mismatched or changed readback denies before reservation. Both
+readbacks and both attestation reads must agree; the existing DB clock bounds
+a fresh attestation to at most 300 seconds, and the verified operational grant
+must not outlive it. The actual signed context is checked against enrollment
+before the existing one-shot ledger reservation. The attestation is fresh
+machine evidence about a one-time enrollment, not a renewed business approval,
+a substitute grant, a native review receipt or a new persistent approval store.
+
+This candidate is deliberately inert: no custodian trust root, actual issuer,
+enrollment service, signer backend, protected installer/readback, credential
+resource or service account is created here. The service-owned readers must
+independently verify revocation and actual effects. In particular a protected
+handoff still needs effect-time scope/deadline/acceptance checks; a fixture
+signature, attestation or reservation is not an operational receipt. The
+canonical delivery workflow and `deliver()` remain HOLD. The legacy
+constructor remains solely for the previous source-only adapters/fixtures;
+the official enrollment route must not call it without the gate. No new
+endpoint, role grant, DB migration, socket, runtime activation, PR #2089 merge
+or PROD change is authorized by this delta.
+
+R70 tests: new isolated enrollment contract and affected existing runtime
+fixtures; no live database, issued credentials, native Gemini E2E or Final ACK.
