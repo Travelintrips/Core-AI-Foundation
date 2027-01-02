@@ -98,3 +98,38 @@ These are source/fixture checks only. No live migration, administrative
 credential extraction, runtime provisioning, deployment or protected delivery
 is authorized by this correction. The separate exact-candidate runtime mandate
 and preflight remain mandatory.
+## R64 — single bootstrap protected publication and broker-side handoff (source only)
+
+Owner business decision R63: Issue #2077, comment 8305663779.
+The existing grant already binds run, source, workflow, policy, approval digest,
+isolation and peer identities, with attempt 1 and a maximum 300-second TTL.
+Do not introduce another Owner approval store or general-purpose queue.
+
+The source-only publisher uses independently authorized service-owned directory
+FDs and identities, publishes artifacts from authoritative source readback,
+and publishes signed context/grant only after the existing AuthorityLookup
+verifies both signatures, fixed distinct trust pins, exact artifact digests
+and time. Directories are exclusive per exact run reference, files are
+exclusive/no-follow, writes are synced and completed files/directories are
+read-only. Partial publication is a tombstone and must be reconciled, not
+replayed. This implementation is not a context/grant signer or a proof that
+an official issuer exists.
+
+The new broker-side handoff consumes the existing AdmissionCoordinator
+reservation (including independent two-read signed ledger evidence), then
+rechecks the same waiting AF_UNIX peer and DB-clock expiry before retrieval
+and again before handing a bounded mutable credential buffer to a
+service-owned protected sink. It does not send credentials to the SSH
+receiver or return a native receipt. Backend errors are redacted and the
+owned mutable buffer is overwritten in finally; Python does not guarantee
+erasure of copies held by external providers. A failed or uncertain handoff
+does not replay the committed reservation.
+
+The actual independently provisioned fetch/sink must additionally enforce the
+same scope and deadline at the real provider/sink effect, return independently
+verifiable acceptance, and be bound to the exact approved DEV principal and
+resource. No provider credentials, signer keys, service accounts, actual
+issuer, protected runtime socket, service mount, IAM grants, release or
+activation exist by virtue of this candidate. The original deliver() and
+canonical workflow remain explicit HOLD. Do not claim actual E2E or Final
+ACK from fixture tests.
