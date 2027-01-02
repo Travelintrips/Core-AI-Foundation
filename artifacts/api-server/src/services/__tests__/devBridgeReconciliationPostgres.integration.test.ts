@@ -29,6 +29,10 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
     new URL("../../migrations/20261230_dev_bridge_reconciliation_owner_rpc.sql", import.meta.url),
     "utf8",
   );
+  const ownerPreviewRpcMigration = readFileSync(
+    new URL("../../migrations/20261230_dev_bridge_reconciliation_preview_rpc.sql", import.meta.url),
+    "utf8",
+  );
   const recoveryReservationMigration = readFileSync(
     new URL("../../../../../scripts/migrations/20261108_gpt02_dev_recovery_reservations.sql", import.meta.url),
     "utf8",
@@ -56,6 +60,9 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
   let previewDevBridgeCommandReconciliation: ((commandId: string) => Promise<{ found: false; commandId: string } | { found: true; eligible: boolean; fingerprint: string; reasonCode: string }>) | null = null;
   let recordDevBridgeCommandReconciliation: ((input: { commandId: string; expectedFingerprint: string; reason: string; actor: { id: number; email: string; role: string } }) => Promise<{ recorded: boolean; code?: string; reasonCode?: string }>) | null = null;
   let servicePool: { end: () => Promise<void> } | null = null;
+  let disposableTargetValidated = false;
+  let fixtureSchemaCreated = false;
+  let fixturePublicWrappersCreated = false;
   const previousAppEnv = process.env["APP_ENV"];
   const previousNodeEnv = process.env["NODE_ENV"];
   const previousProdDatabaseUrl = process.env["SUPABASE_PROD_DATABASE_URL"];
@@ -110,6 +117,7 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
       current_user: "postgres",
     });
     expect(identity.rows[0]?.server_address).toMatch(/^(127\.0\.0\.1(?:\/32)?|::1|10(?:\.\d{1,3}){3}(?:\/32)?|172\.(?:1[6-9]|2[0-9]|3[01])(?:\.\d{1,3}){2}(?:\/32)?|192\.168(?:\.\d{1,3}){2}(?:\/32)?)$/);
+    disposableTargetValidated = true;
 
     for (const role of [
       { name: "anon", sql: "CREATE ROLE anon NOLOGIN" },
@@ -128,6 +136,7 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
     }
 
     await pool.query("CREATE SCHEMA ai_platform");
+    fixtureSchemaCreated = true;
     await pool.query("CREATE TABLE ai_platform.ai_human_tasks (id integer PRIMARY KEY)");
     await pool.query("INSERT INTO ai_platform.ai_human_tasks(id) VALUES (6)");
     await pool.query("CREATE TABLE ai_platform.internal_users (id integer PRIMARY KEY, email text NOT NULL, role text NOT NULL, account_type text NOT NULL, status text NOT NULL, must_change_password boolean NOT NULL)");
@@ -198,14 +207,14 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
     const claimInstruction = "DEV_CHATGPT_WAKE_V2 conversation=" + claimTargetConversation +
       " event=" + claimEventId + " challenge=" + claimChallenge +
       " task=" + Buffer.from(claimTask, "utf8").toString("base64url");
-    for (const [index, claimCommandId] of [commandConcurrentClaim, commandClaimFirst, commandOwnerRpc].entries()) {
+    for (const [index, claimCommandId] of [commandConcurrentClaim, commandClaimFirst, commandOwnerRpc, commandReceiverFirst].entries()) {
       await pool.query(
         "UPDATE ai_platform.ai_coding_bridge_commands SET external_command_id=$2, source='ai-core', " +
         "command_type='EXTERNAL_AGENT_WORK', instruction=$3, authority_json=$4::jsonb, metadata_json=$5::jsonb, " +
         "created_at=NOW()-INTERVAL '2 days' WHERE id=$1",
         [
           claimCommandId,
-          "dev-chatgpt-wake:" + ["e", "f", "g"][index]!.repeat(64),
+          "dev-chatgpt-wake:" + ["e", "f", "d", "c"][index]!.repeat(64),
           claimInstruction,
           JSON.stringify(claimAuthority),
           JSON.stringify(claimMetadata),
@@ -222,7 +231,10 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
     await pool.query("CREATE FUNCTION ai_platform.record_dev_bridge_command_reconciliation(uuid,jsonb,text,text,integer,text,jsonb) RETURNS jsonb LANGUAGE sql AS 'SELECT ''{}''::jsonb'");
     await pool.query("CREATE FUNCTION public.record_dev_bridge_command_reconciliation_rpc(uuid,jsonb,text,text,integer,text,jsonb) RETURNS jsonb LANGUAGE sql AS 'SELECT ''{}''::jsonb'");
     await pool.query("GRANT EXECUTE ON FUNCTION ai_platform.read_dev_bridge_reconciliation_entry(uuid), public.read_dev_bridge_reconciliation_entry(uuid), ai_platform.record_dev_bridge_command_reconciliation(uuid,jsonb,text,text,integer,text,jsonb), public.record_dev_bridge_command_reconciliation_rpc(uuid,jsonb,text,text,integer,text,jsonb) TO aicore_dev_runtime");
+    fixturePublicWrappersCreated = true;
     await pool.query(ownerRpcMigration);
+    await pool.query(ownerPreviewRpcMigration);
+    fixturePublicWrappersCreated = true;
     // Install the actual existing GPT02 recovery reservation, lineage and
     // generic-claim barrier migrations on this disposable PostgreSQL fixture.
     // Keep the explicit authorization setting and all three migrations on one
@@ -250,7 +262,7 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
       const databaseModule = await import("@workspace/db");
       process.env["APP_ENV"] = "development";
       process.env["NODE_ENV"] = "development";
-      process.env["SUPABASE_URL_DEV"] = "https://bridge-reconciliation-test.supabase.co";
+      process.env["SUPABASE_URL_DEV"] = "https://xssrfshdrtdfupgqwfdw.supabase.co";
       process.env["SUPABASE_SERVICE_ROLE_KEY_DEV"] = "integration-test-service-role-key";
       vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
         const rpcName = new URL(String(input)).pathname.split("/").at(-1);
@@ -259,6 +271,13 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
           if (rpcName === "read_dev_bridge_reconciliation_entry") {
             const read = await client.query("SELECT public.read_dev_bridge_reconciliation_entry($1) AS result", [args["p_command_id"]]);
             return read.rows[0]?.result ?? null;
+          }
+          if (rpcName === "preview_dev_bridge_command_reconciliation_rpc") {
+            const preview = await client.query(
+              "SELECT public.preview_dev_bridge_command_reconciliation_rpc($1) AS result",
+              [args["p_command_id"]],
+            );
+            return preview.rows[0]?.result;
           }
           if (rpcName === "record_dev_bridge_command_reconciliation_rpc") {
             const write = await client.query(
@@ -303,16 +322,99 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
   }, 30_000);
 
   afterAll(async () => {
-    await servicePool?.end().catch(() => undefined);
-    await pool.query("DROP SCHEMA IF EXISTS ai_platform CASCADE").catch(() => undefined);
-    await pool.end();
-    if (previousAppEnv === undefined) delete process.env["APP_ENV"]; else process.env["APP_ENV"] = previousAppEnv;
-    if (previousNodeEnv === undefined) delete process.env["NODE_ENV"]; else process.env["NODE_ENV"] = previousNodeEnv;
-    if (previousProdDatabaseUrl === undefined) delete process.env["SUPABASE_PROD_DATABASE_URL"]; else process.env["SUPABASE_PROD_DATABASE_URL"] = previousProdDatabaseUrl;
-    if (previousDevDatabaseUrl === undefined) delete process.env["SUPABASE_DEV_DATABASE_URL"]; else process.env["SUPABASE_DEV_DATABASE_URL"] = previousDevDatabaseUrl;
-    if (previousDevUrl === undefined) delete process.env["SUPABASE_URL_DEV"]; else process.env["SUPABASE_URL_DEV"] = previousDevUrl;
-    if (previousDevServiceKey === undefined) delete process.env["SUPABASE_SERVICE_ROLE_KEY_DEV"]; else process.env["SUPABASE_SERVICE_ROLE_KEY_DEV"] = previousDevServiceKey;
-    vi.unstubAllGlobals();
+    try {
+      await servicePool?.end().catch(() => undefined);
+      if (disposableTargetValidated && fixturePublicWrappersCreated) {
+        await pool.query("DROP FUNCTION IF EXISTS public.preview_dev_bridge_command_reconciliation_rpc(uuid)");
+        await pool.query("DROP FUNCTION IF EXISTS public.record_dev_bridge_command_reconciliation_rpc(uuid,jsonb,text,text,integer,text,jsonb)");
+        await pool.query("DROP FUNCTION IF EXISTS public.read_dev_bridge_reconciliation_entry(uuid)");
+      }
+      if (disposableTargetValidated && fixtureSchemaCreated) {
+        await pool.query("DROP SCHEMA IF EXISTS ai_platform CASCADE");
+      }
+    } finally {
+      await pool.end();
+      if (previousAppEnv === undefined) delete process.env["APP_ENV"]; else process.env["APP_ENV"] = previousAppEnv;
+      if (previousNodeEnv === undefined) delete process.env["NODE_ENV"]; else process.env["NODE_ENV"] = previousNodeEnv;
+      if (previousProdDatabaseUrl === undefined) delete process.env["SUPABASE_PROD_DATABASE_URL"]; else process.env["SUPABASE_PROD_DATABASE_URL"] = previousProdDatabaseUrl;
+      if (previousDevDatabaseUrl === undefined) delete process.env["SUPABASE_DEV_DATABASE_URL"]; else process.env["SUPABASE_DEV_DATABASE_URL"] = previousDevDatabaseUrl;
+      if (previousDevUrl === undefined) delete process.env["SUPABASE_URL_DEV"]; else process.env["SUPABASE_URL_DEV"] = previousDevUrl;
+      if (previousDevServiceKey === undefined) delete process.env["SUPABASE_SERVICE_ROLE_KEY_DEV"]; else process.env["SUPABASE_SERVICE_ROLE_KEY_DEV"] = previousDevServiceKey;
+      vi.unstubAllGlobals();
+    }
+  });
+  it("allows only service_role to execute both Owner preview RPC layers", async () => {
+    for (const role of ["anon", "authenticated", "aicore_dev_runtime"]) {
+      const publicAcl = await pool.query(
+        "SELECT has_function_privilege($1, 'public.preview_dev_bridge_command_reconciliation_rpc(uuid)', 'EXECUTE') AS allowed",
+        [role],
+      );
+      const privateAcl = await pool.query(
+        "SELECT has_function_privilege($1, 'ai_platform.preview_dev_bridge_command_reconciliation(uuid)', 'EXECUTE') AS allowed",
+        [role === "PUBLIC" ? "public" : role],
+      );
+      expect(publicAcl.rows[0]?.allowed, `${role} public wrapper execute`).toBe(false);
+      expect(privateAcl.rows[0]?.allowed, `${role} private function execute`).toBe(false);
+    }
+    const publicDefaultAcl = await pool.query(
+      "SELECT bool_or(x.grantee = 0 AND x.privilege_type = 'EXECUTE') AS allowed FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) x WHERE p.oid = 'public.preview_dev_bridge_command_reconciliation_rpc(uuid)'::regprocedure",
+    );
+    const privateDefaultAcl = await pool.query(
+      "SELECT bool_or(x.grantee = 0 AND x.privilege_type = 'EXECUTE') AS allowed FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) x WHERE p.oid = 'ai_platform.preview_dev_bridge_command_reconciliation(uuid)'::regprocedure",
+    );
+    expect(publicDefaultAcl.rows[0]?.allowed).not.toBe(true);
+    expect(privateDefaultAcl.rows[0]?.allowed).not.toBe(true);
+    const servicePublicAcl = await asRole("service_role", client => client.query(
+      "SELECT has_function_privilege(current_user, 'public.preview_dev_bridge_command_reconciliation_rpc(uuid)', 'EXECUTE') AS allowed",
+    ));
+    const servicePrivateAcl = await asRole("service_role", client => client.query(
+      "SELECT has_function_privilege(current_user, 'ai_platform.preview_dev_bridge_command_reconciliation(uuid)', 'EXECUTE') AS allowed",
+    ));
+    expect(servicePublicAcl.rows[0]?.allowed).toBe(true);
+    expect(servicePrivateAcl.rows[0]?.allowed).toBe(true);
+    const serviceResult = await asRole("service_role", client => client.query(
+      "SELECT public.preview_dev_bridge_command_reconciliation_rpc($1) AS result",
+      [commandAck],
+    ));
+    expect(serviceResult.rows[0]?.result).toMatchObject({
+      found: true,
+      commandId: commandAck,
+      snapshot: { id: commandAck, status: "RECEIVED", responses: [{ kind: "ACK" }] },
+      ledgerEntryId: null,
+    });
+  });
+
+  it("verifies the effective EXECUTE boundary for all six Owner reconciliation RPC functions", async () => {
+    const signatures = [
+      "ai_platform.read_dev_bridge_reconciliation_entry(uuid)",
+      "public.read_dev_bridge_reconciliation_entry(uuid)",
+      "ai_platform.preview_dev_bridge_command_reconciliation(uuid)",
+      "public.preview_dev_bridge_command_reconciliation_rpc(uuid)",
+      "ai_platform.record_dev_bridge_command_reconciliation(uuid,jsonb,text,text,integer,text,jsonb)",
+      "public.record_dev_bridge_command_reconciliation_rpc(uuid,jsonb,text,text,integer,text,jsonb)",
+    ];
+    for (const signature of signatures) {
+      const acl = await pool.query(
+        "SELECT p.proacl, p.proowner, has_function_privilege('service_role', p.oid, 'EXECUTE') AS service_allowed, " +
+        "has_function_privilege('anon', p.oid, 'EXECUTE') AS anon_allowed, " +
+        "has_function_privilege('authenticated', p.oid, 'EXECUTE') AS authenticated_allowed, " +
+        "has_function_privilege('aicore_dev_runtime', p.oid, 'EXECUTE') AS runtime_allowed " +
+        "FROM pg_proc p WHERE p.oid = to_regprocedure($1)",
+        [signature],
+      );
+      expect(acl.rowCount, signature).toBe(1);
+      expect(acl.rows[0]?.service_allowed, signature).toBe(true);
+      expect(acl.rows[0]?.anon_allowed, signature).toBe(false);
+      expect(acl.rows[0]?.authenticated_allowed, signature).toBe(false);
+      expect(acl.rows[0]?.runtime_allowed, signature).toBe(false);
+      const publicAcl = await pool.query(
+        "SELECT coalesce(bool_or(x.grantee=0 AND x.privilege_type='EXECUTE'), false) AS allowed " +
+        "FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) x " +
+        "WHERE p.oid = to_regprocedure($1)",
+        [signature],
+      );
+      expect(publicAcl.rows[0]?.allowed, signature).toBe(false);
+    }
   });
 
   it("allows service_role access but keeps anonymous and non-BYPASSRLS ledger writes denied", async () => {
@@ -404,13 +506,45 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
     });
   });
 
-  it("records receiver-first ACK consumption before Owner preview without creating a ledger row", async () => {
+  it("rejects Owner record through the actual RPC when receiver consumes ACK after preview", async () => {
+    if (!previewDevBridgeCommandReconciliation || !recordDevBridgeCommandReconciliation) {
+      throw new Error("actual reconciliation service was not loaded against the disposable database");
+    }
+    const preview = await previewDevBridgeCommandReconciliation(commandReceiverFirst);
+    expect(preview).toMatchObject({ found: true, eligible: true, reasonCode: "STALE_UNCLAIMED_DEV_WAKE" });
+    if (!preview.found || !preview.eligible) throw new Error("receiver-first fixture must be eligible before ACK");
+    const rawPreview = await asRole("service_role", client => client.query(
+      "SELECT public.preview_dev_bridge_command_reconciliation_rpc($1) AS result",
+      [commandReceiverFirst],
+    ));
+    const expectedSnapshot = rawPreview.rows[0]?.result?.snapshot;
+    expect(expectedSnapshot).toBeTruthy();
     await asRole("service_role", async client => {
       await client.query(
         "UPDATE ai_platform.ai_coding_bridge_responses SET acknowledged_at=now() WHERE id=$1",
         [responseReceiverFirst],
       );
+      const write = await client.query(
+        "SELECT public.record_dev_bridge_command_reconciliation_rpc($1,$2::jsonb,$3,$4,$5,$6,$7::jsonb) AS result",
+        [
+          commandReceiverFirst,
+          JSON.stringify(expectedSnapshot),
+          preview.fingerprint,
+          "Owner authorized receiver-first ACK race integration test.",
+          7,
+          "owner@example.test",
+          JSON.stringify({ source: "isolated-postgres-integration", scenario: "ack-first-stale-snapshot" }),
+        ],
+      );
+      expect(write.rows[0]?.result).toMatchObject({ recorded: false, code: "STALE_SNAPSHOT" });
     });
+    const result = await recordDevBridgeCommandReconciliation({
+      commandId: commandReceiverFirst,
+      expectedFingerprint: preview.fingerprint,
+      reason: "Owner authorized receiver-first ACK race integration test.",
+      actor: { id: 7, email: "owner@example.test", role: "owner" },
+    });
+    expect(result).toMatchObject({ recorded: false, code: "HOLD", reasonCode: "ACK_ALREADY_CONSUMED" });
     const state = await pool.query(
       "SELECT acknowledged_at IS NOT NULL AS ack_consumed FROM ai_platform.ai_coding_bridge_responses WHERE id=$1",
       [responseReceiverFirst],
@@ -602,72 +736,47 @@ suite("DEV bridge reconciliation PostgreSQL integration", () => {
     }
   });
 
-  it("exposes only service-role invoker RPCs and rechecks Owner identity inside the locked transaction", async () => {
+  it("executes the actual Owner preview-to-record-to-replay path with its returned fingerprint", async () => {
+    if (!previewDevBridgeCommandReconciliation || !recordDevBridgeCommandReconciliation) {
+      throw new Error("actual reconciliation service was not loaded against the disposable database");
+    }
     const commandId = commandOwnerRpc;
-    const snapshotResult = await pool.query(
-      "SELECT jsonb_build_object('id', c.id::text, 'externalCommandId', c.external_command_id, 'source', c.source, " +
-      "'commandType', c.command_type, 'status', c.status, 'taskId', c.task_id::text, 'instruction', c.instruction, " +
-      "'createdAt', to_char(c.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'), " +
-      "'metadata', c.metadata_json, 'authority', c.authority_json, 'responses', " +
-      "(SELECT jsonb_agg(jsonb_build_object('id', r.id::text, 'kind', r.kind, 'acknowledgedAt', " +
-      "CASE WHEN r.acknowledged_at IS NULL THEN NULL ELSE to_char(r.acknowledged_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') END) ORDER BY r.created_at, r.id) " +
-      "FROM ai_platform.ai_coding_bridge_responses r WHERE r.command_id=c.id)) AS snapshot " +
-      "FROM ai_platform.ai_coding_bridge_commands c WHERE c.id=$1", [commandId],
-    );
-    const expectedSnapshot = snapshotResult.rows[0]?.snapshot;
-    expect(expectedSnapshot).toBeTruthy();
-    const anonCheck = await asRole("anon", client => client.query(
-      "SELECT has_function_privilege(current_user, 'public.record_dev_bridge_command_reconciliation_rpc(uuid,jsonb,text,text,integer,text,jsonb)', 'EXECUTE') AS allowed",
-    ));
-    expect(anonCheck.rows[0]?.allowed).toBe(false);
-    const runtimeCheck = await asRole("limited_runtime", client => client.query(
-      "SELECT has_function_privilege(current_user, 'public.record_dev_bridge_command_reconciliation_rpc(uuid,jsonb,text,text,integer,text,jsonb)', 'EXECUTE') AS allowed",
-    ));
-    expect(runtimeCheck.rows[0]?.allowed).toBe(false);
-    const roleAcl = await pool.query(
-      "SELECT " +
-      "has_function_privilege('aicore_dev_runtime', 'public.read_dev_bridge_reconciliation_entry(uuid)', 'EXECUTE') AS runtime_read, " +
-      "has_function_privilege('aicore_dev_runtime', 'public.record_dev_bridge_command_reconciliation_rpc(uuid,jsonb,text,text,integer,text,jsonb)', 'EXECUTE') AS runtime_write, " +
-      "has_function_privilege('service_role', 'public.read_dev_bridge_reconciliation_entry(uuid)', 'EXECUTE') AS service_read, " +
-      "has_function_privilege('service_role', 'public.record_dev_bridge_command_reconciliation_rpc(uuid,jsonb,text,text,integer,text,jsonb)', 'EXECUTE') AS service_write",
-    );
-    expect(roleAcl.rows[0]).toEqual({
-      runtime_read: false, runtime_write: false, service_read: true, service_write: true,
+    const preview = await previewDevBridgeCommandReconciliation(commandId);
+    expect(preview).toMatchObject({
+      found: true,
+      eligible: true,
+      outcome: "CANCELLED_NOT_EXECUTED",
+      reasonCode: "STALE_UNCLAIMED_DEV_WAKE",
+      commandId,
+      status: "RECEIVED",
     });
-    const invalidOwner = await asRole("service_role", client => client.query(
-      "SELECT public.record_dev_bridge_command_reconciliation_rpc($1,$2::jsonb,$3,$4,8,$5,$6::jsonb) AS result",
-      [commandId, JSON.stringify(expectedSnapshot), "a".repeat(64), "Owner-authorized isolated integration test", "owner@example.test", "{}"],
-    ));
-    expect(invalidOwner.rows[0]?.result).toMatchObject({ recorded: false, code: "HOLD", reasonCode: "OWNER_IDENTITY_REJECTED" });
-    const staleSnapshot = await asRole("service_role", client => client.query(
-      "SELECT public.record_dev_bridge_command_reconciliation_rpc($1,$2::jsonb,$3,$4,7,$5,$6::jsonb) AS result",
-      [commandId, JSON.stringify({ ...expectedSnapshot, status: "CLAIMED" }), "a".repeat(64), "Owner-authorized isolated integration test", "owner@example.test", "{}"],
-    ));
-    expect(staleSnapshot.rows[0]?.result).toMatchObject({ recorded: false, code: "STALE_SNAPSHOT" });
-    const inserted = await asRole("service_role", client => client.query(
-      "SELECT public.record_dev_bridge_command_reconciliation_rpc($1,$2::jsonb,$3,$4,7,$5,$6::jsonb) AS result",
-      [commandId, JSON.stringify(expectedSnapshot), "a".repeat(64), "Owner-authorized isolated integration test", "owner@example.test", "{}"],
-    ));
-    expect(inserted.rows[0]?.result).toMatchObject({ recorded: true, alreadyRecorded: false, outcome: "CANCELLED_NOT_EXECUTED" });
-    const ledgerId = inserted.rows[0]?.result?.ledgerEntryId;
-    const readback = await asRole("service_role", client => client.query(
-      "SELECT public.read_dev_bridge_reconciliation_entry($1) AS id", [commandId],
-    ));
-    expect(readback.rows[0]?.id).toBe(ledgerId);
-    const replay = await asRole("service_role", client => client.query(
-      "SELECT public.record_dev_bridge_command_reconciliation_rpc($1,$2::jsonb,$3,$4,7,$5,$6::jsonb) AS result",
-      [commandId, JSON.stringify(expectedSnapshot), "a".repeat(64), "Owner-authorized isolated integration test", "owner@example.test", "{}"],
-    ));
-    expect(replay.rows[0]?.result).toMatchObject({ recorded: true, alreadyRecorded: true, ledgerEntryId: ledgerId });
-    const security = await pool.query(
-      "SELECT n.nspname,p.proname,p.prosecdef FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace " +
-      "WHERE (n.nspname='ai_platform' AND p.proname='record_dev_bridge_command_reconciliation') " +
-      "OR (n.nspname='public' AND p.proname='record_dev_bridge_command_reconciliation_rpc') ORDER BY n.nspname",
-    );
-    expect(security.rows).toEqual([
-      { nspname: "ai_platform", proname: "record_dev_bridge_command_reconciliation", prosecdef: true },
-      { nspname: "public", proname: "record_dev_bridge_command_reconciliation_rpc", prosecdef: false },
+    if (!preview.found || !preview.eligible) throw new Error("expected an eligible real Owner preview");
+    const actor = { id: 7, email: "owner@example.test", role: "owner" };
+    const reason = "Owner authorized isolated PostgreSQL reconciliation integration test.";
+    const recorded = await recordDevBridgeCommandReconciliation({
+      commandId, expectedFingerprint: preview.fingerprint, reason, actor,
+    });
+    expect(recorded).toMatchObject({
+      recorded: true, alreadyRecorded: false, commandId, outcome: "CANCELLED_NOT_EXECUTED",
+      fingerprint: preview.fingerprint,
+    });
+    if (!recorded.recorded) throw new Error("expected the actual service to record reconciliation");
+    const replay = await recordDevBridgeCommandReconciliation({
+      commandId, expectedFingerprint: preview.fingerprint, reason, actor,
+    });
+    expect(replay).toMatchObject({
+      recorded: true, alreadyRecorded: true, commandId,
+      ledgerEntryId: recorded.ledgerEntryId, fingerprint: preview.fingerprint,
+    });
+    const [ledger, state] = await Promise.all([
+      pool.query("SELECT id::text FROM ai_platform.ai_coding_bridge_reconciliation_ledger WHERE command_id=$1", [commandId]),
+      pool.query(
+        "SELECT c.status, r.kind, r.acknowledged_at FROM ai_platform.ai_coding_bridge_commands c " +
+        "JOIN ai_platform.ai_coding_bridge_responses r ON r.command_id=c.id WHERE c.id=$1",
+        [commandId],
+      ),
     ]);
+    expect(ledger.rows).toEqual([{ id: recorded.ledgerEntryId }]);
+    expect(state.rows).toEqual([{ status: "RECEIVED", kind: "ACK", acknowledged_at: null }]);
   });
-
 });

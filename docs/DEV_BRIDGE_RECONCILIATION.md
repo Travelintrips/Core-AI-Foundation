@@ -23,7 +23,7 @@ PROD baseline and post-deployment SHA: `1539dea1bdb833dcb28c6fd9ad03a4120320a9ec
 - An Owner internal session with role `owner`, re-read from the user database by `requireAuth`, completed password-change gate, exact DEV host and same-origin POST is required to append the ledger row.
 - The worker claim query excludes commands present in the ledger. The database command trigger rejects every UPDATE/DELETE to a reconciled command, including claim/status changes.
 - The reconciliation transaction locks the command and its response rows before evaluating the ACK snapshot. A response trigger serializes new response inserts on the parent command row and rejects all response INSERT/UPDATE/DELETE after reconciliation.
-- Duplicate recording is idempotent for the same command and snapshot fingerprint, including a concurrent same-fingerprint insert. A changed snapshot requires a new preview and is never silently accepted.
+- Duplicate recording is idempotent only when command, snapshot fingerprint, outcome, reason, Owner user ID, and normalized Owner email all match the existing ledger row, including a concurrent same-fingerprint insert. A replay with a different reason or actor returns `ALREADY_RECONCILED`; a changed snapshot requires a new preview and is never silently accepted.
 
 ## Migration handling — DEV ONLY
 
@@ -45,12 +45,13 @@ The claim query references the ledger table. Therefore the DEV migration must be
 3. Verify the Supabase Dashboard project ref is exactly `xssrfshdrtdfupgqwfdw`; use only `SUPABASE_DATABASE_URL_DEV`.
 4. Apply `src/migrations/20261229_dev_bridge_reconciliation_ledger.sql` manually to CST-DEV.
 5. Apply `src/migrations/20261230_dev_bridge_reconciliation_owner_rpc.sql` manually to CST-DEV. It adds only service-role-executable public SECURITY INVOKER RPC wrappers; privileged functions stay in the non-exposed `ai_platform` schema and re-read the active Owner from `ai_platform.internal_users`.
-6. Verify RLS/role access, unique command constraint, append-only ledger, command immutability, response mutation fence, and function owner/execute grants.
-7. Deploy the exact reviewed candidate to DEV only, with production unchanged.
-8. Verify the Owner preview endpoint against the original command. It must return the exact fingerprint and eligible decision.
-9. Obtain/confirm the separate Owner authorization to append the reconciliation record. Submit the same fingerprint and an audit reason.
-10. Verify the immutable ledger row and confirm the original command remains `RECEIVED` with its original ACK, while command and response mutation/worker claim are fenced.
-11. Only then proceed to a new synthetic E2E command. Never replay the historical command.
+6. Apply `src/migrations/20261230_dev_bridge_reconciliation_preview_rpc.sql` manually to CST-DEV. It adds a read-only SECURITY DEFINER snapshot function and public SECURITY INVOKER wrapper, executable only by `service_role`. The API invokes it only after the authenticated Owner route gates pass. It does not grant runtime SELECT or change RLS policies.
+7. Verify RLS/role access, unique command constraint, append-only ledger, command immutability, response mutation fence, and effective function owner/execute grants for `PUBLIC`, `anon`, `authenticated`, `aicore_dev_runtime`, and `service_role`.
+8. Deploy the exact reviewed candidate to DEV only, with production unchanged.
+9. Verify the Owner preview endpoint against the original command. It must return the exact fingerprint and eligible decision.
+10. Obtain/confirm the separate Owner authorization to append the reconciliation record. Submit the same fingerprint and an audit reason.
+11. Verify the immutable ledger row and confirm the original command remains `RECEIVED` with its original ACK, while command and response mutation/worker claim are fenced.
+12. Only then proceed to a new synthetic E2E command. Never replay the historical command.
 
 ## Rollback
 

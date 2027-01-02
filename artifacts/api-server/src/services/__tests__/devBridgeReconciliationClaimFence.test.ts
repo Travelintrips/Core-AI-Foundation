@@ -4,15 +4,20 @@ import { describe, expect, it } from "vitest";
 const claimSource = readFileSync(new URL("../localCodingControlBridgeService.ts", import.meta.url), "utf8");
 const serviceSource = readFileSync(new URL("../devBridgeCommandReconciliationService.ts", import.meta.url), "utf8");
 const migrationSource = readFileSync(new URL("../../migrations/20261229_dev_bridge_reconciliation_ledger.sql", import.meta.url), "utf8");
+const ownerRpcMigrationSource = readFileSync(new URL("../../migrations/20261230_dev_bridge_reconciliation_owner_rpc.sql", import.meta.url), "utf8");
 
 describe("DEV bridge reconciliation database fences", () => {
-  it("locks all response rows in the Owner record transaction", () => {
-    const start = serviceSource.indexOf("async function loadCommandSnapshot(");
-    const end = serviceSource.indexOf("const metadata =", start);
+  it("locks the command and all response rows inside the atomic Owner record RPC", () => {
+    const start = ownerRpcMigrationSource.indexOf("CREATE OR REPLACE FUNCTION ai_platform.record_dev_bridge_command_reconciliation(");
+    const end = ownerRpcMigrationSource.indexOf("ALTER FUNCTION ai_platform.record_dev_bridge_command_reconciliation", start);
     expect(start).toBeGreaterThanOrEqual(0);
     expect(end).toBeGreaterThan(start);
-    const loader = serviceSource.slice(start, end);
-    expect(loader).toContain("${lock ? sql`FOR UPDATE` : sql``}");
+    const recordFunction = ownerRpcMigrationSource.slice(start, end);
+    expect(recordFunction).toContain("WHERE id = p_command_id");
+    expect(recordFunction).toContain("FOR UPDATE");
+    expect(recordFunction).toContain("WHERE command_id = p_command_id");
+    expect(recordFunction).toContain("ORDER BY created_at, id");
+    expect(recordFunction).toContain("IF v_snapshot IS DISTINCT FROM p_expected_snapshot");
   });
 
   it("keeps the append-only ledger and command fence in the same migration", () => {
