@@ -837,3 +837,31 @@ describe("agent runtime provider fallback", () => {
   });
 
 });
+
+describe("J04 receipt-only route", () => {
+  it("remains disabled by default and refuses an unbound principal, without invoking a provider", async () => {
+    const prior = mockService.current;
+    const provider = vi.spyOn(globalThis, "fetch");
+    try {
+      vi.stubEnv("APP_ENV", "development");
+      vi.stubEnv("AI_CORE_J04_RECEIPT_TRANSPORT_ENABLED", "false");
+      mockService.current = { id: "11111111-1111-4111-8111-111111111111", name: "openclaw-pchp-dev", scopes: ["agent:work"] };
+      const app = await buildApp();
+      const disabled = await request(app).post("/ai/agent-runtime/j04/native-receipt")
+        .set("Host", "dev.cstlogistic.co.id").send({});
+      expect(disabled.status).toBe(403);
+      expect(disabled.body.reason).toBe("j04_transport_disabled");
+      vi.stubEnv("AI_CORE_J04_RECEIPT_TRANSPORT_ENABLED", "true");
+      mockService.current = null;
+      const denied = await request(app).post("/ai/agent-runtime/j04/native-receipt")
+        .set("Host", "dev.cstlogistic.co.id").send({ authenticated: true });
+      expect(denied.status).toBe(403);
+      expect(denied.body.reason).toBe("j04_worker_not_authorized");
+      expect(provider).not.toHaveBeenCalled();
+    } finally {
+      provider.mockRestore();
+      mockService.current = prior;
+      vi.unstubAllEnvs();
+    }
+  });
+});

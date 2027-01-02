@@ -16,6 +16,6 @@ export function conversationDeliveryGate(receipt,pairing){
  return {allowed:true,conversationId:pairing.conversationId,commandId:receipt.commandId,conversationAckVerified:false};
 }
 export function verifiedConversationAck(delivery,ack) {
- if(!delivery?.allowed||!ack?.receiverAuthenticated||ack?.source!=='chatgpt-conversation-callback'||!eq(delivery.commandId,ack.commandId)||!eq(delivery.conversationId,ack.conversationId)||!ack?.responseId) return false;
+ if(!delivery?.allowed||!ack?.receiverAuthenticated||ack?.source!=='chatgpt-conversation-callback'||!eq(delivery.commandId,ack.commandId)||!eq(delivery.conversationId,ack.conversationId)||!ack?.responseId||(delivery.responseId!==undefined&&!eq(delivery.responseId,ack.responseId))) return false;
  return true;
 }

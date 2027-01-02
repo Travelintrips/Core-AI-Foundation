@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   ack: vi.fn(),
   unsubscribe: vi.fn(),
   handshakeEvidence: vi.fn(),
+  wakeConfig: vi.fn(),
   learning: vi.fn(),
 }));
 vi.mock("../services/devContinuityWatchService.js", () => ({ registerDevContinuityWatch: vi.fn(), updateDevContinuityWatch: vi.fn(), getDevContinuityWatchStatus: vi.fn() }));
@@ -21,6 +22,10 @@ vi.mock("../services/codingBridgeSubscriptionDiagnostics.js", () => ({ readCodin
 vi.mock("../services/handshakeSopSettingsService.js", () => ({ readHandshakeSopSettings: vi.fn().mockResolvedValue({ operationalSop: {} }) }));
 vi.mock("../services/aiCoreMcpResultEventService.js", () => ({ recordAiCoreMcpTerminalResult: mocks.record }));
 vi.mock("../services/aiCoreChatLearningService.js", () => ({ recordChatLearningEvent: mocks.learning }));
+vi.mock("../services/devChatGptWakeBindingService.js", async importOriginal => ({
+  ...await importOriginal<typeof import("../services/devChatGptWakeBindingService.js")>(),
+  loadDevWakeRuntimeConfig: mocks.wakeConfig,
+}));
 vi.mock("../services/aiCoreMcpOAuthService.js", () => ({
   oauthIssuer: () => "https://example.test", oauthResource: () => "https://example.test/api", verifyMcpAccessToken: vi.fn(),
 }));
@@ -41,6 +46,7 @@ describe("MCP command two-way routing", () => {
     mocks.record.mockResolvedValue(undefined);
     mocks.learning.mockResolvedValue(undefined);
     mocks.handshakeEvidence.mockResolvedValue(null);
+    mocks.wakeConfig.mockResolvedValue({ enabled:false,bindingConfigInvalid:false,legacyTargets:[],bindings:[] });
     mocks.subscribe.mockResolvedValue({
       clientId: "chatgpt:conversation-a",
       leaseExpiresAt: new Date("2026-10-07T16:00:00.000Z"),
@@ -653,6 +659,103 @@ describe("MCP command two-way routing", () => {
       blocked: true, dispatched: false, reason: "DEV_TARGET_REQUIRES_SCOPED_DELEGATION",
     });
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("routes explicit receipt-only offer and signed ACK through direct owner OAuth without creating bridge work", async () => {
+    // All keys, native bytes, OAuth identity, owner pairing and custody rows are
+    // synthetic QA fixtures. Actual route, custody, ledger and crypto run here.
+    const { createHash, generateKeyPairSync, sign, randomUUID } = await import("node:crypto");
+    const { mkdtempSync, writeFileSync, copyFileSync, readFileSync, chmodSync, rmSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os"); const { join } = await import("node:path");
+    const { DatabaseSync } = await import("node:sqlite");
+    const { verifyMcpAccessToken } = await import("../services/aiCoreMcpOAuthService.js");
+    const { devWakeBindingFingerprint } = await import("../services/devChatGptWakeBindingService.js");
+    const { devAssistantAttestationPayload, DEV_PCHP_ASSISTANT_ATTESTATION_KEY_ID } = await import("../services/devAssistantAttestation.js");
+    const dir = mkdtempSync(join(tmpdir(), "j04-mcp-qa-"));
+    try {
+      const user = { id: "qa-owner", status: "active", accountType: "internal", role: "owner" };
+      const clientId = "qa-oauth-client";
+      const ownerChannel = "ai-engine-oauth:" + createHash("sha256").update(JSON.stringify(["https://example.test", user.id, clientId])).digest("hex");
+      const conversationId = randomUUID(), commandId = randomUUID(), callbackId = randomUUID(), responseId = randomUUID();
+      const sessionId = randomUUID(), executionRunId = randomUUID(), ackRunId = randomUUID();
+      const model={provider:"j04-local",model:"qwen3:4b"},text="J04_FINAL_ACK hostname=pchp exitCode=0";
+      const bytes=Buffer.from(JSON.stringify({runId:ackRunId,status:"ok",summary:"completed",result:{meta:{
+        agentMeta:{...model,sessionId,terminalReceipt:{runId:ackRunId,sessionId,requested:model,
+          effective:{...model,responseModel:"qwen3:4b"},rerouted:false,successfulToolNames:[],terminalDisposition:"visible"}},
+        aborted:false,replayInvalid:false,executionTrace:{fallbackUsed:false},terminalReply:{disposition:"visible",text},
+        finalAssistantVisibleText:text}}}));
+      const resultId=createHash("sha256").update(bytes).digest("hex");
+      const path=(n:string)=>join(dir,n);
+      const sourceLedger=path("original.sqlite"), deliveryLedger=path("working.sqlite");
+      const db=new DatabaseSync(sourceLedger);chmodSync(sourceLedger,0o600);
+      db.exec("CREATE TABLE dev_callback_receipts (command_id TEXT PRIMARY KEY,callback_id TEXT NOT NULL,result_id TEXT NOT NULL,created_at INTEGER NOT NULL)");
+      db.prepare("INSERT INTO dev_callback_receipts VALUES (?,?,?,?)").run(commandId,callbackId,resultId,Date.now()-1000);db.close();
+      copyFileSync(sourceLedger,deliveryLedger);chmodSync(deliveryLedger,0o600);
+      const sourceLedgerSha256=createHash("sha256").update(readFileSync(sourceLedger)).digest("hex");
+      writeFileSync(path("native.json"),bytes,{mode:0o600});
+      writeFileSync(path("source.json"),JSON.stringify({purpose:"J04_RECEIPT_ONLY_V1",kind:"J04_NATIVE_ACK",environment:"DEV",state:"DISPATCHED",
+        workerId:"openclaw-pchp-dev",serviceId:randomUUID(),commandId,nonce:randomUUID(),jobId:"qa-only",expiresAt:Date.now()-1,
+        nativeEvidence:{sessionId,executionRunId,ackRunId,sha256:resultId},receiptPath:path("native.json")}),{mode:0o600});
+      const delivery={purpose:"J04_RECEIPT_CONVERSATION_V1",environment:"DEV",workerId:"openclaw-pchp-dev",ownerChannel,
+        conversationId,commandId,callbackId,responseId,resultId,sourceLedgerSha256,expiresAt:Date.now()+120000};
+      const saveDelivery=()=>writeFileSync(path("delivery.json"),JSON.stringify(delivery),{mode:0o600});
+      saveDelivery();
+      for(const [k,v] of Object.entries({APP_ENV:"development",AI_CORE_J04_CONVERSATION_ENABLED:"false",
+        AI_CORE_J04_RECEIPT_BINDING_PATH:path("source.json"),AI_CORE_J04_RECEIPT_LEDGER_PATH:sourceLedger,
+        AI_CORE_J04_CONVERSATION_BINDING_PATH:path("delivery.json"),AI_CORE_J04_CONVERSATION_LEDGER_PATH:deliveryLedger,
+        AI_CORE_DEV_RELAY_KEY:"qa-relay-token-only"})) vi.stubEnv(k,v);
+      const tuple={version:1 as const,accountAlias:"GPT02",ownerChannel,targetConversationId:conversationId,
+        workerId:"openclaw-pchp-dev" as const,browserProfile:"openclaw"};
+      const wakeBinding={...tuple,bindingFingerprint:devWakeBindingFingerprint(tuple)};
+      const config={enabled:true,bindingConfigInvalid:false,legacyTargets:[],bindings:[wakeBinding]};
+      mocks.wakeConfig.mockResolvedValue(config);
+      mocks.handshakeEvidence.mockResolvedValue({ownerChannel,targetConversationId:conversationId,workerId:tuple.workerId,
+        browserWakeVerified:true,conversationAckVerified:true,wakeBinding});
+      vi.mocked(verifyMcpAccessToken).mockResolvedValue({user,clientId,scopes:new Set(["ai_core.events"])} as never);
+      const invoke=(name:string,args:Record<string,unknown>,token="qa-oauth-token",host="dev.cstlogistic.co.id")=>{
+        const app=express();app.use(express.json());app.use("/api",router);
+        return request(app).post("/api/ai/core-chat/mcp").set("Authorization","Bearer "+token).set("Host",host)
+          .send({jsonrpc:"2.0",id:1,method:"tools/call",params:{name,arguments:args}});
+      };
+      const offerArgs={conversationId:"untrusted-client-channel",j04ReceiptCommandId:commandId};
+      const result=(x:any)=>x.body.result.structuredContent;
+      expect(result(await invoke("subscribe_ai_core_events",offerArgs)).reason).toBe("j04_conversation_disabled");
+      vi.stubEnv("AI_CORE_J04_CONVERSATION_ENABLED","true");
+      expect(result(await invoke("subscribe_ai_core_events",offerArgs,"test-connector-key")).reason).toBe("J04_DIRECT_OWNER_OAUTH_REQUIRED");
+      expect(result(await invoke("subscribe_ai_core_events",offerArgs,"qa-relay-token-only")).reason).toBe("J04_DIRECT_OWNER_OAUTH_REQUIRED");
+      expect(result(await invoke("subscribe_ai_core_events",offerArgs,"qa-oauth-token","cstlogistic.co.id")).reason).toBe("j04_conversation_disabled");
+      vi.mocked(verifyMcpAccessToken).mockResolvedValue({user:{...user,id:"other-owner"},clientId,scopes:new Set(["ai_core.events"])} as never);
+      expect(result(await invoke("subscribe_ai_core_events",offerArgs)).reason).toBe("j04_delivery_binding_required");
+      vi.mocked(verifyMcpAccessToken).mockResolvedValue({user,clientId,scopes:new Set(["ai_core.events"])} as never);
+      mocks.wakeConfig.mockResolvedValue({...config,bindings:[]});
+      expect(result(await invoke("subscribe_ai_core_events",offerArgs)).offered).toBe(false);
+      mocks.wakeConfig.mockResolvedValue(config);
+      const offered=result(await invoke("subscribe_ai_core_events",offerArgs));
+      expect(offered).toMatchObject({offered:true,commandId,callbackId,resultId,responseId,conversationAckVerified:false});
+      const {privateKey,publicKey}=generateKeyPairSync("ed25519");
+      vi.stubEnv("AI_CORE_DEV_PCHP_ASSISTANT_ATTESTATION_PUBLIC_KEY_DER_B64",publicKey.export({format:"der",type:"spki"}).toString("base64"));
+      const unsigned={version:2 as const,algorithm:"Ed25519" as const,keyId:DEV_PCHP_ASSISTANT_ATTESTATION_KEY_ID,
+        workerId:tuple.workerId,conversationId,eventId:offered.eventId,challenge:offered.challenge,assistantMessageId:randomUUID(),
+        assistantResponseHash:createHash("sha256").update(offered.expectedAssistantResponse).digest("hex"),
+        observedAt:new Date().toISOString(),bindingFingerprint:wakeBinding.bindingFingerprint,browserProfile:tuple.browserProfile};
+      const attestation={...unsigned,signature:sign(null,Buffer.from(devAssistantAttestationPayload(unsigned)),privateKey).toString("base64")};
+      const ackArgs={conversationId:"untrusted-client-channel",j04ReceiptCommandId:commandId,responseId,j04Attestation:attestation};
+      expect(result(await invoke("ack_ai_core_event",{...ackArgs,responseId:randomUUID()})).reason).toBe("j04_response_binding_mismatch");
+      expect(result(await invoke("ack_ai_core_event",{...ackArgs,j04Attestation:{...attestation,signature:Buffer.alloc(64).toString("base64")}})).acknowledged).toBe(false);
+      const ack=result(await invoke("ack_ai_core_event",ackArgs));
+      expect(ack).toMatchObject({acknowledged:true,conversationAckVerified:true,historicalDispatchVerified:false,e2eCode:"UNKNOWN_UNVERIFIED"});
+      expect(result(await invoke("ack_ai_core_event",ackArgs)).acknowledged).toBe(false);
+      expect(mocks.subscribe).not.toHaveBeenCalled();expect(mocks.ack).not.toHaveBeenCalled();expect(fetch).not.toHaveBeenCalled();
+      expect(createHash("sha256").update(readFileSync(sourceLedger)).digest("hex")).toBe(sourceLedgerSha256);
+      const readback=new DatabaseSync(deliveryLedger,{readOnly:true});
+      try {
+        expect(readback.prepare("SELECT count(*) AS n FROM j04_conversation_receipts WHERE acked_at IS NOT NULL").get()?.n).toBe(1);
+        const saved=readback.prepare("SELECT signed_observation,signature_fingerprint FROM j04_conversation_receipts WHERE response_id=?").get(responseId);
+        expect(JSON.parse(String(saved?.signed_observation))).toMatchObject({signature:attestation.signature,challenge:offered.challenge});
+        expect(saved?.signature_fingerprint).toBe(createHash("sha256").update(Buffer.from(attestation.signature,"base64")).digest("hex"));
+      }
+      finally {readback.close();}
+    } finally {rmSync(dir,{recursive:true,force:true});}
   });
 
 });
