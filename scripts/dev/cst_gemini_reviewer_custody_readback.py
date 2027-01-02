@@ -34,11 +34,14 @@ class LedgerReadback:
         self._broker=(broker_uid,broker_gid)
         self._service=(service_uid,service_gid)
 
-    def read(self, connection, *, reservation_id, run_id, nonce, digest):
-        # This accepts only a reservation lookup, not caller-provided authority.
+    def verify_peer(self, connection):
         if (os.geteuid(),os.getegid())!=self._service or not verify_unix_peer(
                 connection,expected_uid=self._broker[0],expected_gid=self._broker[1]).accepted:
             raise GrantDenied("LEDGER_READBACK_PEER")
+
+    def read(self, connection, *, reservation_id, run_id, nonce, digest):
+        # This accepts only a reservation lookup, not caller-provided authority.
+        self.verify_peer(connection)
         if type(reservation_id) is not str or UUID.fullmatch(reservation_id) is None:
             raise GrantDenied("LEDGER_READBACK_ID")
         if not is_hex(nonce,32) or not is_hex(digest,64):
