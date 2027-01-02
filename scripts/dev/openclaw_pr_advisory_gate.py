@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Non-authorizing CST risk-based PR review evidence check (Issue #1947).
 
-IMPORTANT: A PR author can edit its body; this proves packet shape/commit
-binding, NOT that OpenClaw ran, nor reviewer independence. Sensitive changes
-also need a distinct, current-head GitHub human review. A required status
-check must be enabled in branch rules before this is a merge prerequisite.
-Owner Stage2 OTP, cryptographic signing and all release gates stay separate.
+IMPORTANT: Self-review and legacy advisory packets remain non-cryptographic declarations.
+DeepSeek Chat packets are verified against a pinned Ed25519 worker public key and
+must bind the exact current PR head and every changed path. Sensitive diffs still
+require a distinct, current-head GitHub human approval. No result authorizes merge,
+Owner Stage2 OTP, worker dispatch, deployment or production.
 """
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 import json
 from pathlib import Path
 import re
+import subprocess
 import sys
 
 SHA40 = re.compile(r"^[a-f0-9]{40}$")
@@ -25,6 +26,8 @@ SELF_COMMENT = re.compile(r"<!--\s*CST_CHATGPT_SELF_REVIEW_V1\s*\n(.*?)\n\s*-->"
 SELF_KEYS = frozenset({"reviewer", "sourceSha", "verdict", "reviewedPaths"})
 MARKER = "CST_OPENCLAW_REVIEW_V1"
 COMMENT = re.compile(r"<!--\s*CST_OPENCLAW_REVIEW_V1\s*\n(.*?)\n\s*-->", re.S)
+DEEPSEEK_MARKER = "CST_DEEPSEEK_REVIEW_V1"
+DEEPSEEK_COMMENT = re.compile(r"<!--\s*CST_DEEPSEEK_REVIEW_V1\s*\n(.*?)\n\s*-->", re.S)
 EXPECTED_RECEIPT_KEYS = frozenset({
     "reviewerAgent", "executorAgent", "sourceSha", "runId",
     "verdict", "reviewedPaths",
@@ -310,6 +313,59 @@ def _manual_openclaw_source_evidence(
     }
 
 
+def _deepseek_chat_ed25519_evidence(
+    body: str,
+    data: dict[str, object],
+    paths: list[str],
+    reviews: list[object],
+    author: str,
+    current_sha: str,
+) -> dict[str, object]:
+    if body.count(DEEPSEEK_MARKER) != 1 or MARKER in body or SELF_MARKER in body:
+        raise Refuse("DEEPSEEK_RECEIPT_MISSING_DUPLICATED_OR_MIXED")
+    matches = list(DEEPSEEK_COMMENT.finditer(body))
+    if len(matches) != 1:
+        raise Refuse("DEEPSEEK_RECEIPT_SYNTAX_INVALID")
+    try:
+        packet = json.loads(matches[0].group(1), object_pairs_hook=_no_duplicate_fields)
+    except (ValueError, TypeError) as exc:
+        raise Refuse("DEEPSEEK_RECEIPT_JSON_INVALID") from exc
+    if not isinstance(packet, dict):
+        raise Refuse("DEEPSEEK_RECEIPT_SCHEMA_INVALID")
+    verifier = Path(__file__).with_name("verify_deepseek_pr_attestation.mjs")
+    try:
+        completed = subprocess.run(
+            ["node", str(verifier)],
+            input=json.dumps({
+                "packet": packet,
+                "headSha": current_sha,
+                "files": paths,
+            }, separators=(",", ":")),
+            text=True,
+            capture_output=True,
+            timeout=15,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise Refuse("DEEPSEEK_VERIFIER_UNAVAILABLE") from exc
+    if completed.returncode != 0:
+        reason = completed.stderr.strip().splitlines()[-1] if completed.stderr.strip() else "DEEPSEEK_ATTESTATION_INVALID"
+        raise Refuse(reason[:160])
+    try:
+        result = json.loads(completed.stdout)
+    except (ValueError, TypeError) as exc:
+        raise Refuse("DEEPSEEK_VERIFIER_OUTPUT_INVALID") from exc
+    if not isinstance(result, dict) or result.get("decision") != "PASS_DEEPSEEK_CHAT_ED25519_SOURCE_ONLY":
+        raise Refuse("DEEPSEEK_VERIFIER_NO_PASS")
+    if not _distinct_current_human_approval(reviews, author, current_sha):
+        raise Refuse("SENSITIVE_DISTINCT_GITHUB_REVIEW_REQUIRED")
+    return {
+        **result,
+        "sensitive": True,
+        "manualEvidenceSelfAsserted": False,
+    }
+
+
 def check(data: object) -> dict[str, object]:
     """Validate syntactic advisory evidence, not cryptographic reviewer identity."""
     if not isinstance(data, dict) or set(data) != EXPECTED_INPUT_KEYS:
@@ -354,6 +410,14 @@ def check(data: object) -> dict[str, object]:
         if data["draft"]:
             raise Refuse("DRAFT_IS_NOT_REVIEWED_FOR_MERGE")
         return {"decision": "PASS_DOCS_ONLY", "sensitive": False}
+    # A DeepSeek Chat packet is accepted only after Ed25519 verification against
+    # the pinned worker public key, exact current HEAD and complete changed-path coverage.
+    if DEEPSEEK_MARKER in body:
+        if base != "develop":
+            raise Refuse("DEEPSEEK_REVIEW_DEV_ONLY")
+        if data["draft"]:
+            raise Refuse("DRAFT_IS_NOT_REVIEWED_FOR_MERGE")
+        return _deepseek_chat_ed25519_evidence(body, data, paths, reviews, author, sha)
     # Self-review is a declared source check, NOT independent provenance.
     # DEV-only alternative; keep human review for sensitive paths.
     if SELF_MARKER in body:
@@ -434,8 +498,8 @@ def main() -> int:
         exit_code = 2
     print(json.dumps({
         **result,
-        "reviewerProvenanceVerified": False,
-        "reviewerSignatureVerified": False,
+        "reviewerProvenanceVerified": bool(result.get("reviewerProvenanceVerified", False)),
+        "reviewerSignatureVerified": bool(result.get("reviewerSignatureVerified", False)),
         "ownerDesignApprovalRecorded": False,
         "releaseAuthorized": False,
         "workerDispatchAuthorized": False,
