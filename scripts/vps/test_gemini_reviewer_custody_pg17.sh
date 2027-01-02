@@ -1,10 +1,24 @@
 #!/usr/bin/env bash
 set -euo pipefail
-cd "$(dirname "$0")/../.."
+script_path=$(realpath "$0")
+cd "$(dirname "$script_path")/../.."
+mode=${1:-all}
+case "$mode" in
+ all)
+  bash "$script_path" superuser
+  bash "$script_path" nonsuperuser
+  bash "$script_path" fault-after-grants
+  echo CST_GEMINI_CUSTODY_PG17_ALL_MODES_PASS
+  exit 0 ;;
+ superuser|nonsuperuser|fault-after-grants) ;;
+ *) echo "invalid QA mode" >&2; exit 2 ;;
+esac
+test "$#" -le 1
+echo "CST_GEMINI_PG17_QA_MODE=$mode"
 name="cst-gemini-custody-qa-$$"
 qa_dir=$(mktemp -d /tmp/cst-gemini-pg17-qa.XXXXXX)
 mkdir -m 0777 "$qa_dir/socket"
-trap 'docker rm -f "$name" >/dev/null 2>&1 || true; rmdir "$qa_dir/socket" "$qa_dir" 2>/dev/null || true' EXIT
+trap 'docker rm -f "$name" >/dev/null 2>&1 || true; rm -f "$qa_dir/fault.log"; rmdir "$qa_dir/socket" "$qa_dir" 2>/dev/null || true' EXIT
 docker image inspect postgres:17-alpine >/dev/null
 docker run -d --pull=never --network none --name "$name" -e POSTGRES_HOST_AUTH_METHOD=trust -v "$qa_dir/socket:/qa-sock" postgres:17-alpine -k "/var/run/postgresql,/qa-sock" >/dev/null
 pg() { docker exec -i "$name" psql -h /qa-sock -X -v ON_ERROR_STOP=1 -U postgres -d postgres "$@"; }
@@ -35,7 +49,51 @@ CREATE TABLE ai_platform.other_purpose(id int);
 GRANT USAGE ON SCHEMA ai_platform TO other_purpose;
 GRANT SELECT ON ai_platform.other_purpose TO other_purpose;
 SQL
-pg < scripts/migrations/20270102_gemini_reviewer_custody_DEV_ONLY.sql
+migration=scripts/migrations/20270102_gemini_reviewer_custody_DEV_ONLY.sql
+if [[ "$mode" == superuser ]]; then
+  pg < "$migration"
+else
+  # Mirror managed CST-DEV migrator capabilities; never use a live DSN.
+  pg <<'SQL'
+CREATE ROLE fixture_admin LOGIN CREATEROLE CREATEDB NOSUPERUSER BYPASSRLS;
+ALTER SCHEMA ai_platform OWNER TO fixture_admin;
+ALTER TABLE ai_platform.ai_audit_logs OWNER TO fixture_admin;
+ALTER TABLE ai_platform.ai_audit_logs NO FORCE ROW LEVEL SECURITY;
+SQL
+  pg_admin() { docker exec -i "$name" psql -h /qa-sock -X -v ON_ERROR_STOP=1 -U fixture_admin -d postgres "$@"; }
+  test "$(pg_admin -qAtc "SELECT rolsuper OR NOT rolcreaterole OR NOT rolbypassrls FROM pg_roles WHERE rolname=current_user")" = f
+  if [[ "$mode" == fault-after-grants ]]; then
+    # Inject a deterministic SQL error in the transaction, after both temporary grants.
+    set +e
+    python3 - "$migration" <<'PYFAULT' | pg_admin > "$qa_dir/fault.log" 2>&1
+import pathlib, sys
+source = pathlib.Path(sys.argv[1]).read_text()
+marker = "GRANT CREATE ON SCHEMA ai_platform TO cst_dev_gemini_custody_audit;"
+assert source.count(marker) == 1
+print(source.replace(marker, marker + "\nSELECT 1/0;"))
+PYFAULT
+    status=$?
+    set -e
+    test "$status" -ne 0
+    grep -q 'division by zero' "$qa_dir/fault.log"
+    test "$(pg -qAtc "SELECT count(*) FROM pg_roles WHERE rolname LIKE 'cst_dev_gemini_custody_%'")" = 0
+    test "$(pg -qAtc "SELECT to_regclass('ai_platform.gemini_reviewer_custody_reservations') IS NULL AND to_regprocedure('ai_platform.gemini_custody_audit()') IS NULL")" = t
+    test "$(pg -qAtc "SELECT count(*) FROM pg_policies WHERE schemaname='ai_platform' AND policyname='gemini_custody_audit_insert'")" = 0
+    rm "$qa_dir/fault.log"
+    echo CST_GEMINI_PG17_FAULT_AFTER_TEMP_GRANTS_FULL_ROLLBACK_PASS
+    exit 0
+  fi
+  pg_admin < "$migration"
+  test "$(pg -qAtc "SELECT pg_has_role('fixture_admin','cst_dev_gemini_custody_audit','SET') OR has_schema_privilege('cst_dev_gemini_custody_audit','ai_platform','CREATE')")" = f
+  test "$(pg -qAtc "SELECT count(*) FROM pg_auth_members m JOIN pg_roles r ON m.roleid=r.oid WHERE r.rolname LIKE 'cst_dev_gemini_custody_%' AND (m.set_option OR m.inherit_option)")" = 0
+  # CREATEROLE auto ADMIN-only grants are not runtime SET or inherited access.
+  test "$(pg -qAtc "SELECT count(*) FROM pg_roles WHERE rolname LIKE 'cst_dev_gemini_custody_%' AND (pg_has_role('fixture_admin',oid,'SET') OR pg_has_role('fixture_admin',oid,'USAGE'))")" = 0
+  test "$(pg -qAtc "SELECT count(*) FROM pg_auth_members m JOIN pg_roles r ON m.roleid=r.oid JOIN pg_roles a ON m.member=a.oid WHERE r.rolname='cst_dev_gemini_custody_audit' AND a.rolname='fixture_admin' AND m.grantor=m.member")" = 0
+  test "$(pg -qAtc "SELECT count(*) FROM pg_roles WHERE rolname LIKE 'cst_dev_gemini_custody_%' AND (rolcanlogin OR rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls OR rolinherit)")" = 0
+  test "$(pg -qAtc "SELECT count(*) FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a WHERE p.oid='ai_platform.gemini_custody_audit()'::regprocedure AND a.grantee=0 AND a.privilege_type='EXECUTE'")" = 0
+  test "$(pg -qAtc "SELECT pg_get_userbyid(proowner) FROM pg_proc WHERE oid='ai_platform.gemini_custody_audit()'::regprocedure")" = cst_dev_gemini_custody_audit
+  echo 'PASS no temporary SET/INHERIT membership or schema CREATE survives; function owner and PUBLIC ACL verified'
+fi
 insert() {
   local run="$1" nonce="$2" start="$3" end="$4"
   pg -qAtc "SET ROLE cst_dev_gemini_custody_writer; INSERT INTO ai_platform.gemini_reviewer_custody_reservations(run_id,nonce,grant_digest,issued_at,expires_at) VALUES ('$run', '$nonce', repeat('a',64),floor(extract(epoch from clock_timestamp()))::bigint+$start,floor(extract(epoch from clock_timestamp()))::bigint+$end) RETURNING reservation_id;"

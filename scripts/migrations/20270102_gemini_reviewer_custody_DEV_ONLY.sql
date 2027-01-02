@@ -78,10 +78,15 @@ BEGIN
  'committedAt',NEW.committed_at,'expiresAt',NEW.expires_at));
  RETURN NEW;
 END $$;
-ALTER FUNCTION ai_platform.gemini_custody_audit() OWNER TO cst_dev_gemini_custody_audit;
 REVOKE ALL ON FUNCTION ai_platform.gemini_custody_audit() FROM PUBLIC;
 CREATE TRIGGER gemini_custody_audit AFTER INSERT ON ai_platform.gemini_reviewer_custody_reservations
  FOR EACH ROW EXECUTE FUNCTION ai_platform.gemini_custody_audit();
+-- PostgreSQL 17 non-superuser ownership transfer: transaction-scoped only.
+GRANT cst_dev_gemini_custody_audit TO CURRENT_USER WITH SET TRUE, INHERIT FALSE GRANTED BY CURRENT_USER;
+GRANT CREATE ON SCHEMA ai_platform TO cst_dev_gemini_custody_audit;
+ALTER FUNCTION ai_platform.gemini_custody_audit() OWNER TO cst_dev_gemini_custody_audit;
+REVOKE CREATE ON SCHEMA ai_platform FROM cst_dev_gemini_custody_audit;
+REVOKE cst_dev_gemini_custody_audit FROM CURRENT_USER GRANTED BY CURRENT_USER;
 DO $priv$
 DECLARE r text;
 BEGIN
@@ -99,4 +104,26 @@ BEGIN
    RAISE EXCEPTION 'CST_GEMINI_WRONG_ROLE_PRIVILEGE';
  END IF;
 END $priv$;
+-- All migration-only runtime privileges must be gone before COMMIT.
+DO $custody_owner_guard$
+BEGIN
+ IF EXISTS (
+    SELECT 1 FROM pg_catalog.pg_auth_members m JOIN pg_catalog.pg_roles r ON r.oid=m.roleid
+    WHERE r.rolname IN ('cst_dev_gemini_custody_writer','cst_dev_gemini_custody_reader','cst_dev_gemini_custody_audit')
+      AND (m.set_option OR m.inherit_option OR (
+       r.rolname='cst_dev_gemini_custody_audit'
+       AND m.member=(SELECT oid FROM pg_catalog.pg_roles WHERE rolname=current_user)
+       AND m.grantor=m.member
+      ))
+ ) THEN RAISE EXCEPTION 'CST_GEMINI_LINGERING_ROLE_MEMBERSHIP'; END IF;
+ IF NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_roles r ON r.oid=p.proowner
+    WHERE p.oid='ai_platform.gemini_custody_audit()'::regprocedure
+      AND r.rolname='cst_dev_gemini_custody_audit' AND p.prosecdef
+ ) OR EXISTS (
+    SELECT 1 FROM pg_catalog.pg_proc p
+    CROSS JOIN LATERAL pg_catalog.aclexplode(coalesce(p.proacl,pg_catalog.acldefault('f',p.proowner))) a
+    WHERE p.oid='ai_platform.gemini_custody_audit()'::regprocedure AND a.grantee=0 AND a.privilege_type='EXECUTE'
+ ) THEN RAISE EXCEPTION 'CST_GEMINI_AUDIT_FUNCTION_OWNERSHIP_OR_PUBLIC_ACL'; END IF;
+END $custody_owner_guard$;
 COMMIT;

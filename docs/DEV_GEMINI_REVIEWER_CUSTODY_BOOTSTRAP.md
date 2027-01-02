@@ -75,3 +75,26 @@ cross that barrier). No fixture signature is a native review receipt.
 PG17 disposable QA now requires the final PostgreSQL PID 1 and private Unix
 socket plus successful query; timeout is explicit. Previous temporary init
 postmaster detection could race with shutdown on CI. No active DB is involved.
+
+## Managed PostgreSQL 17 migration ownership preflight
+
+CST-DEV read-only catalog preflight found an audit-table/schema owner with
+CREATEROLE and BYPASSRLS but not SUPERUSER. The exact original migration failed
+on an equivalent isolated PG17 migrator at audit function ownership transfer;
+the transaction rolled back. The correction creates the trigger and revokes
+PUBLIC EXECUTE before transferring ownership, then temporarily grants the migrator explicit
+SET membership in the dedicated NOLOGIN audit role and grants schema CREATE
+to that new function owner. Both temporary privileges are revoked in the same transaction; pre-commit guards deny lingering
+SET/INHERIT membership, the explicit self-granted membership, unexpected
+function owner or PUBLIC EXECUTE. The inherent CREATE ROLE ADMIN-only grant
+(and the migrator BYPASSRLS attribute) is administrative, not runtime
+authority; the disposable test verifies no SET or inherited access through
+those memberships and no privileged attributes on custody roles. Existing checks
+continue to deny schema CREATE and cross-purpose privileges.
+
+The disposable PG17 script now runs superuser baseline, equivalent non-superuser
+regression, and injected failure after temporary grants with full rollback.
+These are source/fixture checks only. No live migration, administrative
+credential extraction, runtime provisioning, deployment or protected delivery
+is authorized by this correction. The separate exact-candidate runtime mandate
+and preflight remain mandatory.
