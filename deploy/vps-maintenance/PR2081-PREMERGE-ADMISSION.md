@@ -362,3 +362,66 @@ complete authenticated fence/rollback, CI/ruleset and activation condition.
 It does not install an executor, attest an active baseline or provide
 a native receipt. Operational custody and independent exact-head review
 remain mandatory. Historical artifacts retained.
+
+
+### R104 authenticated recovery readback adapter (stacked candidate)
+
+SOP_READ: CST Global Development SOP v1.2.1, canonical develop
+f7be6a707cb3e1c57147657a32a08ea54617de1a, SOP blob
+99b3e5118fe572bfef2ea513f13d00f44da676ec, AGENTS blob
+3bbe392d3275f7ba63b2180c0f4dcc5a497e5e2d, communication SOP v1.1
+blob bd45ffb9e9d0bf0815e7019ad9d83f9deb4181df; job #2077 R103.
+Stacked on exact #2085 70344f36e76b52f583b05834a1f4bf95fad20dc0,
+preserving both reviewed PR #2081 and #2085 artifact/source pins.
+
+`dev_recovery_operational_readback.py` connects the existing recovery
+admission verifier to two independently authenticated live readback services.
+The fixed root-protected AF_UNIX paths are
+`/run/cst-dev-recovery/{inventory,state}.sock`. They are read-only
+challenge/response endpoints (not fence or grant issuance). Each has a
+distinct protected service UID/GID and pinned Ed25519 public key, provisioned
+by the authorized custodian outside the wire request. Each response is a
+strict bounded JSON envelope signed over the canonical statement and domain;
+it echoes the actual challenge, attempt, source, target, immutable runtime,
+scope and timing. The inventory service must independently establish a
+closed-world topology, including OAuth/MCP route isolation (preserve OTP),
+actual host/file/lease writers, command redrive, DB, publication and startup
+barrier. The state authority must independently observe each actual held
+barrier and a fresh authoritative unfiltered census (no active/passive row
+subtraction), actual rollback evidence and same inventory digest. A generic
+approval, target-only scope, duplicate or missing proof, stale/changing
+context, unsigned or replayed evidence cannot substitute. Unlisted writers
+deny. At least nine distinct independently observed effect-bound surface
+proofs are required; names/digests are not proof of their semantics by
+themselves. The two providers must implement real effect-time enforcement
+and independently authenticate coverage; their signed claims must not
+merely echo expected values or fixture results.
+
+The adapter uses the existing exclusive release lock, rechecks exact runtime
+and signed context twice around the existing GitHub/CI/ruleset and immutable
+baseline image/health readbacks, then calls the unchanged context-bound
+recovery verifier, including bizportal's distinct fresh exact review. Its
+output remains RECOVERY_EVIDENCE_PASS_ONLY / activation_authorized=false.
+It does not deploy, remove a fence or issue a grant. If the fence blocks
+the existing read-only health path, the adapter denies rather than bypassing
+it. A subsequent reviewed cutover integration must hold the same lock,
+reverify real barriers and rollback immediately before each effect, and
+preserve barriers on ambiguous failures. The providers must preserve the
+fence after the read-only adapter exits; no automatic reopening.
+
+R104 is an operational **readback/admission integration**, not the complete
+fence installer or proof that the witness providers exist. The actual
+cross-adapter enforcement/backend, independently provisioned witness service
+identities/trust config, actual exact-target attribution, release-lock
+cutover executor and live rollback remain required. Do not create a new
+credential store, sign synthetic operational evidence, treat test fixtures
+as receipts, or overload generic workers. R63 and R103 authorize scope and
+coordination, not fabricated live evidence. No live socket, roles, signer,
+DB migration, Docker mutation, release grant, PROD, merge, E2E or ACK.
+
+QA: exact parent isolated VPS archive, cryptography 41.0.7, 42/42 tests
+(19 new including a real private Unix peer fixture, 23 existing admission
+regressions) PASS. Fixture signatures are QA only. CI includes the new tests
+in the existing cryptography environment; non-root CI skips the root-only
+peer test already exercised in the isolated VPS. Independent exact source
+review and CI required.
