@@ -101,6 +101,11 @@ B00105_SNIPPET_SIZE = 3348
 B00105_SNIPPET = Path("/etc/nginx/snippets/ai-task-dev-b00105-failed-recovery.conf")
 B00105_INCLUDE = b"    include /etc/nginx/snippets/ai-task-dev-b00105-failed-recovery.conf;"
 
+# Exact PR488-derived closed candidate after removing the successor OTP include.
+# Admission is byte-exact and still requires both independently pinned B00104/B00105 snippets.
+PR488_RECONCILED_CLOSED_SHA256 = "afd4b981ec636d9738940d324ada4b65e2cd0444bd16605b99adb07f61ccc424"
+B00106_SUCCESSOR_OTP_INCLUDE = b"    include /etc/nginx/snippets/ai-task-dev-b00106-successor-otp.conf;"
+
 
 def _pinned_snippet(path, expected_size, expected_sha256):
     """Read one exact root-owned include without following a symlink or blocking on a FIFO."""
@@ -147,6 +152,17 @@ def canonical_closed(data: bytes, snippet=B00104_SNIPPET, failed_snippet=B00105_
         return False
 
     digest = hashlib.sha256(data).hexdigest()
+    if digest == PR488_RECONCILED_CLOSED_SHA256:
+        # Exact PR488-derived vhost: B001-04 and B001-05 remain pinned,
+        # B001-06 successor OTP HTTP include is explicitly absent. The digest
+        # binds every route, upstream, ordering and other byte in the vhost.
+        return (data.count(B00104_INCLUDE) == 1 and
+                data.count(B00105_INCLUDE) == 1 and
+                data.count(B00106_SUCCESSOR_OTP_INCLUDE) == 0 and
+                data.count(PR254_PASSIVE_SYNC_BLOCK) == 1 and
+                data.count(PR254_SOURCE_EVENT_BLOCK) == 1 and
+                pinned_b00104_snippet(snippet) and
+                pinned_b00105_snippet(failed_snippet))
     if digest == B00105_CLOSED_SHA256:
         return (data.count(B00104_INCLUDE) == 1 and
                 data.count(B00105_INCLUDE) == 1 and

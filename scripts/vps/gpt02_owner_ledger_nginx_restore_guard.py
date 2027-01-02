@@ -25,7 +25,7 @@ import time
 # exact existing root-owned file in production; do NOT deploy a second copy.
 LIVE_RESTORE = Path("/usr/local/sbin/gpt02_owner_ledger_nginx_restore_guard.py")
 LIVE_BOOT = Path("/usr/local/sbin/gpt02-1782-failclosed-boot-precheck.py")
-BOOT_SOURCE_SHA256 = "3acc06aada7f139280ba7d80296e00699b4c004ecf9edf698fe84ca9fac18d90"
+BOOT_SOURCE_SHA256 = "fe47c10714f857fbffd0160ad2bdc02ef8e61712b5ddc784b8f44b9893dc9656"
 MAX_BOOT_SOURCE = 24576  # Bounded read; exact source SHA remains mandatory.
 
 

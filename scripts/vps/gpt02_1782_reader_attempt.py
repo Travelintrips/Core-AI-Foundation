@@ -43,7 +43,7 @@ ALLOWED = {"inspect", "preflight", "pre-reserve", "audit-bundle", "close"}
 UNIMPLEMENTED = {"reserve", "run-once", "retire-closed"}
 LIVE_CONTROLLER = Path("/usr/local/sbin/gpt02_1782_reader_attempt.py")
 LIVE_FALLBACK = Path("/usr/local/sbin/gpt02_1782_close_only_fallback.py")
-FALLBACK_PIN = "9e091afa110e8b6e543a0e6985ccc2ba62df08cc39c1b07c2973b2f302bc3d4a"
+FALLBACK_PIN = "ea22a89204351dd3980aa5fed6c78dc1011f6e340cd90ad1c795c3f42edb6d4a"
 
 SCOPE = "GPT02-1782-CST-DEV"
 

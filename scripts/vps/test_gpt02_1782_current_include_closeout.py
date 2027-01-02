@@ -25,7 +25,7 @@ from test_gpt02_1782_failclosed_boot_precheck import CLOSED as BASE
 SOURCE = Path(__file__).with_name("gpt02_1782_failclosed_boot_precheck.py")
 PR1920_BASELINE = SOURCE.parent / "fixtures/gpt02_1782_boot_window_83adf6d6.py.txt"
 CORE_WINDOW_SHA = "83adf6d6cb94eab7598b9d885614b8eeaebd35d2f7e019e447ec85a10a8e08a7"
-HUB283_SHA = "c1b854f64e35f6024316c280ddaa115a7bdfd48e7a392da0cf34f786b8dd852a"
+HUB283_SHA = "f94d66b244957372062a3de21f4e672b9725d9f628cc2d8ea38722c80c9bc051"
 HUB281_SHA = "a1c5d978e7dd73175141c0ab9dd9d7406ad65393b20ffc7d1182e502d043d899"
 HISTORICAL_PATH = Path("/etc/nginx/dev-ai-task.gpt02-1782-guard-backup.conf")
 WINDOW_PATH = Path("/etc/nginx/dev-ai-task.gpt02-1782-window-backup.conf")
@@ -364,6 +364,202 @@ class FailedIncludeCloseoutTests(CurrentIncludeCloseoutTests):
                 restore.permitted_closed_to_open(changed, self.closed)
 
 
+class PR488ReconciledCloseoutTests(unittest.TestCase):
+    """Exercise the exact PR488-derived vhost through boot, primary and generation guards."""
+    CLOSED_BYTES = (SOURCE.parent / "fixtures/gpt02-pr488-closed-candidate.conf").read_bytes()
+
+    prepare = CurrentIncludeCloseoutTests.prepare
+    opened = CurrentIncludeCloseoutTests.opened
+    assert_historical_unchanged = CurrentIncludeCloseoutTests.assert_historical_unchanged
+
+    def setUp(self):
+        CurrentIncludeCloseoutTests.setUp(self)
+        self.snippet.write_bytes((SOURCE.parent / "fixtures/gpt02-pr488-b00104-snippet.conf").read_bytes())
+        self.failed_snippet.write_bytes((SOURCE.parent / "fixtures/gpt02-pr488-b00105-snippet.conf").read_bytes())
+        self.snippet.chmod(0o644)
+        self.failed_snippet.chmod(0o644)
+        self.snippet_pins = ExitStack()
+        self.addCleanup(self.snippet_pins.close)
+        # Exact copies of the live root-owned snippets retain their production byte pins.
+        actual_pins = {
+            "B00104_SNIPPET_SHA256": "dbdd62263288ad8e7738924a7f8097cf43910ed1e9e7657de70a9fc88c9fd6e7",
+            "B00104_SNIPPET_SIZE": 3268,
+            "B00105_SNIPPET_SHA256": "f79c2640e992f44dc94d3860232ed8d8943a968f5e3eb2d3d6185a9bf92b4f95",
+            "B00105_SNIPPET_SIZE": 3348,
+        }
+        self.snippet_pins.enter_context(patch.dict(boot.__dict__, actual_pins))
+        self.snippet_pins.enter_context(patch.dict(restore.canonical_closed.__globals__, {
+            **actual_pins,
+            "pinned_b00104_snippet": boot.pinned_b00104_snippet,
+            "pinned_b00105_snippet": boot.pinned_b00105_snippet,
+        }))
+
+    def test_actual_pinned_snippet_fixture_bytes_and_root_metadata_are_required(self):
+        self.assertEqual(self.snippet.stat().st_size, 3268)
+        self.assertEqual(hashlib.sha256(self.snippet.read_bytes()).hexdigest(),
+                         "dbdd62263288ad8e7738924a7f8097cf43910ed1e9e7657de70a9fc88c9fd6e7")
+        self.assertEqual(self.failed_snippet.stat().st_size, 3348)
+        self.assertEqual(hashlib.sha256(self.failed_snippet.read_bytes()).hexdigest(),
+                         "f79c2640e992f44dc94d3860232ed8d8943a968f5e3eb2d3d6185a9bf92b4f95")
+        self.assertTrue(boot.pinned_b00104_snippet(self.snippet))
+        self.assertTrue(boot.pinned_b00105_snippet(self.failed_snippet))
+        self.snippet.write_bytes(self.snippet.read_bytes() + b"# drift\n")
+        self.assertFalse(boot.canonical_closed(self.closed, self.snippet, self.failed_snippet))
+        self.snippet.write_bytes((SOURCE.parent / "fixtures/gpt02-pr488-b00104-snippet.conf").read_bytes())
+        self.snippet.chmod(0o666)
+        self.assertFalse(boot.canonical_closed(self.closed, self.snippet, self.failed_snippet))
+
+    def test_exact_fixture_digest_and_all_closed_route_invariants(self):
+        self.assertEqual(len(self.closed), 51641)
+        self.assertEqual(hashlib.sha256(self.closed).hexdigest(),
+                         boot.PR488_RECONCILED_CLOSED_SHA256)
+        self.assertEqual(self.closed.count(boot.B00104_INCLUDE), 1)
+        self.assertEqual(self.closed.count(boot.B00105_INCLUDE), 1)
+        self.assertEqual(self.closed.count(boot.B00106_SUCCESSOR_OTP_INCLUDE), 0)
+        self.assertEqual(self.closed.count(boot.PR254_PASSIVE_SYNC_BLOCK), 1)
+        self.assertEqual(self.closed.count(boot.PR254_SOURCE_EVENT_BLOCK), 1)
+        self.assertTrue(restore.checked(self.closed))
+
+    def test_boot_accepts_exact_matching_backup_and_restores_only_exact_open_variant(self):
+        self.prepare()
+        self.assertEqual(boot.guarded(self.active, self.backup, self.snippet, self.failed_snippet),
+                         ("PASS_GATE_CLOSED", 0))
+        opened = self.opened()
+        self.active.write_bytes(opened)
+        self.assertEqual(boot.guarded(self.active, self.backup, self.snippet, self.failed_snippet),
+                         ("PASS_RESTORED_GATE", 0))
+        self.assertEqual(self.active.read_bytes(), self.closed)
+        self.assertEqual(self.backup.read_bytes(), self.closed)
+        self.assert_historical_unchanged()
+
+    def test_primary_restore_of_exact_candidate_runs_readback_and_public_503_check(self):
+        self.prepare()
+        self.active.write_bytes(self.opened())
+        with patch.object(restore, "run_maintenance") as maintenance, \
+             patch.object(restore, "verify_public_gate_closed") as public:
+            result = restore.restore(self.active, self.backup, ["fixture-test"], ["fixture-reload"])
+        self.assertEqual(result, "RESTORED_GATE_CLOSED_VERIFIED")
+        maintenance.assert_called_once()
+        public.assert_called_once()
+        self.assertEqual(self.active.read_bytes(), self.closed)
+        self.assertEqual(self.backup.read_bytes(), self.closed)
+        self.assertEqual(self.active.stat().st_mode & 0o777, 0o600)
+
+    def test_actual_candidate_rejects_older_canonical_window_backup_in_all_closeout_paths(self):
+        self.prepare()
+        older = HISTORICAL
+        self.assertTrue(restore.checked(older))
+        opened = self.opened()
+        guard = {"checked": restore.checked,
+                 "permitted_open_to_closed": restore.permitted_open_to_closed}
+        for active_bytes in (self.closed, opened):
+            with self.subTest(active=hashlib.sha256(active_bytes).hexdigest()):
+                self.active.write_bytes(active_bytes)
+                self.backup.write_bytes(older)
+                self.backup.chmod(0o600)
+                with patch.object(restore, "run_maintenance") as maintenance:
+                    with self.assertRaisesRegex(restore.GuardError, "WINDOW_BASELINE_MISMATCH"):
+                        restore.restore(self.active, self.backup, [], [])
+                    maintenance.assert_not_called()
+                verdict, code = boot.guarded(self.active, self.backup, self.snippet, self.failed_snippet)
+                self.assertEqual(code, 2)
+                self.assertIn(verdict, ("BLOCK_WINDOW_BASELINE_MISMATCH", "BLOCK_UNEXPECTED_ACTIVE_CHANGE"))
+                with self.assertRaises(fallback.RecoveryBlocked):
+                    fallback.recovery_plan(guard, active_bytes, older)
+                self.assertEqual(self.active.read_bytes(), active_bytes)
+                self.assertEqual(self.backup.read_bytes(), older)
+
+    def test_fallback_plan_binds_open_candidate_to_its_exact_current_snapshot(self):
+        self.prepare()
+        guard = {"checked": restore.checked,
+                 "permitted_open_to_closed": restore.permitted_open_to_closed}
+        opened = self.opened()
+        self.assertEqual(fallback.recovery_plan(guard, opened, self.closed),
+                         "OPEN_SITE_RESTORE_APPROVED_GUARD")
+        with self.assertRaises(fallback.RecoveryBlocked):
+            fallback.recovery_plan(guard, opened, HISTORICAL)
+
+    def test_generation_bound_boot_closes_only_exact_candidate_snapshot(self):
+        self.prepare()
+        context = SimpleNamespace(
+            coordination="MATCH", generation_id="pr488-candidate-generation",
+            context_sha256="a" * 64, snapshot_path=self.backup,
+            snapshot_bytes=self.closed,
+        )
+
+        class Module:
+            @staticmethod
+            def read_root_file(path, limit):
+                path = Path(path)
+                st = path.stat()
+                return SimpleNamespace(data=path.read_bytes(), identity=(st.st_dev, st.st_ino))
+
+            @staticmethod
+            def resolve_active(purpose):
+                return context
+
+            @staticmethod
+            def expected_opened(value):
+                return value.snapshot_bytes.replace(boot.GATE, boot.COMMENT, 1)
+
+        with patch.object(boot, "verify_context_sources"):
+            self.assertEqual(boot.guarded_generation(
+                Module, context, self.active, self.snippet, self.failed_snippet),
+                ("PASS_GENERATION_GATE_CLOSED", 0))
+            self.active.write_bytes(self.opened())
+            self.assertEqual(boot.guarded_generation(
+                Module, context, self.active, self.snippet, self.failed_snippet),
+                ("PASS_GENERATION_GATE_RESTORED", 0))
+        self.assertEqual(self.active.read_bytes(), self.closed)
+        self.assertEqual(self.backup.read_bytes(), self.closed)
+
+    def test_generation_bound_boot_refuses_an_older_canonical_snapshot(self):
+        self.backup.write_bytes(HISTORICAL)
+        self.backup.chmod(0o600)
+        context = SimpleNamespace(
+            coordination="MATCH", generation_id="old-generation",
+            context_sha256="b" * 64, snapshot_path=self.backup,
+            snapshot_bytes=HISTORICAL,
+        )
+
+        class Module:
+            @staticmethod
+            def read_root_file(path, limit):
+                path = Path(path)
+                st = path.stat()
+                return SimpleNamespace(data=path.read_bytes(), identity=(st.st_dev, st.st_ino))
+
+            @staticmethod
+            def resolve_active(purpose):
+                return context
+
+            @staticmethod
+            def expected_opened(value):
+                return value.snapshot_bytes.replace(boot.GATE, boot.COMMENT, 1)
+
+        before = self.active.read_bytes()
+        with patch.object(boot, "verify_context_sources"):
+            self.assertEqual(boot.guarded_generation(
+                Module, context, self.active, self.snippet, self.failed_snippet),
+                ("BLOCK_GENERATION_ACTIVE_MISMATCH", 2))
+        self.assertEqual(self.active.read_bytes(), before)
+
+    def test_exact_public_503_predicate_is_preserved_for_candidate_closeout(self):
+        valid = restore.subprocess.CompletedProcess(
+            args=["curl"], returncode=0,
+            stdout=(b"HTTP/1.1 503 Service Unavailable\r\n"
+                    b"Cache-Control: no-store\r\n"
+                    b"Content-Type: application/json\r\n\r\n"
+                    b'{"error":"GPT02_LEDGER_READER_NOT_PROVISIONED"}'))
+        wrong_body = restore.subprocess.CompletedProcess(
+            args=["curl"], returncode=0,
+            stdout=(b"HTTP/1.1 503 Service Unavailable\r\n"
+                    b"Cache-Control: no-store\r\n"
+                    b"Content-Type: application/json\r\n\r\n{}"))
+        self.assertTrue(restore._public_gate_response_closed(valid))
+        self.assertFalse(restore._public_gate_response_closed(wrong_body))
+
+
 class ReviewedSourceBoundaryTests(unittest.TestCase):
     def test_upstream_hub281_admission_unchanged_except_window_backup_binding(self):
         source = PR1920_BASELINE.read_text()
@@ -448,6 +644,11 @@ class ReviewedSourceBoundaryTests(unittest.TestCase):
         new_admission.args.args.pop()
         new_admission.args.defaults.pop()
         new_admission.body[0] = old_admission.body[0]  # explanatory docstring only
+        pr488_additions = [n for n in new_admission.body if isinstance(n, ast.If)
+                           and any(isinstance(x, ast.Name) and x.id == "PR488_RECONCILED_CLOSED_SHA256"
+                                   for x in ast.walk(n.test))]
+        self.assertEqual(len(pr488_additions), 1)
+        new_admission.body.remove(pr488_additions[0])
         additions = [n for n in new_admission.body if isinstance(n, ast.If)
                      and any(isinstance(x, ast.Name) and x.id == "B00105_CLOSED_SHA256"
                              for x in ast.walk(n.test))]
@@ -476,6 +677,43 @@ class ReviewedSourceBoundaryTests(unittest.TestCase):
                          "dbdd62263288ad8e7738924a7f8097cf43910ed1e9e7657de70a9fc88c9fd6e7")
         self.assertEqual(boot.B00104_SNIPPET_SIZE, 3268)
         self.assertEqual(restore.BOOT_SOURCE_SHA256, hashlib.sha256(SOURCE.read_bytes()).hexdigest())
+
+
+class CloseoutWorkflowTriggerTests(unittest.TestCase):
+    ROOT = Path(__file__).resolve().parents[2]
+
+    def test_fallback_workflow_tracks_boot_restore_and_exact_candidate_fixture(self):
+        source = (self.ROOT / ".github/workflows/gpt02-1782-close-only-fallback-dev.yml").read_text()
+        for path in (
+            "scripts/vps/gpt02_1782_failclosed_boot_precheck.py",
+            "scripts/vps/gpt02_owner_ledger_nginx_restore_guard.py",
+            "scripts/vps/fixtures/gpt02-pr488-closed-candidate.conf",
+            "scripts/vps/fixtures/gpt02-pr488-b00104-snippet.conf",
+            "scripts/vps/fixtures/gpt02-pr488-b00105-snippet.conf",
+        ):
+            self.assertEqual(source.count("- '" + path + "'"), 2, path)
+
+    def test_closed_pin_workflow_tracks_candidate_and_both_exact_snippet_fixtures(self):
+        source = (self.ROOT / ".github/workflows/gpt02-1782-nginx-closed-pin-dev.yml").read_text()
+        for path in (
+            "scripts/vps/fixtures/gpt02-pr488-closed-candidate.conf",
+            "scripts/vps/fixtures/gpt02-pr488-b00104-snippet.conf",
+            "scripts/vps/fixtures/gpt02-pr488-b00105-snippet.conf",
+            "scripts/vps/test_gpt02_1782_current_include_closeout.py",
+        ):
+            self.assertEqual(source.count("- '" + path + "'"), 2, path)
+
+    def test_negative_window_workflow_tracks_boot_restore_and_readiness_dependencies(self):
+        source = (self.ROOT / ".github/workflows/gpt02-1782-v10-negative-window-readonly.yml").read_text()
+        for path in (
+            "scripts/vps/gpt02_1782_failclosed_boot_precheck.py",
+            "scripts/vps/gpt02_owner_ledger_nginx_restore_guard.py",
+            "scripts/vps/gpt02_owner_ledger_fresh_readiness_readonly.py",
+            "scripts/vps/fixtures/gpt02-pr488-closed-candidate.conf",
+            "scripts/vps/fixtures/gpt02-pr488-b00104-snippet.conf",
+            "scripts/vps/fixtures/gpt02-pr488-b00105-snippet.conf",
+        ):
+            self.assertEqual(source.count("- '" + path + "'"), 2, path)
 
 
 if __name__ == "__main__":
