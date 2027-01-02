@@ -41,3 +41,37 @@ context/grant/ledger provisioning with independent trust pins, real peer
 identity and same-session broker barrier. Only after official E2E credentials
 custody verification may Gemini native review, advisory, OAuth and callback
 acceptance proceed. No PROD or PR #2089 merge.
+
+## Follow-on runtime adapter (still fail-closed)
+
+The independently authorized service must construct the admission coordinator
+with immutable operator-provisioned context, grant and ledger public pins,
+distinct non-root broker/receiver/authority/ledger IDs, separate writer and
+reader connections, and the fixed private Unix endpoints. No caller may
+supply a trust pin, authority envelope, DSN or peer identity.
+
+The new source client for the authority resolver expects the official service
+to look up exact run/source/workflow evidence and independently read back Git
+and artifact identity; it is not an issuer or a fallback to request data.
+The separate signed ledger RPC accepts a reservation lookup only, authenticates
+kernel peer before processing, reads the committed row with its dedicated
+reader, and returns the signed canonical reservation envelope. The broker
+fetches twice on separate sockets and verifies the established same-byte and
+signature contract. The original receiver socket must remain waiting without
+early bytes or disconnect; database time is rechecked immediately before
+returning reservation evidence. No response authorizes credential retrieval.
+A committed immutable row is retained after any post-commit failure.
+
+These are source adapters, not deployed services. There is no listener
+installation, actual key/role provisioning, authority issuer, credential
+retrieval, authorization frame or workflow activation. The official service
+must provide independently authenticated context/grant and real source
+readback, peer namespace/ACL verification, signer isolation, installation and
+protected broker-side or same-live-session delivery under separate runtime
+authorization. The delivery barrier must recheck peer, live session, expiry
+and one-shot state at the actual credential handoff (this source does not
+cross that barrier). No fixture signature is a native review receipt.
+
+PG17 disposable QA now requires the final PostgreSQL PID 1 and private Unix
+socket plus successful query; timeout is explicit. Previous temporary init
+postmaster detection could race with shutdown on CI. No active DB is involved.

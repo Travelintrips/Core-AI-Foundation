@@ -7,11 +7,21 @@ mkdir -m 0777 "$qa_dir/socket"
 trap 'docker rm -f "$name" >/dev/null 2>&1 || true; rmdir "$qa_dir/socket" "$qa_dir" 2>/dev/null || true' EXIT
 docker image inspect postgres:17-alpine >/dev/null
 docker run -d --pull=never --network none --name "$name" -e POSTGRES_HOST_AUTH_METHOD=trust -v "$qa_dir/socket:/qa-sock" postgres:17-alpine -k "/var/run/postgresql,/qa-sock" >/dev/null
-pg() { docker exec -i "$name" psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres "$@"; }
+pg() { docker exec -i "$name" psql -h /qa-sock -X -v ON_ERROR_STOP=1 -U postgres -d postgres "$@"; }
+# The image entrypoint starts a temporary postmaster and shuts it down.
+# Readiness must only admit the final exec'ed PostgreSQL PID 1.
+ready=0
 for i in {1..45}; do
-  if docker exec "$name" pg_isready -U postgres >/dev/null 2>&1; then break; fi
+  if docker exec "$name" sh -c 'test "$(cat /proc/1/comm)" = postgres && pg_isready -h /qa-sock -U postgres' >/dev/null 2>&1 && test "$(pg -qAtc 'SELECT 1' 2>/dev/null)" = 1; then
+    ready=1
+    break
+  fi
   sleep 1
 done
+if test "$ready" != 1; then
+  printf '%s\n' CST_GEMINI_PG17_FINAL_READINESS_TIMEOUT >&2
+  exit 1
+fi
 pg <<'SQL'
 CREATE SCHEMA ai_platform;
 CREATE TABLE ai_platform.ai_audit_logs (
