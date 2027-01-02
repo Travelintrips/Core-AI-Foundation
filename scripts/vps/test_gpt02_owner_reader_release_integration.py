@@ -91,7 +91,7 @@ class ReaderReleaseIntegrationTests(unittest.TestCase):
         self.stack.close()
 
     def start(self, live=False):
-        release.start("core-ai-dev" if live else "cst-dev-canary-" + SHA[:12], 18082 if live else 18084, "synthetic-test-image", SHA)
+        release.start("core-ai-dev" if live else "cst-dev-canary-" + SHA[:12], 18082 if live else 18084, "sha256:" + "b" * 64, SHA, attempt_id="c" * 32)
 
     def test_disabled_actual_start_has_no_protected_file_io_unit_start_or_reader_mounts(self):
         self.values[gate.READER_FLAG] = "false"
@@ -171,7 +171,7 @@ class ReaderReleaseIntegrationTests(unittest.TestCase):
             with self.subTest(target=target, commit=commit):
                 with self.assertRaisesRegex(RuntimeError,
                     "DEV_RELEASE_(TARGET_INVALID|CONTAINER_NOT_ALLOWLISTED)"):
-                    release.start(target, 18084, "synthetic-test-image", commit)
+                    release.start(target, 18084, "sha256:" + "b" * 64, commit, attempt_id="c" * 32)
         self.environment.assert_not_called()
         self.command.assert_not_called()
         self.v6check.assert_not_called()

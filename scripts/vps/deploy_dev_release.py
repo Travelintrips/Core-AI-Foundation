@@ -4,6 +4,7 @@ import fcntl
 import json
 import os
 import re
+import secrets
 import stat
 import shutil
 import subprocess
@@ -13,6 +14,8 @@ import time
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import urlopen
+
+from dev_rollback_identity import restore_original
 
 from gpt02_superadmin_reader_mount_gate import (
     CANONICAL_PUBLICATION_FLAG,
@@ -263,11 +266,15 @@ def dispatcher_flags_for_container(name, sha):
     raise RuntimeError("DEV_RELEASE_CONTAINER_NOT_ALLOWLISTED")
 
 
-def start(name, port, image, sha):
+def start(name, port, image, sha, *, attempt_id):
     # Select the exact DEV/canary role BEFORE touching protected config.
     safe_worker_flag, dispatcher_flag = dispatcher_flags_for_container(name, sha)
     # Revalidate immediately before both canary and live container creation.
     # Loader units only consume separately authorized, externally sealed inputs.
+    if (not re.fullmatch(r"sha256:[a-f0-9]{64}", image)
+            or not re.fullmatch(r"[a-f0-9]{32}", attempt_id)
+            or port != (18082 if name == DEV else 18084)):
+        raise RuntimeError("DEV_RELEASE_TARGET_INVALID")
     values = env_guard()
     reader_ipv6 = validate_release_environment(values)
     if reader_ipv6:
@@ -302,14 +309,73 @@ def start(name, port, image, sha):
             "-e", "GCP_OLLAMA_AUTOSTART_ENABLED=false",
             "-e", "GCP_CODING_WORKER_AUTOSTART_ENABLED=false",
             "-e", "OLLAMA_WORKER_RUNTIME_ENABLED=false",
-            "--label", "cst.dev.commit=" + sha, image)
+            "--label", "cst.dev.commit=" + sha,
+            "--label", "cst.dev.release-attempt=" + attempt_id, image)
     if reader_ipv6:
         command("docker", "network", "connect", GPT02_READER_IPV6_NETWORK, name)
 
 
-def remove(name):
-    subprocess.run(["docker", "rm", "-f", name], check=False,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+def list_occupants(name):
+    if name != DEV and not re.fullmatch(r"cst-dev-canary-[a-f0-9]{12}", name):
+        raise RuntimeError("DEV_RELEASE_OCCUPANT_SCOPE_INVALID")
+    return command("docker", "ps", "-a", "--no-trunc", "--filter",
+                   "name=^/" + name + "$", "--format", "{{.ID}}",
+                   output=True).splitlines()
+
+
+def bound_candidate(name, image, sha, attempt_id, *, required=True):
+    occupants = list_occupants(name)
+    if not occupants and not required:
+        return None
+    if len(occupants) != 1 or not re.fullmatch(r"[a-f0-9]{64}", occupants[0]):
+        raise RuntimeError("DEV_RELEASE_OCCUPANT_UNVERIFIED")
+    cid = occupants[0]
+    meta = inspect(cid)
+    if (meta["Id"] != cid or meta["Name"] != "/" + name
+            or meta["Image"] != image
+            or (meta["Config"]["Labels"] or {}).get("cst.dev.commit") != sha
+            or (meta["Config"]["Labels"] or {}).get("cst.dev.release-attempt") != attempt_id):
+        raise RuntimeError("DEV_RELEASE_CANDIDATE_IDENTITY_UNVERIFIED")
+    return cid
+
+
+def remove_canary(name, image, sha, attempt_id):
+    cid = bound_candidate(name, image, sha, attempt_id, required=False)
+    if cid:
+        command("docker", "rm", "-f", cid)
+
+
+def restore_static(prevstatic, staged_identity):
+    """Do not remove a static directory that is not this attempt's staging."""
+    if not prevstatic.is_dir() or prevstatic.is_symlink():
+        raise RuntimeError("DEV_RELEASE_STATIC_BACKUP_UNVERIFIED")
+    if STATIC.exists() or STATIC.is_symlink():
+        current = STATIC.lstat()
+        if not stat.S_ISDIR(current.st_mode) or (current.st_dev, current.st_ino) != staged_identity:
+            raise RuntimeError("DEV_RELEASE_STATIC_OCCUPANT_UNVERIFIED")
+        shutil.rmtree(STATIC)
+    prevstatic.rename(STATIC)
+
+
+def cleanup_failed_attempt(canary, image, sha, attempt_id, tempstatic, failure):
+    """Keep primary failure observable; independently attempt each cleanup."""
+    errors = []
+    for action in (lambda: remove_canary(canary, image, sha, attempt_id),
+                   lambda: shutil.rmtree(tempstatic) if tempstatic.exists() else None):
+        try:
+            action()
+        except Exception as exc:
+            errors.append(exc)
+    if errors:
+        # The underlying deployment already failed. Never hide rollback failure
+        # or delete a foreign container to make cleanup appear successful.
+        for exc in errors:
+            print("DEV_RELEASE_CLEANUP_FAILED=" + type(exc).__name__, file=sys.stderr)
+        if failure is None:
+            raise errors[0]
+        for exc in errors:
+            if hasattr(failure, "add_note"):
+                failure.add_note("DEV_RELEASE_CLEANUP_FAILED=" + type(exc).__name__)
 
 
 def verify_https_local(sha):
@@ -352,7 +418,11 @@ def main(sha):
             raise RuntimeError("PROD is not healthy before deployment")
         if not before_task["State"]["Running"]:
             raise RuntimeError("AI Task PROD is not running")
-        command("docker", "inspect", DEV, output=True)
+        original = inspect(DEV)
+        if (not re.fullmatch(r"[a-f0-9]{64}", original["Id"])
+                or not re.fullmatch(r"sha256:[a-f0-9]{64}", original["Image"])
+                or original["Name"] != "/" + DEV or not original["State"]["Running"]):
+            raise RuntimeError("DEV_RELEASE_ORIGINAL_UNVERIFIED")
         upstream = command("git", "ls-remote", REPO, "refs/heads/develop", output=True).split()[0]
         if upstream != sha:
             raise RuntimeError("Requested SHA is not the latest develop HEAD")
@@ -371,21 +441,28 @@ def main(sha):
                     "--progress", "plain", "--load",
                     "--build-arg", "GITHUB_SHA=" + sha,
                     "-t", image, "-f", "deploy/hostinger-dev/Dockerfile", ".", cwd=SRC)
+        image_id = command("docker", "image", "inspect", image, "--format", "{{.Id}}", output=True)
+        if not re.fullmatch(r"sha256:[a-f0-9]{64}", image_id):
+            raise RuntimeError("DEV_RELEASE_IMAGE_ID_INVALID")
+        attempt_id = secrets.token_hex(16)
         embedded = command("docker", "run", "--rm", "--network", "none",
-                           "--entrypoint", "cat", image, "/app/.cst-build-sha", output=True)
+                           "--entrypoint", "cat", image_id, "/app/.cst-build-sha", output=True)
         if embedded != sha:
             raise RuntimeError("Image provenance SHA mismatch")
         canary = "cst-dev-canary-" + sha[:12]
-        remove(canary)
+        if list_occupants(canary):
+            raise RuntimeError("DEV_RELEASE_CANARY_ALREADY_EXISTS")
         tempstatic = Path(tempfile.mkdtemp(prefix=".dev-aicore-next-", dir="/var/www"))
         rollback = None
         prevstatic = None
+        static_moved = False
         complete = False
         try:
-            start(canary, 18084, image, sha)
+            start(canary, 18084, image_id, sha, attempt_id=attempt_id)
+            canary_id = bound_candidate(canary, image_id, sha, attempt_id)
             wait(18084, sha)
             smoke(18084)
-            command("docker", "cp", canary + ":/app/artifacts/api-server/dist/public/.", str(tempstatic) + "/")
+            command("docker", "cp", canary_id + ":/app/artifacts/api-server/dist/public/.", str(tempstatic) + "/")
             if not (tempstatic / "index.html").is_file() or not (tempstatic / "assets").is_dir():
                 raise RuntimeError("Frontend artifacts missing from verified image")
             preserve_gpt02_worker_approval_ui(tempstatic)
@@ -397,37 +474,52 @@ def main(sha):
                     entry.chmod(0o755)
                 elif entry.is_file():
                     entry.chmod(0o644)
-            rollback = "core-ai-dev-prev-" + time.strftime("%Y%m%d%H%M%S", time.gmtime())
-            command("docker", "rename", DEV, rollback)
-            command("docker", "stop", "--time", "15", rollback)
-            start(DEV, 18082, image, sha)
+            current = inspect(original["Id"])
+            if (current["Id"] != original["Id"] or current["Image"] != original["Image"]
+                    or current["Name"] != "/" + DEV or not current["State"]["Running"]):
+                raise RuntimeError("DEV_RELEASE_ORIGINAL_CHANGED")
+            rollback = "core-ai-dev-prev-" + time.strftime("%Y%m%d%H%M%S", time.gmtime()) + "-" + attempt_id
+            command("docker", "rename", original["Id"], rollback)
+            command("docker", "stop", "--time", "15", original["Id"])
+            start(DEV, 18082, image_id, sha, attempt_id=attempt_id)
+            live_id = bound_candidate(DEV, image_id, sha, attempt_id)
             wait(18082, sha)
             smoke(18082)
-            prevstatic = Path("/var/www/.dev-aicore-prev-" + time.strftime("%Y%m%d%H%M%S", time.gmtime()))
+            prevstatic = Path("/var/www/.dev-aicore-prev-" + attempt_id)
+            if prevstatic.exists() or prevstatic.is_symlink():
+                raise RuntimeError("DEV_RELEASE_STATIC_BACKUP_EXISTS")
+            staged_identity = (tempstatic.stat().st_dev, tempstatic.stat().st_ino)
             STATIC.rename(prevstatic)
+            static_moved = True
             tempstatic.rename(STATIC)
             verify_https_local(sha)
             if inspect(PROD)["Id"] != before_prod["Id"] or not check_prod():
                 raise RuntimeError("PROD identity or health changed during DEV deploy")
             if inspect("ai-task-production")["Id"] != before_task["Id"]:
                 raise RuntimeError("AI Task PROD identity changed")
+            if bound_candidate(DEV, image_id, sha, attempt_id) != live_id:
+                raise RuntimeError("DEV_RELEASE_CANDIDATE_CHANGED")
+            remove_canary(canary, image_id, sha, attempt_id)
             complete = True
             print("VPS_DEV_RELEASE=PASS sha=" + sha + " nginx_sha=PASS prod_unchanged=PASS")
         finally:
-            remove(canary)
-            if not complete and rollback:
-                remove(DEV)
-                if subprocess.run(["docker", "inspect", rollback],
-                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
-                    command("docker", "rename", rollback, DEV)
-                    command("docker", "start", DEV)
-                if prevstatic and prevstatic.exists():
-                    if STATIC.exists():
-                        shutil.rmtree(STATIC)
-                    prevstatic.rename(STATIC)
-                print("VPS_DEV_RELEASE=ROLLED_BACK")
-            if tempstatic.exists():
-                shutil.rmtree(tempstatic)
+            try:
+                if not complete and rollback:
+                    restore_original(inspect=inspect, command=command,
+                                     list_occupants=list_occupants,
+                                     original_id=original["Id"], original_image_id=original["Image"],
+                                     live_name=DEV,
+                                     rollback_name=rollback, candidate_image_id=image_id, candidate_sha=sha,
+                                     attempt_id=attempt_id)
+                    if static_moved:
+                        restore_static(prevstatic, staged_identity)
+                    print("VPS_DEV_RELEASE=ROLLED_BACK")
+            finally:
+                if not complete:
+                    cleanup_failed_attempt(canary, image_id, sha, attempt_id,
+                                           tempstatic, sys.exc_info()[1])
+                elif tempstatic.exists():
+                    shutil.rmtree(tempstatic)
 
 
 def check_prod():
