@@ -80,8 +80,22 @@ router.get("/dev-center/jobs", async (req, res): Promise<void> => {
     const states:Record<string,string>={queued:"QUEUED",waiting:"WAITING",running:"RUNNING",retrying:"RETRYING",blocked:"BLOCKED",failed:"FAILED",completed:"COMPLETED",cancelled:"CANCELLED"};
     const read=(v:unknown):Record<string,unknown>=>v && typeof v==="object" && !Array.isArray(v)?v as Record<string,unknown>:{};
     const str=(v:unknown):string=>typeof v==="string"?v.slice(0,180):"";
+    // The DEV runtime role may read jobs but deliberately may not read job_events.
+    // Keep the bounded job list visible without treating absent event evidence as false.
+    // Other failures retain the original unavailable state; never grant broader DB access.
+    const readBridge = async () => {
+      try {
+        const result = await db.execute(sql`WITH selected_bridge AS (SELECT id, source, external_id, title, status, owner, created_at, updated_at FROM ai_task_bridge.jobs ORDER BY CASE WHEN status IN ('QUEUED','RUNNING','REVIEW_REQUIRED') THEN 0 ELSE 1 END, updated_at DESC LIMIT 100) SELECT b.id::text AS id,b.source,b.external_id,b.title,b.status,b.owner,b.created_at,b.updated_at, EXISTS (SELECT 1 FROM ai_task_bridge.job_events ev WHERE ev.job_id=b.id AND ev.kind='WORKER_FAILED') AS worker_failed_recorded FROM selected_bridge b ORDER BY CASE WHEN b.status IN ('QUEUED','RUNNING','REVIEW_REQUIRED') THEN 0 ELSE 1 END,b.updated_at DESC`);
+        return { rows: result.rows, eventEvidenceUnavailable: false };
+      } catch (error) {
+        const e = error as { code?: string; cause?: { code?: string } } | null;
+        if (e?.code !== "42501" && e?.cause?.code !== "42501") throw error;
+        const result = await db.execute(sql`WITH selected_bridge AS (SELECT id, source, external_id, title, status, owner, created_at, updated_at FROM ai_task_bridge.jobs ORDER BY CASE WHEN status IN ('QUEUED','RUNNING','REVIEW_REQUIRED') THEN 0 ELSE 1 END, updated_at DESC LIMIT 100) SELECT b.id::text AS id,b.source,b.external_id,b.title,b.status,b.owner,b.created_at,b.updated_at, NULL::boolean AS worker_failed_recorded FROM selected_bridge b ORDER BY CASE WHEN b.status IN ('QUEUED','RUNNING','REVIEW_REQUIRED') THEN 0 ELSE 1 END,b.updated_at DESC`);
+        return { rows: result.rows, eventEvidenceUnavailable: true };
+      }
+    };
     const [bridgeResult, executionResult] = await Promise.allSettled([
-      db.execute(sql`WITH selected_bridge AS (SELECT id, source, external_id, title, status, owner, created_at, updated_at FROM ai_task_bridge.jobs ORDER BY CASE WHEN status IN ('QUEUED','RUNNING','REVIEW_REQUIRED') THEN 0 ELSE 1 END, updated_at DESC LIMIT 100) SELECT b.id::text AS id,b.source,b.external_id,b.title,b.status,b.owner,b.created_at,b.updated_at, EXISTS (SELECT 1 FROM ai_task_bridge.job_events ev WHERE ev.job_id=b.id AND ev.kind='WORKER_FAILED') AS worker_failed_recorded FROM selected_bridge b ORDER BY CASE WHEN b.status IN ('QUEUED','RUNNING','REVIEW_REQUIRED') THEN 0 ELSE 1 END,b.updated_at DESC`),
+      readBridge(),
       db.execute(sql`WITH recent AS (
           SELECT id FROM public.ai_execution_jobs
           ORDER BY CASE WHEN status IN ('received','processing','dispatching','verifying','review_required','blocked') THEN 0 ELSE 1 END, updated_at DESC LIMIT 100
@@ -99,6 +113,7 @@ router.get("/dev-center/jobs", async (req, res): Promise<void> => {
     ]);
     const warnings:string[]=[];
     if(bridgeResult.status==="rejected")warnings.push("AI_TASK_BRIDGE_UNAVAILABLE");
+    else if(bridgeResult.value.eventEvidenceUnavailable)warnings.push("AI_TASK_BRIDGE_EVENT_EVIDENCE_UNAVAILABLE");
     if(executionResult.status==="rejected")warnings.push("AI_EXECUTION_JOBS_UNAVAILABLE");
     const bridgeRows=bridgeResult.status==="fulfilled"?bridgeResult.value.rows:[];
     const executionRows=executionResult.status==="fulfilled"?executionResult.value.rows:[];
