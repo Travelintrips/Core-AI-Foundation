@@ -16,6 +16,15 @@ CONTROL = frozenset({
     "scripts/vps/test_dev_source_only_release_gate.py",
 })
 
+# The canonical SOP is a documentation-only policy artifact, not runtime
+# release authority. Reuse the existing routing-only verification path.
+GOVERNANCE_SOP = "CST-GLOBAL-DEVELOPMENT-SOP.md"
+GOVERNANCE_BOOTSTRAP = frozenset({
+    GOVERNANCE_SOP,
+    "scripts/vps/dev_push_scope.py",
+    "scripts/vps/test_dev_source_only_release_gate.py",
+})
+
 
 def classify(event, ref, before, target, git):
     if event != "push" or ref != "refs/heads/develop":
@@ -35,6 +44,7 @@ def classify(event, ref, before, target, git):
     if fields.pop() or not fields or len(fields) % 2:
         return "shared"
     paths = set()
+    modified = set()
     for header, path in zip(fields[::2], fields[1::2]):
         parts = header.split()
         if len(parts) != 5 or (parts[0], parts[1], parts[4]) not in {
@@ -42,6 +52,15 @@ def classify(event, ref, before, target, git):
         }:
             return "shared"
         paths.add(path)
+        if parts[4] == "M":
+            modified.add(path)
+    # A single verified push containing only the existing SOP or this exact
+    # reviewed classifier/test bootstrap is not a request to release DEV.
+    # Mixed, added, renamed, deleted, multi-commit, manual and PROD changes
+    # continue to the original shared gate, never this governance route.
+    if paths == modified and (paths == {GOVERNANCE_SOP} or
+                              paths == GOVERNANCE_BOOTSTRAP):
+        return "routing-only"
     if paths & ISOLATED and paths <= ISOLATED | {"AGENTS.md"}:
         return "tenant-executor"
     if paths <= CONTROL and "scripts/vps/dev_push_scope.py" in paths:
