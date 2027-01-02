@@ -110,3 +110,5 @@ export * from "./room-design-catalog";
 export * from "./furniture-library";
 // ── Phase 6 WP-03: Placement Engine ───────────────────────────────────────────
 export * from "./placement-engine";
+
+export * from "./owner-review-receipts";
