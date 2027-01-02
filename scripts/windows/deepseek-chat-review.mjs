@@ -1,10 +1,41 @@
-import { createHash } from "node:crypto";
-import { closeSync, mkdirSync, openSync, writeFileSync } from "node:fs";
+import { createHash, createPrivateKey, sign as signBytes } from "node:crypto";
+import { closeSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 export const DEEPSEEK_CDP_ORIGIN = "http://127.0.0.1:18805";
 export const DEEPSEEK_REVIEW_CAPABILITY = "deepseek:review";
 export const DEEPSEEK_REVIEW_PROFILE = "deepseek-dev";
+
+const DEEPSEEK_REVIEW_KEY_ID = "openclaw-pc-worker-dev-ed25519-v1";
+function createReviewerAttestation(input) {
+  const sourceSha = String(input.sourceSha || "");
+  if (!/^[a-f0-9]{40}$/i.test(sourceSha)) throw new Error("DEEPSEEK_REVIEW_SOURCE_SHA_MISSING");
+  const context = {
+    commandId: input.commandId, taskId: input.taskId, externalCommandId: input.externalCommandId,
+    sourceSha, promptSha256: input.promptSha256, responseSha256: input.responseSha256,
+    reviewDecision: input.reviewDecision, conversationUrl: input.conversationUrl, receivedAt: input.receivedAt,
+  };
+  const payload = [
+    "CST_DEEPSEEK_REVIEW_ATTESTATION_V1",
+    "keyId=" + DEEPSEEK_REVIEW_KEY_ID,
+    "workerId=openclaw-pc-worker-dev",
+    "commandId=" + context.commandId.toLowerCase(),
+    "taskId=" + context.taskId.toLowerCase(),
+    "externalCommandId=" + context.externalCommandId,
+    "sourceSha=" + context.sourceSha.toLowerCase(),
+    "promptSha256=" + context.promptSha256.toLowerCase(),
+    "responseSha256=" + context.responseSha256.toLowerCase(),
+    "reviewDecision=" + context.reviewDecision,
+    "conversationUrl=" + context.conversationUrl,
+    "receivedAt=" + context.receivedAt,
+  ].join("\n");
+  const keyPath = process.env.CST_DEEPSEEK_REVIEW_PRIVATE_KEY_FILE ||
+    join(process.env.LOCALAPPDATA || process.env.TEMP, "CST", "OpenClaw", "deepseek-review-identity", "openclaw-pc-worker-dev-ed25519.pem");
+  const privateKey = createPrivateKey(readFileSync(keyPath));
+  const signature = signBytes(null, Buffer.from(payload, "utf8"), privateKey).toString("base64url");
+  return { keyId: DEEPSEEK_REVIEW_KEY_ID, workerId: "openclaw-pc-worker-dev", algorithm: "Ed25519", ...context, signature };
+}
+
 
 export function isDeepSeekUserTurnRole(roleAttributes = {}) {
   if (roleAttributes.hasAssistantContent === true) return false;
@@ -350,6 +381,13 @@ export async function executeDeepSeekChatReview(work, options = {}) {
         browserObservedAssistantReply: true,
         apiUsed: false,
         searchUsed: false,
+        reviewerAttestation: createReviewerAttestation({
+          commandId: work.commandId, taskId: work.taskId, externalCommandId: work.externalCommandId,
+          sourceSha: work.metadata?.sourceSha,
+          promptSha256: createHash("sha256").update(prompt, "utf8").digest("hex"),
+          responseSha256, reviewDecision: /^decision=(PASS|REVISE|BLOCKED)$/m.exec(reply)?.[1] || "",
+          conversationUrl: pageInfo.url, receivedAt,
+        }),
       },
     };
   } catch (error) {

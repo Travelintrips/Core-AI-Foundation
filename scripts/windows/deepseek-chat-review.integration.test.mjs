@@ -1,12 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtempSync, rmSync, readFileSync } from "node:fs";
+import { mkdtempSync, rmSync, readFileSync, writeFileSync } from "node:fs";
+import { generateKeyPairSync } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { executeDeepSeekChatReview, isDeepSeekUserTurnRole } from "./deepseek-chat-review.mjs";
 
 const taskId = "66666666-6666-4666-8666-666666666666";
-const reply = "decision=REVISE finding=UNCONDITIONAL_ALLOW. The function permits deletion by every caller; require authenticated owner authorization and deny by default.";
+const testKey = generateKeyPairSync("ed25519").privateKey;
+const testKeyPath = join(tmpdir(), "deepseek-review-test-" + process.pid + ".pem");
+writeFileSync(testKeyPath, testKey.export({ type: "pkcs8", format: "pem" }));
+process.env.CST_DEEPSEEK_REVIEW_PRIVATE_KEY_FILE = testKeyPath;
+const reply = "decision=REVISE\n\nFinding: UNCONDITIONAL_ALLOW. The function permits deletion by every caller; require authenticated owner authorization and deny by default.";
 
 function makeWork() {
   return {
@@ -24,6 +29,8 @@ function makeWork() {
       noTools: true,
       noApi: true,
       taskId,
+      sourceSha: "3ac84b190964935f3a284c2d75f6beb863e823e6",
+      sourceSha: "3ac84b190964935f3a284c2d75f6beb863e823e6",
     },
   };
 }

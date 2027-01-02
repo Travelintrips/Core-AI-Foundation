@@ -3,8 +3,8 @@ import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { PgDialect } from "drizzle-orm/pg-core";
 import type { SQL } from "drizzle-orm";
 import { nativeCheckpointAckPayload, type NativeCheckpointAckEvidence } from "../nativeCheckpointAckVerifier.js";
-const mocks=vi.hoisted(()=>({ executed:[] as Array<{ rows: unknown[] }>,calls:0, directRows:[] as unknown[], issuerPass:true,publicKey:"",statements:[] as unknown[] }));
-vi.mock("@workspace/db",()=>({db:{execute:async()=>({rows:mocks.directRows}), transaction:async(fn:(tx:{execute:()=>Promise<unknown>})=>Promise<unknown>)=>fn({execute:async(query:unknown)=>{mocks.calls++;mocks.statements.push(query);return mocks.executed.shift()??{rows:[]}}})}}));
+const mocks=vi.hoisted(()=>({ executed:[] as Array<{ rows: unknown[] }>,failures:[] as unknown[],calls:0, directRows:[] as unknown[], issuerPass:true,publicKey:"",statements:[] as unknown[] }));
+vi.mock("@workspace/db",()=>({db:{execute:async()=>({rows:mocks.directRows}), transaction:async(fn:(tx:{execute:()=>Promise<unknown>})=>Promise<unknown>)=>fn({execute:async(query:unknown)=>{mocks.calls++;mocks.statements.push(query);const queued=mocks.executed.shift();if(queued)return queued;if(mocks.failures.length)throw mocks.failures.shift();return {rows:[]}}})}}));
 vi.mock("../devSopCheckpointIssuer.js",()=>({verifyDevSopCheckpointReceipt:()=>mocks.issuerPass}));
 vi.mock("../devAssistantAttestation.js",()=>({devAssistantPublicKeyForWorker:()=>mocks.publicKey}));
 import { acknowledgeNativeCheckpoint, readNativeCheckpointAck } from "../nativeCheckpointAckService.js";
@@ -34,7 +34,7 @@ function fixture(){
    requestHostname:"dev.cstlogistic.co.id",enabled:true};
  return {req,row};
 }
-beforeEach(()=>{mocks.calls=0;mocks.executed=[];mocks.directRows=[];mocks.statements=[];mocks.issuerPass=true;
+beforeEach(()=>{mocks.calls=0;mocks.executed=[];mocks.failures=[];mocks.directRows=[];mocks.statements=[];mocks.issuerPass=true;
  mocks.publicKey=keys.publicKey.export({format:"der",type:"spki"}).toString("base64")});
 describe("DEV native checkpoint ACK admission and atomic update",()=>{
  it("fails closed without flag, DEV hostname or owner worker, without reading database",async()=>{
@@ -45,32 +45,43 @@ describe("DEV native checkpoint ACK admission and atomic update",()=>{
   expect(mocks.calls).toBe(0);
  });
  it("accepts exactly signed, verified, uniquely-owned checkpoint once",async()=>{
-  const {req,row}=fixture();mocks.executed=[{rows:[row]},{rows:[{id:responseId}]}];
+  const {req,row}=fixture();mocks.executed=[{rows:[]},{rows:[row]},{rows:[{id:responseId}]}];
   expect(await acknowledgeNativeCheckpoint(req)).toEqual({acknowledged:true,code:"NATIVE_BROWSER_ACK_VERIFIED"});
-  expect(mocks.calls).toBe(2);
+  expect(mocks.calls).toBe(3);
   const rendered=mocks.statements.map(q=>new PgDialect().sqlToQuery(q as SQL).sql);
-  expect(rendered[0]).toContain("FOR UPDATE OF c, r");
-  expect(rendered[1]).toContain("UPDATE ai_platform.ai_coding_bridge_responses");
-  expect(rendered[1]).toContain("metadata_json = metadata_json || jsonb_build_object");
+  expect(rendered[0]).toContain("pg_advisory_xact_lock(2075, 20261230)");
+  expect(rendered[1]).toContain("FOR UPDATE OF c, r");
+  expect(rendered[2]).toContain("UPDATE ai_platform.ai_coding_bridge_responses");
+  expect(rendered[2]).toContain("metadata_json = metadata_json || jsonb_build_object");
   // PostgreSQL cannot infer unspecified bind-parameter types in the
   // variadic jsonb_build_object(any) function; every value is explicitly cast.
-  expect((rendered[1].match(/::text/g) ?? []).length).toBe(5);
-  expect(rendered[1]).toContain("::jsonb");
+  expect((rendered[2].match(/::text/g) ?? []).length).toBe(5);
+  expect(rendered[2]).toContain("::jsonb");
   expect(rendered.every(q=>!q.includes("UPDATE ai_platform.ai_coding_bridge_commands"))).toBe(true);
  });
+ it("returns a retryable result when a prelocked row cannot be acquired without waiting",async()=>{
+  const {req}=fixture();
+  mocks.executed=[{rows:[]}];
+  mocks.failures=[Object.assign(new Error("query failed"),{cause:Object.assign(new Error("could not obtain lock on row"),{code:"55P03"})})];
+  expect(await acknowledgeNativeCheckpoint(req)).toEqual({acknowledged:false,code:"CHECKPOINT_BUSY_RETRY"});
+  expect(mocks.calls).toBe(2);
+  const rendered=mocks.statements.map(q=>new PgDialect().sqlToQuery(q as SQL).sql);
+  expect(rendered[0]).toContain("pg_advisory_xact_lock(2075, 20261230)");
+  expect(rendered[1]).toContain("FOR UPDATE OF c, r NOWAIT");
+ });
  it("never rewrites a previously ACKed response",async()=>{
-  const {req,row}=fixture();mocks.executed=[{rows:[{...row,acknowledged_at:new Date().toISOString()}]}];
+  const {req,row}=fixture();mocks.executed=[{rows:[]},{rows:[{...row,acknowledged_at:new Date().toISOString()}]}];
   expect((await acknowledgeNativeCheckpoint(req)).acknowledged).toBe(false);
-  expect(mocks.calls).toBe(1);
+  expect(mocks.calls).toBe(2);
  });
  it("rejects missing original reader tab, unknown issuer and tampered signature with no writes",async()=>{
   for(const which of ["missing-tab","invalid-issuer","bad-signature"]){
    const {req,row}=fixture();if(which==="missing-tab")req.tabs=req.tabs.slice(1);
    if(which==="invalid-issuer")mocks.issuerPass=false;
    if(which==="bad-signature")req.evidence.signatureBase64="bad";
-   mocks.executed=[{rows:[row]}];mocks.calls=0;
+   mocks.executed=[{rows:[]},{rows:[row]}];mocks.calls=0;
    expect((await acknowledgeNativeCheckpoint(req)).acknowledged).toBe(false);
-   expect(mocks.calls).toBe(1);mocks.issuerPass=true;
+   expect(mocks.calls).toBe(2);mocks.issuerPass=true;
   }
  });
  it("readback rejects missing ACK, wrong worker and invalid signature",async()=>{
@@ -97,9 +108,9 @@ describe("DEV native checkpoint ACK admission and atomic update",()=>{
  });
  it("rejects cross-worker and non-DEV command metadata",async()=>{
   for(const patch of [{assignedClientId:"other"},{devOnly:false},{capability:"unknown"}]){
-   const {req,row}=fixture();mocks.executed=[{rows:[{...row,command_metadata:{...row.command_metadata,...patch}}]}];mocks.calls=0;
+   const {req,row}=fixture();mocks.executed=[{rows:[]},{rows:[{...row,command_metadata:{...row.command_metadata,...patch}}]}];mocks.calls=0;
    expect((await acknowledgeNativeCheckpoint(req)).acknowledged).toBe(false);
-   expect(mocks.calls).toBe(1);
+   expect(mocks.calls).toBe(2);
   }
  });
 });

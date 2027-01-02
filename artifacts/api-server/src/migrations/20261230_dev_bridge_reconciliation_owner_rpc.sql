@@ -1,4 +1,7 @@
--- DEV-only owner reconciliation RPC. The exposed public wrappers are SECURITY INVOKER;
+BEGIN;
+
+-- CST-DEV-only migration artifact for Owner reconciliation. Apply only to the approved DEV project.
+-- The exposed public wrappers are SECURITY INVOKER;
 -- privileged reads/writes remain in non-exposed ai_platform SECURITY DEFINER functions.
 -- Only the server-side service_role may execute the wrappers.
 
@@ -53,23 +56,26 @@ DECLARE
   v_response_count integer;
   v_response_kind text;
   v_acknowledged_at timestamptz;
+  v_evidence jsonb;
 BEGIN
   IF p_command_id IS NULL OR p_expected_snapshot IS NULL OR
      p_expected_fingerprint IS NULL OR p_expected_fingerprint !~ '^[a-f0-9]{64}$' OR
      length(btrim(coalesce(p_reason, ''))) NOT BETWEEN 10 AND 500 OR
      p_actor_user_id IS NULL OR p_actor_user_id < 1 OR
      length(btrim(coalesce(p_actor_email, ''))) = 0 OR
-     jsonb_typeof(coalesce(p_evidence, '{}'::jsonb)) <> 'object' THEN
+     (p_evidence IS NOT NULL AND jsonb_typeof(p_evidence) <> 'object') THEN
     RETURN jsonb_build_object('recorded', false, 'code', 'HOLD', 'reasonCode', 'OWNER_INPUT_INVALID');
   END IF;
+
+  v_evidence := coalesce(p_evidence, '{}'::jsonb);
 
   SELECT * INTO v_actor
   FROM ai_platform.internal_users
   WHERE id = p_actor_user_id
   FOR SHARE;
-  IF NOT FOUND OR v_actor.role <> 'owner' OR v_actor.account_type <> 'internal' OR
-     v_actor.status <> 'active' OR v_actor.must_change_password OR
-     lower(v_actor.email) <> lower(btrim(p_actor_email)) THEN
+  IF NOT FOUND OR v_actor.role IS DISTINCT FROM 'owner' OR v_actor.account_type IS DISTINCT FROM 'internal' OR
+     v_actor.status IS DISTINCT FROM 'active' OR v_actor.must_change_password IS DISTINCT FROM false OR
+     v_actor.email IS NULL OR lower(btrim(v_actor.email)) <> lower(btrim(p_actor_email)) THEN
     RETURN jsonb_build_object('recorded', false, 'code', 'HOLD', 'reasonCode', 'OWNER_IDENTITY_REJECTED');
   END IF;
 
@@ -88,8 +94,8 @@ BEGIN
   FOR UPDATE;
 
   SELECT count(*)::integer,
-         min(kind),
-         min(acknowledged_at)
+         (array_agg(kind ORDER BY created_at, id))[1],
+         (array_agg(acknowledged_at ORDER BY created_at, id))[1]
     INTO v_response_count, v_response_kind, v_acknowledged_at
   FROM ai_platform.ai_coding_bridge_responses
   WHERE command_id = p_command_id;
@@ -124,18 +130,18 @@ BEGIN
   END IF;
 
   -- Recheck the core eligibility invariants under the same command/response locks.
-  IF v_command.source <> 'ai-core' OR v_command.command_type <> 'EXTERNAL_AGENT_WORK' OR
-     v_command.status <> 'RECEIVED' OR v_command.task_id IS NOT NULL OR
-     v_command.metadata_json->>'assignedClientId' <> 'openclaw-dell-chatgpt-wake-dev' OR
-     v_command.metadata_json->>'capability' <> 'chatgpt:wake' OR
-     v_command.metadata_json->>'devOnly' <> 'true' OR
-     v_command.metadata_json->>'explicitWorkerTarget' <> 'true' OR
+  IF v_command.source IS DISTINCT FROM 'ai-core' OR v_command.command_type IS DISTINCT FROM 'EXTERNAL_AGENT_WORK' OR
+     v_command.status IS DISTINCT FROM 'RECEIVED' OR v_command.task_id IS NOT NULL OR
+     v_command.metadata_json->>'assignedClientId' IS DISTINCT FROM 'openclaw-dell-chatgpt-wake-dev' OR
+     v_command.metadata_json->>'capability' IS DISTINCT FROM 'chatgpt:wake' OR
+     v_command.metadata_json->'devOnly' IS DISTINCT FROM 'true'::jsonb OR
+     v_command.metadata_json->'explicitWorkerTarget' IS DISTINCT FROM 'true'::jsonb OR
      v_command.metadata_json ? 'claimToken' OR
      v_command.metadata_json ? 'claimLeaseExpiresAt' OR
      v_command.metadata_json ? 'claimedBy' OR
      v_command.metadata_json ? 'claimedAt' OR
-     v_response_count <> 1 OR v_response_kind <> 'ACK' OR v_acknowledged_at IS NOT NULL OR
-     v_command.created_at > now() - interval '24 hours' THEN
+     v_response_count <> 1 OR v_response_kind IS DISTINCT FROM 'ACK' OR v_acknowledged_at IS NOT NULL OR
+     v_command.created_at IS NULL OR v_command.created_at > now() - interval '24 hours' THEN
     RETURN jsonb_build_object('recorded', false, 'code', 'HOLD', 'reasonCode', 'DATABASE_ELIGIBILITY_REJECTED');
   END IF;
 
@@ -163,7 +169,7 @@ BEGIN
   ) VALUES (
     p_command_id, v_command.external_command_id, p_expected_fingerprint,
     'CANCELLED_NOT_EXECUTED', 'STALE_UNCLAIMED_DEV_WAKE', btrim(p_reason),
-    v_actor.id, v_actor.email, 'owner', p_evidence
+    v_actor.id, v_actor.email, 'owner', v_evidence
   ) RETURNING id INTO v_ledger_id;
 
   RETURN jsonb_build_object('recorded', true, 'alreadyRecorded', false,
@@ -196,5 +202,65 @@ AS $$
 $$;
 REVOKE ALL ON FUNCTION public.record_dev_bridge_command_reconciliation_rpc(uuid, jsonb, text, text, integer, text, jsonb) FROM PUBLIC, anon, authenticated, aicore_dev_runtime;
 GRANT EXECUTE ON FUNCTION public.record_dev_bridge_command_reconciliation_rpc(uuid, jsonb, text, text, integer, text, jsonb) TO service_role;
+
+ALTER FUNCTION public.read_dev_bridge_reconciliation_entry(uuid) OWNER TO postgres;
+ALTER FUNCTION public.record_dev_bridge_command_reconciliation_rpc(uuid, jsonb, text, text, integer, text, jsonb) OWNER TO postgres;
+
+DO $acl$
+DECLARE
+  v_function record;
+  v_grantee record;
+BEGIN
+  FOR v_function IN
+    SELECT p.oid, p.oid::regprocedure AS signature
+    FROM pg_proc p
+    WHERE p.oid IN (
+      'ai_platform.read_dev_bridge_reconciliation_entry(uuid)'::regprocedure,
+      'public.read_dev_bridge_reconciliation_entry(uuid)'::regprocedure,
+      'ai_platform.record_dev_bridge_command_reconciliation(uuid,jsonb,text,text,integer,text,jsonb)'::regprocedure,
+      'public.record_dev_bridge_command_reconciliation_rpc(uuid,jsonb,text,text,integer,text,jsonb)'::regprocedure
+    )
+  LOOP
+    -- Enumerate every cluster role, not only direct ACL entries. This
+    -- also normalizes grants inherited through group roles and handles
+    -- legacy ACL entries regardless of how CREATE OR REPLACE preserved them.
+    FOR v_grantee IN
+      SELECT r.rolname
+      FROM pg_roles r
+      WHERE r.rolname NOT IN ('postgres', 'service_role')
+    LOOP
+      EXECUTE format('REVOKE ALL ON FUNCTION %s FROM %I', v_function.signature, v_grantee.rolname);
+    END LOOP;
+    EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC', v_function.signature);
+    EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO service_role', v_function.signature);
+  END LOOP;
+
+  IF EXISTS (
+    SELECT 1
+    FROM pg_roles r
+    CROSS JOIN pg_proc p
+    WHERE p.oid IN (
+      'ai_platform.read_dev_bridge_reconciliation_entry(uuid)'::regprocedure,
+      'public.read_dev_bridge_reconciliation_entry(uuid)'::regprocedure,
+      'ai_platform.record_dev_bridge_command_reconciliation(uuid,jsonb,text,text,integer,text,jsonb)'::regprocedure,
+      'public.record_dev_bridge_command_reconciliation_rpc(uuid,jsonb,text,text,integer,text,jsonb)'::regprocedure
+    )
+      -- PostgreSQL superusers inherently execute every function. The
+      -- PostgREST authenticator is the one trusted connection broker allowed
+      -- to SET ROLE service_role; it receives no direct function ACL grant.
+      -- Application roles may neither execute nor become service_role.
+      AND r.rolname NOT IN ('postgres', 'service_role', 'authenticator')
+      AND NOT r.rolsuper
+      AND (
+        has_function_privilege(r.oid, p.oid, 'EXECUTE')
+        OR pg_has_role(r.oid, 'service_role', 'MEMBER')
+      )
+  ) THEN
+    RAISE EXCEPTION 'OWNER_RECONCILIATION_RPC_EFFECTIVE_EXECUTE_ALLOWLIST_VIOLATION';
+  END IF;
+END;
+$acl$;
+
+COMMIT;
 
 NOTIFY pgrst, 'reload schema';

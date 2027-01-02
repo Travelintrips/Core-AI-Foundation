@@ -209,15 +209,15 @@ jobs:
     timeout-minutes: 15
     services:
       postgres:
-        image: postgres:16
+        image: postgres:17
         env:
-          POSTGRES_DB: bridge_reconciliation_test
+          POSTGRES_DB: postgres
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U postgres -d bridge_reconciliation_test"
+          --health-cmd "pg_isready -U postgres -d postgres"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 20
@@ -235,7 +235,7 @@ jobs:
       - name: Run DEV bridge reconciliation database and claim-fence integration
         env:
           APP_ENV: development
-          DEV_BRIDGE_RECONCILIATION_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/bridge_reconciliation_test
+          DEV_BRIDGE_RECONCILIATION_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/postgres
         run: pnpm --filter @workspace/api-server exec vitest run src/services/__tests__/devBridgeReconciliationPostgres.integration.test.ts
 
   build:

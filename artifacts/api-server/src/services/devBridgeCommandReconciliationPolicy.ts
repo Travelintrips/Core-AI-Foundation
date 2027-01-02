@@ -12,9 +12,9 @@ const EXPECTED_PERMISSION_KEYS = [
 ] as const;
 
 export type BridgeReconciliationResponse = {
-  id?: string;
+  id: string;
   kind: string;
-  acknowledgedAt?: string | Date | null;
+  acknowledgedAt: string | Date | null;
 };
 
 export type BridgeReconciliationCommandSnapshot = {

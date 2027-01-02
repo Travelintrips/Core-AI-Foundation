@@ -22,8 +22,9 @@ PROD baseline and post-deployment SHA: `1539dea1bdb833dcb28c6fd9ad03a4120320a9ec
 - Eligibility is fail-closed: exact DELL worker, GPT02 binding/profile, target conversation, event/correlation, attestation challenge, encoded instruction hash, exact bounded authority, one unconsumed ACK, no claim evidence, no linked task, `RECEIVED`, and minimum age.
 - An Owner internal session with role `owner`, re-read from the user database by `requireAuth`, completed password-change gate, exact DEV host and same-origin POST is required to append the ledger row.
 - The worker claim query excludes commands present in the ledger. The database command trigger rejects every UPDATE/DELETE to a reconciled command, including claim/status changes.
-- The reconciliation transaction locks the command and its response rows before evaluating the ACK snapshot. A response trigger serializes new response inserts on the parent command row and rejects all response INSERT/UPDATE/DELETE after reconciliation.
-- Duplicate recording is idempotent for the same command and snapshot fingerprint, including a concurrent same-fingerprint insert. A changed snapshot requires a new preview and is never silently accepted.
+- **Current locking protocol:** Owner reconciliation first acquires the shared transaction advisory gate `(2075, 20261230)`, then locks only the per-command fence row. It reads command/response/actor state with READ COMMITTED MVCC and does not take command/response tuple locks. Every protected command/response writer acquires the same gate in a BEFORE STATEMENT trigger before row-level mutation; after the gate is acquired, the per-command fence serializes reconciliation and immutable-state checks reject changes to reconciled history. Native checkpoint ACK takes the same gate and uses `FOR UPDATE OF c, r NOWAIT`; SQLSTATE `55P03` returns `CHECKPOINT_BUSY_RETRY` rather than waiting on a tuple lock while holding the gate.
+- Duplicate recording is idempotent only when command, snapshot fingerprint, outcome, reason, Owner user ID, and normalized Owner email all match the existing ledger row, including a concurrent same-fingerprint insert. A replay with a different reason or actor returns `ALREADY_RECONCILED`; a changed snapshot requires a new preview and is never silently accepted.
+- **Historical protocol (superseded):** the earlier implementation locked command/response rows and relied on response inserts serializing on the parent command row. Do not use that lock-order description for current incident diagnosis or migration verification.
 
 ## Migration handling — DEV ONLY
 
@@ -45,17 +46,25 @@ The claim query references the ledger table. Therefore the DEV migration must be
 3. Verify the Supabase Dashboard project ref is exactly `xssrfshdrtdfupgqwfdw`; use only `SUPABASE_DATABASE_URL_DEV`.
 4. Apply `src/migrations/20261229_dev_bridge_reconciliation_ledger.sql` manually to CST-DEV.
 5. Apply `src/migrations/20261230_dev_bridge_reconciliation_owner_rpc.sql` manually to CST-DEV. It adds only service-role-executable public SECURITY INVOKER RPC wrappers; privileged functions stay in the non-exposed `ai_platform` schema and re-read the active Owner from `ai_platform.internal_users`.
-6. Verify RLS/role access, unique command constraint, append-only ledger, command immutability, response mutation fence, and function owner/execute grants.
-7. Deploy the exact reviewed candidate to DEV only, with production unchanged.
-8. Verify the Owner preview endpoint against the original command. It must return the exact fingerprint and eligible decision.
-9. Obtain/confirm the separate Owner authorization to append the reconciliation record. Submit the same fingerprint and an audit reason.
-10. Verify the immutable ledger row and confirm the original command remains `RECEIVED` with its original ACK, while command and response mutation/worker claim are fenced.
-11. Only then proceed to a new synthetic E2E command. Never replay the historical command.
+6. Apply `src/migrations/20261230_dev_bridge_reconciliation_preview_rpc.sql` manually to CST-DEV. It adds a read-only SECURITY DEFINER snapshot function and public SECURITY INVOKER wrapper, executable only by `service_role`. The API invokes it only after the authenticated Owner route gates pass. It does not grant runtime SELECT or change RLS policies.
+7. In the same dedicated CST-DEV migration session, set `ai_core.dev_migration_authorized = 'true'` and apply `scripts/migrations/20261108_gpt02_dev_recovery_reservations.sql`. Verify its ownership/RLS preconditions; this migration creates the reservation schema only and does not create a reservation or dispatch work.
+8. Keep the same explicitly authorized DEV session and apply `scripts/migrations/20261108_gpt02_dev_recovery_lineage_lease.sql`. Verify the reservation table owner, RLS state, lineage constraints and triggers.
+9. Keep the same explicitly authorized DEV session and apply `scripts/migrations/20261109_gpt02_dev_generic_claim_candidate_barrier.sql`. Verify the runtime has no SELECT on either recovery table and the generic claim exclusion is installed.
+10. Quiesce all CST-DEV bridge writers, confirm the exact reviewed migration SHA, and apply `src/migrations/20261230_dev_bridge_reconciliation_p1_hardening.sql` manually. This is the final migration in the sequence: it first commits revocation of direct ledger INSERT, then in a second transaction installs the global write gate, backfills and verifies the per-command fence, and updates the Owner record RPC. It uses a 10-second lock timeout and fails closed.
+11. Before unquiescing writers, verify: all six Owner RPC signatures exist; public wrappers are owned by `postgres`; `service_role` has the required EXECUTE privileges; no application principal (including inherited membership or `SET ROLE service_role`) has effective EXECUTE; `service_role` has no direct ledger INSERT; every command has exactly one fence; fence state agrees with the ledger; append-only/RLS and command/response immutability remain enabled. Confirm ordinary bridge DML serializes behind the shared gate, and the native ACK path uses `FOR UPDATE ... NOWAIT` and returns `CHECKPOINT_BUSY_RETRY` rather than waiting on a pre-locked command/response row while holding the gate.
+12. Deploy the exact reviewed candidate to DEV only, with production unchanged. Unquiesce bridge writers only after the post-migration checks pass.
+13. Verify the Owner preview endpoint against the original command. It must return the exact fingerprint and eligible decision.
+14. Obtain/confirm the separate Owner authorization to append the reconciliation record. Submit the same fingerprint and an audit reason.
+15. Verify the immutable ledger row and confirm the original command remains `RECEIVED` with its original ACK, while command and response mutation/worker claim are fenced.
+16. Only then proceed to a new synthetic E2E command. Never replay the historical command.
 
 ## Rollback
 
 - Do not delete ledger rows or restore worker eligibility for a reconciled command.
 - If the application candidate must be rolled back, preserve the database ledger and all command/response mutation triggers. The fences must remain active even if older application code is restored.
+- The hardening migration commits table-level and column-level direct ledger INSERT revocations in phase 1 **before** checking for residual effective privileges in phase 2. If phase 2 detects an inherited capability such as membership in `pg_write_all_data`, phase 2 rolls back while phase-1 revocations remain committed. Keep bridge writers quiesced and fail closed; remove the out-of-scope predefined-role membership through a separately authorized role change, verify effective table/column INSERT is absent, then resume/reapply the reviewed phase-2 migration. Do not restore direct `service_role` ledger INSERT as a workaround.
+- If phase 2 or later DDL fails for any other reason, keep direct INSERT revoked and the bridge fail-closed; diagnose and resume/reapply the reviewed migration after confirming its idempotent preconditions.
+- Native checkpoint ACK does not wait on pre-locked command/response tuples while holding the advisory gate. SQLSTATE `55P03` from its `NOWAIT` read maps to `CHECKPOINT_BUSY_RETRY`; retry the ACK after the competing writer commits.
 - The migration is not routinely rolled back by dropping the table. Preserve its audit history.
 - The migration's embedded rollback note permits removal only when the ledger is empty and after a separate reviewed DEV-only rollback.
 - Do not apply this migration or route to PROD as part of this task.
