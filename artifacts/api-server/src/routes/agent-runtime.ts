@@ -24,6 +24,30 @@ import { DEV_DELL_WAKE_CLIENT_ID, listDevDellQueuedWakeCommandIds } from "../ser
 import { createGpt02ReaderCustodyWorkerIssuerRouter } from "./gpt02-reader-custody-worker-issuer.js";
 import { createIssue238ReadonlyClaimRouter } from "./dev-issue238-readonly-claim.js";
 import { authorizeUji10Qa, consumeUji10QaRequest, createUji10QaCredentialRouter, isUji10QaIdentity } from "./uji10QaModelGrant.js";
+import {
+  createAutomatedOwnerReviewGrant,
+  dispatchAutomatedOwnerReviewWithGrant,
+} from "../services/automatedOwnerReviewGrantService.js";
+import {
+  AUTOMATED_OWNER_REVIEWER_CLIENT_ID,
+  AUTOMATED_OWNER_REVIEWER_TOKEN_SCOPES,
+  OPENCLAW_MODEL_SERVICE_CLIENT_ID,
+  automatedOwnerReviewerCredentialExpiry,
+  ownerReviewerRenewalDelegation,
+  openClawModelServiceCredentialExpiry,
+  validateAutomatedOwnerReviewerCredentialRequest,
+  validateOpenClawModelServiceCredentialRequest,
+  isAutomatedOwnerReviewerIdentityAllowed,
+  isAutomatedOwnerReviewerClaimAllowed,
+  validateOwnerReviewerBrowserEvidence,
+} from "../services/automatedOwnerReviewerCredentialPolicy.js";
+import {advanceOwnerReviewMultipart,isOwnerReviewMultipartEnabled,readMultipartOutputs,verifyMultipartMetadata} from "../services/automatedOwnerReviewMultipartRuntime.js";
+import {buildOwnerReviewMultipartPlan} from "../services/automatedOwnerReviewMultipartService.js";
+import { fetchVerifiedOwnerReviewDiff } from "../services/automatedOwnerReviewGitHubDiffService.js";
+import { signAutomatedOwnerReviewCandidate } from "../services/automatedOwnerReviewReceiptSigningService.js";
+import { completeAutomatedOwnerReviewAtomically } from "../services/automatedOwnerReviewCompletionService.js";
+import { isAutomatedOwnerReviewEnabled } from "../services/automatedOwnerReviewReceipt.js";
+import { renewDelegatedOwnerReviewerCredential } from "../services/automatedOwnerReviewerCredentialRenewalService.js";
 
 const router = Router();
 router.use(createGpt02ReaderCustodyWorkerIssuerRouter());
@@ -85,10 +109,27 @@ class B00106ReviewerRotationConflict extends Error {}
 const B00106ReviewerIssueRequest = z.object({}).strict();
 const B00106ReviewerRevokeRequest = z.object({ generationId: z.string().uuid().nullable() }).strict();
 const credentialAdmin = [requireAuth, requireInternalRole("owner", "admin")];
-const CredentialCreate = z.object({
+const ownerOnly = [requireAuth, requireInternalRole("owner")];
+const PcWorkerCredentialCreate = z.object({
   name: z.string().regex(/^(?:openclaw-pc-worker-[1-9][0-9]*|openclaw-pc-worker-dev|openclaw-travelintrips-dev|openclaw-pc-worker-dell-(?:browser|recovery|verifier)|openclaw-vps-dev-consumer|openclaw-dell-chatgpt-wake-dev|openclaw-vmsc-chatgpt-wake-dev|openclaw-pchp-dev)$/).max(100),
   scopes: z.array(z.enum(["agent:presence", "agent:work", "model:chat"])).min(1).max(3),
 }).strict();
+const ReviewerCredentialCreate = z.object({
+  name: z.literal(AUTOMATED_OWNER_REVIEWER_CLIENT_ID),
+  scopes: z.tuple([
+    z.literal(AUTOMATED_OWNER_REVIEWER_TOKEN_SCOPES[0]),
+    z.literal(AUTOMATED_OWNER_REVIEWER_TOKEN_SCOPES[1]),
+  ]),
+}).strict();
+const ModelServiceCredentialCreate = z.object({
+  name: z.literal(OPENCLAW_MODEL_SERVICE_CLIENT_ID),
+  scopes: z.tuple([z.literal("model:chat")]),
+}).strict();
+const CredentialCreate = z.union([
+  PcWorkerCredentialCreate,
+  ReviewerCredentialCreate,
+  ModelServiceCredentialCreate,
+]);
 
 router.get("/ai/agent-runtime/credentials", ...credentialAdmin, async (_req, res): Promise<void> => {
   const rows = await db.select({
@@ -100,7 +141,7 @@ router.get("/ai/agent-runtime/credentials", ...credentialAdmin, async (_req, res
     lastUsedAt: aiAgentServiceTokensTable.lastUsedAt,
   }).from(aiAgentServiceTokensTable).orderBy(desc(aiAgentServiceTokensTable.createdAt));
   res.setHeader("Cache-Control", "no-store");
-  res.json({ credentials: rows.filter(row => !isB00106ReviewerIdentity(row) && (row.name.startsWith("openclaw-pc-worker-") || row.name === "openclaw-vps-dev-consumer" || row.name === "openclaw-dell-chatgpt-wake-dev" || row.name === "openclaw-vmsc-chatgpt-wake-dev" || row.name === "openclaw-pchp-dev")) });
+  res.json({ credentials: rows.filter(row => !isB00106ReviewerIdentity(row) && (row.name.startsWith("openclaw-pc-worker-") || row.name === "openclaw-vps-dev-consumer" || row.name === "openclaw-dell-chatgpt-wake-dev" || row.name === "openclaw-vmsc-chatgpt-wake-dev" || row.name === "openclaw-pchp-dev" || row.name === AUTOMATED_OWNER_REVIEWER_CLIENT_ID || row.name === OPENCLAW_MODEL_SERVICE_CLIENT_ID)) });
 });
 
 router.post("/ai/agent-runtime/credentials", ...credentialAdmin, requireSameOrigin, async (req, res): Promise<void> => {
@@ -111,6 +152,32 @@ router.post("/ai/agent-runtime/credentials", ...credentialAdmin, requireSameOrig
     res.status(403).json({ error: "Use the Owner-only expiring B001-06 reviewer issuer." });
     return;
   }
+  const isReviewer = parsed.data.name === AUTOMATED_OWNER_REVIEWER_CLIENT_ID;
+  const isModelService = parsed.data.name === OPENCLAW_MODEL_SERVICE_CLIENT_ID;
+  if ((isReviewer || isModelService) && process.env["APP_ENV"] !== "development") {
+    res.status(403).json({ error: "SCOPED_REVIEWER_CREDENTIAL_DEV_ONLY" }); return;
+  }
+  if ((isReviewer || isModelService) && req.internalUser?.role !== "owner") {
+    res.status(403).json({ error: "OWNER_ROLE_REQUIRED_FOR_SCOPED_OPENCLAW_CREDENTIAL" }); return;
+  }
+  if (isReviewer && !validateAutomatedOwnerReviewerCredentialRequest(parsed.data).valid) {
+    res.status(400).json({ error: "REVIEWER_CREDENTIAL_SCOPE_INVALID" }); return;
+  }
+  if (isModelService && !validateOpenClawModelServiceCredentialRequest(parsed.data).valid) {
+    res.status(400).json({ error: "OPENCLAW_MODEL_CREDENTIAL_SCOPE_INVALID" }); return;
+  }
+  const scopes = [...new Set(parsed.data.scopes)];
+  const issuanceTime = Date.now();
+  const reviewerMetadata = {
+    source: "workspace-admin", principal: AUTOMATED_OWNER_REVIEWER_CLIENT_ID,
+    purpose: "automated-owner-pr-review", policyVersion: "1",
+    ...ownerReviewerRenewalDelegation(issuanceTime),
+  };
+  const expiresAt = isReviewer
+    ? automatedOwnerReviewerCredentialExpiry(issuanceTime)
+    : isModelService
+      ? openClawModelServiceCredentialExpiry()
+      : null;
   const existing = await db.select({
     id: aiAgentServiceTokensTable.id,
     name: aiAgentServiceTokensTable.name,
@@ -129,7 +196,12 @@ router.post("/ai/agent-runtime/credentials", ...credentialAdmin, requireSameOrig
     if (active) { res.status(409).json({ error: "Revoke the active worker credential before reissuing." }); return; }
     const token = randomBytes(48).toString("base64url");
     const [row] = await db.update(aiAgentServiceTokensTable)
-      .set({ tokenHash: hashAgentServiceToken(token), scopes: [...new Set(parsed.data.scopes)], isActive: true, updatedAt: new Date(), lastUsedAt: null })
+      .set({ tokenHash: hashAgentServiceToken(token), scopes, isActive: true, updatedAt: new Date(), lastUsedAt: null,
+        // Dedicated credentials have an explicit bounded lifecycle. Preserve
+        // existing expiry for generic workers exactly as before this integration.
+        ...(isReviewer || isModelService ? { expiresAt } : {}),
+        ...(isReviewer ? { metadata: reviewerMetadata } : {}),
+      })
       .where(and(
         eq(aiAgentServiceTokensTable.id, existing[0].id),
         eq(aiAgentServiceTokensTable.name, existing[0].name),
@@ -145,8 +217,14 @@ router.post("/ai/agent-runtime/credentials", ...credentialAdmin, requireSameOrig
   const [row] = await db.insert(aiAgentServiceTokensTable).values({
     name: parsed.data.name,
     tokenHash: hashAgentServiceToken(token),
-    scopes: [...new Set(parsed.data.scopes)],
-    metadata: { source: "workspace-admin" },
+    scopes,
+    expiresAt,
+    metadata: {
+      source: "workspace-admin",
+      principal: parsed.data.name,
+      ...(isReviewer ? reviewerMetadata : {}),
+      ...(isModelService ? { purpose: "openclaw-model-chat", policyVersion: "1" } : {}),
+    },
   }).returning({ id: aiAgentServiceTokensTable.id, name: aiAgentServiceTokensTable.name });
   res.setHeader("Cache-Control", "no-store");
   res.status(201).json({ ...row, token });
@@ -765,6 +843,75 @@ router.post(
   },
 );
 
+const AutomatedOwnerReviewBindingRequest = z.object({
+  repository: z.string().regex(/^Travelintrips\/[A-Za-z0-9._-]+$/).max(200),
+  pullRequestNumber: z.number().int().positive().safe(),
+  baseSha: z.string().regex(/^[a-f0-9]{40}$/),
+  headSha: z.string().regex(/^[a-f0-9]{40}$/),
+  diffSha256: z.string().regex(/^[a-f0-9]{64}$/),
+}).strict();
+
+router.post("/ai/agent-runtime/owner-review/preview", ...ownerOnly, requireSameOrigin, async (req, res): Promise<void> => {
+  if (!isAutomatedOwnerReviewEnabled()) {
+    res.status(503).json({ error: "AUTOMATED_OWNER_REVIEW_DISABLED" }); return;
+  }
+  const parsed = z.object({
+    repository: z.string().regex(/^Travelintrips\/[A-Za-z0-9._-]+$/).max(200),
+    pullRequestNumber: z.number().int().positive().safe(),
+  }).strict().safeParse(req.body);
+  if (!parsed.success) { res.status(400).json({ error: "INVALID_OWNER_REVIEW_TARGET" }); return; }
+  try {
+    const diff = await fetchVerifiedOwnerReviewDiff({...parsed.data,allowMultipart:isOwnerReviewMultipartEnabled()});
+    res.setHeader("Cache-Control", "no-store");
+    res.json({
+      binding: {
+        repository: diff.repository,
+        pullRequestNumber: diff.pullRequestNumber,
+        baseSha: diff.baseSha,
+        headSha: diff.headSha,
+        diffSha256: diff.diffSha256,
+      },
+      changedFiles: diff.changedFiles,
+      diffBytes: Buffer.byteLength(diff.canonicalDiff, "utf8"),
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    res.status(409).json({ error: message });
+  }
+});
+
+router.post("/ai/agent-runtime/owner-review/grants", ...ownerOnly, requireSameOrigin, async (req, res): Promise<void> => {
+  const parsed = AutomatedOwnerReviewBindingRequest.safeParse(req.body);
+  if (!parsed.success) { res.status(400).json({ error: "INVALID_OWNER_REVIEW_BINDING" }); return; }
+  try {
+    const grant = await createAutomatedOwnerReviewGrant({
+      binding: parsed.data,
+      createdBy: String(req.internalUser?.id ?? ""),
+    });
+    res.setHeader("Cache-Control", "no-store");
+    res.status(201).json({ grant });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    res.status(message === "AUTOMATED_OWNER_REVIEW_DISABLED" ? 503 : 400).json({ error: message });
+  }
+});
+
+router.post("/ai/agent-runtime/owner-review/dispatch", ...ownerOnly, requireSameOrigin, async (req, res): Promise<void> => {
+  const parsed = z.object({
+    grantId: z.string().uuid(),
+    binding: AutomatedOwnerReviewBindingRequest,
+  }).strict().safeParse(req.body);
+  if (!parsed.success) { res.status(400).json({ error: "INVALID_OWNER_REVIEW_DISPATCH" }); return; }
+  try {
+    const result = await dispatchAutomatedOwnerReviewWithGrant(parsed.data);
+    res.status(202).json({ accepted: true, ...result });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    const status = message === "AUTOMATED_OWNER_REVIEW_DISABLED" ? 503 : 409;
+    res.status(status).json({ error: message, dispatched: false });
+  }
+});
+
 router.post("/ai/agent-runtime/credentials/:id/revoke", ...credentialAdmin, requireSameOrigin, async (req, res): Promise<void> => {
   const id = z.string().uuid().safeParse(req.params["id"]);
   if (!id.success) { res.status(400).json({ error: "Invalid credential ID" }); return; }
@@ -772,7 +919,12 @@ router.post("/ai/agent-runtime/credentials/:id/revoke", ...credentialAdmin, requ
     id: aiAgentServiceTokensTable.id,
     name: aiAgentServiceTokensTable.name,
   }).from(aiAgentServiceTokensTable).where(eq(aiAgentServiceTokensTable.id, id.data)).limit(1);
-  if (!candidate || isB00106ReviewerIdentity(candidate) || !(candidate.name.startsWith("openclaw-pc-worker-") || candidate.name === "openclaw-vps-dev-consumer" || candidate.name === "openclaw-dell-chatgpt-wake-dev" || candidate.name === "openclaw-vmsc-chatgpt-wake-dev" || candidate.name === "openclaw-pchp-dev")) { res.status(404).json({ error: "Worker credential not found" }); return; }
+  if (!candidate || isB00106ReviewerIdentity(candidate) || !(candidate.name.startsWith("openclaw-pc-worker-") || candidate.name === "openclaw-vps-dev-consumer" || candidate.name === "openclaw-dell-chatgpt-wake-dev" || candidate.name === "openclaw-vmsc-chatgpt-wake-dev" || candidate.name === "openclaw-pchp-dev" || candidate.name === AUTOMATED_OWNER_REVIEWER_CLIENT_ID || candidate.name === OPENCLAW_MODEL_SERVICE_CLIENT_ID)) { res.status(404).json({ error: "Worker credential not found" }); return; }
+  if ((candidate.name === AUTOMATED_OWNER_REVIEWER_CLIENT_ID ||
+       candidate.name === OPENCLAW_MODEL_SERVICE_CLIENT_ID) &&
+      req.internalUser?.role !== "owner") {
+    res.status(403).json({ error: "OWNER_ROLE_REQUIRED_FOR_REVIEWER_CREDENTIAL" }); return;
+  }
   const [row] = await db.update(aiAgentServiceTokensTable)
     .set({ isActive: false, updatedAt: new Date() })
     .where(and(eq(aiAgentServiceTokensTable.id, id.data), eq(aiAgentServiceTokensTable.name, candidate.name), eq(aiAgentServiceTokensTable.isActive, true)))
@@ -913,6 +1065,18 @@ const ExternalAgentWorkRenewRequest = z.object({
   claimToken: z.string().uuid(),
   leaseSeconds: z.number().int().min(30).max(300).optional(),
 }).strict();
+
+function enforceAutomatedOwnerReviewerIdentity(
+  res: import("express").Response,
+  requestedClientId: string,
+): boolean {
+  const service = res.locals["aiAgentService"] as { name?: string } | undefined;
+  if (!isAutomatedOwnerReviewerIdentityAllowed(service?.name, requestedClientId)) {
+    res.status(403).json({ error: "AGENT_SERVICE_PRINCIPAL_MISMATCH" });
+    return false;
+  }
+  return true;
+}
 
 const ChatCompletionRequest = z.object({
   model: z.string().min(1).max(200),
@@ -1428,9 +1592,10 @@ router.post(
       res.status(400).json({ error: body.success ? "Invalid clientId" : body.error.message });
       return;
     }
+    if (!enforceAutomatedOwnerReviewerIdentity(res, clientId)) return;
     // A least-privilege PCHP presence credential is diagnostic-only. Keep
     // the existing heartbeat endpoint and scope; do not grant work authority.
-    const caller = res.locals["aiAgentService"] as { name?: string; scopes?: unknown } | undefined;
+    const caller = res.locals["aiAgentService"] as { id?: string; name?: string; scopes?: unknown; expiresAt?: Date | null; authenticatedTokenHash?: string } | undefined;
     const scopes = caller?.scopes;
     const presenceOnly = Array.isArray(scopes) && scopes.length > 0 &&
       scopes.every((scope: unknown) => scope === "agent:presence");
@@ -1443,7 +1608,20 @@ router.post(
       }
     }
     try {
-      res.json(await heartbeatExternalAgent({ clientId, ...body.data }));
+      const result = await heartbeatExternalAgent({ clientId, ...body.data });
+      if (clientId === AUTOMATED_OWNER_REVIEWER_CLIENT_ID && body.data.health === "healthy") {
+        try {
+          const outcome = await renewDelegatedOwnerReviewerCredential(caller);
+          // Denied/CAS-lost attempts are observable without appending a database
+          // audit row on every heartbeat. Successful mutations are audited atomically.
+          if (outcome === "cas_lost" || outcome === "denied") {
+            logger.warn({ outcome, clientId, credentialId: caller?.id }, "[agent-runtime] delegated reviewer credential renewal not confirmed");
+          }
+        } catch {
+          logger.warn({ clientId, credentialId: caller?.id }, "[agent-runtime] delegated reviewer credential renewal failed");
+        }
+      }
+      res.json(result);
     } catch (error) {
       if (error instanceof ExternalAgentRegistryError) {
         res.status(error.code === "UNKNOWN_AGENT" ? 404 : 400).json({ error: error.message, code: error.code });
@@ -1585,6 +1763,17 @@ router.post(
       res.status(400).json({ error: parsed.error.message });
       return;
     }
+    if (!enforceAutomatedOwnerReviewerIdentity(res, parsed.data.clientId)) return;
+    const ownerReviewClaim = isAutomatedOwnerReviewerClaimAllowed({
+      authenticatedServiceName: (res.locals["aiAgentService"] as { name?: string } | undefined)?.name,
+      requestedClientId: parsed.data.clientId,
+      policyEnabled: isAutomatedOwnerReviewEnabled() && Boolean(process.env["CST_OWNER_REVIEWER_PRIVATE_KEY"]),
+      environment: process.env["APP_ENV"],
+    });
+    if (parsed.data.clientId === AUTOMATED_OWNER_REVIEWER_CLIENT_ID && !ownerReviewClaim) {
+      res.status(204).end();
+      return;
+    }
     // DEV dispatch remains globally OFF. Permit only the single explicitly pinned,
     // typed DeepSeek advisory command; the service query revalidates every field.
     const deepSeekOneShotClaim =
@@ -1596,7 +1785,7 @@ router.post(
     if (process.env["APP_ENV"] === "development" && (
       process.env["AI_DEV_SAFE_WORKERS_ENABLED"] !== "true" ||
       process.env["AI_DISPATCHER_ENABLED"] !== "true"
-    ) && !deepSeekOneShotClaim) {
+    ) && !deepSeekOneShotClaim && !ownerReviewClaim) {
       res.status(204).end();
       return;
     }
@@ -1618,7 +1807,7 @@ router.post(
         return;
       }
     }
-    const work = await claimCodingBridgeCommand({ ...parsed.data, deepSeekReviewOneShot: deepSeekOneShotClaim });
+    const work = await claimCodingBridgeCommand({ ...parsed.data, deepSeekReviewOneShot: deepSeekOneShotClaim, ...(ownerReviewClaim ? { ownerReviewClaim: true } : {}) });
     if (!work) {
       res.status(204).end();
       return;
@@ -1641,6 +1830,7 @@ router.post(
       res.status(400).json({ error: parsed.error.message });
       return;
     }
+    if (!enforceAutomatedOwnerReviewerIdentity(res, parsed.data.clientId)) return;
     const renewed = await renewCodingBridgeCommandClaim({
       commandId: commandId.data,
       ...parsed.data,
@@ -1677,6 +1867,23 @@ router.post(
 );
 
 router.post(
+  "/ai/agent-runtime/work/:commandId/owner-review-step",
+  requireAgentServiceScope("agent:work"),
+  async (req,res):Promise<void>=>{
+    const commandId=z.string().uuid().safeParse(req.params["commandId"]);
+    const parsed=z.object({clientId:z.literal(AUTOMATED_OWNER_REVIEWER_CLIENT_ID),claimToken:z.string().uuid(),
+      output:z.object({ordinal:z.number().int().min(1).max(44),message:z.string().min(1).max(16000),
+        details:z.record(z.string(),z.unknown())}).strict().optional()}).strict().safeParse(req.body);
+    if(!commandId.success||!parsed.success){res.status(400).json({error:"INVALID_OWNER_REVIEW_MULTIPART_STEP"});return;}
+    if(!enforceAutomatedOwnerReviewerIdentity(res,parsed.data.clientId))return;
+    try{
+      const result=await advanceOwnerReviewMultipart({commandId:commandId.data,...parsed.data});
+      res.setHeader("Cache-Control","no-store");res.json(result);
+    }catch{res.status(409).json({error:"OWNER_REVIEW_MULTIPART_STEP_REJECTED"});}
+  },
+);
+
+router.post(
   "/ai/agent-runtime/work/:commandId/result",
   requireAgentServiceScope("agent:work"),
   async (req, res): Promise<void> => {
@@ -1690,9 +1897,118 @@ router.post(
       res.status(400).json({ error: parsed.error.message });
       return;
     }
+    if (!enforceAutomatedOwnerReviewerIdentity(res, parsed.data.clientId)) return;
+    let callback = { ...parsed.data };
+    if (parsed.data.clientId === AUTOMATED_OWNER_REVIEWER_CLIENT_ID &&
+        parsed.data.status === "COMPLETED") {
+      try {
+        const state = await getCodingBridgeCommandExecutionState(commandId.data);
+        const command = state?.command;
+        const metadata = command?.metadataJson && typeof command.metadataJson === "object"
+          ? command.metadataJson as Record<string, unknown>
+          : {};
+        if (!command || command.source !== "automated-owner-review" ||
+            command.status !== "PROCESSING" ||
+            metadata["assignedClientId"] !== AUTOMATED_OWNER_REVIEWER_CLIENT_ID ||
+            metadata["environment"] !== "development") {
+          throw new Error("OWNER_REVIEW_COMMAND_PROVENANCE_INVALID");
+        }
+        if (metadata["reviewTransport"] !== "deepseek-chat-browser-cdp" ||
+            !validateOwnerReviewerBrowserEvidence({
+              commandId: commandId.data,
+              externalCommandId: command.externalCommandId ?? "",
+              reviewGrantId: metadata["reviewGrantId"],
+              message: parsed.data.message,
+              details: parsed.data.details,
+            })) {
+          throw new Error("OWNER_REVIEW_BROWSER_EVIDENCE_INVALID");
+        }
+        const expected = {
+          repository: String(metadata["repository"] ?? ""),
+          pullRequestNumber: Number(metadata["pullRequestNumber"]),
+          baseSha: String(metadata["baseSha"] ?? ""),
+          headSha: String(metadata["headSha"] ?? ""),
+          diffSha256: String(metadata["diffSha256"] ?? ""),
+        };
+        const verifiedDiff = await fetchVerifiedOwnerReviewDiff({
+          repository: expected.repository,
+          pullRequestNumber: expected.pullRequestNumber,
+          expectedBaseSha: expected.baseSha,
+          expectedHeadSha: expected.headSha,
+          expectedDiffSha256: expected.diffSha256,
+          allowMultipart: isOwnerReviewMultipartEnabled(),
+        });
+        let multipartOutputs;
+        let multipartCommitment: string | undefined;
+        let multipartChunkCount: number | undefined;
+        if(metadata["ownerReviewMultipart"]!==undefined){
+          if(!isOwnerReviewMultipartEnabled())throw new Error("OWNER_REVIEW_MULTIPART_DISABLED");
+          if(Buffer.byteLength(parsed.data.message,"utf8")>16_000)throw new Error("OWNER_REVIEW_MULTIPART_SYNTHESIS_TOO_LARGE");
+          const plan=buildOwnerReviewMultipartPlan(expected,verifiedDiff.diffFiles);
+          verifyMultipartMetadata(metadata,plan);
+          multipartCommitment=plan.commitment;
+          multipartChunkCount=plan.chunkCount;
+          multipartOutputs=readMultipartOutputs(metadata);
+        }
+        const modelOutput = JSON.parse(parsed.data.message);
+        const signed = signAutomatedOwnerReviewCandidate({
+          modelOutput,
+          expected,
+          diffFiles: verifiedDiff.diffFiles,
+          ...(multipartOutputs ? {multipartOutputs} : {}),
+        });
+        const publicKeyPem = process.env["CST_OWNER_REVIEWER_PUBLIC_KEY"];
+        if (!publicKeyPem) throw new Error("AUTOMATED_OWNER_REVIEW_PUBLIC_KEY_MISSING");
+        const result = await completeAutomatedOwnerReviewAtomically({
+          commandId: commandId.data,
+          clientId: parsed.data.clientId,
+          claimToken: parsed.data.claimToken,
+          receipt: signed.receipt,
+          expected,
+          publicKeyPem,
+          ...(multipartCommitment && multipartChunkCount && multipartOutputs ? {multipart:{commitment:multipartCommitment,chunkCount:multipartChunkCount,outputs:multipartOutputs}} : {}),
+          message: "Automated Owner Review " + signed.review.verdict + "; signed receipt verified and atomically replay-protected.",
+          details: {
+            ...(parsed.data.details ?? {}),
+            automatedOwnerReview: {
+              verdict: signed.review.verdict,
+              summary: signed.review.summary,
+              findings: signed.review.findings,
+              limitations: signed.review.limitations,
+              policyChecks: signed.review.policyChecks,
+              reviewedFiles: signed.review.reviewedFiles,
+              evidenceDigest: signed.receipt.findingsDigest,
+              receipt: signed.receipt,
+              repository: expected.repository,
+              pullRequestNumber: expected.pullRequestNumber,
+              baseSha: expected.baseSha,
+              headSha: expected.headSha,
+              diffSha256: expected.diffSha256,
+            },
+          },
+        });
+        res.json(result);
+        return;
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : "OWNER_REVIEW_CALLBACK_INVALID";
+        callback = {
+          ...parsed.data,
+          status: "FAILED",
+          message: "Automated Owner Review rejected: " + reason.slice(0, 1000),
+          details: {
+            ...(parsed.data.details ?? {}),
+            automatedOwnerReview: {
+              verdict: "NO_GO",
+              validationError: reason.slice(0, 1000),
+              receiptConsumed: false,
+            },
+          },
+        };
+      }
+    }
     const result = await completeCodingBridgeCommand({
       commandId: commandId.data,
-      ...parsed.data,
+      ...callback,
       requestHost: req.hostname,
     });
     if (!result) {

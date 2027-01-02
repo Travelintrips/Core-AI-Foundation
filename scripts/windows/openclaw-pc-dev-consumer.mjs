@@ -4,25 +4,35 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createOpenClawWorkLeaseHeartbeat } from '../../deploy/ai-workers/openclaw-work-lease.mjs';
-import { executeDeepSeekChatReview, isDeepSeekChatReviewWork } from './deepseek-chat-review.mjs';
-const workerId = 'openclaw-pc-worker-dev';
+import {executeOwnerReviewMultipart} from './owner-review-multipart.mjs';
+import { executeDeepSeekChatReview, isDeepSeekChatReviewWork, OWNER_REVIEW_WORKER_ID } from './deepseek-chat-review.mjs';
+const ownerReviewerMode = process.env.AI_CORE_OWNER_REVIEWER_MODE === '1';
+const workerId = ownerReviewerMode ? OWNER_REVIEW_WORKER_ID : 'openclaw-pc-worker-dev';
 const targetCommandId = (process.env.AI_CORE_OPENCLAW_TARGET_COMMAND_ID || '').trim();
 const oneShotTarget = Boolean(targetCommandId && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(targetCommandId));
-if (!oneShotTarget) throw Error('EXPLICIT_TARGET_COMMAND_REQUIRED');
+if (!oneShotTarget && !ownerReviewerMode) throw Error('EXPLICIT_TARGET_COMMAND_REQUIRED');
+if (targetCommandId && !oneShotTarget) throw Error('INVALID_TARGET_COMMAND_ID');
 if (process.env.AI_CORE_DEV_BRIDGE_TEST_MODE || process.env.AI_CORE_DEV_BRIDGE_TEST_BASE_URL) {
  throw Error('LIVE_WORKER_MOCK_MODE_DENIED');
 }
 const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 function verifiedServerCallbackReceipt(receipt, work, expectedStatus) {
+ if (ownerReviewerMode && expectedStatus === 'COMPLETED') {
+  return receipt?.commandId === work.commandId && receipt.status === 'COMPLETED' &&
+    receipt.receiptConsumed === true && UUID.test(String(receipt.responseId || '')) &&
+    /^[a-f0-9]{64}$/.test(String(receipt.receiptDigest || '')) &&
+    ['APPROVED','REVISE','REJECTED'].includes(receipt.verdict);
+ }
  return receipt?.commandId === work.commandId && receipt?.status === expectedStatus &&
   typeof receipt?.response?.id === 'string' && UUID.test(receipt.response.id);
 }
 const home = os.homedir();
-const envFile = path.join(home, 'aicore-worker-bootstrap', 'ai-worker-dev.env');
+const envFile = path.join(home, 'aicore-worker-bootstrap', ownerReviewerMode ? 'ai-owner-reviewer-dev.env' : 'ai-worker-dev.env');
 const settings = Object.fromEntries(fs.readFileSync(envFile, 'utf8').split(/\r?\n/).filter(Boolean).map(line => { const n=line.indexOf('='); return [line.slice(0,n),line.slice(n+1).trim().replace(/^["']|["']$/g,'')]; }));
 if (settings.AI_CORE_OPENCLAW_CLIENT_ID !== workerId || !settings.AI_CORE_BASE_URL?.startsWith('https://') || !settings.AI_CORE_SCOPED_AGENT_TOKEN) throw Error('Worker config incomplete');
 const configuredBase = settings.AI_CORE_BASE_URL.replace(/\/$/,'');
 const base = configuredBase;
+if (ownerReviewerMode && base !== 'https://dev.cstlogistic.co.id/api') throw Error('OWNER_REVIEWER_DEV_ORIGIN_REQUIRED');
 const node = path.join(process.env.LOCALAPPDATA, 'OpenClaw','deps','portable-node','node.exe');
 const entry = path.join(process.env.LOCALAPPDATA, 'OpenClaw','deps','portable-node','node_modules','openclaw-known-good-20260909','dist','index.js');
 async function request(route, payload) {
@@ -62,7 +72,22 @@ function readCstDevelopmentSop(work) {
 }
 
 async function execute(work, runtime = {}) {
- if (work?.metadata?.capability === 'deepseek:review' || work?.metadata?.reviewType === 'ADVISORY_READ_ONLY') {
+ if (ownerReviewerMode) {
+  if(work?.metadata?.ownerReviewMultipart!==undefined){
+   // Check all root provenance/authority fields using the existing typed
+   // reviewer contract; only the multipart sentinel instruction differs.
+   if(work.instruction!=="NATIVE_OWNER_REVIEW_MULTIPART_V1" ||
+      !isDeepSeekChatReviewWork({...work,instruction:"Perform a read-only technical Owner review."},workerId))
+     return {ok:false,message:"OWNER_REVIEW_MULTIPART_ROOT_SCOPE_DENIED"};
+   return executeOwnerReviewMultipart(work,{request,isLeaseValid:runtime.isLeaseValid,
+    execute:step=>isDeepSeekChatReviewWork(step,workerId)
+     ? executeDeepSeekChatReview(step,{workerId,signal:runtime.signal,isLeaseValid:runtime.isLeaseValid,conversationUrl:settings.DEEPSEEK_REVIEW_CONVERSATION_URL})
+     : {ok:false,message:"OWNER_REVIEW_MULTIPART_TYPED_SCOPE_DENIED"}});
+  }
+  if (!isDeepSeekChatReviewWork(work, workerId)) return {ok:false,message:'OWNER_REVIEW_SCOPE_DENIED',details:{reason:'typed_review_contract_mismatch'}};
+  return executeDeepSeekChatReview(work, { workerId, signal:runtime.signal, isLeaseValid:runtime.isLeaseValid, conversationUrl:settings.DEEPSEEK_REVIEW_CONVERSATION_URL });
+ }
+ if (ownerReviewerMode || work?.metadata?.capability === 'deepseek:review' || work?.metadata?.reviewType === 'ADVISORY_READ_ONLY') {
   if (!isDeepSeekChatReviewWork(work, workerId)) return {ok:false,message:'DEEPSEEK_REVIEW_SCOPE_DENIED',details:{reason:'typed_review_contract_mismatch'}};
   return executeDeepSeekChatReview(work, { workerId, signal:runtime.signal, isLeaseValid:runtime.isLeaseValid });
  }
@@ -231,7 +256,7 @@ while (true) {
    let workHeartbeat = null;
    let reviewAbortController = null;
    try {
-    if (work?.metadata?.capability === 'deepseek:review' || work?.metadata?.reviewType === 'ADVISORY_READ_ONLY') {
+    if (ownerReviewerMode || work?.metadata?.capability === 'deepseek:review' || work?.metadata?.reviewType === 'ADVISORY_READ_ONLY') {
      reviewAbortController = new AbortController();
      workHeartbeat = createOpenClawWorkLeaseHeartbeat({
       work, clientId:workerId, request:requestResponse,
@@ -260,7 +285,7 @@ while (true) {
    for(let attempt=1;attempt<=8;attempt++) {
      try {
        const receipt = await request('/ai/agent-runtime/work/'+encodeURIComponent(work.commandId)+'/result',{clientId:workerId,claimToken:work.claimToken,status:answer.ok?'COMPLETED':'FAILED',message:answer.message,details:answer.details});
-       if ((work?.metadata?.capability === 'deepseek:review' || work?.metadata?.reviewType === 'ADVISORY_READ_ONLY') &&
+       if ((ownerReviewerMode || work?.metadata?.capability === 'deepseek:review' || work?.metadata?.reviewType === 'ADVISORY_READ_ONLY') &&
            !verifiedServerCallbackReceipt(receipt, work, answer.ok?'COMPLETED':'FAILED')) {
          console.log('DeepSeek result returned without a matching durable callback receipt '+work.commandId);
          break;
@@ -272,7 +297,10 @@ while (true) {
        if(attempt<8) await new Promise(resolve=>setTimeout(resolve,Math.min(attempt*2500,15000)));
      }
    }
-   if(!delivered) console.log('UNDELIVERED '+work.commandId+' -- requires claim recovery; do not silently claim completed');
+   if(!delivered) {
+    console.log('UNDELIVERED '+work.commandId+' -- requires claim recovery; do not silently claim completed');
+    if (ownerReviewerMode) break;
+   }
    console.log('reported command '+work.commandId);
   }
   if (oneShotTarget) break;

@@ -197,3 +197,13 @@ test("live consumer refuses absent target and mock overrides before reading work
     }
   } finally { rmSync(temp, { recursive: true, force: true }); }
 });
+test("current DeepSeek wrapper recognizes only unambiguous native user-content role", () => {
+  const actual = { dataMessageRole: null, dataRole: null, className: "d29f3d7d ds-message _63c77b1", hasUserContent: true, hasAssistantContent: false };
+  assert.equal(isDeepSeekUserTurnRole(actual), true);
+  assert.equal(isDeepSeekUserTurnRole({ ...actual, hasAssistantContent: true }), false);
+  assert.equal(isDeepSeekUserTurnRole({ ...actual, dataRole: "assistant" }), false);
+  assert.equal(isDeepSeekUserTurnRole({ ...actual, dataRole: "" }), false);
+  assert.equal(isDeepSeekUserTurnRole({ ...actual, className: "ds-message ds-assistant-message" }), false);
+  assert.equal(isDeepSeekUserTurnRole({ ...actual, className: "untrusted-wrapper" }), false);
+  assert.equal(isDeepSeekUserTurnRole({ ...actual, hasAssistantContent: undefined }), false);
+});

@@ -323,6 +323,36 @@ describe("B001-06 Owner reviewer credential lifecycle (synthetic DB + auth)", ()
     expect(query.params).toContain("openclaw-pc-worker-88");
   });
 
+  it("preserves ordinary worker expiry when reissuing an inactive credential", async () => {
+    const expiry = new Date(Date.now() + 3600_000);
+    const row = legacyRow({
+      id: "99999999-9999-4999-8999-999999999999",
+      name: "openclaw-pc-worker-88",
+      isActive: false,
+      expiresAt: expiry,
+    });
+    let calls = 0;
+    let values: Record<string, unknown> | undefined;
+    vi.spyOn(db, "select").mockImplementation((() => ({
+      from: () => ({ where: () => queryFor(++calls === 1 ? [row] : []) }),
+    })) as never);
+    vi.spyOn(db, "update").mockImplementation((() => ({
+      set: (patch: Record<string, unknown>) => ({
+        where: () => ({ returning: async () => {
+          values = patch;
+          Object.assign(row, patch);
+          return [{ id: row.id, name: row.name }];
+        } }),
+      }),
+    })) as never);
+    const res = await asOwner(request(await app()).post("/ai/agent-runtime/credentials"))
+      .send({ name: "openclaw-pc-worker-88", scopes: ["agent:work"] });
+    expect(res.status).toBe(201);
+    expect(values).not.toHaveProperty("expiresAt");
+    expect(row.expiresAt).toEqual(expiry);
+    expect(row.isActive).toBe(true);
+  });
+
   it("keeps canonical, expired, and superseded reviewer rows out of the generic worker list", async () => {
     const expiredId = "66666666-6666-4666-8666-666666666666";
     const supersededId = "77777777-7777-4777-8777-777777777777";

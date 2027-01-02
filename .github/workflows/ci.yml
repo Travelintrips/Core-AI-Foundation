@@ -269,6 +269,68 @@ jobs:
             artifacts/customer-portal/dist
             artifacts/api-server/dist
 
+  automated-owner-review-pg17:
+    name: Automated Owner Review PostgreSQL 17 integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: user
+          POSTGRES_DB: postgres
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 55491:5432
+        options: >-
+          --health-cmd "pg_isready -U user -d postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+        with:
+          run_install: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Create isolated multipart test database
+        run: docker exec "${{ job.services.postgres.id }}" createdb -U user cst_owner_review_multipart_disposable_qa
+      - name: Run isolated native multipart integration against PostgreSQL 17
+        env:
+          OWNER_REVIEW_MULTIPART_PG17_QA: "true"
+        run: pnpm --filter @workspace/api-server exec vitest run src/services/__tests__/automatedOwnerReviewMultipartRuntime.pg17.test.ts
+      - name: Run isolated receipt replay integration against PostgreSQL 17
+        env:
+          AUTOMATED_OWNER_REVIEW_PG17_TEST_ENABLED: "true"
+        run: pnpm --filter @workspace/api-server exec vitest run src/services/__tests__/automatedOwnerReviewReplayService.pg17.test.ts
+
+      - name: Verify isolated DEV owner reviewer RLS migration and rollback
+        shell: bash
+        env:
+          QA_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          db=cst_owner_review_rls_2081_disposable_qa
+          dir=/tmp/owner-review-rls-2081
+          docker exec "$QA_POSTGRES_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U user -d postgres -c "CREATE ROLE aicore_dev_runtime NOLOGIN NOSUPERUSER NOBYPASSRLS"
+          docker exec "$QA_POSTGRES_CONTAINER" createdb -U user "$db"
+          docker exec "$QA_POSTGRES_CONTAINER" mkdir -m 700 "$dir"
+          for f in scripts/migrations/20261231_automated_owner_reviewer_insert_DEV_ONLY*.sql; do
+            docker cp "$f" "$QA_POSTGRES_CONTAINER:$dir/"
+          done
+          docker exec "$QA_POSTGRES_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U user -d "$db" -f "$dir/20261231_automated_owner_reviewer_insert_DEV_ONLY_test.sql"
+          if docker exec "$QA_POSTGRES_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U user -d "$db" -f "$dir/20261231_automated_owner_reviewer_insert_DEV_ONLY.sql" > guard.log 2>&1; then
+            echo "Missing authorization unexpectedly allowed"
+            exit 1
+          fi
+          grep -q OWNER_REVIEWER_DEV_MIGRATION_GUARD_DENIED guard.log
+          docker exec "$QA_POSTGRES_CONTAINER" dropdb -U user "$db"
+
   finalize:
     name: Finalize CI Verify
     needs:
@@ -276,6 +338,7 @@ jobs:
       - test
       - build
       - postgres-reconciliation-integration
+      - automated-owner-review-pg17
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 3
@@ -287,6 +350,7 @@ jobs:
           TEST_RESULT: ${{ needs.test.result }}
           BUILD_RESULT: ${{ needs.build.result }}
           POSTGRES_RESULT: ${{ needs.postgres-reconciliation-integration.result }}
+          OWNER_REVIEW_PG17_RESULT: ${{ needs.automated-owner-review-pg17.result }}
         run: |
           {
             echo "## CI Verify"
@@ -297,6 +361,7 @@ jobs:
             echo "| Test suite | $TEST_RESULT |"
             echo "| Build artifacts | $BUILD_RESULT |"
             echo "| DEV bridge PostgreSQL integration | $POSTGRES_RESULT |"
+            echo "| Owner Review PostgreSQL integration | $OWNER_REVIEW_PG17_RESULT |"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Report CI failure to incident inbox
@@ -349,7 +414,8 @@ jobs:
           needs.static.result != 'success' ||
           needs.test.result != 'success' ||
           needs.build.result != 'success' ||
-          needs.postgres-reconciliation-integration.result != 'success'
+          needs.postgres-reconciliation-integration.result != 'success' ||
+          needs.automated-owner-review-pg17.result != 'success'
         shell: bash
         run: |
           echo "::error::CI Verify parallel jobs did not all succeed."

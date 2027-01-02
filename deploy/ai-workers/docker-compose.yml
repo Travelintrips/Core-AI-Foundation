@@ -226,6 +226,10 @@ services:
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       AI_CORE_BASE_URL: ${AI_CORE_BASE_URL:-https://aicore.cstlogistic.co.id/api}
       AI_CORE_SCOPED_AGENT_TOKEN: ${AI_CORE_SCOPED_AGENT_TOKEN:-}
+      APP_ENV: ${APP_ENV:-production}
+      CST_AUTOMATED_OWNER_REVIEW_ENABLED: ${CST_AUTOMATED_OWNER_REVIEW_ENABLED:-false}
+      AI_CORE_MODEL_CHAT_TOKEN: ${AI_CORE_MODEL_CHAT_TOKEN:-}
+      AI_CORE_DEV_BASE_URL: ${AI_CORE_DEV_BASE_URL:-http://core-ai-dev:3000/api}
       AI_CORE_AGENT_WORK_POLL_MS: ${AI_CORE_AGENT_WORK_POLL_MS:-5000}
       AI_CORE_OPENCLAW_CLIENT_ID: ${AI_CORE_OPENCLAW_CLIENT_ID:-gcp-openclaw-main}
       OPENCLAW_WORK_TIMEOUT_SECONDS: ${OPENCLAW_WORK_TIMEOUT_SECONDS:-180}
@@ -286,6 +290,43 @@ services:
     security_opt:
       - no-new-privileges:true
 
+
+  openclaw-reviewer-supervisor:
+    # Dedicated read-only reviewer worker. Disabled by default until Owner
+    # issues its separate least-privilege AI Core token and DEV E2E is approved.
+    profiles: ["automated-owner-review"]
+    image: python:3.13-slim
+    restart: unless-stopped
+    depends_on:
+      openclaw:
+        condition: service_healthy
+    environment:
+      # Explicit DEV API route; never inherit the production-facing default.
+      AI_CORE_BASE_URL: ${AI_CORE_DEV_BASE_URL:-http://core-ai-dev:3000/api}
+      AI_CORE_SCOPED_AGENT_TOKEN: ${AI_CORE_REVIEWER_SCOPED_AGENT_TOKEN:-}
+      AI_CORE_EXTERNAL_AGENT_CLIENT_ID: cst-owner-reviewer
+      OPENCLAW_AGENT_ID: owner-review
+      AI_CORE_EXTERNAL_AGENT_RUNTIME: openclaw
+      AI_CORE_AGENT_REGISTER_PRESENCE: "true"
+      AI_CORE_AGENT_HEARTBEAT_SECONDS: ${AI_CORE_REVIEWER_HEARTBEAT_SECONDS:-30}
+      AI_CORE_AGENT_WORK_POLL_SECONDS: ${AI_CORE_REVIEWER_POLL_SECONDS:-5}
+      AI_CORE_AGENT_WORK_LEASE_SECONDS: ${AI_CORE_REVIEWER_LEASE_SECONDS:-180}
+      AI_CORE_AGENT_WORK_TIMEOUT_SECONDS: ${AI_CORE_REVIEWER_TIMEOUT_SECONDS:-180}
+      OPENCLAW_INTERNAL_URL: http://openclaw:18789
+      OPENCLAW_GATEWAY_TOKEN: ${OPENCLAW_GATEWAY_TOKEN:?set OPENCLAW_GATEWAY_TOKEN}
+    volumes:
+      - ./external-agent-supervisor.py:/app/external-agent-supervisor.py:ro
+    command: ["python", "/app/external-agent-supervisor.py"]
+    networks:
+      - control
+    read_only: true
+    tmpfs:
+      - /tmp
+    mem_limit: 96m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
 
   openhands-work-supervisor:
     image: python:3.13-slim
